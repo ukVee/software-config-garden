@@ -108,3 +108,17 @@ egress = ["index.crates.io", "static.crates.io", "crates.io", "github.com", "cod
 set. The exact directive set is settled by slice 001's laptop probe (spec §15
 "systemd directive set"), still pending — see the unit's header comment and the
 milestone's slice 001 `## Deferred verification`.
+
+## Where untrusted input is parsed
+
+Everything runnerd derives from requester-supplied bytes runs inside a
+`softfig-sandbox` bwrap profile, never in the long-lived service (spec §4.4, §7.1):
+
+- **git** (negotiate, ingest, verify, materialize) runs in a short-lived
+  `<job-unit>-src` transient unit via `softfig-runnerd --source-step`; each git
+  call is its own bwrap that cannot see `keys/` or `accept.toml`.
+- **skeleton extraction** runs `softfig-runnerd --sandbox-skeleton` (the runnerd
+  binary itself, bound read-only) with the tree read-only and one writable
+  output directory. No extra binary needs installing.
+- **the toolchain probe** (`rustc -vV`) runs under a bare profile with the
+  toolchain and nothing else.
