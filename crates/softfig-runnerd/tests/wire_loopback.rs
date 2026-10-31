@@ -1660,7 +1660,7 @@ fn attach_heartbeats_and_ends_when_the_client_departs() {
     // bundle is sent, before the runner has registered the job, so an attach can
     // briefly find "no such job" (the register-at-accept fix is m9's cancel
     // work); retry until the job is known.
-    let (mut session, done_rx) = {
+    let (session, done_rx) = {
         let mut attempt = 0;
         loop {
             attempt += 1;
