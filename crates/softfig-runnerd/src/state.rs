@@ -60,10 +60,10 @@ impl StateRoot {
         self.root.join("log")
     }
 
-    /// The signed revocation record (`revocation.toml`), written by
-    /// `revoke-cert` and held locally until slice 003 distributes it.
-    pub fn revocation_toml(&self) -> PathBuf {
-        self.root.join("revocation.toml")
+    /// The signed revocation records (`revocations.toml`), appended by
+    /// `revoke-cert` and presented to every requester in the Noise handshake.
+    pub fn revocations_toml(&self) -> PathBuf {
+        self.root.join("revocations.toml")
     }
 
     /// `repos/` — one bare mirror per repo key (slice 004). Purged by

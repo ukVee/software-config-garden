@@ -211,8 +211,8 @@ pub struct StoreCertArgs {
     pub cert: crate::cert::StoredCert,
 }
 
-/// `revoke-cert` payload: the device identity's signed revocation, held locally
-/// until slice 003 distributes it to the ring.
+/// `revoke-cert` payload: the device identity's signed revocation. runnerd
+/// verifies it, records it, and presents it to requesters in the handshake.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RevokeCertArgs {
     pub device_id: String,

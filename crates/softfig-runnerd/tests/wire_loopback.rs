@@ -713,6 +713,7 @@ fn connection_dropped_after_accept_reads_as_lost() {
                 expires_at: cert.expires_at,
             }),
             signature: cert_sig,
+            revocations: Vec::new(),
         };
         let mut session = softfig_net::runner_responder(stream, &secret, &handshake).unwrap();
         session
@@ -1509,6 +1510,7 @@ fn fake_runner(
                 expires_at: cert.expires_at,
             }),
             signature: cert_sig,
+            revocations: Vec::new(),
         };
         let mut session = softfig_net::runner_responder(stream, &secret, &handshake).unwrap();
         session

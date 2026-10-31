@@ -32,7 +32,7 @@ use softfig_sandbox::JobContext;
 use crate::attestation::{
     ArtifactEntry, EnvBinding, ExitInfo, JobAttestation, SignedAttestation, SourceRef,
 };
-use crate::cert::StoredCert;
+use crate::cert::{RevocationList, StoredCert, StoredRevocation};
 use crate::config::{AcceptConfig, ServeConfig};
 use crate::error::{Error, Result};
 use crate::etc;
@@ -68,16 +68,13 @@ const MAX_UNAUTH_CONNS: usize = 32;
 /// turn the accept loop into a spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// The runner's job listener. Owns its `TcpListener` and the long-lived
-/// transport static; the certificate and the `accept.toml` / `serve.toml`
-/// configs are reloaded per connection, so a grant / revoke / apply /
-/// disable takes effect on the next connection without restarting.
+/// The runner's job listener. Owns its `TcpListener`; the keys, the certificate,
+/// the revocations and the `accept.toml` / `serve.toml` configs are reloaded
+/// per connection, so a grant / revoke / apply / disable / `rekey` takes effect
+/// on the next connection without restarting.
 pub struct WireServer {
     listener: TcpListener,
     root: StateRoot,
-    transport_secret: [u8; 32],
-    /// The Ed25519 attest key — signs job attestations (spec §8).
-    attest_signing: ed25519_dalek::SigningKey,
     sandbox_bins: SandboxBinaries,
     /// Which systemd manager a job's transient unit runs under (spec §7.1
     /// layer 2). `System` in production; `Direct` runs the executor in-process
@@ -126,15 +123,15 @@ impl WireServer {
         addr: &str,
         sandbox_bins: SandboxBinaries,
     ) -> Result<Self> {
-        let keys = RunnerKeys::load(&root.keys_dir())?;
+        // Fail fast on a not-yet-enabled runner; the keys themselves are
+        // reloaded per connection (a `rekey` swaps them under a live listener).
+        RunnerKeys::load(&root.keys_dir())?;
         let listener = TcpListener::bind(addr).map_err(|e| {
             Error::Protocol(format!("could not bind the runner listener on {addr}: {e}"))
         })?;
         Ok(Self {
             listener,
             root,
-            transport_secret: *keys.transport_secret(),
-            attest_signing: keys.attest_signing().clone(),
             sandbox_bins,
             manager: Manager::Direct,
             power_supply_path: PathBuf::from(POWER_SUPPLY_PATH),
@@ -265,9 +262,28 @@ impl WireServer {
 
         let cert = StoredCert::load(&self.root.cert_toml())
             .map_err(|_| Error::Protocol("runner has no certificate (run `softfig runner enable`)".into()))?;
-        let handshake = build_runner_handshake(&cert)?;
+        let keys = RunnerKeys::load(&self.root.keys_dir())?;
+        // Fail closed: an unreadable revocation list must not let a revoked
+        // certificate through.
+        let revocations = RevocationList::load(&self.root.revocations_toml())?;
+        let revs = newest_revocations(&revocations);
+        let presented = presentable_cert(&cert, &revocations, &keys);
+        if presented.is_none() && revs.is_empty() {
+            return Err(Error::Protocol(
+                "the stored certificate does not match the runner keys (run `softfig runner enable`)"
+                    .into(),
+            ));
+        }
+        let handshake = build_runner_handshake(presented, revs)?;
 
-        let mut session = softfig_net::runner_responder(stream, &self.transport_secret, &handshake)?;
+        let mut session =
+            softfig_net::runner_responder(stream, keys.transport_secret(), &handshake)?;
+        if presented.is_none() {
+            // The certificate is revoked (or its keys were replaced): the
+            // handshake carried only the revocations, which is all this
+            // connection is for. No job is served.
+            return Ok(());
+        }
 
         // Verify the requester's identity<->static binding before trusting the
         // claimed device_id for the allowlist + signature checks.
@@ -890,7 +906,16 @@ impl WireServer {
         };
         append_ndjson(&self.root, &record)?;
 
-        let signature = attestation.sign(&self.attest_signing)?;
+        // The attest key is read from disk per job; a `rekey` mid-job must not
+        // sign under a key the certificate does not name.
+        let keys = RunnerKeys::load(&self.root.keys_dir())?;
+        if hex::encode(keys.attest_pubkey()) != cert.runner_attest_pubkey {
+            return Err(Error::Protocol(
+                "the attest key no longer matches the stored certificate (the runner was rekeyed)"
+                    .into(),
+            ));
+        }
+        let signature = attestation.sign(keys.attest_signing())?;
         let signed = SignedAttestation { attestation, signature: hex::encode(signature) };
         Ok(JobResult {
             job_id: offer.job_id.clone(),
@@ -1253,22 +1278,64 @@ fn stream_unit_log(job_dir: &std::path::Path, logs: &JobLogs) -> Result<()> {
     Ok(())
 }
 
-/// Build the in-handshake [`RunnerHandshake`] from the stored certificate
-/// (hex-string form) plus its signature.
-fn build_runner_handshake(cert: &StoredCert) -> Result<RunnerHandshake> {
-    let rc = softfig_net::proto::RunnerCert {
-        device_id: decode_hex(&cert.device_id, "cert device_id")?.to_vec(),
-        runner_transport_pubkey: decode_hex(&cert.runner_transport_pubkey, "cert transport key")?
-            .to_vec(),
-        runner_attest_pubkey: decode_hex(&cert.runner_attest_pubkey, "cert attest key")?.to_vec(),
-        serial: decode_hex(&cert.serial, "cert serial")?.to_vec(),
-        issued_at: cert.issued_at,
-        expires_at: cert.expires_at,
+/// The most revocations one handshake carries (the requester's own cap).
+const MAX_PRESENTED_REVOCATIONS: usize = softfig_net::MAX_HANDSHAKE_REVOCATIONS;
+
+/// The newest revocations that fit one handshake.
+fn newest_revocations(list: &RevocationList) -> &[StoredRevocation] {
+    let from = list.records.len().saturating_sub(MAX_PRESENTED_REVOCATIONS);
+    &list.records[from..]
+}
+
+/// The certificate the runner may present: not revoked, and naming the keys it
+/// holds now. After `rekey` the old certificate fails the key check, so the
+/// runner presents only its revocations until the new one is stored.
+fn presentable_cert<'a>(
+    cert: &'a StoredCert,
+    revocations: &RevocationList,
+    keys: &RunnerKeys,
+) -> Option<&'a StoredCert> {
+    let current = cert.runner_transport_pubkey == hex::encode(keys.transport_pubkey())
+        && cert.runner_attest_pubkey == hex::encode(keys.attest_pubkey());
+    (current && !revocations.contains_serial(&cert.serial)).then_some(cert)
+}
+
+/// Build the in-handshake [`RunnerHandshake`]: the stored certificate (hex-string
+/// form) plus its signature when it may be presented, and the signed revocations.
+fn build_runner_handshake(
+    cert: Option<&StoredCert>,
+    revocations: &[StoredRevocation],
+) -> Result<RunnerHandshake> {
+    let (rc, signature) = match cert {
+        Some(cert) => (
+            Some(softfig_net::proto::RunnerCert {
+                device_id: decode_hex(&cert.device_id, "cert device_id")?.to_vec(),
+                runner_transport_pubkey: decode_hex(
+                    &cert.runner_transport_pubkey,
+                    "cert transport key",
+                )?
+                .to_vec(),
+                runner_attest_pubkey: decode_hex(&cert.runner_attest_pubkey, "cert attest key")?
+                    .to_vec(),
+                serial: decode_hex(&cert.serial, "cert serial")?.to_vec(),
+                issued_at: cert.issued_at,
+                expires_at: cert.expires_at,
+            }),
+            decode_hex(&cert.signature, "cert signature")?.to_vec(),
+        ),
+        None => (None, Vec::new()),
     };
-    let signature = decode_hex(&cert.signature, "cert signature")?.to_vec();
+    let revocations = revocations
+        .iter()
+        .map(|r| {
+            crate::daemon::revocation_wire(&r.device_id, &r.serial, &r.signature)
+                .map_err(|e| Error::malformed("stored revocation", e))
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(RunnerHandshake {
-        cert: Some(rc),
+        cert: rc,
         signature,
+        revocations,
     })
 }
 
@@ -1373,11 +1440,74 @@ use crate::state::StateRoot;
             expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
             signature: "11".repeat(64),
         };
-        let h = build_runner_handshake(&cert).unwrap();
+        let h = build_runner_handshake(Some(&cert), &[]).unwrap();
         let c = h.cert.unwrap();
         assert_eq!(c.device_id, id.verifying_key().to_bytes().to_vec());
         assert_eq!(c.serial, vec![0xef; 16]);
         assert_eq!(h.signature, vec![0x11; 64]);
+    }
+
+    fn stored_revocation(serial: &str) -> StoredRevocation {
+        StoredRevocation {
+            device_id: "aa".repeat(32),
+            serial: serial.repeat(16),
+            signature: "11".repeat(64),
+            runner_transport_pubkey: None,
+            runner_attest_pubkey: None,
+        }
+    }
+
+    fn cert_for_keys(keys: &RunnerKeys, serial: &str) -> StoredCert {
+        StoredCert {
+            device_id: "aa".repeat(32),
+            runner_transport_pubkey: hex::encode(keys.transport_pubkey()),
+            runner_attest_pubkey: hex::encode(keys.attest_pubkey()),
+            serial: serial.repeat(16),
+            issued_at: 0,
+            expires_at: 1,
+            signature: "11".repeat(64),
+        }
+    }
+
+    #[test]
+    fn handshake_carries_revocations_and_may_omit_the_cert() {
+        let h = build_runner_handshake(None, &[stored_revocation("dd"), stored_revocation("ee")])
+            .unwrap();
+        assert!(h.cert.is_none());
+        assert!(h.signature.is_empty());
+        assert_eq!(h.revocations.len(), 2);
+        assert_eq!(h.revocations[0].serial, vec![0xdd; 16]);
+        assert_eq!(h.revocations[1].signature, vec![0x11; 64]);
+    }
+
+    #[test]
+    fn presentable_cert_requires_current_keys_and_no_revocation() {
+        let keys = RunnerKeys::generate();
+        let cert = cert_for_keys(&keys, "dd");
+        let none = RevocationList::default();
+        assert!(presentable_cert(&cert, &none, &keys).is_some());
+
+        // Revoked serial: withheld.
+        let mut revoked = RevocationList::default();
+        revoked.add(stored_revocation("dd"));
+        assert!(presentable_cert(&cert, &revoked, &keys).is_none());
+
+        // Rekeyed (the stored cert names the old keys): withheld.
+        assert!(presentable_cert(&cert, &none, &RunnerKeys::generate()).is_none());
+    }
+
+    #[test]
+    fn at_most_the_newest_revocations_are_presented() {
+        let mut list = RevocationList::default();
+        for i in 0..(MAX_PRESENTED_REVOCATIONS + 5) {
+            let mut r = stored_revocation("dd");
+            r.serial = format!("{i:032x}");
+            list.add(r);
+        }
+        let sent = newest_revocations(&list);
+        assert_eq!(sent.len(), MAX_PRESENTED_REVOCATIONS);
+        assert_eq!(sent.last().unwrap().serial, list.records.last().unwrap().serial);
+        assert_eq!(sent[0].serial, list.records[5].serial);
     }
 
     #[test]
@@ -1391,7 +1521,7 @@ use crate::state::StateRoot;
             expires_at: 0,
             signature: "11".repeat(64),
         };
-        assert!(build_runner_handshake(&cert).is_err());
+        assert!(build_runner_handshake(Some(&cert), &[]).is_err());
     }
 
     #[test]

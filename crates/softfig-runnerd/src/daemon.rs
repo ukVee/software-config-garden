@@ -13,7 +13,7 @@ use crate::admin::{
     AdminResponse, AdminSocket, ApplyArgs, GrantArgs, GrantReply, RevokeArgs, RevokeCertArgs,
     RevokeReply, StoreCertArgs,
 };
-use crate::cert::{StoredCert, StoredRevocation};
+use crate::cert::{RevocationList, StoredCert, StoredRevocation};
 use crate::config::{AcceptConfig, AcceptedPeer, ServeConfig};
 use crate::error::Result;
 use crate::keys::{RunnerKeys, ATTEST_KEY_FILE, TRANSPORT_KEY_FILE};
@@ -75,6 +75,7 @@ pub fn dispatch(req: &crate::admin::AdminRequest, runner: &mut Runner) -> AdminR
         "apply" => apply(runner, &req.args),
         "store-cert" => store_cert(runner, &req.args),
         "revoke-cert" => revoke_cert(runner, &req.args),
+        "rekey" => rekey(runner),
         "purge" => purge(runner),
         "toolchain" => toolchain(runner, &req.args),
         other => AdminResponse::err(format!("unknown verb: {other}")),
@@ -100,19 +101,21 @@ fn status(runner: &Runner) -> AdminResponse {
         .then(|| StoredCert::load(&runner.root.cert_toml()).ok())
         .flatten();
 
-    let revocation = runner
-        .root
-        .revocation_toml()
-        .exists()
-        .then(|| StoredRevocation::load(&runner.root.revocation_toml()).ok())
-        .flatten();
+    // A corrupt list is reported as an error string, not an empty list: the
+    // operator must see that revocations are unreadable.
+    let (revocations, revocations_error) =
+        match RevocationList::load(&runner.root.revocations_toml()) {
+            Ok(list) => (list.records, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
 
     AdminResponse::ok(json!({
         "enabled": runner.serve.enabled,
         "transport_pubkey": transport_pubkey,
         "attest_pubkey": attest_pubkey,
         "cert": cert,
-        "revocation": revocation,
+        "revocations": revocations,
+        "revocations_error": revocations_error,
         "accepted_requesters": runner.accept.peer.iter().map(|p| p.device_id.clone()).collect::<Vec<_>>(),
         "serve": runner.serve,
         "state_root": runner.root.root(),
@@ -208,32 +211,98 @@ fn apply(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
 }
 
 /// `store-cert`: write the signed certificate to `cert.toml` (enable/renew).
+/// Refuses a certificate that re-certifies keys a revocation retired: a stolen
+/// runner key must be replaced (`rekey`), not re-signed.
 fn store_cert(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
     let args: StoreCertArgs = match serde_json::from_value(args.clone()) {
         Ok(a) => a,
         Err(e) => return AdminResponse::err(format!("store-cert args: {e}")),
     };
+    let revocations = match RevocationList::load(&runner.root.revocations_toml()) {
+        Ok(l) => l,
+        Err(e) => return AdminResponse::err(format!("store-cert: revocations unreadable: {e}")),
+    };
+    if let Some(r) = revocations.retiring(&args.cert) {
+        return AdminResponse::err(format!(
+            "store-cert refused: certificate {} (or its keys) was revoked; the runner keys are \
+             retired, generate fresh ones with `softfig runner rekey`",
+            r.serial
+        ));
+    }
     if let Err(e) = args.cert.save(&runner.root.cert_toml()) {
         return AdminResponse::err(format!("store-cert failed: {e}"));
     }
     AdminResponse::ok(json!({ "stored": true }))
 }
 
-/// `revoke-cert`: store the device identity's signed revocation record locally.
+/// `revoke-cert`: verify the device identity's signed revocation, then record
+/// it. A forged record is refused (it would otherwise make the runner present
+/// junk, or stop presenting a good certificate). When the revoked serial is the
+/// stored certificate's, its keys are recorded with the revocation so `renew`
+/// cannot re-certify them.
 fn revoke_cert(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
     let args: RevokeCertArgs = match serde_json::from_value(args.clone()) {
         Ok(a) => a,
         Err(e) => return AdminResponse::err(format!("revoke-cert args: {e}")),
     };
-    let record = StoredRevocation {
+    let wire = match revocation_wire(&args.device_id, &args.serial, &args.signature) {
+        Ok(w) => w,
+        Err(e) => return AdminResponse::err(format!("revoke-cert: {e}")),
+    };
+    if !softfig_net::verify_runner_cert_revoke(&wire) {
+        return AdminResponse::err("revoke-cert refused: the signature does not verify");
+    }
+    let path = runner.root.revocations_toml();
+    let mut list = match RevocationList::load(&path) {
+        Ok(l) => l,
+        Err(e) => return AdminResponse::err(format!("revoke-cert: revocations unreadable: {e}")),
+    };
+    let mut record = StoredRevocation {
         device_id: args.device_id,
         serial: args.serial,
         signature: args.signature,
+        runner_transport_pubkey: None,
+        runner_attest_pubkey: None,
     };
-    if let Err(e) = record.save(&runner.root.revocation_toml()) {
+    if let Ok(cert) = StoredCert::load(&runner.root.cert_toml())
+        && cert.serial == record.serial
+    {
+        record.runner_transport_pubkey = Some(cert.runner_transport_pubkey);
+        record.runner_attest_pubkey = Some(cert.runner_attest_pubkey);
+    }
+    let added = list.add(record);
+    if added && let Err(e) = list.save(&path) {
         return AdminResponse::err(format!("revoke-cert failed: {e}"));
     }
-    AdminResponse::ok(json!({ "revoked": true }))
+    AdminResponse::ok(json!({ "revoked": true, "new": added }))
+}
+
+/// The protobuf form of a stored/posted revocation, for signature verification.
+pub(crate) fn revocation_wire(
+    device_id: &str,
+    serial: &str,
+    signature: &str,
+) -> std::result::Result<softfig_net::proto::RunnerCertRevoke, String> {
+    let dec = |s: &str, what: &str| hex::decode(s.trim()).map_err(|e| format!("{what}: {e}"));
+    Ok(softfig_net::proto::RunnerCertRevoke {
+        device_id: dec(device_id, "device_id")?,
+        serial: dec(serial, "serial")?,
+        signature: dec(signature, "signature")?,
+    })
+}
+
+/// `rekey`: replace the transport + attest keys with fresh ones and return the
+/// new public keys. `cert.toml` is left in place: its keys no longer match, so
+/// the wire layer stops presenting it until `store-cert` lands the new one.
+fn rekey(runner: &mut Runner) -> AdminResponse {
+    let keys = RunnerKeys::generate();
+    if let Err(e) = keys.persist(&runner.root.keys_dir()) {
+        return AdminResponse::err(format!("rekey failed: {e}"));
+    }
+    AdminResponse::ok(json!({
+        "transport_pubkey": hex::encode(keys.transport_pubkey()),
+        "attest_pubkey": hex::encode(keys.attest_pubkey()),
+    }))
 }
 
 /// `purge`: clear the mirrors and caches (best-effort; empty until slices 004

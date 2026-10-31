@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use softfig_runnerd::{
-    admin::{AdminClient, ApplyArgs, GrantArgs, RevokeArgs, StoreCertArgs},
-    cert::StoredCert,
+    admin::{AdminClient, ApplyArgs, GrantArgs, RevokeArgs, RevokeCertArgs, StoreCertArgs},
+    cert::{RevocationList, StoredCert},
     config::{AcceptConfig, ServeConfig},
     daemon::Runner,
 };
@@ -181,4 +181,111 @@ fn foreign_uid_is_refused_over_the_client_path() {
     // A refused peer: the server closes the socket without a byte, which the
     // client surfaces as a Protocol error (not a silent `ok:false`).
     assert!(client.request("ping", serde_json::json!({})).is_err());
+}
+
+/// A revocation of `serial` signed by `signer`, in the admin verb's hex shape.
+fn signed_revocation(signer: &ed25519_dalek::SigningKey, serial: [u8; 16]) -> RevokeCertArgs {
+    use ed25519_dalek::Signer;
+    let device = signer.verifying_key().to_bytes();
+    let sig = signer.sign(&softfig_net::runner_cert::revocation_message(&device, &serial));
+    RevokeCertArgs {
+        device_id: hex::encode(device),
+        serial: hex::encode(serial),
+        signature: hex::encode(sig.to_bytes()),
+    }
+}
+
+fn cert_for(keys: &serde_json::Value, serial: [u8; 16]) -> StoredCert {
+    StoredCert {
+        device_id: "00".repeat(32),
+        runner_transport_pubkey: keys["transport_pubkey"].as_str().unwrap().into(),
+        runner_attest_pubkey: keys["attest_pubkey"].as_str().unwrap().into(),
+        serial: hex::encode(serial),
+        issued_at: 1_800_000_000,
+        expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
+        signature: "22".repeat(64),
+    }
+}
+
+/// M3: `revoke-cert` is verified (a forged record is refused and recorded
+/// nowhere), recorded durably with the revoked cert's keys, and reported by
+/// `status`.
+#[test]
+fn revoke_cert_verifies_records_and_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let client = boot(&state, &dir.path().join("admin.sock"));
+    let enabled = client.request("enable", serde_json::json!({})).unwrap().data.unwrap();
+    let cert = cert_for(&enabled, [0x11; 16]);
+    client.call_typed::<_, serde_json::Value>("store-cert", StoreCertArgs { cert }).unwrap();
+
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+
+    // A record signed by someone else's key, and a garbage signature, are refused.
+    let mut forged = signed_revocation(&signer, [0x11; 16]);
+    forged.signature = "00".repeat(64);
+    let resp = client.request("revoke-cert", serde_json::to_value(&forged).unwrap()).unwrap();
+    assert!(!resp.ok, "a forged revocation must be refused");
+    let mut wrong_serial = signed_revocation(&signer, [0x11; 16]);
+    wrong_serial.serial = hex::encode([0x12u8; 16]);
+    assert!(!client.request("revoke-cert", serde_json::to_value(&wrong_serial).unwrap()).unwrap().ok);
+    assert!(!state.join("revocations.toml").exists(), "nothing recorded for a forgery");
+
+    // The genuine one is recorded (once, even if sent twice) with the cert's keys.
+    let good = signed_revocation(&signer, [0x11; 16]);
+    for expect_new in [true, false] {
+        let reply: serde_json::Value = client.call_typed("revoke-cert", good.clone()).unwrap();
+        assert_eq!(reply["revoked"], true);
+        assert_eq!(reply["new"], expect_new);
+    }
+    let list = RevocationList::load(&state.join("revocations.toml")).unwrap();
+    assert_eq!(list.records.len(), 1);
+    assert_eq!(list.records[0].serial, hex::encode([0x11u8; 16]));
+    assert_eq!(
+        list.records[0].runner_transport_pubkey.as_deref(),
+        enabled["transport_pubkey"].as_str()
+    );
+
+    let status = client.request("status", serde_json::json!({})).unwrap().data.unwrap();
+    assert_eq!(status["revocations"].as_array().unwrap().len(), 1);
+    assert!(status["revocations_error"].is_null());
+}
+
+/// M3: after `revoke-cert`, `store-cert` refuses to re-certify the revoked
+/// keys (`renew` / `enable` of a stolen key); `rekey` yields fresh keys whose
+/// certificate is accepted, and the old keys are really gone.
+#[test]
+fn store_cert_refuses_revoked_keys_and_rekey_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let client = boot(&state, &dir.path().join("admin.sock"));
+    let old = client.request("enable", serde_json::json!({})).unwrap().data.unwrap();
+    client
+        .call_typed::<_, serde_json::Value>("store-cert", StoreCertArgs { cert: cert_for(&old, [0x11; 16]) })
+        .unwrap();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    client
+        .call_typed::<_, serde_json::Value>("revoke-cert", signed_revocation(&signer, [0x11; 16]))
+        .unwrap();
+
+    // Same keys, fresh serial (what `renew` would send): refused, cert.toml untouched.
+    let renewed = cert_for(&old, [0x22; 16]);
+    let resp = client
+        .request("store-cert", serde_json::to_value(StoreCertArgs { cert: renewed }).unwrap())
+        .unwrap();
+    assert!(!resp.ok);
+    assert!(resp.error.unwrap().contains("rekey"));
+    assert_eq!(StoredCert::load(&state.join("cert.toml")).unwrap().serial, hex::encode([0x11u8; 16]));
+
+    // Rekey: fresh keys on disk, and a cert for them is accepted.
+    let fresh = client.request("rekey", serde_json::json!({})).unwrap().data.unwrap();
+    assert_ne!(fresh["transport_pubkey"], old["transport_pubkey"]);
+    assert_ne!(fresh["attest_pubkey"], old["attest_pubkey"]);
+    let on_disk = softfig_runnerd::RunnerKeys::load(&state.join("keys")).unwrap();
+    assert_eq!(hex::encode(on_disk.transport_pubkey()), fresh["transport_pubkey"].as_str().unwrap());
+    let new_cert = cert_for(&fresh, [0x33; 16]);
+    client
+        .call_typed::<_, serde_json::Value>("store-cert", StoreCertArgs { cert: new_cert.clone() })
+        .unwrap();
+    assert_eq!(StoredCert::load(&state.join("cert.toml")).unwrap(), new_cert);
 }

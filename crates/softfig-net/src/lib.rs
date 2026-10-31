@@ -115,7 +115,7 @@ pub use sas::Sas;
 pub use transport::{
     ik_initiator, ik_responder, runner_ik_initiator, runner_responder, runner_xx_initiator,
     xx_initiator, xx_responder, NoiseReader, NoiseSession, NoiseWriter, RunnerSession, SplitIo,
-    SplitSession,
+    SplitSession, MAX_HANDSHAKE_REVOCATIONS,
 };
 
 /// Control-plane protocol version, carried in the handshake [`HelloPayload`].

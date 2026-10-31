@@ -47,7 +47,7 @@ pub use attestation::{
     ArtifactEntry, EnvBinding, ExitInfo, JobAttestation, SignedAttestation, SourceRef,
     ToolchainInfo, ATTEST_DOMAIN,
 };
-pub use cert::{StoredCert, StoredRevocation};
+pub use cert::{RevocationList, StoredCert, StoredRevocation};
 pub use config::{AcceptConfig, AcceptedPeer, BatteryCaps, ServeConfig};
 pub use error::{Error, Result};
 pub use executor::{parse_duration, parse_size, Artifact, RunOutcome, SandboxBinaries};
