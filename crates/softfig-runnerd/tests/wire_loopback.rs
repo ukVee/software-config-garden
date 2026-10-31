@@ -2169,3 +2169,177 @@ fn stalled_handshakes_time_out_and_the_unauthenticated_cap_holds() {
     let log_a = a_rx.recv_timeout(Duration::from_secs(3)).expect("A must time out");
     assert!(log_a.contains("softfig-runnerd: connection from"), "log: {log_a:?}");
 }
+
+// --- M3: revocation reaches requesters; a re-keyed runner is re-learned -------
+
+impl RunnerFixture {
+    /// Append a revocation of `serial`, signed by `signer`, to the runner's
+    /// `revocations.toml` — what `revoke-cert` leaves behind.
+    fn record_revocation(&self, signer: &SigningKey, serial: [u8; 16]) {
+        use softfig_runnerd::cert::{RevocationList, StoredRevocation};
+        let device = signer.verifying_key().to_bytes();
+        let sig = signer.sign(&softfig_net::runner_cert::revocation_message(&device, &serial));
+        let path = self.root.revocations_toml();
+        let mut list = RevocationList::load(&path).unwrap();
+        list.add(StoredRevocation {
+            device_id: hex::encode(device),
+            serial: hex::encode(serial),
+            signature: hex::encode(sig.to_bytes()),
+            runner_transport_pubkey: None,
+            runner_attest_pubkey: None,
+        });
+        list.save(&path).unwrap();
+    }
+
+    /// What `softfig runner rekey` + `renew` leave behind: fresh keys on disk and
+    /// a certificate over them with `serial`, signed by `cert_signer`.
+    fn rekey(&self, serial: [u8; 16], cert_signer: &SigningKey) -> RunnerCert {
+        let keys = RunnerKeys::generate();
+        keys.persist(&self.root.keys_dir()).unwrap();
+        let cert = RunnerCert {
+            device_id: cert_signer.verifying_key().to_bytes(),
+            runner_transport_pubkey: keys.transport_pubkey(),
+            runner_attest_pubkey: keys.attest_pubkey(),
+            serial,
+            issued_at: NOW - 100,
+            // Well inside the lifetime cap, so only the signer can fail it.
+            expires_at: NOW + 30 * 24 * 60 * 60,
+        };
+        let sig = cert_signer.sign(&cert.signing_message()).to_bytes();
+        StoredCert {
+            device_id: hex::encode(cert.device_id),
+            runner_transport_pubkey: hex::encode(cert.runner_transport_pubkey),
+            runner_attest_pubkey: hex::encode(cert.runner_attest_pubkey),
+            serial: hex::encode(cert.serial),
+            issued_at: cert.issued_at,
+            expires_at: cert.expires_at,
+            signature: hex::encode(sig),
+        }
+        .save(&self.root.cert_toml())
+        .unwrap();
+        cert
+    }
+}
+
+/// `run_remote` with the standard callbacks, one fresh job per call.
+fn run_once(
+    req: &Requester,
+    fx: &RunnerFixture,
+    snap: &SnapshotFixture,
+    cache: &mut RunnerCache,
+    job_byte: u8,
+) -> Result<JobOutcome, RunFailure> {
+    let mut offer = snap.offer();
+    offer.job_id = vec![job_byte; 16];
+    run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), Timeouts::default()),
+        cache,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+}
+
+/// M3: a revocation the runner holds reaches a requester that never saw it — an
+/// EMPTY cache, nothing hand-seeded. The runner withholds the revoked
+/// certificate and presents the signed revocation; the requester verifies it,
+/// refuses, and records the serial durably in its cache.
+#[test]
+fn a_revoked_runner_reaches_a_fresh_requester_and_is_cached() {
+    let req = Requester::new(81, 82);
+    let fx = RunnerFixture::new([0x81; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.record_revocation(&fx.signer, fx.cert.serial);
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([81u8; 32]);
+    let mut cache = RunnerCache::default();
+    assert!(cache.revoked_serial_bytes().is_empty());
+    let err = run_once(&req, &fx, &snap, &mut cache, 0x01).unwrap_err();
+    assert_eq!(err, RunFailure::RevokedCert);
+    assert_eq!(cache.revoked_serial_bytes(), vec![fx.cert.serial]);
+
+    // And it sticks: a later contact refuses without being told again.
+    fx.serve_one();
+    assert_eq!(run_once(&req, &fx, &snap, &mut cache, 0x02).unwrap_err(), RunFailure::RevokedCert);
+}
+
+/// M3: a requester that PINNED the certificate (an `IK` reconnect) learns of its
+/// revocation on the next contact, and the pin is evicted.
+#[test]
+fn a_pinned_certificate_is_evicted_when_the_runner_revokes_it() {
+    let req = Requester::new(83, 84);
+    let fx = RunnerFixture::new([0x83; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    let snap = SnapshotFixture::new([83u8; 32]);
+    let mut cache = RunnerCache::default();
+
+    fx.serve_one();
+    assert!(matches!(run_once(&req, &fx, &snap, &mut cache, 0x01), Ok(JobOutcome::Accepted(_))));
+    assert!(cache.get(&hex::encode(fx.ring_identity())).is_some(), "the first contact pins");
+
+    fx.record_revocation(&fx.signer, fx.cert.serial);
+    fx.serve_one();
+    assert_eq!(run_once(&req, &fx, &snap, &mut cache, 0x02).unwrap_err(), RunFailure::RevokedCert);
+    assert!(cache.get(&hex::encode(fx.ring_identity())).is_none(), "the pin must be evicted");
+    assert_eq!(cache.revoked_serial_bytes(), vec![fx.cert.serial]);
+}
+
+/// M3: stolen-key recovery. The runner revokes certificate A, re-keys, and gets
+/// certificate B. A requester pinned to A fails `IK`, re-introduces over `XX`
+/// once, finds B (signed by the ring identity) with A's revocation, replaces
+/// the pin, and the job runs.
+#[test]
+fn a_rekeyed_runner_is_relearned_over_xx_and_the_job_runs() {
+    let req = Requester::new(85, 86);
+    let fx = RunnerFixture::new([0x85; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    let snap = SnapshotFixture::new([85u8; 32]);
+    let mut cache = RunnerCache::default();
+
+    fx.serve_one();
+    assert!(matches!(run_once(&req, &fx, &snap, &mut cache, 0x01), Ok(JobOutcome::Accepted(_))));
+    let pinned_a = cache.get(&hex::encode(fx.ring_identity())).unwrap().cert.clone();
+    assert_eq!(pinned_a.serial, fx.cert.serial);
+
+    fx.record_revocation(&fx.signer, fx.cert.serial);
+    let cert_b = fx.rekey([0x86; 16], &fx.signer);
+
+    // One accept for the failed IK attempt, one for the XX re-introduction.
+    fx.serve_one();
+    fx.serve_one();
+    let outcome = run_once(&req, &fx, &snap, &mut cache, 0x02).expect("the rekeyed runner must serve");
+    assert!(matches!(outcome, JobOutcome::Accepted(_)), "got {outcome:?}");
+
+    let pinned = cache.get(&hex::encode(fx.ring_identity())).unwrap();
+    assert_eq!(pinned.cert.serial, cert_b.serial, "the pin is replaced by certificate B");
+    assert_eq!(pinned.cert.runner_transport_pubkey, cert_b.runner_transport_pubkey);
+    assert_eq!(cache.revoked_serial_bytes(), vec![fx.cert.serial], "A is recorded revoked");
+}
+
+/// M3: a runner whose key changed AND whose new certificate the ring identity
+/// did not sign is refused loudly — `RunnerKeyRefused`, never `NoRunner` (which
+/// would fall back to LOCAL silently) — and the old pin is left alone.
+#[test]
+fn a_rekeyed_runner_with_a_foreign_certificate_is_refused_loudly() {
+    let req = Requester::new(87, 88);
+    let fx = RunnerFixture::new([0x87; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    let snap = SnapshotFixture::new([87u8; 32]);
+    let mut cache = RunnerCache::default();
+
+    fx.serve_one();
+    assert!(matches!(run_once(&req, &fx, &snap, &mut cache, 0x01), Ok(JobOutcome::Accepted(_))));
+
+    let attacker = SigningKey::from_bytes(&[0x66; 32]);
+    fx.rekey([0x88; 16], &attacker);
+    fx.serve_one();
+    fx.serve_one();
+    let err = run_once(&req, &fx, &snap, &mut cache, 0x02).unwrap_err();
+    assert!(matches!(err, RunFailure::RunnerKeyRefused(_)), "got {err:?}");
+    let pinned = cache.get(&hex::encode(fx.ring_identity())).unwrap();
+    assert_eq!(pinned.cert.serial, fx.cert.serial, "a refused re-learn keeps the old pin");
+}
