@@ -18,7 +18,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -106,6 +108,78 @@ pub enum JobState {
     Failed = 6,
     Cancelled = 7,
     Lost = 8,
+}
+
+
+// --- Deadlines (M7) --------------------------------------------------------
+
+/// The `JobEvent.detail` the runner puts on its periodic keep-alive event. The
+/// requester drops these instead of recording them; their only job is to prove
+/// the runner is alive while a job is quiet.
+pub const HEARTBEAT_DETAIL: &str = "heartbeat";
+
+/// How often the runner sends a heartbeat while a job runs or an attach waits.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Bounds on every wait the requester makes on a runner (spec §9). A hung
+/// connect or a silent runner must end in a failure the fallback policy can act
+/// on, never in a hang.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    /// The TCP connect (`[use] connect_timeout`).
+    pub connect: Duration,
+    /// The longest the connection may stay silent. The runner heartbeats every
+    /// [`HEARTBEAT_INTERVAL`] while a job runs, so a silence this long is a lost
+    /// runner: before the offer is accepted it reads as "no runner" (a fallback
+    /// trigger), after it as `Lost`. It also covers the quiet source ingest.
+    pub read: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self { connect: Duration::from_secs(10), read: Duration::from_secs(90) }
+    }
+}
+
+/// Where to dial a runner and how long to wait on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Target<'a> {
+    pub endpoint: &'a str,
+    pub timeouts: Timeouts,
+}
+
+impl<'a> Target<'a> {
+    pub fn new(endpoint: &'a str, timeouts: Timeouts) -> Self {
+        Self { endpoint, timeouts }
+    }
+}
+
+/// Turn TCP keepalive on, so a peer that vanished without a FIN (laptop asleep,
+/// wifi gone) is noticed by the kernel instead of holding the socket forever.
+pub fn enable_keepalive(stream: &std::net::TcpStream) -> std::io::Result<()> {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive)
+}
+
+/// Dial `endpoint` within `connect`, then bound every later read and write by
+/// `read` and turn keepalive on.
+fn dial(endpoint: &str, timeouts: &Timeouts) -> std::io::Result<std::net::TcpStream> {
+    let mut last = None;
+    for addr in endpoint.to_socket_addrs()? {
+        match std::net::TcpStream::connect_timeout(&addr, timeouts.connect) {
+            Ok(stream) => {
+                stream.set_read_timeout(Some(timeouts.read))?;
+                stream.set_write_timeout(Some(timeouts.read))?;
+                let _ = enable_keepalive(&stream);
+                return Ok(stream);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("endpoint resolved to no address")))
 }
 
 // --- Certificate conversion + verification --------------------------------
@@ -600,6 +674,7 @@ where
                     Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
                         return Err(JobError::Lost(e.detail));
                     }
+                    Some(frame::Kind::JobEvent(e)) if e.detail == HEARTBEAT_DETAIL => {}
                     Some(frame::Kind::JobEvent(e)) => events.push(e),
                     _ => {
                         return Err(PostAccept(NetError::Protocol(
@@ -622,7 +697,7 @@ where
 pub fn run_remote<E, F>(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
-    endpoint: &str,
+    target: &Target<'_>,
     cache: &mut RunnerCache,
     offer: &JobOffer,
     make_bundle: F,
@@ -632,7 +707,7 @@ where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    run_remote_collecting(local, ring_identity, endpoint, cache, offer, make_bundle, now)
+    run_remote_collecting(local, ring_identity, target, cache, offer, make_bundle, now)
         .map(|(outcome, _logs, _events)| outcome)
 }
 
@@ -645,6 +720,7 @@ fn dial_and_verify(
     ring_identity: &[u8; KEY_LEN],
     endpoint: &str,
     cache: &mut RunnerCache,
+    timeouts: &Timeouts,
     now: i64,
 ) -> std::result::Result<(RunnerSession<std::net::TcpStream>, runner_cert::RunnerCert), RunFailure>
 {
@@ -657,8 +733,7 @@ fn dial_and_verify(
         return Err(RunFailure::RevokedCert);
     }
 
-    let stream = std::net::TcpStream::connect(endpoint)
-        .map_err(|_| RunFailure::NoRunner)?;
+    let stream = dial(endpoint, timeouts).map_err(|_| RunFailure::NoRunner)?;
 
     let cached = cache.get(&cached_key);
     let revoked = cache.revoked_serial_bytes();
@@ -686,7 +761,7 @@ fn dial_and_verify(
 pub fn run_remote_collecting<E, F>(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
-    endpoint: &str,
+    target: &Target<'_>,
     cache: &mut RunnerCache,
     offer: &JobOffer,
     make_bundle: F,
@@ -696,7 +771,7 @@ where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, endpoint, cache, now)?;
+    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
 
     let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle)
         .map_err(|e| e.into_failure(&offer.job_id))?;
@@ -715,7 +790,7 @@ where
 pub fn run_remote_start<E, F>(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
-    endpoint: &str,
+    target: &Target<'_>,
     cache: &mut RunnerCache,
     offer: &JobOffer,
     make_bundle: F,
@@ -725,7 +800,7 @@ where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, endpoint, cache, now)?;
+    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
     let (_caps, transfer) = transfer_source(&mut session, offer, make_bundle)
         .map_err(|e| e.into_failure(&offer.job_id))?;
     match transfer {
@@ -741,13 +816,13 @@ where
 pub fn run_remote_attach(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
-    endpoint: &str,
+    target: &Target<'_>,
     cache: &mut RunnerCache,
     job_id: &[u8],
     from_seq: u64,
     now: i64,
 ) -> std::result::Result<(JobOutcome, Vec<JobLog>, Vec<JobEvent>), RunFailure> {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, endpoint, cache, now)?;
+    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
     session
         .send_frame(&Frame::job_attach(JobAttach {
             job_id: job_id.to_vec(),
@@ -775,6 +850,7 @@ pub fn run_remote_attach(
             Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
                 return Err(lost(e.detail));
             }
+            Some(frame::Kind::JobEvent(e)) if e.detail == HEARTBEAT_DETAIL => {}
             Some(frame::Kind::JobEvent(e)) => events.push(e),
             _ => return Err(lost("unexpected frame from the runner".into())),
         }
@@ -796,12 +872,12 @@ pub enum CancelOutcome {
 pub fn run_remote_cancel(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
-    endpoint: &str,
+    target: &Target<'_>,
     cache: &mut RunnerCache,
     job_id: &[u8],
     now: i64,
 ) -> std::result::Result<CancelOutcome, RunFailure> {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, endpoint, cache, now)?;
+    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
     session
         .send_frame(&Frame::job_cancel(JobCancel {
             job_id: job_id.to_vec(),

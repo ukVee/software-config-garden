@@ -17,16 +17,16 @@
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use softfig_net::proto::{
     frame, Frame, JobAccept, JobAttach, JobCancel, JobEvent, JobLog, JobReject, JobResult,
     RunnerCaps, RunnerHandshake, SourceHave,
 };
-use softfig_net::JobState;
+use softfig_net::{JobState, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL};
 use softfig_sandbox::JobContext;
 use softfig_source::SourceBackend;
 
@@ -49,6 +49,24 @@ use crate::systemd::{
 
 /// The default hold for a finished job's result + log tail (spec §6 TTL).
 const DEFAULT_TTL_SECS: i64 = 24 * 60 * 60;
+
+/// How long an unauthenticated connection may take to finish the handshake and
+/// prove who it is before runnerd drops it (M7). A peer that connects and goes
+/// quiet would otherwise hold a thread for ever.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The longest an authenticated connection may stall a read or a write: the
+/// source transfer, and a requester that stopped reading its log stream.
+const IO_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The most connections that may sit in the handshake at once (M7). Past it a
+/// new connection is dropped on arrival, so a flood of idle sockets cannot
+/// exhaust the runner's threads.
+const MAX_UNAUTH_CONNS: usize = 32;
+
+/// The pause after a failed `accept()`, so a persistent error (EMFILE) does not
+/// turn the accept loop into a spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// The runner's job listener. Owns its `TcpListener` and the long-lived
 /// transport static; the certificate and the `accept.toml` / `serve.toml`
@@ -75,6 +93,14 @@ pub struct WireServer {
     jobs: JobTable,
     /// How long a finished job's result + log tail are held (spec §6 TTL).
     ttl_secs: i64,
+    /// The pause between heartbeats while a job runs or an attach waits (M7).
+    heartbeat_interval: Duration,
+    /// The unauthenticated-connection deadline and cap (M7).
+    handshake_timeout: Duration,
+    io_timeout: Duration,
+    max_unauth: usize,
+    /// Connections currently in the handshake, against `max_unauth`.
+    unauth: Arc<AtomicUsize>,
 }
 
 impl WireServer {
@@ -113,6 +139,11 @@ impl WireServer {
             runnerd_bin: std::env::current_exe().unwrap_or_else(|_| "softfig-runnerd".into()),
             jobs: JobTable::new(),
             ttl_secs: DEFAULT_TTL_SECS,
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+            handshake_timeout: HANDSHAKE_TIMEOUT,
+            io_timeout: IO_TIMEOUT,
+            max_unauth: MAX_UNAUTH_CONNS,
+            unauth: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -136,6 +167,17 @@ impl WireServer {
         self.ttl_secs = secs;
     }
 
+    /// Point the heartbeat at a short interval (tests). Default 5 s.
+    pub fn set_heartbeat_interval(&mut self, interval: Duration) {
+        self.heartbeat_interval = interval;
+    }
+
+    /// Set the handshake deadline and the unauthenticated-connection cap (tests).
+    pub fn set_handshake_limits(&mut self, timeout: Duration, max_unauth: usize) {
+        self.handshake_timeout = timeout;
+        self.max_unauth = max_unauth;
+    }
+
     /// The bound address (useful for tests and for the mDNS announce).
     pub fn local_addr(&self) -> Result<SocketAddr> {
         Ok(self.listener.local_addr()?)
@@ -156,14 +198,32 @@ impl WireServer {
     /// Run the accept loop, serving each connection on its own thread
     /// (thread-per-connection, matching `softfig-net`'s concurrency model).
     pub fn run(self: Arc<Self>) -> Result<()> {
-        for conn in self.listener.incoming() {
-            let conn = conn?;
-            let me = Arc::clone(&self);
-            std::thread::spawn(move || {
-                me.serve_logged(conn, &mut std::io::stderr());
-            });
-        }
+        self.serve_incoming(self.listener.incoming(), ACCEPT_BACKOFF, &mut std::io::stderr());
         Ok(())
+    }
+
+    /// Serve every connection `incoming` yields. A failed `accept()` (EMFILE, a
+    /// connection reset before accept) is logged and skipped: one bad accept
+    /// must not end the listener while the process stays up and systemd sees
+    /// nothing to restart (M7).
+    fn serve_incoming<I>(self: &Arc<Self>, incoming: I, backoff: Duration, log: &mut dyn std::io::Write)
+    where
+        I: Iterator<Item = std::io::Result<TcpStream>>,
+    {
+        for conn in incoming {
+            match conn {
+                Ok(conn) => {
+                    let me = Arc::clone(self);
+                    std::thread::spawn(move || {
+                        me.serve_logged(conn, &mut std::io::stderr());
+                    });
+                }
+                Err(e) => {
+                    let _ = writeln!(log, "softfig-runnerd: accept failed: {e}");
+                    std::thread::sleep(backoff);
+                }
+            }
+        }
     }
 
     /// [`serve_connection`](Self::serve_connection), journaling the error it ends
@@ -185,6 +245,16 @@ impl WireServer {
     /// caller drops them); a refused requester sees a `JobReject`, and a failed
     /// handshake / attestation sees the connection close.
     pub fn serve_connection(&self, stream: TcpStream) -> Result<()> {
+        // Count this connection against the unauthenticated cap and bound its
+        // handshake; both lift once the requester has proven who it is.
+        let slot = UnauthSlot::take(&self.unauth, self.max_unauth).ok_or_else(|| {
+            Error::Protocol("too many unauthenticated connections; dropped".into())
+        })?;
+        let ctl = stream.try_clone()?;
+        ctl.set_read_timeout(Some(self.handshake_timeout))?;
+        ctl.set_write_timeout(Some(self.handshake_timeout))?;
+        let _ = softfig_net::enable_keepalive(&ctl);
+
         let cert = StoredCert::load(&self.root.cert_toml())
             .map_err(|_| Error::Protocol("runner has no certificate (run `softfig runner enable`)".into()))?;
         let handshake = build_runner_handshake(&cert)?;
@@ -194,6 +264,9 @@ impl WireServer {
         // Verify the requester's identity<->static binding before trusting the
         // claimed device_id for the allowlist + signature checks.
         let device_id = self.verify_requester(&session)?;
+        drop(slot);
+        ctl.set_read_timeout(Some(self.io_timeout))?;
+        ctl.set_write_timeout(Some(self.io_timeout))?;
 
         let accept = AcceptConfig::load(&self.root.accept_toml())?;
         let serve = ServeConfig::load(&self.root.serve_toml())?;
@@ -492,8 +565,10 @@ impl WireServer {
         let drain_done = Arc::clone(&done);
         let drain_job_id = offer.job_id.clone();
         let rx = logs.subscribe();
+        let heartbeat = self.heartbeat_interval;
         let drain = std::thread::spawn(move || {
             let mut w = writer;
+            let mut last_sent = Instant::now();
             loop {
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(chunk) => {
@@ -508,8 +583,19 @@ impl WireServer {
                             // (the job runs to completion regardless — detach).
                             break;
                         }
+                        last_sent = Instant::now();
                     }
                     Err(RecvTimeoutError::Timeout) => {
+                        if !drain_done.load(Ordering::SeqCst)
+                            && last_sent.elapsed() >= heartbeat
+                        {
+                            // A quiet job still proves the runner is alive; a
+                            // failed send is a departed requester.
+                            if w.send_frame(&heartbeat_frame(&drain_job_id)).is_err() {
+                                break;
+                            }
+                            last_sent = Instant::now();
+                        }
                         if drain_done.load(Ordering::SeqCst) {
                             // Drain any queued chunks before handing back the writer.
                             while let Ok(chunk) = rx.try_recv() {
@@ -842,6 +928,7 @@ impl WireServer {
                 return Ok(());
             }
         }
+        let mut last_sent = Instant::now();
         loop {
             if let Some(end) = job.end.lock().unwrap().clone() {
                 session.send_frame(&end_frame(&attach.job_id, &end))?;
@@ -860,9 +947,21 @@ impl WireServer {
                     {
                         return Ok(());
                     }
+                    last_sent = Instant::now();
                 }
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => continue,
+                Err(RecvTimeoutError::Timeout) => {}
+                // No sender left to wake us: poll `end` at the same pace
+                // instead of spinning.
+                Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(100)),
+            }
+            // A heartbeat doubles as the departed-client probe: a closed
+            // connection fails the send, so an attach to a job that never ends
+            // does not hold this thread for ever (M9).
+            if last_sent.elapsed() >= self.heartbeat_interval {
+                if session.send_frame(&heartbeat_frame(&attach.job_id)).is_err() {
+                    return Ok(());
+                }
+                last_sent = Instant::now();
             }
         }
     }
@@ -928,6 +1027,35 @@ struct Prepared {
 /// The terminal frame for a runner-side error after the offer was accepted:
 /// `JobEvent{Lost}` carrying the reason (the wire has no error frame, and
 /// `JobReject`'s reason list is closed).
+/// The keep-alive `JobEvent`: a non-terminal `Running` the requester drops.
+fn heartbeat_frame(job_id: &[u8]) -> Frame {
+    Frame::job_event(JobEvent {
+        job_id: job_id.to_vec(),
+        state: JobState::Running as u32,
+        detail: HEARTBEAT_DETAIL.into(),
+    })
+}
+
+/// One slot of the unauthenticated-connection budget, held until the requester
+/// is verified (or the connection ends).
+struct UnauthSlot(Arc<AtomicUsize>);
+
+impl UnauthSlot {
+    fn take(count: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        if count.fetch_add(1, Ordering::SeqCst) >= max {
+            count.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(Arc::clone(count)))
+    }
+}
+
+impl Drop for UnauthSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn lost_event(job_id: &[u8], err: &Error) -> Frame {
     lost_event_detail(job_id, &err.to_string())
 }
@@ -1117,6 +1245,32 @@ mod tests {
         RunnerKeys::generate().persist(&root.keys_dir()).unwrap();
         let server = WireServer::bind(root, "127.0.0.1:0").unwrap();
         assert!(server.local_addr().unwrap().port() != 0);
+    }
+
+    /// M7: one failed `accept()` (EMFILE) used to end the listener loop with
+    /// `conn?` while the process stayed up. Each failure is now logged and the
+    /// loop carries on to the next connection.
+    #[test]
+    fn an_accept_error_is_logged_and_the_loop_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        root.ensure_dirs().unwrap();
+        RunnerKeys::generate().persist(&root.keys_dir()).unwrap();
+        let server = Arc::new(WireServer::bind(root, "127.0.0.1:0").unwrap());
+
+        // A real connection sits between two failures: if the loop had stopped
+        // at the first error, the second would never be logged.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        drop(client);
+        let emfile = || std::io::Error::from_raw_os_error(libc::EMFILE);
+        let incoming = vec![Err(emfile()), Ok(conn), Err(emfile())];
+
+        let mut log = Vec::new();
+        server.serve_incoming(incoming.into_iter(), Duration::from_millis(1), &mut log);
+        let log = String::from_utf8(log).unwrap();
+        assert_eq!(log.matches("accept failed").count(), 2, "log: {log:?}");
     }
 
     #[test]

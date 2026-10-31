@@ -26,7 +26,7 @@ use softfig_net::proto::{EnvEntry, JobLog, JobOffer};
 use softfig_net::{
     run_remote_attach, run_remote_cancel, run_remote_collecting, run_remote_start,
     runner_cache_path, strip_control_sequences, LocalDevice,
-    ResolvedRun, RunFailure, RunnerCache, RunnerConfig,
+    ResolvedRun, RunFailure, RunnerCache, RunnerConfig, Target, Timeouts,
 };
 use softfig_source::{create_bundle, repo_key, root_commits, snapshot_repo, SubmodulePolicy};
 
@@ -114,6 +114,7 @@ pub fn run_remote_job(
     // Load the cert sidecar so `--detach`/`attach`/`cancel` share one cache; a
     // missing/corrupt cache is empty (certs are re-learnable via XX).
     let (mut cache, cache_path) = load_runner_cache(socket)?;
+    let timeouts = requester_timeouts(socket);
 
     let source_id = snapshot.source_id;
     let commit = snapshot.commit;
@@ -123,7 +124,7 @@ pub fn run_remote_job(
     let (outcome, logs, _events) = run_remote_collecting(
         &local,
         &ring_identity,
-        &endpoint,
+        &Target::new(&endpoint, timeouts),
         &mut cache,
         &offer,
         move |haves: &[Vec<u8>]| {
@@ -180,6 +181,7 @@ pub fn start_detached_job(
     let (endpoint, ring_identity) = resolve_runner(socket, on, peers)?;
 
     let (mut cache, cache_path) = load_runner_cache(socket)?;
+    let timeouts = requester_timeouts(socket);
     let source_id = snapshot.source_id;
     let commit = snapshot.commit;
     let repo = cwd.to_path_buf();
@@ -187,7 +189,7 @@ pub fn start_detached_job(
     run_remote_start(
         &local,
         &ring_identity,
-        &endpoint,
+        &Target::new(&endpoint, timeouts),
         &mut cache,
         &offer,
         move |haves: &[Vec<u8>]| {
@@ -221,11 +223,12 @@ pub fn attach_job(socket: &Path, job_id: &str) -> Result<CompletedRun> {
     let ring_identity = fixed_bytes::<32>(&row.runner_identity, "runner_identity")?;
     let job_id_bytes = hex::decode(&row.job_id).map_err(|e| anyhow!("job_id: {e}"))?;
     let (mut cache, cache_path) = load_runner_cache(socket)?;
+    let timeouts = requester_timeouts(socket);
 
     let (outcome, logs, _events) = run_remote_attach(
         &local,
         &ring_identity,
-        &row.endpoint,
+        &Target::new(&row.endpoint, timeouts),
         &mut cache,
         &job_id_bytes,
         0,
@@ -262,11 +265,12 @@ pub fn cancel_job(socket: &Path, job_id: &str) -> Result<CancelOutcome> {
     let ring_identity = fixed_bytes::<32>(&row.runner_identity, "runner_identity")?;
     let job_id_bytes = hex::decode(&row.job_id).map_err(|e| anyhow!("job_id: {e}"))?;
     let (mut cache, cache_path) = load_runner_cache(socket)?;
+    let timeouts = requester_timeouts(socket);
 
     match run_remote_cancel(
         &local,
         &ring_identity,
-        &row.endpoint,
+        &Target::new(&row.endpoint, timeouts),
         &mut cache,
         &job_id_bytes,
         unix_now(),
@@ -683,6 +687,20 @@ fn garden_root(socket: &Path) -> Result<PathBuf> {
 /// Load (or empty) the runner cert cache from `<garden>/.softfig/runners.toml`
 /// (spec §3.1). A missing or corrupt cache is empty — certs are re-learnable
 /// via an `XX` handshake.
+/// The deadlines for dialing and talking to a runner: `[use] connect_timeout`
+/// from `config/runner.toml`, and the library default for the read deadline. A
+/// config that cannot be read here has already failed `load_config` for the
+/// caller that needed it, so the default is only reached by attach/cancel.
+fn requester_timeouts(socket: &Path) -> Timeouts {
+    let mut timeouts = Timeouts::default();
+    if let Ok(cfg) = load_config(socket)
+        && let Ok(secs) = softfig_net::parse_runner_duration(&cfg.use_.connect_timeout)
+    {
+        timeouts.connect = std::time::Duration::from_secs(secs);
+    }
+    timeouts
+}
+
 fn load_runner_cache(socket: &Path) -> Result<(RunnerCache, PathBuf)> {
     let root = garden_root(socket)?;
     let path = runner_cache_path(&root);

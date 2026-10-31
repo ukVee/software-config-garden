@@ -15,6 +15,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signer, SigningKey};
 use softfig_net::proto::{frame, Frame, JobAttach, JobCancel, JobLog};
@@ -22,6 +23,7 @@ use softfig_net::runner_cert::RunnerCert;
 use softfig_net::{
     offer_signing_bytes, run_job_collecting, run_remote, static_attestation_message, testing,
     CachedRunner, JobOutcome, JobRejectReason, JobState, LocalDevice, RunFailure, RunnerCache,
+    Target, Timeouts,
 };
 use softfig_source::{create_bundle, repo_key, root_commits, snapshot_repo, SubmodulePolicy};
 use softfig_runnerd::cert::StoredCert;
@@ -89,6 +91,12 @@ struct RunnerFixture {
 
 impl RunnerFixture {
     fn new(serial: [u8; 16], expires_at: i64) -> Self {
+        Self::new_tweaked(serial, expires_at, |_| {})
+    }
+
+    /// [`Self::new`], with a hook to adjust the server before it is shared
+    /// (heartbeat interval, handshake limits).
+    fn new_tweaked(serial: [u8; 16], expires_at: i64, tweak: impl FnOnce(&mut WireServer)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = StateRoot::new(dir.path());
         let (server, signer, cert) = Self::setup(
@@ -97,6 +105,7 @@ impl RunnerFixture {
             expires_at,
             Manager::Direct,
             std::env::current_exe().unwrap(),
+            tweak,
         );
         Self {
             _dir: Some(dir),
@@ -121,6 +130,7 @@ impl RunnerFixture {
             expires_at,
             Manager::User,
             staged,
+            |_| {},
         );
         Self {
             _dir: None,
@@ -140,6 +150,7 @@ impl RunnerFixture {
         expires_at: i64,
         manager: Manager,
         runnerd_bin: PathBuf,
+        tweak: impl FnOnce(&mut WireServer),
     ) -> (Arc<WireServer>, SigningKey, RunnerCert) {
         root.ensure_dirs().unwrap();
         let keys = RunnerKeys::generate();
@@ -188,6 +199,7 @@ impl RunnerFixture {
         if !matches!(manager, Manager::Direct) {
             server.set_runnerd_bin(runnerd_bin);
         }
+        tweak(&mut server);
         (Arc::new(server), signer, cert)
     }
 
@@ -519,7 +531,7 @@ fn run_remote_happy_path_returns_the_job_code() {
     let outcome = run_remote(
         &req.local(),
         &fx.ring_identity(),
-        &fx.addr(),
+        &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
         &offer,
         |haves| snap.make_bundle(haves),
@@ -549,7 +561,7 @@ fn run_remote_maps_a_reject_to_a_run_failure() {
     let err = run_remote(
         &req.local(),
         &fx.ring_identity(),
-        &fx.addr(),
+        &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
         &offer,
         no_bundle,
@@ -577,7 +589,7 @@ fn run_remote_maps_a_cert_failure_to_invalid_cert() {
     let err = run_remote(
         &req.local(),
         &wrong_ring,
-        &fx.addr(),
+        &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
         &offer,
         no_bundle,
@@ -603,7 +615,7 @@ fn run_remote_maps_an_unreachable_runner_to_no_runner() {
     let err = run_remote(
         &req.local(),
         &[0u8; 32],
-        &addr,
+        &Target::new(&addr, Timeouts::default()),
         &mut cache,
         &offer,
         no_bundle,
@@ -633,7 +645,7 @@ fn post_accept_runner_error_reads_as_lost_not_no_runner() {
     let err = run_remote(
         &req.local(),
         &fx.ring_identity(),
-        &fx.addr(),
+        &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
         &offer,
         no_bundle,
@@ -701,7 +713,7 @@ fn connection_dropped_after_accept_reads_as_lost() {
     let err = run_remote(
         &req.local(),
         &fx.ring_identity(),
-        &addr,
+        &Target::new(&addr, Timeouts::default()),
         &mut cache,
         &offer,
         |haves| snap.make_bundle(haves),
@@ -1405,4 +1417,337 @@ fn loopback_job_leaves_a_jobs_ndjson_row() {
     assert_eq!(row["where_route"], "lan");
     assert_eq!(row["cache_mode"], "shared");
     assert_eq!(row["exit"]["code"], 0);
+}
+
+// --- M7 / M9: bounded waits, heartbeats, attach terminal state --------------
+
+/// A fake runner on a fresh port: it completes the real handshake, sends caps,
+/// reads the offer, and hands the session to `then` — so a test can model a
+/// runner that goes quiet at an exact point.
+fn fake_runner(
+    fx: &RunnerFixture,
+    then: impl FnOnce(softfig_net::NoiseSession<TcpStream>, softfig_net::proto::JobOffer)
+        + Send
+        + 'static,
+) -> String {
+    let keys = RunnerKeys::load(&fx.root.keys_dir()).unwrap();
+    let cert = fx.cert.clone();
+    let cert_sig = fx.signer.sign(&cert.signing_message()).to_vec();
+    let secret = *keys.transport_secret();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let stream = testing::accept_within(&listener, "fake runner");
+        let handshake = softfig_net::proto::RunnerHandshake {
+            cert: Some(softfig_net::proto::RunnerCert {
+                device_id: cert.device_id.to_vec(),
+                runner_transport_pubkey: cert.runner_transport_pubkey.to_vec(),
+                runner_attest_pubkey: cert.runner_attest_pubkey.to_vec(),
+                serial: cert.serial.to_vec(),
+                issued_at: cert.issued_at,
+                expires_at: cert.expires_at,
+            }),
+            signature: cert_sig,
+        };
+        let mut session = softfig_net::runner_responder(stream, &secret, &handshake).unwrap();
+        session
+            .send_frame(&Frame::runner_caps(softfig_net::proto::RunnerCaps::default()))
+            .unwrap();
+        let offer = match session.recv_frame().unwrap().kind {
+            Some(frame::Kind::JobOffer(o)) => o,
+            other => panic!("expected JobOffer, got {other:?}"),
+        };
+        then(session, offer);
+    });
+    addr
+}
+
+fn short_read(read_ms: u64) -> Timeouts {
+    Timeouts { read: Duration::from_millis(read_ms), ..Timeouts::default() }
+}
+
+/// M9: a job that ended after the accept but with no result (here: the
+/// toolchain is missing) stores its terminal outcome, so a later attach is
+/// answered with it instead of `Lost "no such job"`.
+#[test]
+fn attach_after_a_post_accept_failure_gets_the_stored_terminal() {
+    let req = Requester::new(66, 67);
+    let fx = RunnerFixture::new([0x66; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::with_toolchain([66u8; 32], "1.85.0");
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::ToolchainMissing));
+    drop(session);
+
+    fx.serve_one();
+    let (mut session2, _cert2) = connect(&req, &fx, None, &[]);
+    match session2.recv_frame().unwrap().kind {
+        Some(frame::Kind::RunnerCaps(_)) => {}
+        other => panic!("expected RunnerCaps, got {other:?}"),
+    }
+    session2
+        .send_frame(&Frame::job_attach(JobAttach { job_id: offer.job_id.clone(), from_seq: 0 }))
+        .unwrap();
+    match session2.recv_frame().unwrap().kind {
+        Some(frame::Kind::JobReject(r)) => {
+            assert_eq!(r.reason, JobRejectReason::ToolchainMissing.to_u32());
+        }
+        other => panic!("expected the stored JobReject, got {other:?}"),
+    }
+}
+
+/// M7: a runner that never answers the offer is "no runner" — a fallback
+/// trigger — after the read deadline, not a hang.
+#[test]
+fn a_runner_silent_before_accept_reads_as_no_runner() {
+    let req = Requester::new(68, 69);
+    let fx = RunnerFixture::new([0x68; 16], NOW + 90 * 24 * 60 * 60);
+    let addr = fake_runner(&fx, |session, _offer| {
+        std::thread::sleep(Duration::from_secs(3));
+        drop(session);
+    });
+    let snap = SnapshotFixture::new([68u8; 32]);
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let started = Instant::now();
+    let err = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&addr, short_read(300)),
+        &mut RunnerCache::default(),
+        &offer,
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err, RunFailure::NoRunner);
+    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+/// M7: a runner that accepted and then goes silent (no result, no heartbeat) is
+/// `Lost` after the read deadline — never a fallback trigger, never a hang.
+#[test]
+fn a_runner_silent_after_accept_reads_as_lost() {
+    let req = Requester::new(70, 71);
+    let fx = RunnerFixture::new([0x70; 16], NOW + 90 * 24 * 60 * 60);
+    let addr = fake_runner(&fx, |mut session, offer| {
+        session
+            .send_frame(&Frame::job_accept(softfig_net::proto::JobAccept {
+                job_id: offer.job_id,
+                queue_pos: 0,
+            }))
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(session);
+    });
+    let snap = SnapshotFixture::new([70u8; 32]);
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let started = Instant::now();
+    let err = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&addr, short_read(300)),
+        &mut RunnerCache::default(),
+        &offer,
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(matches!(err, RunFailure::Lost { .. }), "got {err:?}");
+    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+/// M7: the connect is bounded by `connect_timeout`. 192.0.2.1 (TEST-NET-1) is
+/// either unroutable (refused at once) or a black hole (times out); both end as
+/// `NoRunner` well inside the bound.
+#[test]
+fn a_blackholed_endpoint_is_no_runner_within_the_connect_timeout() {
+    let req = Requester::new(72, 73);
+    let snap = SnapshotFixture::new([72u8; 32]);
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let timeouts = Timeouts { connect: Duration::from_millis(300), ..Timeouts::default() };
+    let started = Instant::now();
+    let err = run_remote(
+        &req.local(),
+        &[0u8; 32],
+        &Target::new("192.0.2.1:9", timeouts),
+        &mut RunnerCache::default(),
+        &offer,
+        no_bundle,
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err, RunFailure::NoRunner);
+    assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
+}
+
+/// M7: while a job is quiet the runner heartbeats. The requester's read
+/// deadline (8 s) is shorter than the job (12 s), so the run only completes
+/// if heartbeats arrive; it also drops them from the recorded events. (The
+/// deadline must outlast the runner's silent source ingest, which is why it is
+/// not shorter.)
+#[test]
+fn heartbeats_keep_a_quiet_job_alive_and_are_not_recorded() {
+    if sandbox_skip() {
+        return;
+    }
+    let req = Requester::new(74, 75);
+    let fx = RunnerFixture::new_tweaked([0x74; 16], NOW + 90 * 24 * 60 * 60, |s| {
+        s.set_heartbeat_interval(Duration::from_millis(100));
+    });
+    fx.grant(&req);
+    fx.serve_one();
+    let snap = SnapshotFixture::new([74u8; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "sleep 12".into()];
+    offer.signature = req.sign_offer(&offer);
+    let (outcome, _logs, events) = softfig_net::run_remote_collecting(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), short_read(8000)),
+        &mut RunnerCache::default(),
+        &offer,
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+    .unwrap();
+    assert!(matches!(outcome, JobOutcome::Accepted(_)));
+    assert!(
+        events.iter().all(|e| e.detail != softfig_net::HEARTBEAT_DETAIL),
+        "heartbeats must not be recorded: {events:?}"
+    );
+}
+
+/// M9: an attach to a job that is still running heartbeats, and notices the
+/// client leaving — the runnerd thread ends while the job goes on.
+#[test]
+fn attach_heartbeats_and_ends_when_the_client_departs() {
+    if sandbox_skip() {
+        return;
+    }
+    let req = Requester::new(76, 77);
+    let fx = RunnerFixture::new_tweaked([0x76; 16], NOW + 90 * 24 * 60 * 60, |s| {
+        s.set_heartbeat_interval(Duration::from_millis(100));
+    });
+    fx.grant(&req);
+
+    // Start a long job detached.
+    fx.serve_one();
+    let snap = SnapshotFixture::new([76u8; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "sleep 6".into()];
+    offer.signature = req.sign_offer(&offer);
+    softfig_net::run_remote_start(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), Timeouts::default()),
+        &mut RunnerCache::default(),
+        &offer,
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+    .unwrap();
+
+    // Attach on a connection we can watch end. A detached start returns once the
+    // bundle is sent, before the runner has registered the job, so an attach can
+    // briefly find "no such job" (the register-at-accept fix is m9's cancel
+    // work); retry until the job is known.
+    let (mut session, done_rx) = {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let server = Arc::clone(&fx.server);
+            std::thread::spawn(move || {
+                let stream = testing::accept_within(server.listener(), "runner");
+                let _ = server.serve_connection(stream);
+                let _ = done_tx.send(());
+            });
+            let (mut session, _cert) = connect(&req, &fx, None, &[]);
+            match session.recv_frame().unwrap().kind {
+                Some(frame::Kind::RunnerCaps(_)) => {}
+                other => panic!("expected RunnerCaps, got {other:?}"),
+            }
+            session
+                .send_frame(&Frame::job_attach(JobAttach {
+                    job_id: offer.job_id.clone(),
+                    from_seq: 0,
+                }))
+                .unwrap();
+            // The first frame back is either the "no such job" Lost or the
+            // stream; peek by reading it and re-checking below.
+            let first = session.recv_frame().unwrap().kind;
+            if let Some(frame::Kind::JobEvent(e)) = &first
+                && e.state == JobState::Lost as u32
+                && attempt < 25
+            {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            match first {
+                Some(frame::Kind::JobEvent(e)) if e.detail == softfig_net::HEARTBEAT_DETAIL => {
+                    assert_eq!(e.state, JobState::Running as u32);
+                }
+                Some(frame::Kind::JobLog(_)) => loop {
+                    match session.recv_frame().unwrap().kind {
+                        Some(frame::Kind::JobEvent(e))
+                            if e.detail == softfig_net::HEARTBEAT_DETAIL =>
+                        {
+                            assert_eq!(e.state, JobState::Running as u32);
+                            break;
+                        }
+                        Some(frame::Kind::JobLog(_)) => {}
+                        other => panic!("expected a heartbeat, got {other:?}"),
+                    }
+                },
+                other => panic!("expected a heartbeat, got {other:?}"),
+            }
+            break (session, done_rx);
+        }
+    };
+    drop(session);
+    done_rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("the attach thread must end once the client is gone, while the job still runs");
+}
+
+/// M7: a connection that never finishes the handshake is dropped at the
+/// deadline, and past the cap a new one is refused on arrival.
+#[test]
+fn stalled_handshakes_time_out_and_the_unauthenticated_cap_holds() {
+    let fx = RunnerFixture::new_tweaked([0x78; 16], NOW + 90 * 24 * 60 * 60, |s| {
+        s.set_handshake_limits(Duration::from_millis(400), 1);
+    });
+
+    // Connection A: connects and says nothing.
+    let _a = testing::connect_within(fx.addr(), "idle client A");
+    let conn_a = testing::accept_within(fx.server.listener(), "runner");
+    let server = Arc::clone(&fx.server);
+    let (a_tx, a_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = Vec::new();
+        server.serve_logged(conn_a, &mut log);
+        let _ = a_tx.send(String::from_utf8(log).unwrap());
+    });
+    std::thread::sleep(Duration::from_millis(100)); // let A take the only slot
+
+    // Connection B arrives while A holds the slot: refused at once.
+    let _b = testing::connect_within(fx.addr(), "idle client B");
+    let conn_b = testing::accept_within(fx.server.listener(), "runner");
+    let mut log_b = Vec::new();
+    fx.server.serve_logged(conn_b, &mut log_b);
+    let log_b = String::from_utf8(log_b).unwrap();
+    assert!(log_b.contains("too many unauthenticated connections"), "log: {log_b:?}");
+
+    // A's stalled handshake ends at the deadline instead of holding its thread.
+    let log_a = a_rx.recv_timeout(Duration::from_secs(3)).expect("A must time out");
+    assert!(log_a.contains("softfig-runnerd: connection from"), "log: {log_a:?}");
 }
