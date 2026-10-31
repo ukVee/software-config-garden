@@ -529,7 +529,8 @@ mod tests {
 
     #[test]
     fn every_offered_field_is_compared() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut JobAttestation)>)> = vec![
+        type Mutation = Box<dyn Fn(&mut JobAttestation)>;
+        let cases: Vec<(&str, Mutation)> = vec![
             ("source", Box::new(|a| a.source.root = "00".repeat(20))),
             ("source", Box::new(|a| a.source.format = "git-sha256".into())),
             ("source", Box::new(|a| a.source.commit = "00".repeat(20))),
