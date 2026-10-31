@@ -3857,6 +3857,8 @@ dependencies = [
  "prost",
  "prost-build",
  "serde",
+ "serde_jcs",
+ "serde_json",
  "sha2",
  "snow",
  "socket2",

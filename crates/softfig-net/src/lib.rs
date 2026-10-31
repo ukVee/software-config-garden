@@ -41,6 +41,7 @@ pub mod connect;
 pub mod discovery;
 pub mod endpoint_cache;
 pub mod error;
+pub mod job_attest;
 pub mod offer;
 pub mod pairing;
 pub mod proto;

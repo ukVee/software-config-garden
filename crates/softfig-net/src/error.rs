@@ -65,6 +65,10 @@ pub enum NetError {
     #[error("runner lost the job: {0}")]
     RunnerLost(String),
 
+    /// A job attestation failed to (de)serialize or canonicalize.
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+
     /// M5b: a replication sink/source failure carrying a dynamic message —
     /// a storage error, a malformed wire row, or a security-relevant check the
     /// host rejected (bad commit signature, wrong author, content-address
