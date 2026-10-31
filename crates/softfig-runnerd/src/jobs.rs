@@ -121,6 +121,20 @@ impl JobTable {
         self.inner.lock().unwrap().insert(job.key, job);
     }
 
+    /// Register `job` unless its key is already in the table. The check and the
+    /// insert are one critical section, so two concurrent offers carrying the
+    /// same `(requester, job_id)` cannot both be accepted (m1). Returns whether
+    /// this call registered it.
+    pub fn try_insert(&self, job: Arc<Job>) -> bool {
+        match self.inner.lock().unwrap().entry(job.key) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(job);
+                true
+            }
+        }
+    }
+
     pub fn get(&self, key: &JobKey) -> Option<Arc<Job>> {
         self.inner.lock().unwrap().get(key).cloned()
     }
@@ -235,6 +249,19 @@ mod tests {
         assert_eq!(expired, vec![key(0, 1)], "only the finished job expired");
         assert!(table.get(&key(0, 1)).is_none());
         assert!(table.get(&key(0, 2)).is_some());
+    }
+
+    #[test]
+    fn try_insert_refuses_a_second_job_under_the_same_key() {
+        // m1: the same requester cannot register one job id twice, but a
+        // different requester (or id) is a different job.
+        let table = JobTable::new();
+        let first = job(key(0, 1), None);
+        assert!(table.try_insert(first.clone()));
+        assert!(!table.try_insert(job(key(0, 1), None)), "duplicate (device, job_id)");
+        assert!(Arc::ptr_eq(&table.get(&key(0, 1)).unwrap(), &first), "the original stays registered");
+        assert!(table.try_insert(job(key(1, 1), None)), "same id, other requester");
+        assert!(table.try_insert(job(key(0, 2), None)), "same requester, other id");
     }
 
     #[test]

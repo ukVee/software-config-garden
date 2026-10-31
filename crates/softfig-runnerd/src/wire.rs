@@ -101,6 +101,8 @@ pub struct WireServer {
     max_unauth: usize,
     /// Connections currently in the handshake, against `max_unauth`.
     unauth: Arc<AtomicUsize>,
+    /// The wall clock the offer freshness check reads (tests pin it).
+    clock: fn() -> i64,
 }
 
 impl WireServer {
@@ -144,6 +146,7 @@ impl WireServer {
             io_timeout: IO_TIMEOUT,
             max_unauth: MAX_UNAUTH_CONNS,
             unauth: Arc::new(AtomicUsize::new(0)),
+            clock: now_unix,
         })
     }
 
@@ -163,6 +166,11 @@ impl WireServer {
     }
 
     /// Point the TTL at a short window (tests). Default 24 h (spec §6).
+    /// Replace the wall clock the offer freshness window is judged against.
+    pub fn set_clock(&mut self, clock: fn() -> i64) {
+        self.clock = clock;
+    }
+
     pub fn set_ttl_secs(&mut self, secs: i64) {
         self.ttl_secs = secs;
     }
@@ -280,7 +288,7 @@ impl WireServer {
         let first = session.recv_frame()?;
         match first.kind {
             Some(frame::Kind::JobOffer(offer)) => {
-                match self.authorize(&offer, &device_id, session.peer_static(), &accept, &serve) {
+                match self.authorize(&offer, &device_id, session.peer_static(), &accept, &serve, &cert, (self.clock)()) {
                     None => {
                         // The job's name on this runner (m2). A `job_id` that isn't
                         // 16 bytes drops the connection like any malformed offer,
@@ -296,11 +304,32 @@ impl WireServer {
                             }))?;
                             return Ok(());
                         }
+                        // The job is registered at accept, before the source step, so
+                        // a cancel or attach that lands during ingest finds it (m9)
+                        // instead of "no such job" while the job goes on to run. The
+                        // registration is also the duplicate check: one `job_id` per
+                        // requester, so a replayed signed offer is refused (m1).
+                        let job = Arc::new(Job {
+                            key,
+                            unit: Mutex::new(None),
+                            cancelled: AtomicBool::new(false),
+                            logs: JobLogs::new(),
+                            started_at: now_unix(),
+                            finished_at: Mutex::new(None),
+                            end: Mutex::new(None),
+                        });
+                        if !self.jobs.try_insert(job.clone()) {
+                            session.send_frame(&Frame::job_reject(JobReject {
+                                job_id: offer.job_id.clone(),
+                                reason: softfig_net::JobRejectReason::DuplicateJob.to_u32(),
+                            }))?;
+                            return Ok(());
+                        }
                         session.send_frame(&Frame::job_accept(JobAccept {
                             job_id: offer.job_id.clone(),
                             queue_pos: 0,
                         }))?;
-                        self.serve_source(session, &offer, &serve, on_batt, key, &cert)?;
+                        self.serve_source(session, &offer, &serve, on_batt, job, &cert)?;
                     }
                     Some(reason) => {
                         session.send_frame(&Frame::job_reject(JobReject {
@@ -370,7 +399,10 @@ impl WireServer {
 
     /// Decide accept vs reject for an offer. The order of checks is the closed
     /// reason list: disabled first, then the allowlist (identity + static), then
-    /// the offer signature against the granted identity.
+    /// the offer signature against the granted identity. Past the signature the
+    /// offer must be addressed to this runner's certificate (`WrongRunner`) and
+    /// be fresh (`StaleOffer`); a duplicate `job_id` is caught at registration.
+    #[allow(clippy::too_many_arguments)]
     fn authorize(
         &self,
         offer: &softfig_net::proto::JobOffer,
@@ -378,12 +410,20 @@ impl WireServer {
         peer_static: &[u8; 32],
         accept: &AcceptConfig,
         serve: &ServeConfig,
+        cert: &StoredCert,
+        now: i64,
     ) -> Option<softfig_net::JobRejectReason> {
         if let Some(reason) = self.granted(device_id, peer_static, accept, serve) {
             return Some(reason);
         }
         if !softfig_net::verify_offer_sig(offer, device_id, &offer.signature) {
             return Some(softfig_net::JobRejectReason::NotGranted);
+        }
+        if hex::encode(&offer.runner_serial) != cert.serial {
+            return Some(softfig_net::JobRejectReason::WrongRunner);
+        }
+        if !softfig_net::offer_is_fresh(offer.requested_at, now) {
+            return Some(softfig_net::JobRejectReason::StaleOffer);
         }
         None
     }
@@ -598,23 +638,11 @@ impl WireServer {
         offer: &softfig_net::proto::JobOffer,
         serve: &ServeConfig,
         on_battery: bool,
-        key: JobKey,
+        job: Arc<Job>,
         cert: &StoredCert,
     ) -> Result<()> {
-        // The job is registered at accept, before the source step, so a cancel
-        // or attach that lands during ingest finds it (m9) instead of "no such
-        // job" while the job goes on to run.
-        let logs = JobLogs::new();
-        let job = Arc::new(Job {
-            key,
-            unit: Mutex::new(None),
-            cancelled: AtomicBool::new(false),
-            logs: logs.clone(),
-            started_at: now_unix(),
-            finished_at: Mutex::new(None),
-            end: Mutex::new(None),
-        });
-        self.jobs.insert(job.clone());
+        let key = job.key;
+        let logs = job.logs.clone();
 
         let Prepared { source_id, repo_key, ctx, job_dir } =
             match self.prepare_source(&mut session, offer, serve, on_battery, key, &job) {
@@ -1416,23 +1444,36 @@ use crate::state::StateRoot;
         let device_id = id.verifying_key().to_bytes();
         let static_ = [3u8; 32];
 
+        const NOW: i64 = 1_800_000_000;
+        let cert = StoredCert {
+            device_id: "aa".repeat(32),
+            runner_transport_pubkey: "bb".repeat(32),
+            runner_attest_pubkey: "cc".repeat(32),
+            serial: "dd".repeat(16),
+            issued_at: NOW - 60,
+            expires_at: NOW + 3600,
+            signature: "ee".repeat(64),
+        };
+
         let mut serve = ServeConfig::default(); // enabled: false
         let empty = AcceptConfig::default();
         let mut offer = softfig_net::proto::JobOffer {
             signature: vec![0u8; 64],
+            runner_serial: vec![0xdd; 16],
+            requested_at: NOW,
             ..Default::default()
         };
 
         // Disabled wins.
         assert_eq!(
-            server.authorize(&offer, &device_id, &static_, &empty, &serve),
+            server.authorize(&offer, &device_id, &static_, &empty, &serve, &cert, NOW),
             Some(softfig_net::JobRejectReason::Disabled)
         );
 
         serve.enabled = true;
         // Not granted wins when enabled but absent from the allowlist.
         assert_eq!(
-            server.authorize(&offer, &device_id, &static_, &empty, &serve),
+            server.authorize(&offer, &device_id, &static_, &empty, &serve, &cert, NOW),
             Some(softfig_net::JobRejectReason::NotGranted)
         );
 
@@ -1444,12 +1485,34 @@ use crate::state::StateRoot;
             name: "tablet".into(),
         });
         assert_eq!(
-            server.authorize(&offer, &device_id, &static_, &accept, &serve),
+            server.authorize(&offer, &device_id, &static_, &accept, &serve, &cert, NOW),
             Some(softfig_net::JobRejectReason::NotGranted)
         );
 
         // A valid offer (signed by the granted identity) is accepted.
-        offer.signature = id.sign(&softfig_net::offer_signing_bytes(&offer)).to_bytes().to_vec();
-        assert_eq!(server.authorize(&offer, &device_id, &static_, &accept, &serve), None);
+        let sign = |o: &softfig_net::proto::JobOffer| id.sign(&softfig_net::offer_signing_bytes(o)).to_bytes().to_vec();
+        offer.signature = sign(&offer);
+        assert_eq!(server.authorize(&offer, &device_id, &static_, &accept, &serve, &cert, NOW), None);
+
+        // m1: a correctly signed offer addressed to another runner certificate…
+        let mut elsewhere = offer.clone();
+        elsewhere.runner_serial = vec![0xee; 16];
+        elsewhere.signature = sign(&elsewhere);
+        assert_eq!(
+            server.authorize(&elsewhere, &device_id, &static_, &accept, &serve, &cert, NOW),
+            Some(softfig_net::JobRejectReason::WrongRunner)
+        );
+
+        // …and one stamped outside the freshness window, either way, is refused.
+        for skew in [-(softfig_net::OFFER_FRESHNESS_SECS + 1), softfig_net::OFFER_FRESHNESS_SECS + 1] {
+            let mut stale = offer.clone();
+            stale.requested_at = NOW + skew;
+            stale.signature = sign(&stale);
+            assert_eq!(
+                server.authorize(&stale, &device_id, &static_, &accept, &serve, &cert, NOW),
+                Some(softfig_net::JobRejectReason::StaleOffer),
+                "skew {skew}"
+            );
+        }
     }
 }

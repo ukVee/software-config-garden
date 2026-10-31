@@ -73,8 +73,18 @@ impl Requester {
         }
     }
 
-    fn sign_offer(&self, offer: &softfig_net::proto::JobOffer) -> Vec<u8> {
+    /// The raw signature over `offer` as it stands (the `run_remote` signer
+    /// callback: the offer is already addressed to the runner's certificate).
+    fn sign_bytes(&self, offer: &softfig_net::proto::JobOffer) -> Vec<u8> {
         self.id.sign(&offer_signing_bytes(offer)).to_bytes().to_vec()
+    }
+
+    /// Address `offer` to the fixture's certificate and sign it — what
+    /// `run_remote` does after the handshake, for tests that drive `run_job`
+    /// directly.
+    fn sign_offer(&self, offer: &mut softfig_net::proto::JobOffer, fx: &RunnerFixture) {
+        offer.runner_serial = fx.cert.serial.to_vec();
+        offer.signature = self.sign_bytes(offer);
     }
 }
 
@@ -200,6 +210,7 @@ impl RunnerFixture {
         if !matches!(manager, Manager::Direct) {
             server.set_runnerd_bin(runnerd_bin);
         }
+        server.set_clock(|| NOW);
         tweak(&mut server);
         (Arc::new(server), signer, cert)
     }
@@ -313,6 +324,7 @@ fn job_offer() -> softfig_net::proto::JobOffer {
         artifacts: vec![],
         requested_at: NOW,
         signature: Vec::new(),
+        runner_serial: Vec::new(),
     }
 }
 
@@ -404,6 +416,7 @@ impl SnapshotFixture {
             artifacts: vec![],
             requested_at: NOW,
             signature: Vec::new(),
+            runner_serial: Vec::new(),
         }
     }
 
@@ -488,6 +501,7 @@ impl CargoSnapshotFixture {
             artifacts: vec!["Cargo.lock".into()],
             requested_at: NOW,
             signature: Vec::new(),
+            runner_serial: Vec::new(),
         }
     }
 
@@ -513,7 +527,7 @@ fn happy_path_offer_accept_result() {
 
     let snap = SnapshotFixture::new([1u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     let result = match outcome {
@@ -536,7 +550,6 @@ fn run_remote_happy_path_returns_the_job_code() {
 
     let snap = SnapshotFixture::new([21u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
 
     let mut cache = RunnerCache::default();
     let outcome = run_remote(
@@ -544,7 +557,8 @@ fn run_remote_happy_path_returns_the_job_code() {
         &fx.ring_identity(),
         &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         |haves| snap.make_bundle(haves),
         NOW,
     )
@@ -566,7 +580,6 @@ fn run_remote_maps_a_reject_to_a_run_failure() {
 
     let snap = SnapshotFixture::new([31u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
 
     let mut cache = RunnerCache::default();
     let err = run_remote(
@@ -574,7 +587,8 @@ fn run_remote_maps_a_reject_to_a_run_failure() {
         &fx.ring_identity(),
         &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         no_bundle,
         NOW,
     )
@@ -591,7 +605,6 @@ fn run_remote_maps_a_cert_failure_to_invalid_cert() {
 
     let snap = SnapshotFixture::new([41u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
 
     // A ring identity that is NOT the signer of the certificate: the cert
     // signature fails to verify, so `run_remote` reports `InvalidCert`.
@@ -602,7 +615,8 @@ fn run_remote_maps_a_cert_failure_to_invalid_cert() {
         &wrong_ring,
         &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         no_bundle,
         NOW,
     )
@@ -615,7 +629,6 @@ fn run_remote_maps_an_unreachable_runner_to_no_runner() {
     let req = Requester::new(51, 52);
     let snap = SnapshotFixture::new([51u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
 
     // Dial a port nobody is listening on: connection refused -> NoRunner.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -628,7 +641,8 @@ fn run_remote_maps_an_unreachable_runner_to_no_runner() {
         &[0u8; 32],
         &Target::new(&addr, Timeouts::default()),
         &mut cache,
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         no_bundle,
         NOW,
     )
@@ -650,7 +664,6 @@ fn post_accept_runner_error_reads_as_lost_not_no_runner() {
     let snap = SnapshotFixture::new([61u8; 32]);
     let mut offer = snap.offer();
     offer.source_id = vec![1, 2, 3];
-    offer.signature = req.sign_offer(&offer);
 
     let mut cache = RunnerCache::default();
     let err = run_remote(
@@ -658,7 +671,8 @@ fn post_accept_runner_error_reads_as_lost_not_no_runner() {
         &fx.ring_identity(),
         &Target::new(&fx.addr(), Timeouts::default()),
         &mut cache,
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         no_bundle,
         NOW,
     )
@@ -719,14 +733,14 @@ fn connection_dropped_after_accept_reads_as_lost() {
 
     let snap = SnapshotFixture::new([63u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
     let mut cache = RunnerCache::default();
     let err = run_remote(
         &req.local(),
         &fx.ring_identity(),
         &Target::new(&addr, Timeouts::default()),
         &mut cache,
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         |haves| snap.make_bundle(haves),
         NOW,
     )
@@ -785,10 +799,60 @@ fn second_connection_uses_ik() {
 
     let snap = SnapshotFixture::new([3u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session2, &offer, |haves| snap.make_bundle(haves)).unwrap();
     assert!(matches!(outcome, JobOutcome::Accepted(_)));
+}
+
+/// m1: a captured signed offer replayed on a second connection is refused —
+/// the first connection registered `(requester, job_id)`, so the duplicate is
+/// `duplicate-job` before any source transfer.
+#[test]
+fn a_replayed_offer_is_refused_as_a_duplicate_job() {
+    let req = Requester::new(15, 16);
+    let fx = RunnerFixture::new([0x15; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([15u8; 32]);
+    let mut offer = snap.offer();
+    req.sign_offer(&mut offer, &fx);
+
+    let (mut first, _cert) = connect(&req, &fx, None, &[]);
+    let (_caps, outcome) = softfig_net::run_job(&mut first, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    assert!(matches!(outcome, JobOutcome::Accepted(_)), "the first use runs: {outcome:?}");
+
+    let (mut replay, _cert) = connect(&req, &fx, None, &[]);
+    let (_caps, outcome) = softfig_net::run_job(&mut replay, &offer, no_bundle).unwrap();
+    assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::DuplicateJob));
+}
+
+/// m1: an offer signed for one runner certificate is refused by another, and an
+/// offer stamped long ago is refused as stale — both correctly signed.
+#[test]
+fn an_offer_for_another_runner_or_from_the_past_is_refused() {
+    let req = Requester::new(17, 18);
+    let fx = RunnerFixture::new([0x17; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+    fx.serve_one();
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let mut offer = job_offer();
+    req.sign_offer(&mut offer, &fx);
+    offer.runner_serial = vec![0x99; 16];
+    offer.signature = req.sign_bytes(&offer);
+    let (_caps, outcome) = softfig_net::run_job(&mut session, &offer, no_bundle).unwrap();
+    assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::WrongRunner));
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let mut offer = job_offer();
+    offer.requested_at = NOW - softfig_net::OFFER_FRESHNESS_SECS - 1;
+    req.sign_offer(&mut offer, &fx);
+    let (_caps, outcome) = softfig_net::run_job(&mut session, &offer, no_bundle).unwrap();
+    assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::StaleOffer));
 }
 
 #[test]
@@ -806,7 +870,7 @@ fn source_tree_mismatch_is_rejected_over_the_wire() {
     let wrong = softfig_source::SourceId::from_git_hash(&"ff".repeat(20)).unwrap();
     let mut offer = snap.offer();
     offer.source_id = wrong.encode();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
 
     let (_caps, outcome) = softfig_net::run_job(&mut session, &offer, |haves| {
         create_bundle(&snap.repo_path, &wrong, &snap.commit, haves)
@@ -823,7 +887,7 @@ fn unknown_requester_is_refused() {
 
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
     let mut offer = job_offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) = softfig_net::run_job(&mut session, &offer, no_bundle).unwrap();
     assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::NotGranted));
 }
@@ -848,7 +912,7 @@ fn malformed_job_id_is_refused_and_never_wipes_jobs_dir() {
         let snap = SnapshotFixture::new([60u8; 32]);
         let mut offer = snap.offer();
         offer.job_id = job_id.clone();
-        offer.signature = req.sign_offer(&offer);
+        req.sign_offer(&mut offer, &fx);
         let res = softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves));
 
         assert!(other.join("keep").exists(), "a {}-byte job_id wiped jobs/", job_id.len());
@@ -871,6 +935,7 @@ fn offer_signed_by_wrong_key_is_refused() {
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
     let mut offer = job_offer();
     let other = SigningKey::from_bytes(&[0x99; 32]);
+    offer.runner_serial = fx.cert.serial.to_vec();
     offer.signature = other.sign(&offer_signing_bytes(&offer)).to_bytes().to_vec();
     let (_caps, outcome) = softfig_net::run_job(&mut session, &offer, no_bundle).unwrap();
     assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::NotGranted));
@@ -938,7 +1003,7 @@ fn toolchain_missing_is_rejected_over_the_wire() {
 
     let snap = SnapshotFixture::with_toolchain([30u8; 32], "1.85.0");
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
 
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
@@ -968,7 +1033,7 @@ fn loopback_job_runs_fetch_build_collect_over_the_wire() {
 
     let snap = CargoSnapshotFixture::new([40u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
 
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
@@ -1021,7 +1086,7 @@ fn loopback_job_runs_in_a_transient_unit() {
     // run(skip) → collect(skip) entirely inside the transient unit.
     let snap = SnapshotFixture::new([42u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
 
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
@@ -1065,7 +1130,7 @@ fn battery_refused_over_the_wire() {
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
     let snap = SnapshotFixture::new([44u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
 
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, no_bundle).unwrap();
@@ -1101,7 +1166,7 @@ fn loopback_job_streams_logs_and_returns_verified_attestation() {
         "-c".into(),
         "echo HELLO_STDOUT; echo HELLO_STDERR >&2".into(),
     ];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
 
     let (_caps, outcome, logs, _events) =
         run_job_collecting(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
@@ -1206,7 +1271,7 @@ fn loopback_job_can_be_cancelled_mid_run() {
     let snap = SnapshotFixture::new([60u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "sleep 30".into()];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let job_id = offer.job_id.clone();
 
     let (mut job_session, _cert) = connect(&req, &fx, None, &[]);
@@ -1309,7 +1374,7 @@ fn loopback_job_can_be_reattached_from_a_seq() {
         "-c".into(),
         "echo AAA; sleep 0.3; echo BBB; sleep 0.3; echo CCC".into(),
     ];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome, logs, _events) =
         run_job_collecting(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     let result = match outcome {
@@ -1387,7 +1452,7 @@ fn loopback_job_leaves_a_jobs_ndjson_row() {
     let snap = SnapshotFixture::new([54u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "echo NDJSON_TEST".into()];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome, _logs, _events) =
         run_job_collecting(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     let result = match outcome {
@@ -1475,7 +1540,7 @@ fn attach_after_a_post_accept_failure_gets_the_stored_terminal() {
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
     let snap = SnapshotFixture::with_toolchain([66u8; 32], "1.85.0");
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::ToolchainMissing));
@@ -1510,14 +1575,14 @@ fn a_runner_silent_before_accept_reads_as_no_runner() {
     });
     let snap = SnapshotFixture::new([68u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
     let started = Instant::now();
     let err = run_remote(
         &req.local(),
         &fx.ring_identity(),
         &Target::new(&addr, short_read(300)),
         &mut RunnerCache::default(),
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         |haves| snap.make_bundle(haves),
         NOW,
     )
@@ -1544,14 +1609,14 @@ fn a_runner_silent_after_accept_reads_as_lost() {
     });
     let snap = SnapshotFixture::new([70u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
     let started = Instant::now();
     let err = run_remote(
         &req.local(),
         &fx.ring_identity(),
         &Target::new(&addr, short_read(300)),
         &mut RunnerCache::default(),
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         |haves| snap.make_bundle(haves),
         NOW,
     )
@@ -1568,7 +1633,6 @@ fn a_blackholed_endpoint_is_no_runner_within_the_connect_timeout() {
     let req = Requester::new(72, 73);
     let snap = SnapshotFixture::new([72u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
     let timeouts = Timeouts { connect: Duration::from_millis(300), ..Timeouts::default() };
     let started = Instant::now();
     let err = run_remote(
@@ -1576,7 +1640,8 @@ fn a_blackholed_endpoint_is_no_runner_within_the_connect_timeout() {
         &[0u8; 32],
         &Target::new("192.0.2.1:9", timeouts),
         &mut RunnerCache::default(),
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         no_bundle,
         NOW,
     )
@@ -1604,13 +1669,13 @@ fn heartbeats_keep_a_quiet_job_alive_and_are_not_recorded() {
     let snap = SnapshotFixture::new([74u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "sleep 12".into()];
-    offer.signature = req.sign_offer(&offer);
     let (outcome, _logs, events) = softfig_net::run_remote_collecting(
         &req.local(),
         &fx.ring_identity(),
         &Target::new(&fx.addr(), short_read(8000)),
         &mut RunnerCache::default(),
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         |haves| snap.make_bundle(haves),
         NOW,
     )
@@ -1640,13 +1705,13 @@ fn attach_heartbeats_and_ends_when_the_client_departs() {
     let snap = SnapshotFixture::new([76u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "sleep 6".into()];
-    offer.signature = req.sign_offer(&offer);
     softfig_net::run_remote_start(
         &req.local(),
         &fx.ring_identity(),
         &Target::new(&fx.addr(), Timeouts::default()),
         &mut RunnerCache::default(),
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         |haves| snap.make_bundle(haves),
         NOW,
     )
@@ -1721,7 +1786,7 @@ fn a_cancel_during_ingest_ends_the_job_cancelled_and_it_never_runs() {
     fx.serve_one();
     let snap = SnapshotFixture::new([86u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
     match session.recv_frame().unwrap().kind {
         Some(frame::Kind::RunnerCaps(_)) => {}
@@ -1787,7 +1852,7 @@ fn cancelling_a_finished_job_returns_its_real_outcome() {
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
     let snap = SnapshotFixture::with_toolchain([88u8; 32], "1.85.0");
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::ToolchainMissing));
@@ -1817,7 +1882,7 @@ fn run_remote_cancel_reports_a_finished_job_as_finished() {
     let snap = SnapshotFixture::new([90u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "exit 3".into()];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     assert!(matches!(outcome, JobOutcome::Accepted(r) if r.exit_code == 3));
@@ -1855,7 +1920,7 @@ fn run_remote_attach_replays_a_finished_job_through_the_requester_api() {
     let snap = SnapshotFixture::new([94u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "exit 4".into()];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     assert!(matches!(outcome, JobOutcome::Accepted(r) if r.exit_code == 4));
@@ -1885,13 +1950,13 @@ fn a_detached_start_the_runner_refuses_surfaces_the_reject() {
     fx.serve_one();
     let snap = SnapshotFixture::new([92u8; 32]);
     let mut offer = snap.offer();
-    offer.signature = req.sign_offer(&offer);
     let got = softfig_net::run_remote_start(
         &req.local(),
         &fx.ring_identity(),
         &Target::new(&fx.addr(), Timeouts::default()),
         &mut RunnerCache::default(),
-        &offer,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
         no_bundle,
         NOW,
     );
@@ -1915,7 +1980,7 @@ fn a_signal_killed_job_reports_128_plus_the_signal() {
     let snap = SnapshotFixture::new([94u8; 32]);
     let mut offer = snap.offer();
     offer.cmd = vec!["sh".into(), "-c".into(), "kill -KILL $$".into()];
-    offer.signature = req.sign_offer(&offer);
+    req.sign_offer(&mut offer, &fx);
     let (_caps, outcome) =
         softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     match outcome {

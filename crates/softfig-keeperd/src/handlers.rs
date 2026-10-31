@@ -1569,6 +1569,14 @@ pub fn runner_sign_offer(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         hex::decode(s.trim()).map_err(|_| (ErrorKind::BadArgs, format!("{field} is not valid hex")))
     };
 
+    let runner_serial = decode(&args.runner_serial, "runner_serial")?;
+    if runner_serial.len() != softfig_net::RUNNER_SERIAL_LEN {
+        return Err((
+            ErrorKind::BadArgs,
+            format!("runner_serial must be {} bytes", softfig_net::RUNNER_SERIAL_LEN),
+        ));
+    }
+
     let offer = JobOffer {
         job_id: decode(&args.job_id, "job_id")?,
         repo_key: decode(&args.repo_key, "repo_key")?,
@@ -1590,6 +1598,7 @@ pub fn runner_sign_offer(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         artifacts: args.artifacts,
         requested_at: args.requested_at,
         signature: Vec::new(),
+        runner_serial,
     };
 
     let inner = daemon.inner.lock().unwrap();

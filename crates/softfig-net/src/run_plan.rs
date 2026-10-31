@@ -47,6 +47,9 @@ pub enum RunFailure {
     /// The requester could not build the source bundle (a git error on this
     /// device). Not the runner's fault and not "no runner": no fallback, 254.
     Bundle(String),
+    /// The requester could not get its offer signed (keeperd locked or down).
+    /// Local to this device: no fallback, 254.
+    Sign(String),
 }
 
 impl RunFailure {
@@ -62,6 +65,7 @@ impl RunFailure {
                  (it may still be running; `softfig run attach {job_id}`)"
             ),
             Self::Bundle(detail) => format!("could not build the source bundle: {detail}"),
+            Self::Sign(detail) => format!("could not sign the job offer: {detail}"),
         }
     }
 }
@@ -85,7 +89,7 @@ pub fn is_fallback_trigger(failure: &RunFailure) -> bool {
         RunFailure::Rejected(r) => FALLBACK_REJECT_REASONS.contains(r),
         // The runner took the job: running it again here (or resubmitting under
         // `fallback = wait`) would run it twice. Pre-merge review B2.
-        RunFailure::Lost { .. } | RunFailure::Bundle(_) => false,
+        RunFailure::Lost { .. } | RunFailure::Bundle(_) | RunFailure::Sign(_) => false,
     }
 }
 

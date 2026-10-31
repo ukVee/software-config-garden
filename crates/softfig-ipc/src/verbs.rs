@@ -1599,8 +1599,8 @@ pub struct RunnerOfferEnv {
 }
 
 /// `runner_sign_offer({job_id, repo_key, source_id, snapshot_commit, profile,
-/// cmd, env, toolchain, network, cache, artifacts, requested_at}) ->
-/// {device_id, signature}`. keeperd rebuilds the offer, derives its canonical
+/// cmd, env, toolchain, network, cache, artifacts, requested_at, runner_serial})
+/// -> {device_id, signature}`. keeperd rebuilds the offer, derives its canonical
 /// signing bytes (`offer_signing_bytes`), and signs them with the device
 /// identity key — the secret never leaves the vault. Byte fields are lowercase
 /// hex (`job_id` 32 chars, `repo_key` 64, `source_id` a format tag + root,
@@ -1626,6 +1626,9 @@ pub struct RunnerSignOfferArgs {
     pub artifacts: Vec<String>,
     /// Unix seconds.
     pub requested_at: i64,
+    /// Serial of the runner certificate the offer is addressed to (lowercase
+    /// hex, 32 chars). Signed, so the offer cannot be replayed to another runner.
+    pub runner_serial: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

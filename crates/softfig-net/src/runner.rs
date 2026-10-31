@@ -55,6 +55,12 @@ pub enum JobRejectReason {
     LimitsExceed = 7,
     /// The offered source id does not match the ingested tree.
     SourceMismatch = 8,
+    /// The offer's `requested_at` is outside the freshness window.
+    StaleOffer = 9,
+    /// This requester already used that `job_id`.
+    DuplicateJob = 10,
+    /// The offer is signed for a different runner certificate serial.
+    WrongRunner = 11,
 }
 
 impl JobRejectReason {
@@ -75,6 +81,9 @@ impl JobRejectReason {
             6 => Some(Self::ToolchainMissing),
             7 => Some(Self::LimitsExceed),
             8 => Some(Self::SourceMismatch),
+            9 => Some(Self::StaleOffer),
+            10 => Some(Self::DuplicateJob),
+            11 => Some(Self::WrongRunner),
             _ => None,
         }
     }
@@ -90,6 +99,9 @@ impl JobRejectReason {
             Self::ToolchainMissing => "toolchain-missing",
             Self::LimitsExceed => "limits-exceed",
             Self::SourceMismatch => "source-mismatch",
+            Self::StaleOffer => "stale-offer",
+            Self::DuplicateJob => "duplicate-job",
+            Self::WrongRunner => "wrong-runner",
         }
     }
 }
@@ -261,7 +273,7 @@ pub fn verify_runner_cert_revoke(revoke: &RunnerCertRevoke) -> bool {
 // --- JobOffer signing -----------------------------------------------------
 
 /// Domain-separation prefix for the `JobOffer` signature.
-const JOB_OFFER_DOMAIN: &[u8] = b"softfig/runner/job-offer/v1";
+const JOB_OFFER_DOMAIN: &[u8] = b"softfig/runner/job-offer/v2";
 
 fn put_len(m: &mut Vec<u8>, n: usize) {
     m.extend_from_slice(&(n as u32).to_be_bytes());
@@ -276,10 +288,22 @@ fn put_str(m: &mut Vec<u8>, s: &str) {
     put_bytes(m, s.as_bytes());
 }
 
+/// How far `requested_at` may sit from the runner's clock, either way, before
+/// the runner rejects the offer as stale (`StaleOffer`). Bounds how long a
+/// captured signed offer stays replayable.
+pub const OFFER_FRESHNESS_SECS: i64 = 5 * 60;
+
+/// Whether an offer stamped `requested_at` is within [`OFFER_FRESHNESS_SECS`] of `now`.
+pub fn offer_is_fresh(requested_at: i64, now: i64) -> bool {
+    requested_at.abs_diff(now) <= OFFER_FRESHNESS_SECS as u64
+}
+
 /// The exact bytes a requester's Ed25519 identity signs to issue a `JobOffer`.
-/// Covers every field except the signature itself; `env` is sorted by name so
-/// the bytes are canonical regardless of map/entry order. The verifier
-/// re-derives these bytes from the received fields.
+/// Covers every field except the signature itself, including the serial of the
+/// runner certificate the offer is addressed to (`runner_serial`). Every list
+/// is count-prefixed so elements cannot migrate between lists under one
+/// signature; `env` is sorted by name so the bytes are canonical regardless of
+/// map/entry order. The verifier re-derives these bytes from the received fields.
 pub fn offer_signing_bytes(offer: &JobOffer) -> Vec<u8> {
     let mut m = Vec::new();
     m.extend_from_slice(JOB_OFFER_DOMAIN);
@@ -287,7 +311,9 @@ pub fn offer_signing_bytes(offer: &JobOffer) -> Vec<u8> {
     put_bytes(&mut m, &offer.repo_key);
     put_bytes(&mut m, &offer.source_id);
     put_bytes(&mut m, &offer.snapshot_commit);
+    put_bytes(&mut m, &offer.runner_serial);
     put_str(&mut m, &offer.profile);
+    put_len(&mut m, offer.cmd.len());
     for c in &offer.cmd {
         put_str(&mut m, c);
     }
@@ -297,6 +323,7 @@ pub fn offer_signing_bytes(offer: &JobOffer) -> Vec<u8> {
         .map(|e| (e.name.as_str(), e.value.as_str()))
         .collect();
     env.sort_unstable();
+    put_len(&mut m, env.len());
     for (name, value) in env {
         put_str(&mut m, name);
         put_str(&mut m, value);
@@ -304,6 +331,7 @@ pub fn offer_signing_bytes(offer: &JobOffer) -> Vec<u8> {
     put_str(&mut m, &offer.toolchain);
     put_str(&mut m, &offer.network);
     put_str(&mut m, &offer.cache);
+    put_len(&mut m, offer.artifacts.len());
     for a in &offer.artifacts {
         put_str(&mut m, a);
     }
@@ -714,22 +742,26 @@ where
 /// [`run_job`] with the caller's bundle closure. Maps transport/cert failures
 /// onto [`RunFailure`] so the CLI's fallback/exit-code decision is a pure
 /// function of the result, and caches a freshly-verified certificate back into
-/// `cache` for the next `IK` reconnect. The offer must already carry its
-/// identity signature (keeperd signs it — the requester holds no secret).
-pub fn run_remote<E, F>(
+/// `cache` for the next `IK` reconnect. The offer is addressed to the verified
+/// certificate's serial and then signed by `sign` (keeperd signs it — the
+/// requester holds no secret).
+#[allow(clippy::too_many_arguments)]
+pub fn run_remote<E, F, G>(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
     target: &Target<'_>,
     cache: &mut RunnerCache,
-    offer: &JobOffer,
+    offer: &mut JobOffer,
+    sign: G,
     make_bundle: F,
     now: i64,
 ) -> std::result::Result<JobOutcome, RunFailure>
 where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
+    G: FnOnce(&JobOffer) -> std::result::Result<Vec<u8>, String>,
 {
-    run_remote_collecting(local, ring_identity, target, cache, offer, make_bundle, now)
+    run_remote_collecting(local, ring_identity, target, cache, offer, sign, make_bundle, now)
         .map(|(outcome, _logs, _events)| outcome)
 }
 
@@ -777,6 +809,23 @@ fn dial_and_verify(
     Ok((session, cert))
 }
 
+/// Address the offer to the runner certificate that just verified (its serial
+/// is part of the signed bytes) and have `sign` produce the requester's
+/// signature over the result. The serial is only known after the handshake, so
+/// the offer cannot be signed any earlier.
+fn bind_and_sign<G>(
+    offer: &mut JobOffer,
+    cert: &runner_cert::RunnerCert,
+    sign: G,
+) -> std::result::Result<(), RunFailure>
+where
+    G: FnOnce(&JobOffer) -> std::result::Result<Vec<u8>, String>,
+{
+    offer.runner_serial = cert.serial.to_vec();
+    offer.signature = sign(offer).map_err(RunFailure::Sign)?;
+    Ok(())
+}
+
 /// Read the [`RunnerCaps`] every runner advertises right after the handshake,
 /// before it reads the requester's first frame. An attach or cancel has no use
 /// for the caps but must still consume them, or they read as the reply.
@@ -792,20 +841,25 @@ fn read_caps(
 /// [`run_remote`], but also returns the live `JobLog`/`JobEvent` frames the
 /// runner streamed before the terminal result. The requester-side job table
 /// (slice 007) records these into keeperd's bounded in-memory log ring.
-pub fn run_remote_collecting<E, F>(
+#[allow(clippy::too_many_arguments)]
+pub fn run_remote_collecting<E, F, G>(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
     target: &Target<'_>,
     cache: &mut RunnerCache,
-    offer: &JobOffer,
+    offer: &mut JobOffer,
+    sign: G,
     make_bundle: F,
     now: i64,
 ) -> std::result::Result<(JobOutcome, Vec<JobLog>, Vec<JobEvent>), RunFailure>
 where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
+    G: FnOnce(&JobOffer) -> std::result::Result<Vec<u8>, String>,
 {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    let (mut session, cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    bind_and_sign(offer, &cert, sign)?;
+    let offer = &*offer;
 
     let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle)
         .map_err(|e| e.into_failure(&offer.job_id))?;
@@ -821,20 +875,25 @@ where
 /// (spec §6 Detach). The caller records a `running` row and exits; the runner
 /// runs the job to completion regardless of the requester's disconnect, and the
 /// result is held for the TTL for a later [`run_remote_attach`]/cancel.
-pub fn run_remote_start<E, F>(
+#[allow(clippy::too_many_arguments)]
+pub fn run_remote_start<E, F, G>(
     local: &LocalDevice,
     ring_identity: &[u8; KEY_LEN],
     target: &Target<'_>,
     cache: &mut RunnerCache,
-    offer: &JobOffer,
+    offer: &mut JobOffer,
+    sign: G,
     make_bundle: F,
     now: i64,
 ) -> std::result::Result<(), RunFailure>
 where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
+    G: FnOnce(&JobOffer) -> std::result::Result<Vec<u8>, String>,
 {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    let (mut session, cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    bind_and_sign(offer, &cert, sign)?;
+    let offer = &*offer;
     let (_caps, transfer) = transfer_source(&mut session, offer, make_bundle)
         .map_err(|e| e.into_failure(&offer.job_id))?;
     match transfer {
@@ -999,6 +1058,7 @@ mod tests {
             artifacts: vec!["target/release/softfig".into()],
             requested_at: 1_800_000_000,
             signature: Vec::new(),
+            runner_serial: vec![7u8; RUNNER_SERIAL_LEN],
         }
     }
 
@@ -1059,6 +1119,65 @@ mod tests {
             ..offer()
         });
         assert_ne!(a, b);
+    }
+
+    /// m1: the list elements cannot be re-partitioned under one signature —
+    /// `cmd=["sh","-c","X"]` no longer signs like `cmd=["sh"], env=[("-c","X")]`.
+    #[test]
+    fn lists_cannot_be_repartitioned() {
+        let a = offer_signing_bytes(&JobOffer {
+            cmd: vec!["sh".into(), "-c".into(), "X".into()],
+            env: vec![],
+            artifacts: vec![],
+            ..offer()
+        });
+        let b = offer_signing_bytes(&JobOffer {
+            cmd: vec!["sh".into()],
+            env: vec![EnvEntry {
+                name: "-c".into(),
+                value: "X".into(),
+            }],
+            artifacts: vec![],
+            ..offer()
+        });
+        assert_ne!(a, b);
+        // …and an element moving between cmd and artifacts is distinguishable too.
+        let c = offer_signing_bytes(&JobOffer {
+            cmd: vec!["a".into(), "b".into()],
+            artifacts: vec![],
+            ..offer()
+        });
+        let d = offer_signing_bytes(&JobOffer {
+            cmd: vec!["a".into()],
+            artifacts: vec!["b".into()],
+            ..offer()
+        });
+        assert_ne!(c, d);
+    }
+
+    /// m1: the offer is bound to one runner certificate serial.
+    #[test]
+    fn offer_signature_binds_the_runner_serial() {
+        let id = sk(6);
+        let o = offer();
+        let sig = id.sign(&offer_signing_bytes(&o)).to_bytes();
+        assert!(verify_offer_sig(&o, &id.verifying_key().to_bytes(), &sig));
+        let elsewhere = JobOffer {
+            runner_serial: vec![8u8; RUNNER_SERIAL_LEN],
+            ..o
+        };
+        assert!(!verify_offer_sig(&elsewhere, &id.verifying_key().to_bytes(), &sig));
+    }
+
+    #[test]
+    fn offer_freshness_window_is_symmetric() {
+        let now = 1_800_000_000;
+        assert!(offer_is_fresh(now, now));
+        assert!(offer_is_fresh(now - OFFER_FRESHNESS_SECS, now));
+        assert!(offer_is_fresh(now + OFFER_FRESHNESS_SECS, now));
+        assert!(!offer_is_fresh(now - OFFER_FRESHNESS_SECS - 1, now));
+        assert!(!offer_is_fresh(now + OFFER_FRESHNESS_SECS + 1, now));
+        assert!(!offer_is_fresh(i64::MIN, now));
     }
 
     #[test]

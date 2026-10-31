@@ -107,7 +107,6 @@ pub fn run_remote_job(
     let repo_key = repo_key(&local.device_id, &roots);
 
     let mut offer = build_offer(&snapshot, &repo_key, resolved);
-    offer.signature = sign_offer(socket, &offer)?;
 
     let (endpoint, ring_identity) = resolve_runner(socket, on, peers)?;
 
@@ -126,7 +125,8 @@ pub fn run_remote_job(
         &ring_identity,
         &Target::new(&endpoint, timeouts),
         &mut cache,
-        &offer,
+        &mut offer,
+        |offer| sign_offer(socket, offer).map_err(|e| format!("{e:#}")),
         move |haves: &[Vec<u8>]| {
             create_bundle(&repo, &source_id, &commit, haves).map_err(|e| e.to_string())
         },
@@ -177,7 +177,6 @@ pub fn start_detached_job(
     let roots = root_commits(cwd).map_err(|e| anyhow!("root commits: {e}"))?;
     let repo_key = repo_key(&local.device_id, &roots);
     let mut offer = build_offer(&snapshot, &repo_key, resolved);
-    offer.signature = sign_offer(socket, &offer)?;
     let (endpoint, ring_identity) = resolve_runner(socket, on, peers)?;
 
     let (mut cache, cache_path) = load_runner_cache(socket)?;
@@ -191,7 +190,8 @@ pub fn start_detached_job(
         &ring_identity,
         &Target::new(&endpoint, timeouts),
         &mut cache,
-        &offer,
+        &mut offer,
+        |offer| sign_offer(socket, offer).map_err(|e| format!("{e:#}")),
         move |haves: &[Vec<u8>]| {
             create_bundle(&repo, &source_id, &commit, haves).map_err(|e| e.to_string())
         },
@@ -557,7 +557,8 @@ fn record_cancel(socket: &Path, job_id: &str, started_at: i64) {
 }
 
 /// Build the unsigned [`JobOffer`] from a snapshot + resolved run (spec §6 step
-/// 1). The signature is filled by keeperd's `runner_sign_offer` afterwards.
+/// 1). The runner serial and signature are filled in once the runner's
+/// certificate has verified (keeperd's `runner_sign_offer` signs the result).
 fn build_offer(snapshot: &softfig_source::Snapshot, repo_key: &[u8; 32], resolved: &ResolvedRun) -> JobOffer {
     JobOffer {
         job_id: random_job_id(),
@@ -580,6 +581,8 @@ fn build_offer(snapshot: &softfig_source::Snapshot, repo_key: &[u8; 32], resolve
         artifacts: resolved.artifacts.clone(),
         requested_at: unix_now(),
         signature: Vec::new(),
+        // Addressed to a runner certificate only after the handshake verifies one.
+        runner_serial: Vec::new(),
     }
 }
 
@@ -624,6 +627,7 @@ fn sign_offer(socket: &Path, offer: &JobOffer) -> Result<Vec<u8>> {
             cache: offer.cache.clone(),
             artifacts: offer.artifacts.clone(),
             requested_at: offer.requested_at,
+            runner_serial: hex::encode(&offer.runner_serial),
         })?,
     )?)?;
     let sig = hex::decode(&reply.signature).map_err(|e| anyhow!("runner_sign_offer: bad hex: {e}"))?;

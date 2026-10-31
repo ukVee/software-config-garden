@@ -94,11 +94,11 @@ pub use replica::{
 pub use ring::{ring_path, Ring, RingEntry};
 pub use runner_cert::{signing_message as runner_cert_signing_message, verify as verify_runner_cert, RunnerCert, RUNNER_CERT_DOMAIN, RUNNER_CLOCK_SKEW_SECS, RUNNER_DEFAULT_LIFETIME_SECS, RUNNER_MAX_LIFETIME_SECS, RUNNER_SERIAL_LEN};
 pub use runner::{
-    connect_runner, offer_signing_bytes, run_job, run_job_collecting, run_remote,
+    connect_runner, offer_is_fresh, offer_signing_bytes, run_job, run_job_collecting, run_remote,
     run_remote_attach, run_remote_cancel, run_remote_collecting, run_remote_start,
     runner_cache_path, verify_offer_sig, verify_runner_cert_revoke, verify_runner_handshake,
     enable_keepalive, CancelOutcome, CachedRunner, JobOutcome, JobRejectReason, JobState,
-    RunnerCache, Target, Timeouts, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL, RUNNER_CACHE_FILE,
+    RunnerCache, Target, Timeouts, OFFER_FRESHNESS_SECS, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL, RUNNER_CACHE_FILE,
 };
 pub use run_config::{
     parse_duration as parse_runner_duration, Fallback, ProjectConfig, ProfileConfig, ResolvedRun,

@@ -671,6 +671,7 @@ mod tests {
                     "cache": "shared",
                     "artifacts": ["target/release/softfig"],
                     "requested_at": 1_800_000_000i64,
+                    "runner_serial": "07".repeat(16),
                 }),
             ),
         );
@@ -700,6 +701,7 @@ mod tests {
             artifacts: vec!["target/release/softfig".into()],
             requested_at: 1_800_000_000,
             signature: Vec::new(),
+            runner_serial: vec![7u8; 16],
         };
         assert!(
             softfig_net::verify_offer_sig(&offer, &device_id, &sig),
