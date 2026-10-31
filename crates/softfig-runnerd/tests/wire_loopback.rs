@@ -913,21 +913,6 @@ fn revoked_serial_is_refused() {
     );
 }
 
-/// mDNS announce/browse is a **manual smoke** (multicast is unavailable on the
-/// headless build host). The pure TXT encode/parse for `_softfig-runner._tcp`
-/// is unit-tested in `softfig-net`'s `discovery` module
-/// (`runner_txt_round_trips_and_rejects_malformed`); the on-wire announce/browse
-/// runs in slice 008's on-device smoke.
-#[test]
-fn mdns_announce_is_a_documented_manual_smoke() {
-    // Nothing to run here: this test exists to make the skip explicit and
-    // discoverable rather than silently absent.
-    assert_eq!(
-        softfig_net::discovery::RUNNER_SERVICE_TYPE,
-        "_softfig-runner._tcp.local."
-    );
-}
-
 /// A job whose tree pins a toolchain the runner does not serve is rejected with
 /// `toolchain-missing` (spec §7.2) — over the wire, before any sandbox runs, so
 /// this needs no bwrap/cargo/network, only git (snapshot + materialize).

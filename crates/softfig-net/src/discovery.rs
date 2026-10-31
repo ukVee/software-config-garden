@@ -280,9 +280,74 @@ pub fn announce_runner(
     Ok(fullname)
 }
 
-/// Start browsing for soft-fig runners. **Manual smoke step** (multicast).
+/// Start browsing for soft-fig runners. Needs multicast on a real interface; the loopback test loud-skips without it.
 pub fn browse_runner(daemon: &ServiceDaemon) -> Result<Receiver<ServiceEvent>> {
     Ok(daemon.browse(RUNNER_SERVICE_TYPE)?)
+}
+
+/// A runner seen on the LAN: the signing device's fingerprint and the
+/// connectable `host:port` endpoints of its job listener (IPv4 first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredRunner {
+    pub fingerprint: String,
+    pub endpoints: Vec<String>,
+}
+
+/// Convert a resolved `_softfig-runner._tcp` service into a [`DiscoveredRunner`].
+/// `None` if the TXT is not a valid runner announcement.
+pub fn resolved_to_runner(svc: &ResolvedService) -> Option<DiscoveredRunner> {
+    let mut props = HashMap::new();
+    for prop in svc.txt_properties.iter() {
+        props.insert(prop.key().to_string(), prop.val_str().to_string());
+    }
+    let fingerprint = parse_runner_txt(&props)?;
+    let mut ips: Vec<IpAddr> = svc.addresses.iter().map(|a| a.to_ip_addr()).collect();
+    ips.sort_by_key(IpAddr::is_ipv6);
+    let endpoints = ips.into_iter().map(|ip| socket_endpoint(ip, svc.port)).collect();
+    Some(DiscoveredRunner { fingerprint, endpoints })
+}
+
+/// Browse until a runner whose certificate is signed by `fingerprint` (the TXT
+/// `fp`, lowercase hex) resolves, or `timeout` passes. Returns its first
+/// endpoint. mDNS only *addresses*: the Noise handshake and certificate check
+/// authenticate, so a spoofed announcement costs at most one failed connect.
+pub fn find_runner(
+    daemon: &ServiceDaemon,
+    fingerprint: &str,
+    timeout: std::time::Duration,
+) -> Result<Option<String>> {
+    let events = browse_runner(daemon)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let want = fingerprint.to_ascii_lowercase();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Ok(ServiceEvent::ServiceResolved(svc)) => {
+                if let Some(found) = resolved_to_runner(&svc)
+                    && found.fingerprint == want
+                    && let Some(endpoint) = found.endpoints.into_iter().next()
+                {
+                    let _ = daemon.stop_browse(RUNNER_SERVICE_TYPE);
+                    return Ok(Some(endpoint));
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let _ = daemon.stop_browse(RUNNER_SERVICE_TYPE);
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// [`find_runner`] on a throwaway [`ServiceDaemon`], for a requester that holds
+/// none. `Err` when mDNS cannot start (no multicast / no interface) — the
+/// caller says so and falls back; `Ok(None)` when it ran and saw no match.
+pub fn locate_runner(fingerprint: &str, timeout: std::time::Duration) -> Result<Option<String>> {
+    let daemon = ServiceDaemon::new()?;
+    let found = find_runner(&daemon, fingerprint, timeout);
+    let _ = daemon.shutdown();
+    found
 }
 
 #[cfg(test)]

@@ -372,6 +372,11 @@ pub struct RunnerCache {
     /// `RunnerCertRevoke` fan-out and checked during certificate verification.
     #[serde(default)]
     revoked_serials: Vec<String>,
+    /// `device_id` (lowercase hex) → the job-listener `host:port` an mDNS browse
+    /// last saw. This is the *runner's* endpoint (runnerd's port), never the
+    /// peer's keeperd sync endpoint in the ring — the two differ.
+    #[serde(default)]
+    endpoints: BTreeMap<String, String>,
 }
 
 impl RunnerCache {
@@ -406,6 +411,16 @@ impl RunnerCache {
     /// Store (or refresh) a verified certificate for `device_id` (hex).
     pub fn put(&mut self, device_id: &str, cached: CachedRunner) {
         self.runners.insert(device_id.to_string(), cached);
+    }
+
+    /// The last runner endpoint an mDNS browse saw for `device_id` (hex).
+    pub fn endpoint(&self, device_id: &str) -> Option<&str> {
+        self.endpoints.get(device_id).map(String::as_str)
+    }
+
+    /// Remember the runner endpoint a browse just resolved for `device_id` (hex).
+    pub fn set_endpoint(&mut self, device_id: &str, endpoint: &str) {
+        self.endpoints.insert(device_id.to_string(), endpoint.to_string());
     }
 
     /// Record a revoked serial (deduplicated). Returns `true` if it was new.

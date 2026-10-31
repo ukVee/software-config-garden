@@ -633,16 +633,44 @@ fn sign_offer(socket: &Path, offer: &JobOffer) -> Result<Vec<u8>> {
     Ok(sig)
 }
 
+/// How long a requester browses `_softfig-runner._tcp` before it falls back to
+/// the stored endpoint. mDNS answers arrive well inside a second on a LAN, so
+/// the window is capped below `[use] connect_timeout` (spec §3.3 "short").
+const BROWSE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Resolve the runner endpoint + the owner identity (for cert verification).
+///
 /// `on` may be a literal `host:port` (direct dial) or a peer name/fingerprint;
-/// otherwise the first `[use] peers` entry names the peer. Runner mDNS browse
-/// (`_softfig-runner._tcp`) and the relay are a later chunk / slice-008 manual
-/// smoke — a peer's endpoint today comes from its ring entry (filled by
-/// discovery), and `--on host:port` dials a runner directly.
+/// otherwise the first `[use] peers` entry names the peer. For a peer the
+/// endpoint is **runnerd's**, found in spec §3.3 order: an mDNS browse of
+/// `_softfig-runner._tcp` for the runner signed by that peer, then the runner
+/// endpoint the last successful browse stored in the cert sidecar. The peer's
+/// ring endpoints are keeperd's sync listener, a different port that runnerd
+/// does not serve, so they are never dialled. The blind relay is a later slice.
 fn resolve_runner(
     socket: &Path,
     on: Option<&str>,
     peers: &[String],
+) -> Result<(String, [u8; 32]), RunFailure> {
+    let window = requester_timeouts(socket).connect.min(BROWSE_WINDOW);
+    resolve_runner_with(socket, on, peers, &|fingerprint| {
+        match softfig_net::discovery::locate_runner(fingerprint, window) {
+            Ok(found) => found,
+            Err(e) => {
+                eprintln!("softfig run: mDNS runner discovery unavailable ({e}); trying the stored runner endpoint");
+                None
+            }
+        }
+    })
+}
+
+/// [`resolve_runner`] with the mDNS browse injected: `browse(fingerprint)` returns
+/// the runner endpoint a LAN browse found for the peer with that fingerprint.
+fn resolve_runner_with(
+    socket: &Path,
+    on: Option<&str>,
+    peers: &[String],
+    browse: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(String, [u8; 32]), RunFailure> {
     // Direct dial: `--on host:port`.
     if let Some(hostport) = on
@@ -657,8 +685,20 @@ fn resolve_runner(
     let peer = resolve_peer(socket, &query).map_err(|_| RunFailure::NoRunner)?;
     let device_id = fixed_bytes::<32>(&peer.fingerprint, "peer fingerprint")
         .map_err(|_| RunFailure::NoRunner)?;
-    let endpoint = peer.endpoints.first().cloned().ok_or(RunFailure::NoRunner)?;
-    Ok((endpoint, device_id))
+    let fingerprint = hex::encode(device_id);
+
+    // The sidecar is best-effort throughout: an unreadable garden root only
+    // costs the stored-endpoint fallback and the memo of a fresh browse.
+    let cache = load_runner_cache(socket).ok();
+    if let Some(endpoint) = browse(&fingerprint) {
+        if let Some((mut cache, path)) = cache {
+            cache.set_endpoint(&fingerprint, &endpoint);
+            let _ = cache.save(&path);
+        }
+        return Ok((endpoint, device_id));
+    }
+    let stored = cache.and_then(|(cache, _)| cache.endpoint(&fingerprint).map(str::to_string));
+    stored.map(|endpoint| (endpoint, device_id)).ok_or(RunFailure::NoRunner)
 }
 
 /// The identity of the first `[use] peers` entry (the runner owner, whose
@@ -767,6 +807,130 @@ fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// What the fake peer's keeperd says its sync endpoint is — a different
+    /// port from runnerd's, as on a real laptop (:9100 vs :9200).
+    const KEEPERD_ENDPOINT: &str = "192.0.2.10:9100";
+    const RUNNER_ENDPOINT: &str = "192.0.2.10:9200";
+
+    struct Fake {
+        socket: PathBuf,
+        garden: PathBuf,
+        fingerprint: String,
+        _dir: tempfile::TempDir,
+    }
+
+    /// A keeperd that answers `status` and `pair_list` for one ring peer whose
+    /// only ring endpoint is [`KEEPERD_ENDPOINT`].
+    fn fake_keeperd() -> Fake {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("keeperd.sock");
+        let garden = dir.path().join("garden");
+        let fingerprint = hex::encode([7u8; 32]);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (garden_s, fp) = (garden.display().to_string(), fingerprint.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let req: Request = serde_json::from_str(&line).unwrap();
+                let data = match req.op.as_str() {
+                    op::STATUS => serde_json::json!({
+                        "state": "unlocked", "tip": null,
+                        "garden_root": garden_s, "protocol_version": 1,
+                    }),
+                    op::PAIR_LIST => serde_json::json!({ "peers": [{
+                        "fingerprint": fp, "name": "sillyguy76",
+                        "transport_pubkey": hex::encode([8u8; 32]),
+                        "endpoints": [KEEPERD_ENDPOINT], "paired_at": 0,
+                    }]}),
+                    other => panic!("unexpected op {other}"),
+                };
+                let resp = softfig_ipc::Response::ok(data);
+                let mut bytes = serde_json::to_vec(&resp).unwrap();
+                bytes.push(b'\n');
+                stream.write_all(&bytes).unwrap();
+            }
+        });
+        Fake { socket, garden, fingerprint, _dir: dir }
+    }
+
+    fn peers() -> Vec<String> {
+        vec!["sillyguy76".to_string()]
+    }
+
+    #[test]
+    fn a_browsed_runner_is_dialled_not_the_peers_keeperd_endpoint() {
+        let fake = fake_keeperd();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let (endpoint, identity) = resolve_runner_with(&fake.socket, None, &peers(), &|fp| {
+            seen.borrow_mut().push(fp.to_string());
+            Some(RUNNER_ENDPOINT.to_string())
+        })
+        .unwrap();
+        assert_eq!(endpoint, RUNNER_ENDPOINT);
+        assert_ne!(endpoint, KEEPERD_ENDPOINT);
+        assert_eq!(hex::encode(identity), fake.fingerprint);
+        // The browse is keyed on the peer's signing-device fingerprint.
+        assert_eq!(*seen.borrow(), vec![fake.fingerprint.clone()]);
+        // …and the sighting is remembered in the never-committed cert sidecar.
+        let cache = RunnerCache::load(&runner_cache_path(&fake.garden)).unwrap();
+        assert_eq!(cache.endpoint(&fake.fingerprint), Some(RUNNER_ENDPOINT));
+    }
+
+    #[test]
+    fn with_no_browse_hit_the_stored_runner_endpoint_is_used() {
+        let fake = fake_keeperd();
+        let mut cache = RunnerCache::default();
+        cache.set_endpoint(&fake.fingerprint, RUNNER_ENDPOINT);
+        cache.save(&runner_cache_path(&fake.garden)).unwrap();
+
+        let (endpoint, _) =
+            resolve_runner_with(&fake.socket, None, &peers(), &|_| None).unwrap();
+        assert_eq!(endpoint, RUNNER_ENDPOINT);
+    }
+
+    #[test]
+    fn with_no_runner_endpoint_known_the_run_goes_local_never_to_keeperd() {
+        let fake = fake_keeperd();
+        let err = resolve_runner_with(&fake.socket, None, &peers(), &|_| None).unwrap_err();
+        assert!(matches!(err, RunFailure::NoRunner), "{err:?}");
+    }
+
+    #[test]
+    fn a_named_peer_via_on_resolves_the_same_way() {
+        let fake = fake_keeperd();
+        let (endpoint, _) = resolve_runner_with(
+            &fake.socket,
+            Some("sillyguy76"),
+            &[],
+            &|_| Some(RUNNER_ENDPOINT.to_string()),
+        )
+        .unwrap();
+        assert_eq!(endpoint, RUNNER_ENDPOINT);
+    }
+
+    #[test]
+    fn on_host_port_still_dials_directly_without_browsing() {
+        let fake = fake_keeperd();
+        let (endpoint, identity) = resolve_runner_with(
+            &fake.socket,
+            Some("203.0.113.5:9999"),
+            &peers(),
+            &|_| panic!("a literal --on host:port must not browse"),
+        )
+        .unwrap();
+        assert_eq!(endpoint, "203.0.113.5:9999");
+        assert_eq!(hex::encode(identity), fake.fingerprint);
+    }
 }
 
 #[cfg(test)]

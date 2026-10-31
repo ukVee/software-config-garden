@@ -30,7 +30,15 @@ softfig run fetch <job> <path> [-o <dest>]
 > `run run` — see the spec's §9 "as built" note and report #065.
 
 - `--on` — run on this runner: `host:port` (direct dial) or a peer
-  name/fingerprint resolved through the ring.
+  name/fingerprint resolved through the ring. With no `--on`, the first
+  `[use] peers` entry is the peer. A peer is *named* by the ring but *found* by
+  browsing the LAN for its `_softfig-runner._tcp` announcement (up to 3 s, never
+  longer than `connect_timeout`); the runner endpoint that browse last saw is
+  remembered in the never-committed `.softfig/runners.toml` and tried when a
+  later browse finds nothing. The peer's ring endpoint is keeperd's sync
+  listener, not runnerd's, so it is never dialled. A peer neither found nor
+  remembered ends as "no runner reachable" and follows `[use] fallback`. Off-LAN
+  (the relay) is not wired yet: pass `--on host:port`.
 - `--profile <name>` — a named profile under the matched `[[project]]`.
 - `--fallback local|wait|fail` — override `[use] fallback` for this call.
 - `--detach` — start the job, print its id, exit 0; resume with
