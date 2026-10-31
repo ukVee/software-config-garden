@@ -46,6 +46,17 @@ fn stage_runnerd(dir: &Path) -> PathBuf {
     let mut perms = std::fs::metadata(&dst).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&dst, perms).unwrap();
+    // The payload resolves its sandbox helpers from beside itself
+    // (`SandboxBinaries::next_to_runnerd`), and the skeleton step now runs
+    // through them (M1) — stage them next to the copy.
+    let exe = std::env::current_exe().unwrap();
+    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    for name in ["softfig-sandbox-init", "softfig-sandbox-forward", "softfig-sandbox-collect"] {
+        let helper = profile_dir.join(name);
+        if helper.exists() {
+            std::fs::copy(&helper, dir.join(name)).unwrap();
+        }
+    }
     dst
 }
 

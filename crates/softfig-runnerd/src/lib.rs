@@ -32,6 +32,7 @@ pub mod jobs;
 pub mod keys;
 pub mod log;
 pub mod proxy;
+pub mod skeleton_step;
 pub mod source_step;
 pub mod state;
 pub mod systemd;

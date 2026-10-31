@@ -28,7 +28,7 @@ mod seccomp;
 
 pub use policy::{Bind, BindMode, FsRule, Network, Policy, ProxyConfig, SeccompDeny, TmpfsMount, EGRESS_SOCKET};
 pub use profiles::{
-    profile_collect, profile_fetch, profile_ingest, profile_materialize, profile_run,
-    profile_run_egress, JobContext,
+    profile_collect, profile_fetch, profile_ingest, profile_materialize, profile_probe,
+    profile_run, profile_run_egress, profile_skeleton, JobContext, SKELETON_OUT,
 };
 pub use seccomp::build_seccomp_filter;

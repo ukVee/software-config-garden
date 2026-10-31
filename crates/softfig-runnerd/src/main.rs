@@ -90,6 +90,12 @@ fn main() -> ExitCode {
     // `--source-step <spec> <result>`: the short-lived source unit's payload
     // (negotiate, or ingest + verify + materialize), every git call run inside
     // a sandbox profile (pre-merge review M1).
+    // `--sandbox-skeleton <src> <out>`: the helper mode the executor runs
+    // *inside* a sandbox to walk the untrusted tree (M1); first argument only.
+    if std::env::args().nth(1).as_deref() == Some("--sandbox-skeleton") {
+        let argv: Vec<String> = std::env::args().collect();
+        return sandbox_skeleton_payload(&argv);
+    }
     if std::env::args().any(|a| a == "--source-step") {
         let argv: Vec<String> = std::env::args().collect();
         return source_step_payload(&argv);
@@ -147,6 +153,21 @@ fn main() -> ExitCode {
     }
     let _ = wire_thread.join();
     ExitCode::SUCCESS
+}
+
+/// The in-sandbox skeleton helper (`--sandbox-skeleton <src> <out>`).
+fn sandbox_skeleton_payload(argv: &[String]) -> ExitCode {
+    let (Some(src), Some(out)) = (argv.get(2), argv.get(3)) else {
+        eprintln!("softfig-runnerd: --sandbox-skeleton needs <src> and <out>");
+        return ExitCode::from(2);
+    };
+    match softfig_runnerd::skeleton_step::helper_main(Path::new(src), Path::new(out)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("softfig-runnerd sandbox-skeleton: {e}");
+            ExitCode::from(254)
+        }
+    }
 }
 
 /// Dispatch the source unit's payload mode (`--source-step <spec> <result>`).

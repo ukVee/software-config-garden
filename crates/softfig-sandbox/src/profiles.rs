@@ -65,6 +65,9 @@ fn seccomp_deny() -> SeccompDeny {
     }
 }
 
+/// Where [`profile_skeleton`] mounts its writable output directory.
+pub const SKELETON_OUT: &str = "/skeleton-out";
+
 /// The common layers every runner profile shares.
 fn base(ctx: &JobContext) -> Policy {
     let mut policy = Policy {
@@ -106,6 +109,25 @@ fn base(ctx: &JobContext) -> Policy {
     policy.env.insert("RUSTUP_HOME".into(), "/opt/toolchain".into());
 
     policy
+}
+
+/// Skeleton extraction: walks the attacker-supplied materialized tree, so it
+/// runs here and not in the executor's own context (pre-merge review M1). The
+/// tree is read-only at `/src`; the one writable path is `out` at
+/// [`SKELETON_OUT`], where the helper writes the skeleton and its summary.
+pub fn profile_skeleton(ctx: &JobContext, out: PathBuf) -> Policy {
+    let mut p = base(ctx);
+    p.ro_binds.push(Bind::ro(&ctx.src, "/src"));
+    p.rw_binds.push(Bind::rw(out, SKELETON_OUT));
+    p.chdir = Some(SKELETON_OUT.into());
+    p
+}
+
+/// Toolchain probe (`rustc -vV`): just the base view — the toolchain, no
+/// source, no cargo home, no network, no state root. The channel the tree pins
+/// rides on `RUSTUP_TOOLCHAIN`, set by the caller.
+pub fn profile_probe(ctx: &JobContext) -> Policy {
+    base(ctx)
 }
 
 /// Ingest: the runner's bare mirror is rw; git runs here, never in runnerd's
@@ -276,6 +298,28 @@ mod tests {
         assert!(p.rw_binds.iter().any(|b| b.dest.as_path() == Path::new(EGRESS_SOCKET)));
         // Still the full run view.
         assert!(p.rw_binds.iter().any(|b| b.dest.as_path() == Path::new("/src")));
+    }
+
+    #[test]
+    fn skeleton_profile_reads_src_and_writes_only_its_out_dir() {
+        let p = profile_skeleton(&ctx(), "/tmp/skel-work".into());
+        assert_eq!(p.network, Network::None);
+        assert!(p.ro_binds.iter().any(|b| b.dest.as_path() == Path::new("/src")));
+        assert!(!p.rw_binds.iter().any(|b| b.dest.as_path() == Path::new("/src")));
+        let rw: Vec<_> = p.rw_binds.iter().map(|b| b.dest.as_path()).collect();
+        assert_eq!(rw, [Path::new(SKELETON_OUT)]);
+    }
+
+    #[test]
+    fn probe_profile_is_the_bare_base_view() {
+        let p = profile_probe(&ctx());
+        assert_eq!(p.network, Network::None);
+        assert!(p.rw_binds.is_empty(), "the probe writes nothing");
+        // No source, no cargo home, no cache: only the system view + toolchain.
+        for dest in ["/src", "/opt/cargo-home", "/cache/target"] {
+            assert!(!p.ro_binds.iter().any(|b| b.dest.as_path() == Path::new(dest)), "{dest}");
+        }
+        assert!(p.ro_binds.iter().any(|b| b.dest.as_path() == Path::new("/opt/toolchain")));
     }
 
     #[test]

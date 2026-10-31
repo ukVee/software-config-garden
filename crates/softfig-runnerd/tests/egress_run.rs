@@ -5,6 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::Command;
 
 use softfig_runnerd::executor::execute;
@@ -22,6 +23,7 @@ fn sandbox_bins() -> SandboxBinaries {
         profile_dir.join("softfig-sandbox-init"),
         profile_dir.join("softfig-sandbox-forward"),
         profile_dir.join("softfig-sandbox-collect"),
+        PathBuf::from(env!("CARGO_BIN_EXE_softfig-runnerd")),
     )
 }
 

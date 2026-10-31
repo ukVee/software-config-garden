@@ -24,10 +24,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use softfig_sandbox::{
-    profile_collect, profile_fetch, profile_run, profile_run_egress, Bind, JobContext, Policy,
-    ProxyConfig,
+    profile_collect, profile_fetch, profile_probe, profile_run, profile_run_egress,
+    Bind, JobContext, Policy, ProxyConfig,
 };
-use softfig_source::extract_skeleton;
 
 use crate::attestation::ToolchainInfo;
 use crate::config::ServeConfig;
@@ -35,12 +34,20 @@ use crate::error::{Error, Result};
 use crate::fetch::toolchain_missing;
 use crate::log::LogSink;
 use crate::proxy::EgressProxy;
+use crate::skeleton_step::extract_in_sandbox;
 
 /// In-sandbox mount points for the helper binaries (mirrors the install
 /// convention the fetch harness uses; the proxy socket mounts at `EGRESS_SOCKET`).
 const SHIM_MOUNT: &str = "/softfig-sandbox-init";
 const FORWARDER_MOUNT: &str = "/softfig-sandbox-forward";
 const COLLECT_MOUNT: &str = "/softfig-sandbox-collect";
+/// The runnerd binary itself, bound read-only so the skeleton step can run its
+/// `--sandbox-skeleton` helper mode (spec §7.1 / pre-merge review M1).
+pub(crate) const RUNNERD_MOUNT: &str = "/softfig-runnerd";
+/// The skeleton helper's summary, written beside the skeleton in the output dir.
+pub(crate) const SKELETON_SUMMARY: &str = "summary.json";
+/// The skeleton tree's directory inside the output dir.
+pub(crate) const SKELETON_DIR: &str = "skeleton";
 
 /// The loopback TCP address the in-namespace forwarder listens on. A fresh net
 /// namespace makes a fixed port safe (spec §7.2).
@@ -56,19 +63,22 @@ pub struct SandboxBinaries {
     pub forwarder: PathBuf,
     /// `softfig-sandbox-collect` — BLAKE3s the artifact globs inside the view.
     pub collect: PathBuf,
+    /// The `softfig-runnerd` binary — run inside the sandbox in its
+    /// `--sandbox-skeleton` mode to walk the untrusted tree.
+    pub runnerd: PathBuf,
 }
 
 impl SandboxBinaries {
     /// Explicit paths (tests, which can't rely on the install layout).
-    pub fn new(init: PathBuf, forwarder: PathBuf, collect: PathBuf) -> Self {
-        Self { init, forwarder, collect }
+    pub fn new(init: PathBuf, forwarder: PathBuf, collect: PathBuf, runnerd: PathBuf) -> Self {
+        Self { init, forwarder, collect, runnerd }
     }
 
     /// Resolve the helper binaries from the directory containing the running
     /// runnerd binary (production install convention: they sit beside it).
     pub fn next_to_runnerd() -> Result<Self> {
-        let dir = std::env::current_exe()
-            .map_err(Error::Io)?
+        let exe = std::env::current_exe().map_err(Error::Io)?;
+        let dir = exe
             .parent()
             .map(Path::to_path_buf)
             .ok_or_else(|| Error::Protocol("current_exe has no parent dir".into()))?;
@@ -76,6 +86,7 @@ impl SandboxBinaries {
             init: dir.join("softfig-sandbox-init"),
             forwarder: dir.join("softfig-sandbox-forward"),
             collect: dir.join("softfig-sandbox-collect"),
+            runnerd: exe,
         })
     }
 }
@@ -172,14 +183,14 @@ pub fn execute(
 ) -> Result<RunOutcome> {
     // 1. Extract the skeleton (manifests + lockfile + toolchain file) and check
     //    the toolchain *before* any sandbox runs (spec §7.2).
-    let skel_dir = tempfile::tempdir()?;
-    let skel = extract_skeleton(&ctx.src, skel_dir.path())
-        .map_err(|e| Error::Protocol(format!("skeleton extraction failed: {e}")))?;
+    //    The tree is attacker-supplied, so the walk runs in a sandbox (M1).
+    let extracted = extract_in_sandbox(ctx, bins)?;
+    let skel = &extracted.summary;
     if let Some(add_cmd) = toolchain_missing(skel.toolchain.as_deref(), serve) {
         return Err(Error::ToolchainMissing(add_cmd));
     }
     // The toolchain the run step will resolve (spec §8 `toolchain`).
-    let toolchain = toolchain_info(&ctx.toolchain, skel.toolchain.as_deref());
+    let toolchain = toolchain_info(ctx, skel.toolchain.as_deref(), bins);
 
     // A live egress proxy is needed when the fetch step has manifests to
     // resolve (cargo fetch) or the run step opts into network.
@@ -189,7 +200,7 @@ pub fn execute(
     // 2. Fetch, unless the tree has no manifests (nothing for cargo to resolve).
     if skel.manifests > 0 {
         let cfg = proxy.as_ref().expect("proxy started for the fetch step").config();
-        let exit = fetch_step(ctx, skel_dir.path(), &cfg, bins)?;
+        let exit = fetch_step(ctx, &extracted.root(), &cfg, bins)?;
         if exit != 0 {
             // A failed fetch is a failed job — a real result, not a runner-side
             // error (spec §9: only rejects trigger local fallback).
@@ -426,18 +437,23 @@ fn exit_code(out: &Output) -> i32 {
     out.status.code().unwrap_or(-1)
 }
 
-/// The runner's toolchain, as the run step will resolve it: `rustc -vV` under
-/// the runner's rustup home, pinned to the tree's channel when one is declared.
-/// On any failure (no rustc, a missing channel), returns an empty record — a
-/// rust job could not have run anyway, and `toolchain_missing` already rejects
-/// a declared channel the runner lacks before this point.
-fn toolchain_info(toolchain_home: &Path, channel: Option<&str>) -> ToolchainInfo {
-    let mut cmd = Command::new("rustc");
-    cmd.arg("-vV").env("RUSTUP_HOME", toolchain_home);
+/// The runner's toolchain, as the run step will resolve it: `rustc -vV` inside
+/// the probe profile (the toolchain bind only — no source, no state root; M1),
+/// pinned to the tree's channel when one is declared. On any failure (no rustc,
+/// a missing channel, no sandbox), returns an empty record — a rust job could
+/// not have run anyway, and `toolchain_missing` already rejects a declared
+/// channel the runner lacks before this point.
+fn toolchain_info(
+    ctx: &JobContext,
+    channel: Option<&str>,
+    bins: &SandboxBinaries,
+) -> ToolchainInfo {
+    let mut policy = profile_probe(ctx);
     if let Some(c) = channel {
-        cmd.env("RUSTUP_TOOLCHAIN", c);
+        policy.env.insert("RUSTUP_TOOLCHAIN".into(), c.to_string());
     }
-    match cmd.output() {
+    let cmd = ["rustc".to_string(), "-vV".to_string()];
+    match run_sandboxed(&policy, &cmd, bins, false, false) {
         Ok(out) if out.status.success() => parse_rustc_vv(&out.stdout),
         _ => ToolchainInfo::default(),
     }
