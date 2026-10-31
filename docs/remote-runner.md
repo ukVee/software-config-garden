@@ -20,15 +20,22 @@ Run these on the runner device (`sillyguy76`), as root or with sudo. **Rollback
 is last, fenced separately** — undo it only if the install misbehaves.
 
 ```sh
-# 1. Build + install the binary (system-wide, so the unit can run it).
+# 1. Build + install the daemon AND its three sandbox helpers, side by side:
+#    runnerd resolves the softfig-sandbox-* helpers next to its own binary
+#    (SandboxBinaries::next_to_runnerd), so a lone softfig-runnerd cannot run a job.
 cargo build --release --workspace
 install -Dm0755 target/release/softfig-runnerd /usr/local/bin/softfig-runnerd
+install -Dm0755 target/release/softfig-sandbox-init    /usr/local/bin/softfig-sandbox-init
+install -Dm0755 target/release/softfig-sandbox-forward /usr/local/bin/softfig-sandbox-forward
+install -Dm0755 target/release/softfig-sandbox-collect /usr/local/bin/softfig-sandbox-collect
 
 # 2. Create the softfig-runner system user (no login shell).
 install -Dm0644 packaging/sysusers.d/softfig-runner.conf /etc/sysusers.d/softfig-runner.conf
 systemd-sysusers
 
 # 3. Create the state root /var/lib/softfig-runner (0700, owned by the runner).
+#    The admin socket is NOT in it: the unit's RuntimeDirectory= makes
+#    /run/softfig-runner/ (0755) for admin.sock, so the owner uid can reach it.
 install -Dm0644 packaging/tmpfiles.d/softfig-runner.conf /etc/tmpfiles.d/softfig-runner.conf
 systemd-tmpfiles --create
 
@@ -49,6 +56,7 @@ start and you want it gone):
 ```sh
 systemctl disable --now softfig-runnerd
 rm /etc/systemd/system/softfig-runnerd.service
+rm /usr/local/bin/softfig-runnerd /usr/local/bin/softfig-sandbox-init /usr/local/bin/softfig-sandbox-forward /usr/local/bin/softfig-sandbox-collect
 rm /etc/sysusers.d/softfig-runner.conf
 rm /etc/tmpfiles.d/softfig-runner.conf
 systemd-sysusers  # re-reads; the account stays until you userdel it

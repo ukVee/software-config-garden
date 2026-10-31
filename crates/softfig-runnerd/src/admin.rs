@@ -243,7 +243,7 @@ pub fn call(socket: &Path, req: &AdminRequest) -> io::Result<Option<AdminRespons
 }
 
 /// A typed client for the runnerd admin socket. The CLI constructs one with the
-/// socket path (default `/var/lib/softfig-runner/admin.sock`) and calls the
+/// socket path (default `/run/softfig-runner/admin.sock`) and calls the
 /// verb helpers; it runs as the owner uid (a different uid from
 /// `softfig-runner`), so the server's `SO_PEERCRED` gate is what admits it.
 pub struct AdminClient {

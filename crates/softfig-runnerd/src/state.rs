@@ -10,6 +10,12 @@ use crate::error::Result;
 /// Default state root for the system service (spec §3.1).
 pub const DEFAULT_STATE_ROOT: &str = "/var/lib/softfig-runner";
 
+/// Default admin socket (spec §3.3). It lives in the unit's `RuntimeDirectory=`
+/// (`/run/softfig-runner/`, 0755), **not** under the 0700 state root: the owner
+/// uid is not the runner uid, so it needs search permission on the socket's
+/// directory. The `SO_PEERCRED` check on the socket is the actual gate.
+pub const DEFAULT_ADMIN_SOCKET: &str = "/run/softfig-runner/admin.sock";
+
 /// The runner's state root and the paths it owns. Everything under it is the
 /// runner's alone; the runner never reads a garden, and an escape landing here
 /// (the `softfig-runner` uid) must not reach anything else.

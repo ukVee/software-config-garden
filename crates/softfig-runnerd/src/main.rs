@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use softfig_runnerd::state::DEFAULT_STATE_ROOT;
+use softfig_runnerd::state::{DEFAULT_ADMIN_SOCKET, DEFAULT_STATE_ROOT};
 
 /// Default job-listener address. A port is not pinned by the spec; this is a
 /// stable default the two-device smoke (slice 008) can override.
@@ -61,7 +61,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "softfig-runnerd\n\n  --state-root <path>    (default {DEFAULT_STATE_ROOT})\n  --owner-uid <uid>      the uid allowed on the admin socket (or $SOFTFIG_RUNNER_OWNER_UID)\n  --admin-socket <path>  (default <state-root>/admin.sock)\n  --runner-listen <addr> (default {DEFAULT_RUNNER_LISTEN})\n  --no-mdns              disable the _softfig-runner._tcp announce"
+                    "softfig-runnerd\n\n  --state-root <path>    (default {DEFAULT_STATE_ROOT})\n  --owner-uid <uid>      the uid allowed on the admin socket (or $SOFTFIG_RUNNER_OWNER_UID)\n  --admin-socket <path>  (default {DEFAULT_ADMIN_SOCKET})\n  --runner-listen <addr> (default {DEFAULT_RUNNER_LISTEN})\n  --no-mdns              disable the _softfig-runner._tcp announce"
                 );
                 std::process::exit(0);
             }
@@ -72,7 +72,7 @@ fn parse_args() -> Result<Args, String> {
     let owner_uid = owner_uid.ok_or(
         "an owner uid is required: pass --owner-uid or set SOFTFIG_RUNNER_OWNER_UID",
     )?;
-    let admin_socket = admin_socket.unwrap_or_else(|| state_root.join("admin.sock"));
+    let admin_socket = admin_socket.unwrap_or_else(|| PathBuf::from(DEFAULT_ADMIN_SOCKET));
 
     Ok(Args {
         state_root,

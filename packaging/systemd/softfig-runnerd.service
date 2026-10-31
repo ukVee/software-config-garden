@@ -51,8 +51,17 @@ MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
 RestrictRealtime=yes
 SystemCallArchitectures=native
-# Admin socket only today; slice 003 (wire frames + mDNS) adds AF_INET/AF_INET6.
-RestrictAddressFamilies=AF_UNIX
+# AF_UNIX: the admin socket. AF_INET/AF_INET6: the job wire listener and the
+# mDNS announce. AF_NETLINK: mdns-sd enumerates interfaces (if-addrs) over a
+# NETLINK_ROUTE socket on Linux.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# The admin socket lives in /run/softfig-runner/, NOT under the 0700 state root:
+# the owner uid is not softfig-runner and needs search permission on the
+# socket's directory. The socket is 0666 and SO_PEERCRED (--owner-uid) is the
+# gate. systemd creates the directory (owned by User=) and removes it on stop.
+RuntimeDirectory=softfig-runner
+RuntimeDirectoryMode=0755
 
 # Headless daemon — errors only.
 StandardOutput=journal

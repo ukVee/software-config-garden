@@ -4,7 +4,7 @@
 //! `softfig-runner` uid. The runner's own identity is a delegated certificate
 //! the device identity signs; the CLI drives three things:
 //!
-//! * **runnerd's admin socket** (`/var/lib/softfig-runner/admin.sock` by
+//! * **runnerd's admin socket** (`/run/softfig-runner/admin.sock` by
 //!   default), gated by `SO_PEERCRED` to the owner uid — `enable`/`disable`/
 //!   `status`/`grant`/`revoke`/`apply`/`purge`/`toolchain list`/`store-cert`.
 //! * **keeperd** (unlocked) for the identity-key signing: `runner_sign_cert`
@@ -33,15 +33,16 @@ use softfig_runnerd::{
     admin::{AdminClient, ApplyArgs, GrantArgs, RevokeArgs, StoreCertArgs},
     cert::StoredCert,
     config::ServeConfig,
-    state::DEFAULT_STATE_ROOT,
+    state::DEFAULT_ADMIN_SOCKET,
 };
 
 /// Default certificate lifetime: 90 days (spec §3.1).
 const DEFAULT_LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
 
-/// Default admin socket path (`<state-root>/admin.sock`).
+/// Default admin socket path (`/run/softfig-runner/admin.sock`, outside the
+/// 0700 state root so the owner uid can reach it).
 fn default_admin_socket() -> PathBuf {
-    PathBuf::from(DEFAULT_STATE_ROOT).join("admin.sock")
+    PathBuf::from(DEFAULT_ADMIN_SOCKET)
 }
 
 #[derive(Subcommand, Debug)]

@@ -54,7 +54,7 @@ pub use jobs::{append_ndjson, Job, JobKey, JobRecord, JobTable, JOB_ID_LEN};
 pub use keys::RunnerKeys;
 pub use log::{read_framed_chunks, write_framed_chunk, DEFAULT_LOG_RING_BYTES, JobLogs, LogChunk, LogSink};
 pub use proxy::{host_allowed, EgressProxy};
-pub use state::{StateRoot, DEFAULT_STATE_ROOT};
+pub use state::{StateRoot, DEFAULT_ADMIN_SOCKET, DEFAULT_STATE_ROOT};
 pub use systemd::{
     battery_reject, on_battery, run_unit, stop_unit, unit_name, Caps, CapsHit, EnvSpec,
     JobReport, JobSpec, Manager, UnitResult, CANCELLED_EXIT, OOM_EXIT, POWER_SUPPLY_PATH,
