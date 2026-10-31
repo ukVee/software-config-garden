@@ -162,7 +162,8 @@ impl RunnerFixture {
             runner_transport_pubkey: keys.transport_pubkey(),
             runner_attest_pubkey: keys.attest_pubkey(),
             serial,
-            issued_at: NOW - 100,
+            // Issued as late as the lifetime cap allows (m6) for a long-lived cert.
+            issued_at: (expires_at - softfig_net::RUNNER_MAX_LIFETIME_SECS).max(NOW - 100),
             expires_at,
         };
         let cert_sig = signer.sign(&cert.signing_message()).to_bytes();
