@@ -480,6 +480,11 @@ pub struct StatusReply {
     /// Hex tip-commit hash, or null if no commits yet.
     pub tip: Option<String>,
     pub garden_root: String,
+    /// The directory holding the never-committed `.softfig/` sidecars (the
+    /// relocated state root in FUSE mode, the garden root otherwise). Empty from
+    /// a daemon that predates the field; clients then fall back to `garden_root`.
+    #[serde(default)]
+    pub state_dir: String,
     pub protocol_version: u8,
     /// Growlight: true when an unexpired relock token is armed for this garden
     /// (a `cycle`/`relock-arm` is in flight). `#[serde(default)]` keeps older

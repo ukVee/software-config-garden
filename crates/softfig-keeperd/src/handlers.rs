@@ -43,7 +43,7 @@ pub type HandlerResult = std::result::Result<serde_json::Value, (ErrorKind, Stri
 const PROJECT: &str = "softfig-keeperd";
 
 pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
-    let (state_label, tip_hex, garden_root, relock_expires_at, shared_key_divergence) = {
+    let (state_label, tip_hex, garden_root, state_dir, relock_expires_at, shared_key_divergence) = {
         let inner = daemon.inner.lock().unwrap();
         let tip_hex = match inner.repo.as_ref() {
             Some(repo) => repo.tip().ok().flatten().map(|h| h.to_string()),
@@ -57,6 +57,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
             inner.state.label().to_string(),
             tip_hex,
             inner.config.garden_root.clone(),
+            inner.config.state_dir().display().to_string(),
             relock_expires_at,
             // M5d slice 006: in-memory daemon field, safe under `inner`.
             inner.last_shared_key_divergence.clone(),
@@ -73,6 +74,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
         state: state_label,
         tip: tip_hex,
         garden_root: garden_root.display().to_string(),
+        state_dir,
         protocol_version: softfig_ipc::PROTOCOL_VERSION,
         relock_pending: relock_expires_at.is_some(),
         relock_expires_at,

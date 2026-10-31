@@ -120,7 +120,7 @@ pub fn run_remote_job(
     let repo = cwd.to_path_buf();
     let now = unix_now();
     let started_at = now;
-    let (outcome, logs, _events) = run_remote_collecting(
+    let result = run_remote_collecting(
         &local,
         &ring_identity,
         &Target::new(&endpoint, timeouts),
@@ -131,8 +131,11 @@ pub fn run_remote_job(
             create_bundle(&repo, &source_id, &commit, haves).map_err(|e| e.to_string())
         },
         now,
-    )
-    .map_err(|f| {
+    );
+    // Saved on the failure path too: a revocation learned from a refused
+    // runner is the very state the next attempt must not forget.
+    save_runner_cache(&cache, &cache_path);
+    let (outcome, logs, _events) = result.map_err(|f| {
         // A lost job may still be running on the runner: leave a `running` row
         // so the `softfig run attach <job>` the failure message names can find
         // the runner (the completed-job row is only written on success).
@@ -141,7 +144,6 @@ pub fn run_remote_job(
         }
         AttemptFailure::Runner(f)
     })?;
-    let _ = cache.save(&cache_path);
 
     let job_id = hex::encode(&offer.job_id);
     record_job(
@@ -185,7 +187,7 @@ pub fn start_detached_job(
     let commit = snapshot.commit;
     let repo = cwd.to_path_buf();
     let now = unix_now();
-    run_remote_start(
+    let result = run_remote_start(
         &local,
         &ring_identity,
         &Target::new(&endpoint, timeouts),
@@ -196,9 +198,9 @@ pub fn start_detached_job(
             create_bundle(&repo, &source_id, &commit, haves).map_err(|e| e.to_string())
         },
         now,
-    )
-    .map_err(AttemptFailure::Runner)?;
-    let _ = cache.save(&cache_path);
+    );
+    save_runner_cache(&cache, &cache_path);
+    result.map_err(AttemptFailure::Runner)?;
 
     let job_id = hex::encode(&offer.job_id);
     record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
@@ -231,7 +233,7 @@ pub fn attach_job(socket: &Path, job_id: &str) -> std::result::Result<CompletedR
     let (mut cache, cache_path) = load_runner_cache(socket)?;
     let timeouts = requester_timeouts(socket);
 
-    let (outcome, logs, _events) = run_remote_attach(
+    let result = run_remote_attach(
         &local,
         &ring_identity,
         &Target::new(&row.endpoint, timeouts),
@@ -239,8 +241,9 @@ pub fn attach_job(socket: &Path, job_id: &str) -> std::result::Result<CompletedR
         &job_id_bytes,
         0,
         unix_now(),
-    )?;
-    let _ = cache.save(&cache_path);
+    );
+    save_runner_cache(&cache, &cache_path);
+    let (outcome, logs, _events) = result?;
 
     record_attach_terminal(socket, &row.job_id, &outcome, &logs, row.started_at);
 
@@ -274,16 +277,17 @@ pub fn cancel_job(socket: &Path, job_id: &str) -> Result<CancelOutcome> {
     let (mut cache, cache_path) = load_runner_cache(socket)?;
     let timeouts = requester_timeouts(socket);
 
-    match run_remote_cancel(
+    let result = run_remote_cancel(
         &local,
         &ring_identity,
         &Target::new(&row.endpoint, timeouts),
         &mut cache,
         &job_id_bytes,
         unix_now(),
-    ) {
+    );
+    save_runner_cache(&cache, &cache_path);
+    match result {
         Ok(CancelOutcome::Cancelled) => {
-            let _ = cache.save(&cache_path);
             // A row that already holds a terminal outcome keeps it: the runner
             // may answer `cancelled` for a job whose end the row has recorded.
             if row.exit.is_none() {
@@ -710,7 +714,7 @@ fn resolve_runner_with(
     if let Some(endpoint) = browse(&fingerprint) {
         if let Some((mut cache, path)) = cache {
             cache.set_endpoint(&fingerprint, &endpoint);
-            let _ = cache.save(&path);
+            save_runner_cache(&cache, &path);
         }
         return Ok((endpoint, device_id));
     }
@@ -741,20 +745,6 @@ fn resolve_peer(socket: &Path, query: &str) -> Result<softfig_ipc::verbs::PairPe
         .ok_or_else(|| anyhow!("no ring peer matches {query:?} — pair it first"))
 }
 
-/// The garden root (state root), read from keeperd's `status` — locates the
-/// never-committed `.softfig/runners.toml` cert sidecar (spec §3.1).
-fn garden_root(socket: &Path) -> Result<PathBuf> {
-    let reply: StatusReply = serde_json::from_value(daemon_call(
-        socket,
-        op::STATUS,
-        serde_json::Value::Null,
-    )?)?;
-    Ok(PathBuf::from(reply.garden_root))
-}
-
-/// Load (or empty) the runner cert cache from `<garden>/.softfig/runners.toml`
-/// (spec §3.1). A missing or corrupt cache is empty — certs are re-learnable
-/// via an `XX` handshake.
 /// The deadlines for dialing and talking to a runner: `[use] connect_timeout`
 /// from `config/runner.toml`, and the library default for the read deadline. A
 /// config that cannot be read here has already failed `load_config` for the
@@ -769,11 +759,50 @@ fn requester_timeouts(socket: &Path) -> Timeouts {
     timeouts
 }
 
+/// The directory holding the never-committed `.softfig/` sidecars, read from
+/// keeperd's `status` (spec §3.1). In FUSE mode that is the relocated state
+/// root, NOT the garden mount; a daemon that predates `state_dir` reports it
+/// empty and its `garden_root` is the state root.
+fn sidecar_root(socket: &Path) -> Result<PathBuf> {
+    let reply: StatusReply = serde_json::from_value(daemon_call(
+        socket,
+        op::STATUS,
+        serde_json::Value::Null,
+    )?)?;
+    Ok(PathBuf::from(if reply.state_dir.is_empty() {
+        reply.garden_root
+    } else {
+        reply.state_dir
+    }))
+}
+
+/// Load (or empty) the runner cert cache from `<state_dir>/.softfig/runners.toml`
+/// (spec §3.1). A missing file is an empty cache (first contact), but an
+/// unreadable or corrupt one is an error naming the file: the cache holds the
+/// revocations this requester has learned, and silently starting empty would
+/// forget them. The fix is the operator's (repair or delete the file).
 fn load_runner_cache(socket: &Path) -> Result<(RunnerCache, PathBuf)> {
-    let root = garden_root(socket)?;
-    let path = runner_cache_path(&root);
-    let cache = RunnerCache::load(&path).unwrap_or_default();
+    let path = runner_cache_path(&sidecar_root(socket)?);
+    let cache = RunnerCache::load(&path).map_err(|e| {
+        anyhow!(
+            "the runner certificate cache {} is unreadable ({e}); repair or delete it — \
+             refusing to run with an empty cache that would forget learned revocations",
+            path.display()
+        )
+    })?;
     Ok((cache, path))
+}
+
+/// Persist the cert cache, loudly on failure. Callers hold a job outcome (or a
+/// typed runner failure) that must still reach the user, so a save error is a
+/// stderr warning rather than a replacement for it — but never silent.
+fn save_runner_cache(cache: &RunnerCache, path: &Path) {
+    if let Err(e) = cache.save(path) {
+        eprintln!(
+            "softfig: warning: could not save the runner certificate cache {}: {e}",
+            path.display()
+        );
+    }
 }
 
 /// A random 128-bit job id (spec §6 step 1), from `/dev/urandom`.
@@ -847,6 +876,12 @@ mod resolve_tests {
     /// A keeperd that answers `status` and `pair_list` for one ring peer whose
     /// only ring endpoint is [`KEEPERD_ENDPOINT`].
     fn fake_keeperd() -> Fake {
+        fake_keeperd_with_state_dir(None)
+    }
+
+    /// [`fake_keeperd`] whose `status` also reports `state_dir` (a FUSE-mode
+    /// daemon, whose sidecars are NOT under `garden_root`).
+    fn fake_keeperd_with_state_dir(state_dir: Option<PathBuf>) -> Fake {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("keeperd.sock");
         let garden = dir.path().join("garden");
@@ -860,10 +895,16 @@ mod resolve_tests {
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 let req: Request = serde_json::from_str(&line).unwrap();
                 let data = match req.op.as_str() {
-                    op::STATUS => serde_json::json!({
-                        "state": "unlocked", "tip": null,
-                        "garden_root": garden_s, "protocol_version": 1,
-                    }),
+                    op::STATUS => {
+                        let mut status = serde_json::json!({
+                            "state": "unlocked", "tip": null,
+                            "garden_root": garden_s, "protocol_version": 1,
+                        });
+                        if let Some(dir) = &state_dir {
+                            status["state_dir"] = dir.display().to_string().into();
+                        }
+                        status
+                    }
                     op::PAIR_LIST => serde_json::json!({ "peers": [{
                         "fingerprint": fp, "name": "sillyguy76",
                         "transport_pubkey": hex::encode([8u8; 32]),
@@ -901,6 +942,52 @@ mod resolve_tests {
         // …and the sighting is remembered in the never-committed cert sidecar.
         let cache = RunnerCache::load(&runner_cache_path(&fake.garden)).unwrap();
         assert_eq!(cache.endpoint(&fake.fingerprint), Some(RUNNER_ENDPOINT));
+    }
+
+    #[test]
+    fn the_sidecar_lives_under_keeperds_state_dir_not_the_garden_root() {
+        let state = tempfile::tempdir().unwrap();
+        let fake = fake_keeperd_with_state_dir(Some(state.path().to_path_buf()));
+        let (_, path) = load_runner_cache(&fake.socket).unwrap();
+        assert_eq!(path, runner_cache_path(state.path()));
+        resolve_runner_with(&fake.socket, None, &peers(), &|_| Some(RUNNER_ENDPOINT.into()))
+            .unwrap();
+        assert!(path.exists(), "the sighting is saved beside keeperd's state");
+        assert!(!runner_cache_path(&fake.garden).exists(), "nothing lands in the garden root");
+    }
+
+    #[test]
+    fn a_daemon_without_state_dir_falls_back_to_the_garden_root() {
+        let fake = fake_keeperd();
+        let (_, path) = load_runner_cache(&fake.socket).unwrap();
+        assert_eq!(path, runner_cache_path(&fake.garden));
+    }
+
+    #[test]
+    fn a_corrupt_sidecar_fails_closed_naming_the_file() {
+        let fake = fake_keeperd();
+        let path = runner_cache_path(&fake.garden);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "this is [not valid toml").unwrap();
+
+        let err = load_runner_cache(&fake.socket).unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("unreadable"), "{err}");
+
+        // The endpoint memo must not paper over (or overwrite) a corrupt file.
+        let _ = resolve_runner_with(&fake.socket, None, &peers(), &|_| Some(RUNNER_ENDPOINT.into()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "this is [not valid toml");
+    }
+
+    #[test]
+    fn a_failed_save_is_reported_not_swallowed() {
+        // The sidecar's parent is a regular file, so `create_dir_all` fails.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".softfig"), b"in the way").unwrap();
+        let path = runner_cache_path(dir.path());
+        assert!(RunnerCache::default().save(&path).is_err());
+        // `save_runner_cache` must not panic on that error (it warns on stderr).
+        save_runner_cache(&RunnerCache::default(), &path);
     }
 
     #[test]
