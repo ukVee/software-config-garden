@@ -84,19 +84,57 @@ fn run_git(
     config: &[(&str, &str)],
     args: &[&str],
 ) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("git");
-    if let Some(d) = dir {
-        cmd.arg("-C").arg(d);
+    HostGit.run(&GitCall { dir, env, config, args })
+}
+
+/// One `git` invocation: an optional `-C` directory, extra env vars, `-c`
+/// config pairs and the subcommand argv. Every path in a call is a path *as the
+/// executing [`GitExec`] sees it* (inside a sandbox, that is the sandbox's
+/// view, not the host's).
+#[derive(Debug, Clone, Copy)]
+pub struct GitCall<'a> {
+    pub dir: Option<&'a Path>,
+    pub env: &'a [(&'a str, &'a str)],
+    pub config: &'a [(&'a str, &'a str)],
+    pub args: &'a [&'a str],
+}
+
+/// Where a runner-side `git` actually runs. The runner implements this over a
+/// `softfig-sandbox` profile so the bundle parser never runs in its own
+/// process (spec §4.4); [`HostGit`] is the plain child process the requester
+/// side and the tests use. Returns stdout; a non-zero exit is an
+/// [`Error::Git`].
+pub trait GitExec {
+    fn run(&self, call: &GitCall<'_>) -> Result<Vec<u8>>;
+}
+
+/// `git` as a direct child process of the caller.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostGit;
+
+impl GitExec for HostGit {
+    fn run(&self, call: &GitCall<'_>) -> Result<Vec<u8>> {
+        let mut cmd = Command::new("git");
+        if let Some(d) = call.dir {
+            cmd.arg("-C").arg(d);
+        }
+        for (k, v) in call.config {
+            cmd.arg("-c").arg(format!("{k}={v}"));
+        }
+        cmd.args(call.args);
+        cmd.stdin(Stdio::null());
+        for (k, v) in call.env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output()?;
+        git_result(call.args, out)
     }
-    for (k, v) in config {
-        cmd.arg("-c").arg(format!("{k}={v}"));
-    }
-    cmd.args(args);
-    cmd.stdin(Stdio::null());
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = cmd.output()?;
+}
+
+/// Turn a finished `git` process into its stdout, or an [`Error::Git`] naming
+/// the subcommand. Shared by every [`GitExec`] so a failure reads the same
+/// wherever git ran.
+pub fn git_result(args: &[&str], out: std::process::Output) -> Result<Vec<u8>> {
     if !out.status.success() {
         return Err(Error::Git {
             cmd: format!("git {}", args.join(" ")),
@@ -112,9 +150,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
-/// Run `git` in `dir` with the runner hardening config (runner side).
-fn git_runner(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = run_git(Some(dir), &[], RUNNER_GIT_CONFIG, args)?;
+/// Run `git` in `dir` with the runner hardening config (runner side), through
+/// `exec`.
+fn git_runner_with(exec: &dyn GitExec, dir: &Path, args: &[&str]) -> Result<String> {
+    let out = exec.run(&GitCall { dir: Some(dir), env: &[], config: RUNNER_GIT_CONFIG, args })?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -272,7 +311,15 @@ pub fn negotiate_tips(mirror: &Path) -> Result<HaveTips> {
     if !mirror.exists() {
         return Ok(HaveTips::default());
     }
-    let out = git_runner(
+    negotiate_tips_with(&HostGit, mirror)
+}
+
+/// [`negotiate_tips`] over an arbitrary [`GitExec`]. The mirror must exist (the
+/// caller decides that, on the host, before any sandbox is built); `mirror` is
+/// the path as `exec` sees it.
+pub fn negotiate_tips_with(exec: &dyn GitExec, mirror: &Path) -> Result<HaveTips> {
+    let out = git_runner_with(
+        exec,
         mirror,
         &["for-each-ref", "--format=%(objectname)", "refs/softfig/snap"],
     )?;
@@ -286,7 +333,7 @@ pub fn negotiate_tips(mirror: &Path) -> Result<HaveTips> {
         tips.push(
             hex::decode(line).map_err(|e| Error::Bundle(format!("bad tip {line}: {e}")))?,
         );
-        if let Ok(parent) = git_runner(mirror, &["rev-parse", &format!("{line}^")]) {
+        if let Ok(parent) = git_runner_with(exec, mirror, &["rev-parse", &format!("{line}^")]) {
             let parent = parent.trim();
             if !parent.is_empty() {
                 commits.push(
@@ -304,18 +351,34 @@ pub fn negotiate_tips(mirror: &Path) -> Result<HaveTips> {
 /// hardening config so hooks, fsmonitor, and every network transport are off
 /// and the objects are fsck-checked on arrival.
 pub fn ingest_bundle(mirror: &Path, source_id: &SourceId, bundle: &[u8]) -> Result<()> {
-    if !mirror.exists() {
-        run_git(None, &[], &[], &["init", "--bare", path_str(mirror, "mirror")?])?;
-    }
     let mut tmp = tempfile::NamedTempFile::new()?;
     tmp.write_all(bundle)?;
     tmp.flush()?;
+    ingest_bundle_with(&HostGit, mirror, !mirror.exists(), source_id, tmp.path())
+}
+
+/// [`ingest_bundle`] over an arbitrary [`GitExec`], from a bundle *file*.
+/// `init` says whether the mirror still needs `git init --bare` (decided by the
+/// caller on the host: inside a sandbox the mirror directory already exists, as
+/// the bind target). `mirror` and `bundle` are paths as `exec` sees them.
+pub fn ingest_bundle_with(
+    exec: &dyn GitExec,
+    mirror: &Path,
+    init: bool,
+    source_id: &SourceId,
+    bundle: &Path,
+) -> Result<()> {
+    if init {
+        exec.run(&GitCall {
+            dir: None,
+            env: &[],
+            config: &[],
+            args: &["init", "--bare", path_str(mirror, "mirror")?],
+        })?;
+    }
     let refname = snapshot_ref(source_id);
     let refspec = format!("+{refname}:{refname}");
-    git_runner(
-        mirror,
-        &["fetch", path_str(tmp.path(), "bundle")?, refspec.as_str()],
-    )?;
+    git_runner_with(exec, mirror, &["fetch", path_str(bundle, "bundle")?, refspec.as_str()])?;
     Ok(())
 }
 
@@ -327,17 +390,27 @@ pub fn verify_snapshot(
     source_id: &SourceId,
     snapshot_commit: &[u8],
 ) -> Result<()> {
+    verify_snapshot_with(&HostGit, mirror, source_id, snapshot_commit)
+}
+
+/// [`verify_snapshot`] over an arbitrary [`GitExec`].
+pub fn verify_snapshot_with(
+    exec: &dyn GitExec,
+    mirror: &Path,
+    source_id: &SourceId,
+    snapshot_commit: &[u8],
+) -> Result<()> {
     let commit_hex = hex::encode(snapshot_commit);
     let refname = snapshot_ref(source_id);
 
-    let tip = git_runner(mirror, &["rev-parse", &format!("{refname}^{{commit}}")])
+    let tip = git_runner_with(exec, mirror, &["rev-parse", &format!("{refname}^{{commit}}")])
         .map_err(|_| Error::SourceMismatch(format!("snapshot ref {refname} not ingested")))?;
     if tip != commit_hex {
         return Err(Error::SourceMismatch(format!(
             "ingested {tip} != offered snapshot commit {commit_hex}"
         )));
     }
-    let tree = git_runner(mirror, &["rev-parse", &format!("{commit_hex}^{{tree}}")])
+    let tree = git_runner_with(exec, mirror, &["rev-parse", &format!("{commit_hex}^{{tree}}")])
         .map_err(|_| Error::SourceMismatch(format!("snapshot commit {commit_hex} not ingested")))?;
     if tree != source_id.hex() {
         return Err(Error::SourceMismatch(format!(
@@ -360,28 +433,45 @@ pub fn materialize(
     src: &Path,
     git_metadata: bool,
 ) -> Result<()> {
-    let commit_hex = hex::encode(snapshot_commit);
     std::fs::create_dir_all(src)?;
-
     let tmp = tempfile::NamedTempFile::new()?;
-    let index_path = path_str(tmp.path(), "temp index")?.to_string();
+    materialize_with(&HostGit, mirror, source_id, snapshot_commit, src, tmp.path(), git_metadata)
+}
+
+/// [`materialize`] over an arbitrary [`GitExec`]. `src` must already exist and
+/// `index` is a scratch path for the temporary index; `mirror`, `src` and
+/// `index` are paths as `exec` sees them.
+pub fn materialize_with(
+    exec: &dyn GitExec,
+    mirror: &Path,
+    source_id: &SourceId,
+    snapshot_commit: &[u8],
+    src: &Path,
+    index: &Path,
+    git_metadata: bool,
+) -> Result<()> {
+    let commit_hex = hex::encode(snapshot_commit);
     let env: &[(&str, &str)] = &[
-        ("GIT_INDEX_FILE", index_path.as_str()),
+        ("GIT_INDEX_FILE", path_str(index, "temp index")?),
         ("GIT_DIR", path_str(mirror, "mirror")?),
         ("GIT_WORK_TREE", path_str(src, "src")?),
     ];
 
-    run_git(None, env, RUNNER_GIT_CONFIG, &["read-tree", commit_hex.as_str()])?;
-    run_git(None, env, RUNNER_GIT_CONFIG, &["checkout-index", "-a", "-f"])?;
+    let call = |args: &[&str]| {
+        exec.run(&GitCall { dir: None, env, config: RUNNER_GIT_CONFIG, args }).map(drop)
+    };
+    call(&["read-tree", commit_hex.as_str()])?;
+    call(&["checkout-index", "-a", "-f"])?;
 
     if git_metadata {
-        add_git_metadata(src, mirror, source_id, commit_hex.as_str())?;
+        add_git_metadata(exec, src, mirror, source_id, commit_hex.as_str())?;
     }
     Ok(())
 }
 
 /// A depth-1 throwaway repo of the snapshot commit inside `src` (spec §4.4).
 fn add_git_metadata(
+    exec: &dyn GitExec,
     src: &Path,
     mirror: &Path,
     source_id: &SourceId,
@@ -390,13 +480,14 @@ fn add_git_metadata(
     // The throwaway repo runs under the SAME hardening: `core.hooksPath=/dev/null`
     // so a tree that smuggled a `.git/hooks` path (were it not already rejected
     // at ingest by fsck) can never execute on checkout.
-    git_runner(src, &["init", "-q"])?;
+    git_runner_with(exec, src, &["init", "-q"])?;
     let refname = snapshot_ref(source_id);
-    git_runner(
+    git_runner_with(
+        exec,
         src,
         &["fetch", "--depth=1", path_str(mirror, "mirror")?, refname.as_str()],
     )?;
-    git_runner(src, &["checkout", "--detach", "-f", commit_hex])?;
+    git_runner_with(exec, src, &["checkout", "--detach", "-f", commit_hex])?;
     Ok(())
 }
 
