@@ -501,7 +501,7 @@ mod tests {
         use softfig_ipc::verbs::{RunnerSignCertReply, RunnerSignRevokeReply};
 
         let (_g, daemon) = unlocked();
-        let now = 1_800_000_000i64;
+        let now = handlers::unix_now();
 
         // Arbitrary (but correctly-shaped) runner public keys; keeperd signs
         // whatever bytes they produce, so no real keypair is needed.
@@ -595,6 +595,45 @@ mod tests {
         let (kind, msg) = err_of(resp);
         assert_eq!(kind, ErrorKind::BadArgs);
         assert!(msg.contains("after issued_at"), "{msg}");
+    }
+
+    /// m6: keeperd signs at most `RUNNER_MAX_LIFETIME_SECS` and never a cert
+    /// issued from the future, whatever window the caller asks for.
+    #[test]
+    fn runner_sign_cert_clamps_lifetime_and_refuses_future_issue() {
+        use softfig_ipc::verbs::RunnerSignCertReply;
+        use softfig_net::runner_cert::RUNNER_MAX_LIFETIME_SECS;
+
+        let (_g, daemon) = unlocked();
+        let now = handlers::unix_now();
+        let sign = |issued_at: i64, expires_at: i64| {
+            dispatch(
+                &daemon,
+                Request::new(
+                    softfig_ipc::op::RUNNER_SIGN_CERT,
+                    serde_json::json!({
+                        "runner_transport_pubkey": "ab".repeat(32),
+                        "runner_attest_pubkey": "cd".repeat(32),
+                        "issued_at": issued_at,
+                        "expires_at": expires_at,
+                    }),
+                ),
+            )
+        };
+
+        // A ten-year request comes back as a 90-day cert that still verifies.
+        match sign(now, now + 10 * 365 * 24 * 60 * 60) {
+            Response::Ok { data, .. } => {
+                let reply: RunnerSignCertReply = serde_json::from_value(data).unwrap();
+                assert_eq!(reply.cert.expires_at, now + RUNNER_MAX_LIFETIME_SECS);
+            }
+            other => panic!("runner_sign_cert failed: {other:?}"),
+        }
+
+        // An `issued_at` a day ahead is refused outright.
+        let (kind, msg) = err_of(sign(now + 86_400, now + 2 * 86_400));
+        assert_eq!(kind, ErrorKind::BadArgs);
+        assert!(msg.contains("future"), "{msg}");
     }
 
     /// `runner_sign_offer` signs an offer whose signature verifies via

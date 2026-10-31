@@ -44,6 +44,16 @@ pub const RUNNER_SERIAL_LEN: usize = 16;
 /// Default certificate lifetime in seconds: 90 days (spec §3.1).
 pub const RUNNER_DEFAULT_LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
 
+/// The longest validity window a certificate may carry. Equal to the default:
+/// the 90 days of spec §3.1 is a ceiling, not just a CLI default, so keeperd
+/// clamps what it signs to it and [`verify`] rejects anything longer.
+pub const RUNNER_MAX_LIFETIME_SECS: i64 = RUNNER_DEFAULT_LIFETIME_SECS;
+
+/// How far into the future an `issued_at` may sit before [`verify`] rejects the
+/// certificate — slack for clock drift between the signing and verifying
+/// device, nothing more.
+pub const RUNNER_CLOCK_SKEW_SECS: i64 = 5 * 60;
+
 /// One delegated runner certificate. The exact fields of spec §3.1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunnerCert {
@@ -99,7 +109,9 @@ pub fn signing_message(cert: &RunnerCert) -> Vec<u8> {
 /// Checks, in order:
 /// 1. the certificate's `device_id` equals `ring_identity` (it is signed by the
 ///    device it claims — the identity the requester already holds in its ring);
-/// 2. it has not yet expired (`now < expires_at`);
+/// 2. its window is well-formed and sane: positive, no longer than
+///    [`RUNNER_MAX_LIFETIME_SECS`], `issued_at` no further ahead than
+///    [`RUNNER_CLOCK_SKEW_SECS`], and not yet expired (`now < expires_at`);
 /// 3. its serial is not in `revoked_serials`;
 /// 4. `signature` verifies over [`signing_message`] under `device_id`.
 ///
@@ -117,8 +129,16 @@ pub fn verify(
     if cert.device_id != *ring_identity {
         return false;
     }
-    // 2. Not expired. A non-positive window is malformed and rejected too.
+    // 2. Not expired. A non-positive window is malformed, an over-long one is
+    // a cert nobody should have signed, and a far-future `issued_at` would
+    // keep the cert alive past its intended life once the clock catches up.
     if cert.expires_at <= cert.issued_at || now >= cert.expires_at {
+        return false;
+    }
+    if cert.expires_at.saturating_sub(cert.issued_at) > RUNNER_MAX_LIFETIME_SECS {
+        return false;
+    }
+    if cert.issued_at > now.saturating_add(RUNNER_CLOCK_SKEW_SECS) {
         return false;
     }
     // 3. Not revoked.
@@ -329,7 +349,7 @@ mod tests {
                 .to_bytes(),
             serial: [seed; RUNNER_SERIAL_LEN],
             issued_at: now() - 100,
-            expires_at: now() + RUNNER_DEFAULT_LIFETIME_SECS,
+            expires_at: now() - 100 + RUNNER_DEFAULT_LIFETIME_SECS,
         }
     }
 
@@ -417,6 +437,36 @@ mod tests {
             now(),
             &[]
         ));
+    }
+
+    /// m6: a validly signed cert with a window longer than the cap is refused —
+    /// "90 days" is a ceiling `verify` enforces, not a CLI default.
+    #[test]
+    fn over_long_lifetime_fails() {
+        let id = signer(1);
+        let mut cert = sample_cert(&id, 2);
+        cert.expires_at = cert.issued_at + RUNNER_MAX_LIFETIME_SECS + 1;
+        let sig = sign_cert(&id, &cert);
+        assert!(!verify(&cert, &sig, &cert.device_id, now(), &[]));
+        // Exactly the cap is still fine.
+        cert.expires_at = cert.issued_at + RUNNER_MAX_LIFETIME_SECS;
+        let sig = sign_cert(&id, &cert);
+        assert!(verify(&cert, &sig, &cert.device_id, now(), &[]));
+    }
+
+    /// m6: a far-future `issued_at` is refused; a few minutes of drift is not.
+    #[test]
+    fn future_issued_at_fails_beyond_clock_skew() {
+        let id = signer(1);
+        let mut cert = sample_cert(&id, 2);
+        cert.issued_at = now() + RUNNER_CLOCK_SKEW_SECS + 1;
+        cert.expires_at = cert.issued_at + 1000;
+        let sig = sign_cert(&id, &cert);
+        assert!(!verify(&cert, &sig, &cert.device_id, now(), &[]));
+        cert.issued_at = now() + RUNNER_CLOCK_SKEW_SECS;
+        cert.expires_at = cert.issued_at + 1000;
+        let sig = sign_cert(&id, &cert);
+        assert!(verify(&cert, &sig, &cert.device_id, now(), &[]));
     }
 
     #[test]

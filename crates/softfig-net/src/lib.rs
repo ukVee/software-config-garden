@@ -92,7 +92,7 @@ pub use replica::{
     ReplicaSink, ReplicaSource, ServeSummary, SubtreeSummary,
 };
 pub use ring::{ring_path, Ring, RingEntry};
-pub use runner_cert::{signing_message as runner_cert_signing_message, verify as verify_runner_cert, RunnerCert, RUNNER_CERT_DOMAIN, RUNNER_DEFAULT_LIFETIME_SECS, RUNNER_SERIAL_LEN};
+pub use runner_cert::{signing_message as runner_cert_signing_message, verify as verify_runner_cert, RunnerCert, RUNNER_CERT_DOMAIN, RUNNER_CLOCK_SKEW_SECS, RUNNER_DEFAULT_LIFETIME_SECS, RUNNER_MAX_LIFETIME_SECS, RUNNER_SERIAL_LEN};
 pub use runner::{
     connect_runner, offer_signing_bytes, run_job, run_job_collecting, run_remote,
     run_remote_attach, run_remote_cancel, run_remote_collecting, run_remote_start,

@@ -83,7 +83,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
 }
 
 /// Current unix time in seconds (saturating at 0 before the epoch).
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1453,7 +1453,9 @@ pub fn runner_sign_cert(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
     use softfig_ipc::verbs::{
         RunnerCertWire, RunnerSignCertArgs, RunnerSignCertReply,
     };
-    use softfig_net::runner_cert::{self, RUNNER_SERIAL_LEN};
+    use softfig_net::runner_cert::{
+        self, RUNNER_CLOCK_SKEW_SECS, RUNNER_MAX_LIFETIME_SECS, RUNNER_SERIAL_LEN,
+    };
 
     let args: RunnerSignCertArgs = serde_json::from_value(args)
         .map_err(|e| (ErrorKind::BadArgs, format!("runner_sign_cert args: {e}")))?;
@@ -1476,6 +1478,20 @@ pub fn runner_sign_cert(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         ));
     }
 
+    // The caller picks the window, so keeperd bounds it: a certificate is never
+    // issued from the future (verifiers reject it past a small clock skew) and
+    // never lives longer than the spec's ceiling. An over-long request is
+    // clamped, not refused; the reply carries the `expires_at` actually signed.
+    if args.issued_at > unix_now().saturating_add(RUNNER_CLOCK_SKEW_SECS) {
+        return Err((
+            ErrorKind::BadArgs,
+            format!("issued_at ({}) is in the future", args.issued_at),
+        ));
+    }
+    let expires_at = args
+        .expires_at
+        .min(args.issued_at.saturating_add(RUNNER_MAX_LIFETIME_SECS));
+
     let inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
     let session = inner.session.as_ref().expect("unlocked").clone();
@@ -1491,7 +1507,7 @@ pub fn runner_sign_cert(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         runner_attest_pubkey,
         serial,
         issued_at: args.issued_at,
-        expires_at: args.expires_at,
+        expires_at,
     };
     let signature = session.sign(&runner_cert::signing_message(&cert)).to_bytes();
 
