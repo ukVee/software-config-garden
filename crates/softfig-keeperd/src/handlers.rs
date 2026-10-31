@@ -1673,6 +1673,9 @@ pub fn runner_job_record(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         if let Some(h) = args.attestation_hash {
             existing.attestation_hash = Some(h);
         }
+        if let Some(a) = args.attestation {
+            existing.attestation = Some(a);
+        }
         if let Some(t) = args.finished_at {
             existing.finished_at = Some(t);
         }
@@ -1699,6 +1702,7 @@ pub fn runner_job_record(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
             finished_at: args.finished_at,
             exit: args.exit,
             attestation_hash: args.attestation_hash,
+            attestation: args.attestation,
             endpoint: args.endpoint,
             runner_identity: args.runner_identity,
             cancelled: args.cancelled,

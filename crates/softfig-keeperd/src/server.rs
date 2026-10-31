@@ -764,6 +764,7 @@ mod tests {
                     "started_at": 1_800_000_000i64,
                     "exit": 0,
                     "attestation_hash": "55".repeat(32),
+                    "attestation": "{\"attestation\":{},\"signature\":\"00\"}",
                     "finished_at": 1_800_000_100i64,
                     "log_base64": base64::engine::general_purpose::STANDARD.encode(log),
                 }),
@@ -804,6 +805,10 @@ mod tests {
         assert_eq!(show.env_names, vec!["RUST_LOG"]);
         let expect_hash = "55".repeat(32);
         assert_eq!(show.attestation_hash.as_deref(), Some(expect_hash.as_str()));
+        assert_eq!(
+            show.attestation.as_deref(),
+            Some("{\"attestation\":{},\"signature\":\"00\"}")
+        );
         assert_eq!(show.log_bytes, log.len());
 
         // log — the raw ring bytes round-trip (control sequences intact; the

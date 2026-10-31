@@ -1696,9 +1696,15 @@ pub struct RunnerJobRecordArgs {
     /// The job's own exit code (present once the job finished).
     #[serde(default)]
     pub exit: Option<i32>,
-    /// BLAKE3 of the signed attestation (lowercase hex); `None` for local runs.
+    /// The canonical `JobAttestation::hash()` (lowercase hex) — the same digest
+    /// the runner journals; `None` for local runs.
     #[serde(default)]
     pub attestation_hash: Option<String>,
+    /// The signed attestation (`SignedAttestation` JSON) the runner returned and
+    /// the requester verified; `None` for local runs. `show --attestation`
+    /// prints it.
+    #[serde(default)]
+    pub attestation: Option<String>,
     /// Unix seconds the run finished.
     #[serde(default)]
     pub finished_at: Option<i64>,
@@ -1758,6 +1764,9 @@ pub struct RunnerJobShowReply {
     pub finished_at: Option<i64>,
     pub exit: Option<i32>,
     pub attestation_hash: Option<String>,
+    /// The verified signed attestation (JSON), when the run had one.
+    #[serde(default)]
+    pub attestation: Option<String>,
     #[serde(rename = "where")]
     pub where_: String,
     pub state: String,

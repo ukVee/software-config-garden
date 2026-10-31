@@ -288,7 +288,10 @@ fn job_show(args: &JobArgs) -> Result<()> {
     }
     match reply.attestation_hash {
         Some(h) if args.attestation => {
-            println!("attestation: {h} (BLAKE3 of the signed attestation)");
+            println!("attestation: {h} (canonical hash of the signed attestation)");
+            if let Some(a) = &reply.attestation {
+                println!("{a}");
+            }
         }
         Some(_) => {} // shown only with --attestation
         None if args.attestation => println!("attestation: (none — local run)"),

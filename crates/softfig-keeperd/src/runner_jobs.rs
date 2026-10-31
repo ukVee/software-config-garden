@@ -93,6 +93,7 @@ pub struct RunnerJob {
     pub finished_at: Option<i64>,
     pub exit: Option<i32>,
     pub attestation_hash: Option<String>,
+    pub attestation: Option<String>,
     pub log: JobLogRing,
 }
 
@@ -139,6 +140,7 @@ impl RunnerJob {
             finished_at: self.finished_at,
             exit: self.exit,
             attestation_hash: self.attestation_hash.clone(),
+            attestation: self.attestation.clone(),
             where_: self.where_.clone(),
             state: self.state().to_string(),
             endpoint: self.endpoint.clone(),
@@ -270,6 +272,7 @@ mod tests {
             finished_at: None,
             exit: None,
             attestation_hash: None,
+            attestation: None,
             log: JobLogRing::new(LOG_RING_CAP),
         }
     }

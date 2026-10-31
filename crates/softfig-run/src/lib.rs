@@ -345,12 +345,25 @@ pub fn exit_code(outcome: &JobOutcome) -> Option<i32> {
     }
 }
 
-/// BLAKE3 of the signed attestation (spec §8), `None` when the run produced no
-/// attestation (a reject, or a result with an empty attestation).
+/// The canonical `JobAttestation::hash()` (spec §8) of the result's attestation
+/// — the same digest the runner journals as `attestation_hash` — `None` when the
+/// run produced no (parseable) attestation (a reject, or an empty one). The
+/// result has already been verified by the time it gets here.
 pub fn attestation_hash(outcome: &JobOutcome) -> Option<String> {
     match outcome {
         JobOutcome::Accepted(result) if !result.attestation.is_empty() => {
-            Some(hex::encode(blake3::hash(&result.attestation).as_bytes()))
+            let signed = softfig_net::job_attest::SignedAttestation::from_bytes(&result.attestation).ok()?;
+            Some(hex::encode(signed.attestation.hash().ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// The signed attestation as JSON text, for the keeperd job row.
+pub fn attestation_text(outcome: &JobOutcome) -> Option<String> {
+    match outcome {
+        JobOutcome::Accepted(result) if !result.attestation.is_empty() => {
+            String::from_utf8(result.attestation.clone()).ok()
         }
         _ => None,
     }
@@ -372,22 +385,16 @@ fn daemon_call(socket: &Path, op: &str, args: serde_json::Value) -> Result<serde
     }
 }
 
-/// The terminal row fields for an outcome + log frames: exit code, attestation
-/// hash (BLAKE3 of the signed attestation), and the ordered log bytes as base64.
-fn outcome_row(outcome: &JobOutcome, logs: &[JobLog]) -> (Option<i32>, Option<String>, String) {
+/// The terminal row fields for an outcome + log frames: exit code, the canonical
+/// attestation hash, the signed attestation text, and the ordered log bytes as
+/// base64.
+fn outcome_row(
+    outcome: &JobOutcome,
+    logs: &[JobLog],
+) -> (Option<i32>, Option<String>, Option<String>, String) {
     use base64::Engine as _;
 
-    let (exit, attestation_hash) = match outcome {
-        JobOutcome::Accepted(result) => {
-            let hash = if result.attestation.is_empty() {
-                None
-            } else {
-                Some(hex::encode(blake3::hash(&result.attestation).as_bytes()))
-            };
-            (Some(result.exit_code), hash)
-        }
-        JobOutcome::Rejected(_) => (None, None),
-    };
+    let exit = exit_code(outcome);
 
     let mut ordered: Vec<&JobLog> = logs.iter().collect();
     ordered.sort_by_key(|l| l.seq);
@@ -398,14 +405,16 @@ fn outcome_row(outcome: &JobOutcome, logs: &[JobLog]) -> (Option<i32>, Option<St
 
     (
         exit,
-        attestation_hash,
+        attestation_hash(outcome),
+        attestation_text(outcome),
         base64::engine::general_purpose::STANDARD.encode(&buf),
     )
 }
 
 /// Record a completed remote job into keeperd's bounded in-memory table (spec
 /// §6, §8). The log frames are interleaved in arrival order (like a terminal);
-/// the attestation hash is the BLAKE3 of the signed attestation bytes. Never
+/// the attestation hash is the canonical `JobAttestation::hash()` and the signed
+/// attestation itself is stored for `show --attestation`. Never
 /// fails the run — a recording problem is a warning, not a different outcome.
 fn record_job(
     socket: &Path,
@@ -416,7 +425,7 @@ fn record_job(
     started_at: i64,
     target: (&str, &[u8; 32]),
 ) {
-    let (exit, attestation_hash, log_base64) = outcome_row(outcome, logs);
+    let (exit, attestation_hash, attestation, log_base64) = outcome_row(outcome, logs);
 
     let mut env_names: Vec<String> = offer.env.iter().map(|e| e.name.clone()).collect();
     env_names.sort();
@@ -436,6 +445,7 @@ fn record_job(
         started_at,
         exit,
         attestation_hash,
+        attestation,
         finished_at: Some(unix_now()),
         log_base64,
         endpoint: target.0.to_string(),
@@ -477,6 +487,7 @@ fn record_start(
         started_at,
         exit: None,
         attestation_hash: None,
+        attestation: None,
         finished_at: None,
         log_base64: String::new(),
         endpoint: endpoint.to_string(),
@@ -498,7 +509,7 @@ fn record_attach_terminal(
     logs: &[JobLog],
     started_at: i64,
 ) {
-    let (exit, attestation_hash, log_base64) = outcome_row(outcome, logs);
+    let (exit, attestation_hash, attestation, log_base64) = outcome_row(outcome, logs);
     let args = RunnerJobRecordArgs {
         job_id: job_id.to_string(),
         requester_device: String::new(),
@@ -514,6 +525,7 @@ fn record_attach_terminal(
         started_at,
         exit,
         attestation_hash,
+        attestation,
         finished_at: Some(unix_now()),
         log_base64,
         endpoint: String::new(),
@@ -544,6 +556,7 @@ fn record_cancel(socket: &Path, job_id: &str, started_at: i64) {
         started_at,
         exit: None,
         attestation_hash: None,
+        attestation: None,
         finished_at: Some(unix_now()),
         log_base64: String::new(),
         endpoint: String::new(),
@@ -970,6 +983,46 @@ mod tests {
         let empty = JobOutcome::Accepted(JobResult::default());
         assert_eq!(exit_code(&empty), Some(0));
         assert_eq!(attestation_hash(&empty), None);
+    }
+
+    /// M2: the requester records the canonical `JobAttestation::hash()` — the
+    /// digest the runner journals — not a BLAKE3 of the transport bytes, and
+    /// keeps the signed attestation for `show --attestation`.
+    #[test]
+    fn the_recorded_attestation_hash_is_the_canonical_one() {
+        use softfig_net::job_attest::{
+            ExitInfo, JobAttestation, SignedAttestation, SourceRef, ToolchainInfo,
+        };
+        use softfig_net::proto::JobResult;
+        let attestation = JobAttestation {
+            job_id: "ab".repeat(16),
+            requester_device: "cd".repeat(32),
+            runner_device: "ef".repeat(32),
+            runner_cert_serial: "11".repeat(16),
+            source: SourceRef { format: "git-sha1".into(), root: "aa".repeat(20), commit: "bb".repeat(20) },
+            repo_key: "cc".repeat(32),
+            profile: "gate".into(),
+            cmd: vec!["true".into()],
+            env: vec![],
+            network: "none".into(),
+            cache: "shared".into(),
+            toolchain: ToolchainInfo::default(),
+            sandbox_policy: None,
+            exit: ExitInfo::code(0),
+            started_at: 1,
+            finished_at: 2,
+            artifacts: vec![],
+            log_blake3: "ff".repeat(32),
+        };
+        let bytes = SignedAttestation { attestation: attestation.clone(), signature: "00".repeat(64) }
+            .to_bytes()
+            .unwrap();
+        let outcome = JobOutcome::Accepted(JobResult { job_id: vec![0xab; 16], exit_code: 0, attestation: bytes.clone() });
+
+        let canonical = hex::encode(attestation.hash().unwrap());
+        assert_eq!(attestation_hash(&outcome).as_deref(), Some(canonical.as_str()));
+        assert_ne!(canonical, hex::encode(blake3::hash(&bytes).as_bytes()));
+        assert_eq!(attestation_text(&outcome).map(String::into_bytes), Some(bytes));
     }
 
     #[test]
