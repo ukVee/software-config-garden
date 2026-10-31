@@ -73,8 +73,22 @@ pub struct Job {
     pub logs: JobLogs,
     pub started_at: i64,
     pub finished_at: Mutex<Option<i64>>,
-    /// The signed `JobResult`, stored on completion for attach.
-    pub result: Mutex<Option<softfig_net::proto::JobResult>>,
+    /// How the job ended, stored on every exit path (M9) so an attach — now or
+    /// later, within the TTL — always has a terminal frame to deliver.
+    pub end: Mutex<Option<JobEnd>>,
+}
+
+/// A job's terminal outcome. Every way a job can stop is one of these, so
+/// `attach` never waits on a job that has already ended without a result.
+#[derive(Debug, Clone)]
+pub enum JobEnd {
+    /// The signed `JobResult`.
+    Result(softfig_net::proto::JobResult),
+    /// The runner refused the job after accepting it (`toolchain-missing`).
+    Reject(softfig_net::JobRejectReason),
+    /// The runner could not finish the job (ingest, collect, attestation, …);
+    /// the reason is what the requester is shown.
+    Lost(String),
 }
 
 impl Job {
@@ -193,7 +207,7 @@ mod tests {
             logs: JobLogs::new(),
             started_at: 0,
             finished_at: Mutex::new(finished_at),
-            result: Mutex::new(None),
+            end: Mutex::new(None),
         })
     }
 

@@ -59,6 +59,12 @@ pub enum NetError {
     #[error("source: {0}")]
     Source(String),
 
+    /// The runner ended an accepted job without a result and said why (a
+    /// terminal `JobEvent{Lost}`): an ingest, materialize, attestation or
+    /// collect failure on the runner. Pre-merge review B2.
+    #[error("runner lost the job: {0}")]
+    RunnerLost(String),
+
     /// M5b: a replication sink/source failure carrying a dynamic message —
     /// a storage error, a malformed wire row, or a security-relevant check the
     /// host rejected (bad commit signature, wrong author, content-address

@@ -613,6 +613,128 @@ fn run_remote_maps_an_unreachable_runner_to_no_runner() {
     assert_eq!(err, RunFailure::NoRunner);
 }
 
+/// B2: an error after the runner accepted the offer is a lost job — never "no
+/// runner", never a fallback trigger. The offer carries a malformed source id,
+/// which the runner only discovers after `JobAccept`; it must say so with a
+/// terminal `JobEvent{Lost}` rather than closing the connection silently.
+#[test]
+fn post_accept_runner_error_reads_as_lost_not_no_runner() {
+    let req = Requester::new(61, 62);
+    let fx = RunnerFixture::new([0x61; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([61u8; 32]);
+    let mut offer = snap.offer();
+    offer.source_id = vec![1, 2, 3];
+    offer.signature = req.sign_offer(&offer);
+
+    let mut cache = RunnerCache::default();
+    let err = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &fx.addr(),
+        &mut cache,
+        &offer,
+        no_bundle,
+        NOW,
+    )
+    .unwrap_err();
+    match &err {
+        RunFailure::Lost { job_id, detail } => {
+            assert_eq!(job_id, &hex::encode(&offer.job_id));
+            assert!(detail.contains("malformed source id"), "detail: {detail}");
+        }
+        other => panic!("expected Lost, got {other:?}"),
+    }
+    assert!(!softfig_net::is_fallback_trigger(&err), "a lost job must never fall back");
+    assert!(err.reason().contains("softfig run attach"), "reason: {}", err.reason());
+}
+
+/// B2: the connection dying right after `JobAccept` (wifi blip, laptop sleep,
+/// runnerd restart) is `Lost` too: no "ran LOCALLY", no resubmit under
+/// `fallback = wait` — `fallback_action` answers `None` for every mode.
+#[test]
+fn connection_dropped_after_accept_reads_as_lost() {
+    let req = Requester::new(63, 64);
+    let fx = RunnerFixture::new([0x63; 16], NOW + 90 * 24 * 60 * 60);
+    let keys = RunnerKeys::load(&fx.root.keys_dir()).unwrap();
+    let cert = fx.cert.clone();
+    let cert_sig = fx.signer.sign(&cert.signing_message()).to_vec();
+    let secret = *keys.transport_secret();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let stream = testing::accept_within(&listener, "fake runner");
+        let handshake = softfig_net::proto::RunnerHandshake {
+            cert: Some(softfig_net::proto::RunnerCert {
+                device_id: cert.device_id.to_vec(),
+                runner_transport_pubkey: cert.runner_transport_pubkey.to_vec(),
+                runner_attest_pubkey: cert.runner_attest_pubkey.to_vec(),
+                serial: cert.serial.to_vec(),
+                issued_at: cert.issued_at,
+                expires_at: cert.expires_at,
+            }),
+            signature: cert_sig,
+        };
+        let mut session = softfig_net::runner_responder(stream, &secret, &handshake).unwrap();
+        session
+            .send_frame(&Frame::runner_caps(softfig_net::proto::RunnerCaps::default()))
+            .unwrap();
+        let offer = match session.recv_frame().unwrap().kind {
+            Some(frame::Kind::JobOffer(o)) => o,
+            other => panic!("expected JobOffer, got {other:?}"),
+        };
+        session
+            .send_frame(&Frame::job_accept(softfig_net::proto::JobAccept {
+                job_id: offer.job_id,
+                queue_pos: 0,
+            }))
+            .unwrap();
+        // Dropped here: the requester sees the connection close mid-transfer.
+    });
+
+    let snap = SnapshotFixture::new([63u8; 32]);
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let mut cache = RunnerCache::default();
+    let err = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &addr,
+        &mut cache,
+        &offer,
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(matches!(err, RunFailure::Lost { .. }), "got {err:?}");
+    for mode in [softfig_net::Fallback::Local, softfig_net::Fallback::Wait, softfig_net::Fallback::Fail] {
+        assert_eq!(softfig_net::fallback_action(mode, None, &err), None, "{mode:?}");
+    }
+}
+
+/// B2: `serve_connection` errors used to be discarded; the journal line is the
+/// runner's only record of why a connection never became a job.
+#[test]
+fn a_failed_connection_is_journalled() {
+    let fx = RunnerFixture::new([0x65; 16], NOW + 90 * 24 * 60 * 60);
+    let client = std::thread::spawn({
+        let addr = fx.addr();
+        move || {
+            use std::io::Write as _;
+            let mut s = testing::connect_within(addr, "garbage client");
+            let _ = s.write_all(&[0xFF; 64]);
+        }
+    });
+    let conn = testing::accept_within(fx.server.listener(), "runner");
+    let mut log = Vec::new();
+    fx.server.serve_logged(conn, &mut log);
+    client.join().unwrap();
+    let line = String::from_utf8(log).unwrap();
+    assert!(line.contains("softfig-runnerd: connection from 127.0.0.1:"), "log: {line:?}");
+}
+
 #[test]
 fn second_connection_uses_ik() {
     let req = Requester::new(3, 4);

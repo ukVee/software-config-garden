@@ -38,7 +38,7 @@ use crate::config::{AcceptConfig, ServeConfig};
 use crate::error::{Error, Result};
 use crate::etc;
 use crate::executor::{self, SandboxBinaries};
-use crate::jobs::{append_ndjson, Job, JobKey, JobRecord, JobTable};
+use crate::jobs::{append_ndjson, Job, JobEnd, JobKey, JobRecord, JobTable};
 use crate::keys::RunnerKeys;
 use crate::log::{read_framed_chunks, JobLogs, LogSink};
 use crate::state::StateRoot;
@@ -160,10 +160,24 @@ impl WireServer {
             let conn = conn?;
             let me = Arc::clone(&self);
             std::thread::spawn(move || {
-                let _ = me.serve_connection(conn);
+                me.serve_logged(conn, &mut std::io::stderr());
             });
         }
         Ok(())
+    }
+
+    /// [`serve_connection`](Self::serve_connection), journaling the error it ends
+    /// with (stderr → the unit's journal in production). A refused or broken
+    /// connection used to vanish without a trace; the log line is the only
+    /// runner-side record of why a job never ran.
+    pub fn serve_logged(&self, conn: TcpStream, log: &mut dyn std::io::Write) {
+        let peer = conn
+            .peer_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| "unknown peer".into());
+        if let Err(e) = self.serve_connection(conn) {
+            let _ = writeln!(log, "softfig-runnerd: connection from {peer}: {e}");
+        }
     }
 
     /// Serve one connection: handshake, requester verification, caps, offer,
@@ -325,15 +339,13 @@ impl WireServer {
     /// dir and return the stub result. The sandbox-wrapped ingest/materialize
     /// and the real run step land in slice 006; here the git calls run under
     /// `softfig_source`'s hardening config (hooks off, no network, fsck on).
-    fn serve_source(
+    fn prepare_source(
         &self,
-        mut session: softfig_net::NoiseSession<TcpStream>,
+        session: &mut softfig_net::NoiseSession<TcpStream>,
         offer: &softfig_net::proto::JobOffer,
         serve: &ServeConfig,
-        on_battery: bool,
         key: JobKey,
-        cert: &StoredCert,
-    ) -> Result<()> {
+    ) -> Result<Option<Prepared>> {
         let source_id = softfig_source::SourceId::decode(&offer.source_id)
             .ok_or_else(|| Error::Protocol("malformed source id in offer".into()))?;
         let repo_key: [u8; 32] = offer
@@ -375,7 +387,7 @@ impl WireServer {
                     job_id: offer.job_id.clone(),
                     reason: softfig_net::JobRejectReason::SourceMismatch.to_u32(),
                 }))?;
-                return Ok(());
+                return Ok(None);
             }
             return Err(Error::Protocol(format!("verify failed: {e}")));
         }
@@ -426,6 +438,33 @@ impl WireServer {
         std::fs::create_dir_all(&ctx.cargo_home)?;
         std::fs::create_dir_all(&ctx.target_cache)?;
 
+        Ok(Some(Prepared { source_id, repo_key, ctx, job_dir }))
+    }
+
+    /// Serve the source step for an accepted job (spec §4.3) and run it. Every
+    /// error after the offer was accepted ends in a terminal `JobEvent{Lost}`
+    /// carrying the reason (B2), so the requester reads "the runner lost the
+    /// job" instead of a bare closed connection.
+    fn serve_source(
+        &self,
+        mut session: softfig_net::NoiseSession<TcpStream>,
+        offer: &softfig_net::proto::JobOffer,
+        serve: &ServeConfig,
+        on_battery: bool,
+        key: JobKey,
+        cert: &StoredCert,
+    ) -> Result<()> {
+        let Prepared { source_id, repo_key, ctx, job_dir } =
+            match self.prepare_source(&mut session, offer, serve, key) {
+                Ok(Some(p)) => p,
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    let _ = session.send_frame(&lost_event(&offer.job_id, &e));
+                    let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
+                    return Err(e);
+                }
+            };
+
         // Split the Noise session: the source transfer is done, and from here the
         // runner only sends (live logs, then the result). The drain thread owns
         // the write half and streams `JobLog` frames as the run produces them;
@@ -445,7 +484,7 @@ impl WireServer {
             logs: logs.clone(),
             started_at: now_unix(),
             finished_at: Mutex::new(None),
-            result: Mutex::new(None),
+            end: Mutex::new(None),
         });
         self.jobs.insert(job.clone());
 
@@ -523,12 +562,15 @@ impl WireServer {
         let writer = match drain.join() {
             Ok(w) => w,
             Err(_) => {
-                self.jobs.remove(&key);
-                return Err(Error::Protocol("log drain thread panicked".into()));
+                let e = Error::Protocol("log drain thread panicked".into());
+                *job.end.lock().unwrap() = Some(JobEnd::Lost(e.to_string()));
+                return Err(e);
             }
         };
 
-        match run {
+        // Every way the run can end becomes a stored `JobEnd` (so an attach
+        // never waits on a job that has already stopped) and a terminal frame.
+        let (end, failure) = match run {
             Ok((outcome, caps_hit)) => {
                 if let Some(hit) = caps_hit {
                     eprintln!(
@@ -537,62 +579,13 @@ impl WireServer {
                         hit.as_str()
                     );
                 }
-                let mut attestation = build_attestation(
-                    offer,
-                    &source_id,
-                    &repo_key,
-                    &outcome,
-                    caps_hit,
-                    key.device_id(),
-                    cert,
-                    &logs,
-                    started_at,
-                    finished_at,
-                )?;
-                // A cancelled job (unit stopped mid-run) records `cancelled`.
-                let cancelled =
-                    job.is_cancelled() && !matches!(self.manager, Manager::Direct);
-                if cancelled {
-                    attestation.exit = ExitInfo::reason("cancelled");
+                match self.finish_job(
+                    offer, &source_id, &repo_key, &outcome, caps_hit, &key, cert, &logs, &job,
+                    started_at, finished_at,
+                ) {
+                    Ok(result) => (JobEnd::Result(result), None),
+                    Err(e) => (JobEnd::Lost(e.to_string()), Some(e)),
                 }
-                let exit_code =
-                    if cancelled { crate::systemd::CANCELLED_EXIT } else { outcome.exit_code };
-
-                // The durable run-log row (spec §6 step 9). `attestation_hash` is
-                // the bare canonical digest, distinct from the signing message.
-                let mut env_names: Vec<String> = offer.env.iter().map(|e| e.name.clone()).collect();
-                env_names.sort_unstable();
-                let record = JobRecord {
-                    job_id: attestation.job_id.clone(),
-                    requester_device: attestation.requester_device.clone(),
-                    repo_key: attestation.repo_key.clone(),
-                    source_id: source_id.hex(),
-                    snapshot_commit: hex::encode(&offer.snapshot_commit),
-                    profile: attestation.profile.clone(),
-                    cmd: attestation.cmd.clone(),
-                    env_names,
-                    toolchain: attestation.toolchain.clone(),
-                    caps_hit: caps_hit.map(|h| h.as_str().to_string()),
-                    cache_mode: offer.cache.clone(),
-                    started_at: attestation.started_at,
-                    finished_at: attestation.finished_at,
-                    exit: attestation.exit.clone(),
-                    log_blake3: attestation.log_blake3.clone(),
-                    attestation_hash: hex::encode(attestation.hash()?),
-                    where_route: "lan".to_string(),
-                };
-                append_ndjson(&self.root, &record)?;
-
-                let signature = attestation.sign(&self.attest_signing)?;
-                let signed = SignedAttestation { attestation, signature: hex::encode(signature) };
-                let result = JobResult {
-                    job_id: offer.job_id.clone(),
-                    exit_code,
-                    attestation: signed.to_bytes()?,
-                };
-                *job.result.lock().unwrap() = Some(result.clone());
-                let mut w = writer;
-                w.send_frame(&Frame::job_result(result))?;
             }
             Err(Error::ToolchainMissing(add_cmd)) => {
                 // The `JobReject` frame has no message field, so the exact
@@ -601,24 +594,93 @@ impl WireServer {
                     "softfig-runnerd: job {} rejected (toolchain-missing): {add_cmd}",
                     hex::encode(&offer.job_id)
                 );
-                self.jobs.remove(&key);
-                let mut w = writer;
-                w.send_frame(&Frame::job_reject(JobReject {
-                    job_id: offer.job_id.clone(),
-                    reason: softfig_net::JobRejectReason::ToolchainMissing.to_u32(),
-                }))?;
+                (JobEnd::Reject(softfig_net::JobRejectReason::ToolchainMissing), None)
             }
-            Err(e) => {
-                self.jobs.remove(&key);
-                return Err(e);
-            }
-        }
+            Err(e) => (JobEnd::Lost(e.to_string()), Some(e)),
+        };
+        *job.end.lock().unwrap() = Some(end.clone());
+        let mut w = writer;
+        let sent = w.send_frame(&end_frame(&offer.job_id, &end));
 
         // Best-effort cleanup of the per-job scratch (the shared target cache
         // stays; a fresh cache dies with the job, spec §6 step 8). The job's
-        // result + log tail stay in the table for the TTL.
+        // end + log tail stay in the table for the TTL.
         let _ = std::fs::remove_dir_all(&job_dir);
-        Ok(())
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(sent?),
+        }
+    }
+
+    /// Build, journal and sign the result for a job whose run completed: the
+    /// attestation, the durable `jobs.ndjson` row (spec §6 step 9) and the
+    /// `JobResult`. Any failure here is a lost job, reported to the requester.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_job(
+        &self,
+        offer: &softfig_net::proto::JobOffer,
+        source_id: &softfig_source::SourceId,
+        repo_key: &[u8; 32],
+        outcome: &executor::RunOutcome,
+        caps_hit: Option<CapsHit>,
+        key: &JobKey,
+        cert: &StoredCert,
+        logs: &JobLogs,
+        job: &Job,
+        started_at: i64,
+        finished_at: i64,
+    ) -> Result<JobResult> {
+        let mut attestation = build_attestation(
+            offer,
+            source_id,
+            repo_key,
+            outcome,
+            caps_hit,
+            key.device_id(),
+            cert,
+            logs,
+            started_at,
+            finished_at,
+        )?;
+        // A cancelled job (unit stopped mid-run) records `cancelled`.
+        let cancelled = job.is_cancelled() && !matches!(self.manager, Manager::Direct);
+        if cancelled {
+            attestation.exit = ExitInfo::reason("cancelled");
+        }
+        let exit_code = if cancelled { crate::systemd::CANCELLED_EXIT } else { outcome.exit_code };
+
+        // `attestation_hash` is the bare canonical digest, distinct from the
+        // signing message.
+        let mut env_names: Vec<String> = offer.env.iter().map(|e| e.name.clone()).collect();
+        env_names.sort_unstable();
+        let record = JobRecord {
+            job_id: attestation.job_id.clone(),
+            requester_device: attestation.requester_device.clone(),
+            repo_key: attestation.repo_key.clone(),
+            source_id: source_id.hex(),
+            snapshot_commit: hex::encode(&offer.snapshot_commit),
+            profile: attestation.profile.clone(),
+            cmd: attestation.cmd.clone(),
+            env_names,
+            toolchain: attestation.toolchain.clone(),
+            caps_hit: caps_hit.map(|h| h.as_str().to_string()),
+            cache_mode: offer.cache.clone(),
+            started_at: attestation.started_at,
+            finished_at: attestation.finished_at,
+            exit: attestation.exit.clone(),
+            log_blake3: attestation.log_blake3.clone(),
+            attestation_hash: hex::encode(attestation.hash()?),
+            where_route: "lan".to_string(),
+        };
+        append_ndjson(&self.root, &record)?;
+
+        let signature = attestation.sign(&self.attest_signing)?;
+        let signed = SignedAttestation { attestation, signature: hex::encode(signature) };
+        Ok(JobResult {
+            job_id: offer.job_id.clone(),
+            exit_code,
+            attestation: signed.to_bytes()?,
+        })
     }
 
     /// Run a job's fetch → run → collect: in-process (the `Direct` test seam)
@@ -781,8 +843,8 @@ impl WireServer {
             }
         }
         loop {
-            if let Some(result) = job.result.lock().unwrap().clone() {
-                session.send_frame(&Frame::job_result(result))?;
+            if let Some(end) = job.end.lock().unwrap().clone() {
+                session.send_frame(&end_frame(&attach.job_id, &end))?;
                 return Ok(());
             }
             match rx.recv_timeout(Duration::from_millis(100)) {
@@ -851,6 +913,42 @@ impl WireServer {
         for key in expired {
             let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
         }
+    }
+}
+
+/// What the source step hands the run step: the verified source id + repo key
+/// and the sandbox context rooted in the job's scratch dir.
+struct Prepared {
+    source_id: softfig_source::SourceId,
+    repo_key: [u8; 32],
+    ctx: JobContext,
+    job_dir: PathBuf,
+}
+
+/// The terminal frame for a runner-side error after the offer was accepted:
+/// `JobEvent{Lost}` carrying the reason (the wire has no error frame, and
+/// `JobReject`'s reason list is closed).
+fn lost_event(job_id: &[u8], err: &Error) -> Frame {
+    lost_event_detail(job_id, &err.to_string())
+}
+
+fn lost_event_detail(job_id: &[u8], detail: &str) -> Frame {
+    Frame::job_event(JobEvent {
+        job_id: job_id.to_vec(),
+        state: JobState::Lost as u32,
+        detail: detail.to_string(),
+    })
+}
+
+/// The terminal frame for a stored [`JobEnd`].
+fn end_frame(job_id: &[u8], end: &JobEnd) -> Frame {
+    match end {
+        JobEnd::Result(r) => Frame::job_result(r.clone()),
+        JobEnd::Reject(reason) => Frame::job_reject(JobReject {
+            job_id: job_id.to_vec(),
+            reason: reason.to_u32(),
+        }),
+        JobEnd::Lost(detail) => lost_event_detail(job_id, detail),
     }
 }
 

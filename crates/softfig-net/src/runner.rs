@@ -446,7 +446,54 @@ where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    run_job_inner(session, offer, make_bundle)
+    Ok(run_job_inner(session, offer, make_bundle)?)
+}
+
+/// A job-session failure, tagged by where in the lifecycle it struck (pre-merge
+/// review B2). The tag is what decides local fallback: a [`Self::PreAccept`]
+/// failure means the runner never took the job (dial, handshake, certificate,
+/// caps, offer — the §9 triggers), while everything after `JobAccept` means the
+/// runner may be running it, so the requester must neither fall back nor
+/// resubmit.
+enum JobError {
+    /// Before the runner's `JobAccept`: nothing is running remotely.
+    PreAccept(NetError),
+    /// After `JobAccept`: the connection broke or the runner broke protocol.
+    PostAccept(NetError),
+    /// The requester could not build the source bundle. The runner is waiting
+    /// for chunks that will never come; this is the requester's own failure,
+    /// not "no runner".
+    Bundle(String),
+    /// The runner said so itself: a terminal `JobEvent{Lost}` with a reason.
+    Lost(String),
+}
+
+impl JobError {
+    /// The [`RunFailure`] for `job_id`. Only a pre-accept failure can read as
+    /// "no runner" / "invalid certificate" (a fallback trigger).
+    fn into_failure(self, job_id: &[u8]) -> RunFailure {
+        let lost = |detail: String| RunFailure::Lost {
+            job_id: hex::encode(job_id),
+            detail,
+        };
+        match self {
+            Self::PreAccept(NetError::RunnerCert(_)) => RunFailure::InvalidCert,
+            Self::PreAccept(_) => RunFailure::NoRunner,
+            Self::PostAccept(e) => lost(e.to_string()),
+            Self::Bundle(detail) => RunFailure::Bundle(detail),
+            Self::Lost(detail) => lost(detail),
+        }
+    }
+}
+
+impl From<JobError> for NetError {
+    fn from(e: JobError) -> Self {
+        match e {
+            JobError::PreAccept(e) | JobError::PostAccept(e) => e,
+            JobError::Bundle(s) => NetError::Source(s),
+            JobError::Lost(s) => NetError::RunnerLost(s),
+        }
+    }
 }
 
 /// The offer/source-transfer phase outcome (spec §4.3, §6 step 1): the runner
@@ -466,51 +513,70 @@ fn transfer_source<S, F, E>(
     session: &mut RunnerSession<S>,
     offer: &JobOffer,
     make_bundle: F,
-) -> Result<(RunnerCaps, TransferOutcome)>
+) -> std::result::Result<(RunnerCaps, TransferOutcome), JobError>
 where
     S: Read + Write,
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    let caps = match session.recv_frame()?.kind {
+    use JobError::{Bundle, PostAccept, PreAccept};
+
+    let caps = match session.recv_frame().map_err(PreAccept)?.kind {
         Some(frame::Kind::RunnerCaps(c)) => c,
-        _ => return Err(NetError::Protocol("expected RunnerCaps after handshake")),
+        _ => {
+            return Err(PreAccept(NetError::Protocol(
+                "expected RunnerCaps after handshake",
+            )))
+        }
     };
-    session.send_frame(&Frame::job_offer(offer.clone()))?;
-    match session.recv_frame()?.kind {
+    session
+        .send_frame(&Frame::job_offer(offer.clone()))
+        .map_err(PreAccept)?;
+    match session.recv_frame().map_err(PreAccept)?.kind {
         Some(frame::Kind::JobAccept(_)) => {
-            let haves = match session.recv_frame()?.kind {
+            let haves = match session.recv_frame().map_err(PostAccept)?.kind {
                 Some(frame::Kind::SourceHave(h)) => h,
-                _ => return Err(NetError::Protocol("expected SourceHave after JobAccept")),
+                Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
+                    return Err(JobError::Lost(e.detail));
+                }
+                _ => {
+                    return Err(PostAccept(NetError::Protocol(
+                        "expected SourceHave after JobAccept",
+                    )))
+                }
             };
             let mut have_list: Vec<Vec<u8>> = Vec::new();
             have_list.extend(haves.tips);
             have_list.extend(haves.recent_commits);
-            let bundle = make_bundle(&have_list).map_err(|e| NetError::Source(e.to_string()))?;
-            stream_chunks(session, &offer.job_id, &bundle)?;
+            let bundle = make_bundle(&have_list).map_err(|e| Bundle(e.to_string()))?;
+            stream_chunks(session, &offer.job_id, &bundle).map_err(PostAccept)?;
             Ok((caps, TransferOutcome::Accepted))
         }
         Some(frame::Kind::JobReject(r)) => {
-            let reason = JobRejectReason::from_u32(r.reason)
-                .ok_or(NetError::Protocol("runner sent an unknown reject reason"))?;
+            let reason = JobRejectReason::from_u32(r.reason).ok_or(PreAccept(
+                NetError::Protocol("runner sent an unknown reject reason"),
+            ))?;
             Ok((caps, TransferOutcome::Rejected(reason)))
         }
-        _ => Err(NetError::Protocol("expected JobAccept or JobReject")),
+        _ => Err(PreAccept(NetError::Protocol("expected JobAccept or JobReject"))),
     }
 }
 
 /// Drive one job, reading the interleaved [`JobLog`]/[`JobEvent`] frames the
 /// runner streams ahead of the terminal [`JobResult`]/[`JobReject`] (spec §6).
+/// A terminal `JobEvent{Lost}` ends the job with the runner's own reason.
 fn run_job_inner<S, F, E>(
     session: &mut RunnerSession<S>,
     offer: &JobOffer,
     make_bundle: F,
-) -> Result<(RunnerCaps, JobOutcome, Vec<JobLog>, Vec<JobEvent>)>
+) -> std::result::Result<(RunnerCaps, JobOutcome, Vec<JobLog>, Vec<JobEvent>), JobError>
 where
     S: Read + Write,
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
+    use JobError::PostAccept;
+
     let (caps, transfer) = transfer_source(session, offer, make_bundle)?;
     let mut logs = Vec::new();
     let mut events = Vec::new();
@@ -520,22 +586,25 @@ where
             // The runner streams JobLog/JobEvent frames before the terminal
             // JobResult/JobReject; consume them in arrival order.
             loop {
-                match session.recv_frame()?.kind {
+                match session.recv_frame().map_err(PostAccept)?.kind {
                     Some(frame::Kind::JobResult(r)) => {
                         return Ok((caps, JobOutcome::Accepted(r), logs, events));
                     }
                     Some(frame::Kind::JobReject(r)) => {
-                        let reason = JobRejectReason::from_u32(r.reason).ok_or(
+                        let reason = JobRejectReason::from_u32(r.reason).ok_or(PostAccept(
                             NetError::Protocol("runner sent an unknown reject reason"),
-                        )?;
+                        ))?;
                         return Ok((caps, JobOutcome::Rejected(reason), logs, events));
                     }
                     Some(frame::Kind::JobLog(l)) => logs.push(l),
+                    Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
+                        return Err(JobError::Lost(e.detail));
+                    }
                     Some(frame::Kind::JobEvent(e)) => events.push(e),
                     _ => {
-                        return Err(NetError::Protocol(
+                        return Err(PostAccept(NetError::Protocol(
                             "expected JobResult or JobReject after transfer",
-                        ));
+                        )));
                     }
                 }
             }
@@ -629,11 +698,8 @@ where
 {
     let (mut session, _cert) = dial_and_verify(local, ring_identity, endpoint, cache, now)?;
 
-    let (_caps, outcome, logs, events) =
-        run_job_collecting(&mut session, offer, make_bundle).map_err(|e| match e {
-            NetError::RunnerCert(_) => RunFailure::InvalidCert,
-            _ => RunFailure::NoRunner,
-        })?;
+    let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle)
+        .map_err(|e| e.into_failure(&offer.job_id))?;
 
     match outcome {
         JobOutcome::Rejected(reason) => Err(RunFailure::Rejected(reason)),
@@ -660,11 +726,8 @@ where
     E: std::fmt::Display,
 {
     let (mut session, _cert) = dial_and_verify(local, ring_identity, endpoint, cache, now)?;
-    let (_caps, transfer) =
-        transfer_source(&mut session, offer, make_bundle).map_err(|e| match e {
-            NetError::RunnerCert(_) => RunFailure::InvalidCert,
-            _ => RunFailure::NoRunner,
-        })?;
+    let (_caps, transfer) = transfer_source(&mut session, offer, make_bundle)
+        .map_err(|e| e.into_failure(&offer.job_id))?;
     match transfer {
         TransferOutcome::Accepted => Ok(()),
         TransferOutcome::Rejected(reason) => Err(RunFailure::Rejected(reason)),
@@ -692,18 +755,28 @@ pub fn run_remote_attach(
         }))
         .map_err(|_| RunFailure::NoRunner)?;
 
+    // The runner holds the job, so a break from here on is a lost connection to
+    // a job that may still be running — never "no runner".
+    let lost = |detail: String| RunFailure::Lost {
+        job_id: hex::encode(job_id),
+        detail,
+    };
     let mut logs = Vec::new();
     let mut events = Vec::new();
     let outcome = loop {
-        match session.recv_frame().map_err(|_| RunFailure::NoRunner)?.kind {
+        match session.recv_frame().map_err(|e| lost(e.to_string()))?.kind {
             Some(frame::Kind::JobResult(r)) => break JobOutcome::Accepted(r),
             Some(frame::Kind::JobReject(r)) => {
-                let reason = JobRejectReason::from_u32(r.reason).ok_or(RunFailure::NoRunner)?;
+                let reason = JobRejectReason::from_u32(r.reason)
+                    .ok_or_else(|| lost("runner sent an unknown reject reason".into()))?;
                 break JobOutcome::Rejected(reason);
             }
             Some(frame::Kind::JobLog(l)) => logs.push(l),
+            Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
+                return Err(lost(e.detail));
+            }
             Some(frame::Kind::JobEvent(e)) => events.push(e),
-            _ => return Err(RunFailure::NoRunner),
+            _ => return Err(lost("unexpected frame from the runner".into())),
         }
     };
     Ok((outcome, logs, events))

@@ -131,7 +131,15 @@ pub fn run_remote_job(
         },
         now,
     )
-    .map_err(AttemptFailure::Runner)?;
+    .map_err(|f| {
+        // A lost job may still be running on the runner: leave a `running` row
+        // so the `softfig run attach <job>` the failure message names can find
+        // the runner (the completed-job row is only written on success).
+        if matches!(f, RunFailure::Lost { .. }) {
+            record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
+        }
+        AttemptFailure::Runner(f)
+    })?;
     let _ = cache.save(&cache_path);
 
     let job_id = hex::encode(&offer.job_id);

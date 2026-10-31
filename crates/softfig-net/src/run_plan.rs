@@ -33,6 +33,15 @@ pub enum RunFailure {
     RevokedCert,
     /// The runner rejected the offer with a closed reason.
     Rejected(JobRejectReason),
+    /// The runner had already accepted the job when the session broke (wifi
+    /// blip, laptop sleep, runnerd restart) or the runner reported the job lost
+    /// (collect/attestation/disk failure). The job may still be running there,
+    /// so this is **never** a fallback trigger: a local re-run would run it
+    /// twice. Exit 254; `softfig run attach <job_id>` finds out how it ended.
+    Lost { job_id: String, detail: String },
+    /// The requester could not build the source bundle (a git error on this
+    /// device). Not the runner's fault and not "no runner": no fallback, 254.
+    Bundle(String),
 }
 
 impl RunFailure {
@@ -43,6 +52,11 @@ impl RunFailure {
             Self::InvalidCert => "runner certificate invalid".to_string(),
             Self::RevokedCert => "runner certificate revoked".to_string(),
             Self::Rejected(r) => format!("runner rejected: {}", r.as_str()),
+            Self::Lost { job_id, detail } => format!(
+                "lost job {job_id} after the runner accepted it: {detail} \
+                 (it may still be running; `softfig run attach {job_id}`)"
+            ),
+            Self::Bundle(detail) => format!("could not build the source bundle: {detail}"),
         }
     }
 }
@@ -64,6 +78,9 @@ pub fn is_fallback_trigger(failure: &RunFailure) -> bool {
     match failure {
         RunFailure::NoRunner | RunFailure::InvalidCert | RunFailure::RevokedCert => true,
         RunFailure::Rejected(r) => FALLBACK_REJECT_REASONS.contains(r),
+        // The runner took the job: running it again here (or resubmitting under
+        // `fallback = wait`) would run it twice. Pre-merge review B2.
+        RunFailure::Lost { .. } | RunFailure::Bundle(_) => false,
     }
 }
 
@@ -136,6 +153,8 @@ mod tests {
             rejected(JobRejectReason::ToolchainMissing),
             rejected(JobRejectReason::LimitsExceed),
             rejected(JobRejectReason::SourceMismatch),
+            RunFailure::Lost { job_id: "ab".into(), detail: "wifi".into() },
+            RunFailure::Bundle("git".into()),
         ] {
             assert!(!is_fallback_trigger(&f), "{f:?} must NOT trigger fallback");
         }
