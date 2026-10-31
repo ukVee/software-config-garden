@@ -105,8 +105,9 @@ pub use run_config::{
     RunnerConfig, Submodules, UseConfig,
 };
 pub use run_plan::{
-    fallback_action, is_fallback_trigger, outcome_exit_code, FallbackAction, RunFailure,
-    RUNNER_FAILURE_EXIT,
+    fallback_action, is_fallback_trigger, outcome_exit_code, signal_exit_code, FallbackAction,
+    RunFailure,
+    REQUESTER_FAILURE_EXIT, RUNNER_FAILURE_EXIT,
 };
 pub use sanitize::strip_control_sequences;
 pub use sas::Sas;

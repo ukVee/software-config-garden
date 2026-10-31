@@ -527,28 +527,9 @@ impl WireServer {
         key: JobKey,
         cert: &StoredCert,
     ) -> Result<()> {
-        let Prepared { source_id, repo_key, ctx, job_dir } =
-            match self.prepare_source(&mut session, offer, serve, key) {
-                Ok(Some(p)) => p,
-                Ok(None) => return Ok(()),
-                Err(e) => {
-                    let _ = session.send_frame(&lost_event(&offer.job_id, &e));
-                    let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
-                    return Err(e);
-                }
-            };
-
-        // Split the Noise session: the source transfer is done, and from here the
-        // runner only sends (live logs, then the result). The drain thread owns
-        // the write half and streams `JobLog` frames as the run produces them;
-        // it hands the writer back once the job is done.
-        let (reader, writer) = session
-            .split()
-            .map_err(|e| Error::Protocol(format!("session split: {e}")))?;
-        drop(reader);
-
-        // The shared log collector, registered in the job table before the run so
-        // attach/cancel can find the job while it is still running (spec §6).
+        // The job is registered at accept, before the source step, so a cancel
+        // or attach that lands during ingest finds it (m9) instead of "no such
+        // job" while the job goes on to run.
         let logs = JobLogs::new();
         let job = Arc::new(Job {
             key,
@@ -560,6 +541,38 @@ impl WireServer {
             end: Mutex::new(None),
         });
         self.jobs.insert(job.clone());
+
+        let Prepared { source_id, repo_key, ctx, job_dir } =
+            match self.prepare_source(&mut session, offer, serve, key) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    // `prepare_source` already sent the reject itself.
+                    job.finish(JobEnd::Reject(softfig_net::JobRejectReason::SourceMismatch));
+                    return Ok(());
+                }
+                Err(e) => {
+                    job.finish(JobEnd::Lost(e.to_string()));
+                    let _ = session.send_frame(&lost_event(&offer.job_id, &e));
+                    let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
+                    return Err(e);
+                }
+            };
+        // A cancel that landed during ingest ends the job before it runs.
+        if job.is_cancelled() {
+            job.finish(JobEnd::Cancelled);
+            let _ = session.send_frame(&end_frame(&offer.job_id, &JobEnd::Cancelled));
+            let _ = std::fs::remove_dir_all(&job_dir);
+            return Ok(());
+        }
+
+        // Split the Noise session: the source transfer is done, and from here the
+        // runner only sends (live logs, then the result). The drain thread owns
+        // the write half and streams `JobLog` frames as the run produces them;
+        // it hands the writer back once the job is done.
+        let (reader, writer) = session
+            .split()
+            .map_err(|e| Error::Protocol(format!("session split: {e}")))?;
+        drop(reader);
 
         let done = Arc::new(AtomicBool::new(false));
         let drain_done = Arc::clone(&done);
@@ -733,7 +746,15 @@ impl WireServer {
         if cancelled {
             attestation.exit = ExitInfo::reason("cancelled");
         }
-        let exit_code = if cancelled { crate::systemd::CANCELLED_EXIT } else { outcome.exit_code };
+        // A signal-killed command has no exit code (the attestation records the
+        // signal); the requester gets it the way a shell reports it.
+        let exit_code = if cancelled {
+            crate::systemd::CANCELLED_EXIT
+        } else if let Some(signal) = outcome.signal {
+            softfig_net::signal_exit_code(signal)
+        } else {
+            outcome.exit_code
+        };
 
         // `attestation_hash` is the bare canonical digest, distinct from the
         // signing message.
@@ -994,6 +1015,12 @@ impl WireServer {
             }))?;
             return Ok(());
         };
+        // A job that already ended answers with how it really ended and is left
+        // alone: cancelling it must not rewrite its outcome.
+        if let Some(end) = job.end.lock().unwrap().clone() {
+            session.send_frame(&end_frame(&cancel.job_id, &end))?;
+            return Ok(());
+        }
         job.cancelled.store(true, Ordering::SeqCst);
         if let Some(unit) = job.unit.lock().unwrap().as_ref() {
             stop_unit(self.manager, unit);
@@ -1077,6 +1104,11 @@ fn end_frame(job_id: &[u8], end: &JobEnd) -> Frame {
             reason: reason.to_u32(),
         }),
         JobEnd::Lost(detail) => lost_event_detail(job_id, detail),
+        JobEnd::Cancelled => Frame::job_event(JobEvent {
+            job_id: job_id.to_vec(),
+            state: JobState::Cancelled as u32,
+            detail: String::new(),
+        }),
     }
 }
 

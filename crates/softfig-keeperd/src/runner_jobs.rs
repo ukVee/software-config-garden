@@ -163,6 +163,29 @@ pub struct RunnerJobTable {
     max_jobs: usize,
 }
 
+/// The shortest job-id prefix that `find` accepts.
+pub const MIN_ID_PREFIX: usize = 8;
+
+/// Why a job-id lookup did not resolve to one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindError {
+    NotFound,
+    TooShort,
+    Ambiguous,
+}
+
+impl FindError {
+    pub fn message(self, job_id: &str) -> String {
+        match self {
+            Self::NotFound => format!("no job matches {job_id:?}"),
+            Self::TooShort => format!(
+                "job id {job_id:?} is too short: give the full id or at least {MIN_ID_PREFIX} characters of it"
+            ),
+            Self::Ambiguous => format!("job id {job_id:?} matches more than one job: give more of it"),
+        }
+    }
+}
+
 impl RunnerJobTable {
     pub fn new(max_jobs: usize) -> Self {
         Self {
@@ -179,23 +202,33 @@ impl RunnerJobTable {
         }
     }
 
-    /// Find a row by job id (exact or unique prefix).
-    pub fn find(&self, job_id: &str) -> Option<&RunnerJob> {
-        if job_id.len() >= 16 {
-            return self.jobs.iter().find(|j| j.job_id == job_id);
-        }
-        self.jobs
-            .iter()
-            .find(|j| j.job_id.starts_with(job_id))
+    /// Find a row by job id: the exact id, else a *unique* prefix of at least
+    /// [`MIN_ID_PREFIX`] characters. An empty or short prefix and an ambiguous
+    /// one are refused, never resolved to "the newest match" — `cancel` acts on
+    /// whatever this returns.
+    pub fn find(&self, job_id: &str) -> Result<&RunnerJob, FindError> {
+        self.index_of(job_id).map(|i| &self.jobs[i])
     }
 
+    /// The row with exactly this id (an upsert key, never a prefix).
     pub fn find_mut(&mut self, job_id: &str) -> Option<&mut RunnerJob> {
-        if job_id.len() >= 16 {
-            return self.jobs.iter_mut().find(|j| j.job_id == job_id);
+        self.jobs.iter_mut().find(|j| j.job_id == job_id)
+    }
+
+    fn index_of(&self, job_id: &str) -> Result<usize, FindError> {
+        let id = job_id.trim().to_lowercase();
+        if let Some(i) = self.jobs.iter().position(|j| j.job_id == id) {
+            return Ok(i);
         }
-        self.jobs
-            .iter_mut()
-            .find(|j| j.job_id.starts_with(job_id))
+        if id.len() < MIN_ID_PREFIX {
+            return Err(FindError::TooShort);
+        }
+        let mut hits = self.jobs.iter().enumerate().filter(|(_, j)| j.job_id.starts_with(&id));
+        match (hits.next(), hits.next()) {
+            (None, _) => Err(FindError::NotFound),
+            (Some((i, _)), None) => Ok(i),
+            (Some(_), Some(_)) => Err(FindError::Ambiguous),
+        }
     }
 
     pub fn ls(&self) -> RunnerJobLsReply {
@@ -250,18 +283,41 @@ mod tests {
         assert_eq!(t.len(), 3);
         let ids: Vec<String> = t.ls().jobs.iter().map(|j| j.job_id.clone()).collect();
         assert_eq!(ids, vec!["d", "c", "b"]);
-        assert!(t.find("a").is_none());
-        assert!(t.find("d").is_some());
+        assert_eq!(t.find("a").err(), Some(FindError::TooShort));
+        assert!(t.find("d").is_ok());
     }
 
     #[test]
     fn find_matches_by_unique_prefix() {
+        let mut t = RunnerJobTable::new(3);
+        t.insert(job("0123456789abcdef0123456789abcdef"));
+        t.insert(job("fedcba9876543210fedcba9876543210"));
+        assert!(t.find("01234567").is_ok());
+        assert!(t.find("0123456789abcdef0123456789abcdef").is_ok());
+        assert_eq!(t.find("deadbeef").err(), Some(FindError::NotFound));
+    }
+
+    #[test]
+    fn find_refuses_empty_short_and_ambiguous_prefixes() {
+        let mut t = RunnerJobTable::new(3);
+        t.insert(job("0123456789abcdef0123456789abcdef"));
+        t.insert(job("0123456789abcdef9999999999999999"));
+        // `""` used to match every row, newest first.
+        assert_eq!(t.find("").err(), Some(FindError::TooShort));
+        assert_eq!(t.find("0123").err(), Some(FindError::TooShort));
+        assert_eq!(t.find("0123456").err(), Some(FindError::TooShort));
+        // Two rows share this prefix: neither wins.
+        assert_eq!(t.find("0123456789abcdef").err(), Some(FindError::Ambiguous));
+        // A longer prefix disambiguates; the id is matched case-insensitively.
+        assert_eq!(t.find("0123456789ABCDEF99").unwrap().job_id, "0123456789abcdef9999999999999999");
+    }
+
+    #[test]
+    fn find_mut_is_exact_only() {
         let mut t = RunnerJobTable::new(2);
-        t.insert(job("0123456789abcdef"));
-        t.insert(job("fedcba9876543210"));
-        assert!(t.find("0123").is_some());
-        assert!(t.find("0123456789abcdef").is_some());
-        assert!(t.find("zzz").is_none());
+        t.insert(job("0123456789abcdef0123456789abcdef"));
+        assert!(t.find_mut("01234567").is_none());
+        assert!(t.find_mut("0123456789abcdef0123456789abcdef").is_some());
     }
 
     #[test]

@@ -124,16 +124,27 @@ pub struct FetchArgs {
 
 pub fn run(cmd: RunCmd) -> Result<()> {
     match cmd {
-        RunCmd::Run(args) => run_job(args),
+        RunCmd::Run(args) => or_requester_failure(run_job(args)),
         RunCmd::Ls => job_ls(),
         RunCmd::Show(args) => job_show(&args),
         RunCmd::Logs(args) => job_log(&args),
-        RunCmd::Attach(args) => job_attach(&args),
+        RunCmd::Attach(args) => or_requester_failure(job_attach(&args)),
         RunCmd::Cancel(args) => job_cancel(&args),
         RunCmd::Fetch(_) => Err(anyhow!(
             "artifact fetch is parked on report #057 (the artifact glob base)"
         )),
     }
+}
+
+/// `run` and `attach` exit with the job's own code, so a requester-side error
+/// (config, snapshot, signing, the daemon down) must not exit 1 — the job's
+/// commonest failure code. Print it and exit [`REQUESTER_FAILURE_EXIT`].
+fn or_requester_failure(result: Result<()>) -> Result<()> {
+    if let Err(e) = result {
+        eprintln!("error: {e:#}");
+        std::process::exit(softfig_net::REQUESTER_FAILURE_EXIT);
+    }
+    Ok(())
 }
 
 fn daemon_socket(explicit: &Option<PathBuf>) -> PathBuf {
@@ -316,7 +327,13 @@ fn job_attach(args: &JobArgs) -> Result<()> {
             eprintln!("job {} exit {code}", completed.job_id);
             std::process::exit(code);
         }
-        Err(e) => Err(e),
+        // The runner side failed (a lost connection to a job that may still be
+        // running, a reject): 254 with the reason, which names the job id.
+        Err(AttemptFailure::Runner(f)) => {
+            eprintln!("attach: {}", f.reason());
+            std::process::exit(softfig_net::RUNNER_FAILURE_EXIT);
+        }
+        Err(AttemptFailure::Fatal(e)) => Err(e),
     }
 }
 
@@ -327,6 +344,10 @@ fn job_cancel(args: &JobArgs) -> Result<()> {
     match cancel_job(&socket, &args.job) {
         Ok(CancelOutcome::Cancelled) => {
             println!("cancelled {}", args.job);
+            Ok(())
+        }
+        Ok(CancelOutcome::Finished { exit_code }) => {
+            println!("job {} had already finished (exit {exit_code}); nothing to cancel", args.job);
             Ok(())
         }
         Ok(CancelOutcome::Lost) => {
@@ -394,5 +415,11 @@ fn run_local(resolved: &ResolvedRun, reason: &RunFailure) -> ! {
             eprintln!("failed to run {program:?}: {e}");
             std::process::exit(softfig_net::RUNNER_FAILURE_EXIT);
         });
-    std::process::exit(status.code().unwrap_or(1));
+    // A signal-killed command exits 128+signal, the same as a remote one.
+    use std::os::unix::process::ExitStatusExt as _;
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(softfig_net::signal_exit_code))
+        .unwrap_or(1);
+    std::process::exit(code);
 }

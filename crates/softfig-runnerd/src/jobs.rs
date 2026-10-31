@@ -89,11 +89,21 @@ pub enum JobEnd {
     /// The runner could not finish the job (ingest, collect, attestation, …);
     /// the reason is what the requester is shown.
     Lost(String),
+    /// A cancel landed before the run started, so the job never ran.
+    Cancelled,
 }
 
 impl Job {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Store the terminal outcome of a job that stopped before its run step
+    /// (a failed or refused source step, a cancel during ingest). The row
+    /// stays in the table until the TTL like any finished job.
+    pub fn finish(&self, end: JobEnd) {
+        *self.finished_at.lock().unwrap() = Some(now_unix());
+        *self.end.lock().unwrap() = Some(end);
     }
 }
 

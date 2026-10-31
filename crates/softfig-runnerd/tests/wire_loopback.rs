@@ -1656,67 +1656,276 @@ fn attach_heartbeats_and_ends_when_the_client_departs() {
     )
     .unwrap();
 
-    // Attach on a connection we can watch end. A detached start returns once the
-    // bundle is sent, before the runner has registered the job, so an attach can
-    // briefly find "no such job" (the register-at-accept fix is m9's cancel
-    // work); retry until the job is known.
+    // Attach on a connection we can watch end. The job is registered at accept,
+    // so an attach straight after the detached start finds it (m9) - no retry.
     let (session, done_rx) = {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let server = Arc::clone(&fx.server);
-            std::thread::spawn(move || {
-                let stream = testing::accept_within(server.listener(), "runner");
-                let _ = server.serve_connection(stream);
-                let _ = done_tx.send(());
-            });
-            let (mut session, _cert) = connect(&req, &fx, None, &[]);
-            match session.recv_frame().unwrap().kind {
-                Some(frame::Kind::RunnerCaps(_)) => {}
-                other => panic!("expected RunnerCaps, got {other:?}"),
-            }
-            session
-                .send_frame(&Frame::job_attach(JobAttach {
-                    job_id: offer.job_id.clone(),
-                    from_seq: 0,
-                }))
-                .unwrap();
-            // The first frame back is either the "no such job" Lost or the
-            // stream; peek by reading it and re-checking below.
-            let first = session.recv_frame().unwrap().kind;
-            if let Some(frame::Kind::JobEvent(e)) = &first
-                && e.state == JobState::Lost as u32
-                && attempt < 25
-            {
-                std::thread::sleep(Duration::from_millis(200));
-                continue;
-            }
-            match first {
-                Some(frame::Kind::JobEvent(e)) if e.detail == softfig_net::HEARTBEAT_DETAIL => {
-                    assert_eq!(e.state, JobState::Running as u32);
-                }
-                Some(frame::Kind::JobLog(_)) => loop {
-                    match session.recv_frame().unwrap().kind {
-                        Some(frame::Kind::JobEvent(e))
-                            if e.detail == softfig_net::HEARTBEAT_DETAIL =>
-                        {
-                            assert_eq!(e.state, JobState::Running as u32);
-                            break;
-                        }
-                        Some(frame::Kind::JobLog(_)) => {}
-                        other => panic!("expected a heartbeat, got {other:?}"),
-                    }
-                },
-                other => panic!("expected a heartbeat, got {other:?}"),
-            }
-            break (session, done_rx);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let server = Arc::clone(&fx.server);
+        std::thread::spawn(move || {
+            let stream = testing::accept_within(server.listener(), "runner");
+            let _ = server.serve_connection(stream);
+            let _ = done_tx.send(());
+        });
+        let (mut session, _cert) = connect(&req, &fx, None, &[]);
+        match session.recv_frame().unwrap().kind {
+            Some(frame::Kind::RunnerCaps(_)) => {}
+            other => panic!("expected RunnerCaps, got {other:?}"),
         }
+        session
+            .send_frame(&Frame::job_attach(JobAttach { job_id: offer.job_id.clone(), from_seq: 0 }))
+            .unwrap();
+        match session.recv_frame().unwrap().kind {
+            Some(frame::Kind::JobEvent(e)) if e.detail == softfig_net::HEARTBEAT_DETAIL => {
+                assert_eq!(e.state, JobState::Running as u32);
+            }
+            Some(frame::Kind::JobLog(_)) => loop {
+                match session.recv_frame().unwrap().kind {
+                    Some(frame::Kind::JobEvent(e)) if e.detail == softfig_net::HEARTBEAT_DETAIL => {
+                        assert_eq!(e.state, JobState::Running as u32);
+                        break;
+                    }
+                    Some(frame::Kind::JobLog(_)) => {}
+                    other => panic!("expected a heartbeat, got {other:?}"),
+                }
+            },
+            other => panic!("an attach right after the detached start must find the job, got {other:?}"),
+        }
+        (session, done_rx)
     };
     drop(session);
     done_rx
         .recv_timeout(Duration::from_secs(4))
         .expect("the attach thread must end once the client is gone, while the job still runs");
+}
+
+/// Send a `JobCancel` for `job_id` on a fresh connection and return the
+/// runner's single reply frame.
+fn cancel_over_new_connection(req: &Requester, fx: &RunnerFixture, job_id: &[u8]) -> Frame {
+    fx.serve_one();
+    let (mut session, _cert) = connect(req, fx, None, &[]);
+    match session.recv_frame().unwrap().kind {
+        Some(frame::Kind::RunnerCaps(_)) => {}
+        other => panic!("expected RunnerCaps, got {other:?}"),
+    }
+    session
+        .send_frame(&Frame::job_cancel(JobCancel { job_id: job_id.to_vec() }))
+        .unwrap();
+    session.recv_frame().unwrap()
+}
+
+/// m9: the job is registered at accept, so a cancel that lands while the
+/// requester is still sending the source finds it, and the job ends cancelled
+/// without ever running (it used to answer "no such job" and then run).
+#[test]
+fn a_cancel_during_ingest_ends_the_job_cancelled_and_it_never_runs() {
+    let req = Requester::new(86, 87);
+    let fx = RunnerFixture::new([0x86; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+
+    fx.serve_one();
+    let snap = SnapshotFixture::new([86u8; 32]);
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    match session.recv_frame().unwrap().kind {
+        Some(frame::Kind::RunnerCaps(_)) => {}
+        other => panic!("expected RunnerCaps, got {other:?}"),
+    }
+    session.send_frame(&Frame::job_offer(offer.clone())).unwrap();
+    match session.recv_frame().unwrap().kind {
+        Some(frame::Kind::JobAccept(_)) => {}
+        other => panic!("expected JobAccept, got {other:?}"),
+    }
+    match session.recv_frame().unwrap().kind {
+        Some(frame::Kind::SourceHave(_)) => {}
+        other => panic!("expected SourceHave, got {other:?}"),
+    }
+
+    // The runner is now waiting for the bundle: cancel from a second connection.
+    match cancel_over_new_connection(&req, &fx, &offer.job_id).kind {
+        Some(frame::Kind::JobEvent(e)) => {
+            assert_eq!(e.state, JobState::Cancelled as u32, "cancel during ingest: {}", e.detail)
+        }
+        other => panic!("expected a cancelled JobEvent, got {other:?}"),
+    }
+
+    // Finish the transfer. The job must end cancelled, never produce a result.
+    let bundle = snap.make_bundle(&[]).unwrap();
+    session
+        .send_frame(&Frame::source_chunk(softfig_net::proto::SourceChunk {
+            job_id: offer.job_id.clone(),
+            seq: 0,
+            last: true,
+            payload: bundle,
+        }))
+        .unwrap();
+    loop {
+        match session.recv_frame().unwrap().kind {
+            Some(frame::Kind::JobEvent(e)) if e.detail == softfig_net::HEARTBEAT_DETAIL => {}
+            Some(frame::Kind::JobEvent(e)) => {
+                assert_eq!(e.state, JobState::Cancelled as u32);
+                break;
+            }
+            other => panic!("a cancelled job must end cancelled, got {other:?}"),
+        }
+    }
+
+    // Asking again reports the stored outcome, not a fresh cancel.
+    match cancel_over_new_connection(&req, &fx, &offer.job_id).kind {
+        Some(frame::Kind::JobEvent(e)) => assert_eq!(e.state, JobState::Cancelled as u32),
+        other => panic!("expected the stored cancelled event, got {other:?}"),
+    }
+}
+
+/// m9: cancelling a job that already ended answers with how it really ended
+/// and leaves it alone (it used to answer `Cancelled` for anything held).
+#[test]
+fn cancelling_a_finished_job_returns_its_real_outcome() {
+    let req = Requester::new(88, 89);
+    let fx = RunnerFixture::new([0x88; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+
+    // A job the runner rejects after accepting it (no such toolchain): a
+    // finished job whose end is a `JobReject`.
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::with_toolchain([88u8; 32], "1.85.0");
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    assert_eq!(outcome, JobOutcome::Rejected(JobRejectReason::ToolchainMissing));
+    drop(session);
+
+    match cancel_over_new_connection(&req, &fx, &offer.job_id).kind {
+        Some(frame::Kind::JobReject(r)) => {
+            assert_eq!(r.reason, JobRejectReason::ToolchainMissing.to_u32());
+        }
+        other => panic!("expected the stored JobReject, got {other:?}"),
+    }
+}
+
+/// m9: the same through the requester API, for a job that finished with a
+/// result: `Finished` carries the job's exit code, never `Cancelled`.
+#[test]
+fn run_remote_cancel_reports_a_finished_job_as_finished() {
+    if sandbox_skip() {
+        return;
+    }
+    let req = Requester::new(90, 91);
+    let fx = RunnerFixture::new([0x90; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([90u8; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "exit 3".into()];
+    offer.signature = req.sign_offer(&offer);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    assert!(matches!(outcome, JobOutcome::Accepted(r) if r.exit_code == 3));
+    drop(session);
+
+    fx.serve_one();
+    let got = softfig_net::run_remote_cancel(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), Timeouts::default()),
+        &mut RunnerCache::default(),
+        &offer.job_id,
+        NOW,
+    )
+    .unwrap_or_else(|f| panic!("cancel failed: {f:?}"));
+    assert!(
+        matches!(got, softfig_net::CancelOutcome::Finished { exit_code: 3 }),
+        "a finished job must report its own exit"
+    );
+}
+
+/// The runner advertises `RunnerCaps` before it reads the first frame; the
+/// requester's attach must consume them, or they read as the reply.
+#[test]
+fn run_remote_attach_replays_a_finished_job_through_the_requester_api() {
+    if sandbox_skip() {
+        return;
+    }
+    let req = Requester::new(94, 95);
+    let fx = RunnerFixture::new([0x94; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([94u8; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "exit 4".into()];
+    offer.signature = req.sign_offer(&offer);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    assert!(matches!(outcome, JobOutcome::Accepted(r) if r.exit_code == 4));
+    drop(session);
+
+    fx.serve_one();
+    let (outcome, _logs, _events) = softfig_net::run_remote_attach(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), Timeouts::default()),
+        &mut RunnerCache::default(),
+        &offer.job_id,
+        0,
+        NOW,
+    )
+    .unwrap_or_else(|f| panic!("attach failed: {f:?}"));
+    assert!(matches!(outcome, JobOutcome::Accepted(r) if r.exit_code == 4));
+}
+
+/// m8: a `--detach` start that the runner refuses at accept surfaces as a
+/// reject (the CLI exits 254 on it), not as a started job.
+#[test]
+fn a_detached_start_the_runner_refuses_surfaces_the_reject() {
+    let req = Requester::new(92, 93);
+    let fx = RunnerFixture::new([0x92; 16], NOW + 90 * 24 * 60 * 60);
+    // Deliberately not granted: the runner answers `not-granted`.
+    fx.serve_one();
+    let snap = SnapshotFixture::new([92u8; 32]);
+    let mut offer = snap.offer();
+    offer.signature = req.sign_offer(&offer);
+    let got = softfig_net::run_remote_start(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), Timeouts::default()),
+        &mut RunnerCache::default(),
+        &offer,
+        no_bundle,
+        NOW,
+    );
+    assert!(
+        matches!(got, Err(RunFailure::Rejected(JobRejectReason::NotGranted))),
+        "got {got:?}"
+    );
+}
+
+/// m8: a signal-killed remote job exits 128+signal, as a shell reports it.
+#[test]
+fn a_signal_killed_job_reports_128_plus_the_signal() {
+    if sandbox_skip() {
+        return;
+    }
+    let req = Requester::new(94, 95);
+    let fx = RunnerFixture::new([0x94; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([94u8; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "kill -KILL $$".into()];
+    offer.signature = req.sign_offer(&offer);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    match outcome {
+        JobOutcome::Accepted(r) => assert_eq!(r.exit_code, 128 + 9),
+        other => panic!("expected Accepted, got {other:?}"),
+    }
 }
 
 /// M7: a connection that never finishes the handshake is dropped at the

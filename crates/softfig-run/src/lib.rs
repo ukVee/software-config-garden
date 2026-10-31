@@ -208,16 +208,22 @@ pub fn start_detached_job(
 /// `attach` a detached job (spec §6): re-dial the runner (IK via the cached
 /// static) and resume — replay the retained log tail, record the terminal row.
 /// Returns the outcome + the replayed log frames (unsorted — call [`log_tail`]).
-pub fn attach_job(socket: &Path, job_id: &str) -> Result<CompletedRun> {
+///
+/// A failure of the requester itself is `Fatal`; anything that goes wrong
+/// talking to the runner (a lost connection to a job that may still be
+/// running included) is `Runner`, so the caller can tell the two apart.
+pub fn attach_job(socket: &Path, job_id: &str) -> std::result::Result<CompletedRun, AttemptFailure> {
     let row: RunnerJobShowReply = serde_json::from_value(daemon_call(
         socket,
         op::RUNNER_JOB_SHOW,
         serde_json::json!({ "job_id": job_id }),
-    )?)?;
+    )?)
+    .map_err(anyhow::Error::from)?;
     if row.endpoint.is_empty() || row.runner_identity.is_empty() {
         return Err(anyhow!(
             "job {job_id:?} has no recorded runner — was it started with `--detach`?"
-        ));
+        )
+        .into());
     }
     let local = local_device(socket)?;
     let ring_identity = fixed_bytes::<32>(&row.runner_identity, "runner_identity")?;
@@ -233,8 +239,7 @@ pub fn attach_job(socket: &Path, job_id: &str) -> Result<CompletedRun> {
         &job_id_bytes,
         0,
         unix_now(),
-    )
-    .map_err(|f| anyhow!("attach: {}", f.reason()))?;
+    )?;
     let _ = cache.save(&cache_path);
 
     record_attach_terminal(socket, &row.job_id, &outcome, &logs, row.started_at);
@@ -248,7 +253,9 @@ pub fn attach_job(socket: &Path, job_id: &str) -> Result<CompletedRun> {
 
 /// `cancel` a running job (spec §6): re-dial and send `JobCancel`; the runner
 /// marks the job cancelled and stops its unit. Records a `cancelled` row on
-/// success. `Lost`/`Rejected` are returned (not errors) so the caller can
+/// success, but never over a job that had already finished (`Finished`: the
+/// runner's stored outcome comes back and the row is left alone).
+/// `Lost`/`Rejected`/`Finished` are returned (not errors) so the caller can
 /// render them distinctly.
 pub fn cancel_job(socket: &Path, job_id: &str) -> Result<CancelOutcome> {
     let row: RunnerJobShowReply = serde_json::from_value(daemon_call(
@@ -277,7 +284,11 @@ pub fn cancel_job(socket: &Path, job_id: &str) -> Result<CancelOutcome> {
     ) {
         Ok(CancelOutcome::Cancelled) => {
             let _ = cache.save(&cache_path);
-            record_cancel(socket, &row.job_id, row.started_at);
+            // A row that already holds a terminal outcome keeps it: the runner
+            // may answer `cancelled` for a job whose end the row has recorded.
+            if row.exit.is_none() {
+                record_cancel(socket, &row.job_id, row.started_at);
+            }
             Ok(CancelOutcome::Cancelled)
         }
         Ok(other) => Ok(other),

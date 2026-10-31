@@ -123,6 +123,16 @@ fn has_commit(repo: &Path, hex: &str) -> bool {
     run_git(Some(repo), &[], &[], &["cat-file", "-e", &format!("{hex}^{{commit}}")]).is_ok()
 }
 
+/// Whether `ancestor` is reachable from `descendant` (a commit is its own ancestor).
+fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
+    run_git(Some(repo), &[], &[], &["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
+}
+
+fn parents_of(repo: &Path, commit: &str) -> Result<Vec<String>> {
+    let out = git(repo, &["rev-list", "--parents", "-n", "1", commit])?;
+    Ok(out.split_whitespace().skip(1).map(str::to_string).collect())
+}
+
 fn path_str<'a>(p: &'a Path, what: &'static str) -> Result<&'a str> {
     p.to_str()
         .ok_or_else(|| Error::Bundle(format!("{what} path is not valid UTF-8: {}", p.display())))
@@ -220,11 +230,19 @@ pub fn create_bundle(
     haves: &[Vec<u8>],
 ) -> Result<Vec<u8>> {
     let commit_hex = hex::encode(commit);
-    let present: Vec<String> = haves
+    let mut present: Vec<String> = haves
         .iter()
         .map(hex::encode)
         .filter(|h| has_commit(repo, h))
         .collect();
+    // The snapshot commit is deterministic, so an unchanged tree offers a commit
+    // the runner already holds (it is a have, or reachable from one). git refuses
+    // an empty bundle, so bundle against the commit's parents instead — which the
+    // runner holds too, being ancestors of what it holds — and send just the
+    // snapshot commit.
+    if present.iter().any(|h| is_ancestor(repo, &commit_hex, h)) {
+        present = parents_of(repo, &commit_hex)?;
+    }
 
     let refname = snapshot_ref(source_id);
     run_git(Some(repo), &[], &[], &["update-ref", &refname, &commit_hex])?;
@@ -604,6 +622,43 @@ mod tests {
             first_bundle.len()
         );
         assert_ne!(second_bundle, first_bundle);
+    }
+
+    #[test]
+    fn bundle_for_a_commit_the_runner_already_holds_is_not_empty() {
+        let dir = git_repo();
+        std::fs::write(dir.path().join("f.txt"), "one\n").unwrap();
+        let g = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .expect("run git");
+        };
+        g(&["add", "f.txt"]);
+        g(&["commit", "-q", "-m", "c1"]);
+
+        // The same tree twice gives the same snapshot commit; the runner's tip
+        // from the first job is then the second job's want.
+        let first = snapshot_repo(dir.path(), SubmodulePolicy::Refuse).unwrap();
+        let again = snapshot_repo(dir.path(), SubmodulePolicy::Refuse).unwrap();
+        assert_eq!(first.commit, again.commit);
+        let bundle = create_bundle(
+            dir.path(),
+            &again.source_id,
+            &again.commit,
+            std::slice::from_ref(&first.commit),
+        )
+        .expect("a held snapshot still bundles");
+
+        // And a runner that holds it ingests the bundle and verifies it.
+        let mirror = tempfile::tempdir().unwrap();
+        let mirror = mirror.path().join("m.git");
+        let full = create_bundle(dir.path(), &first.source_id, &first.commit, &[]).unwrap();
+        ingest_bundle(&mirror, &first.source_id, &full).unwrap();
+        ingest_bundle(&mirror, &again.source_id, &bundle).unwrap();
+        verify_snapshot(&mirror, &again.source_id, &again.commit).unwrap();
     }
 
     #[test]

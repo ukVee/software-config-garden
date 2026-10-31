@@ -1651,7 +1651,8 @@ pub fn runner_job_record(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         if let Some(t) = args.finished_at {
             existing.finished_at = Some(t);
         }
-        if args.cancelled {
+        // A cancel marker never rewrites a job that already has a terminal exit.
+        if args.cancelled && existing.exit.is_none() {
             existing.cancelled = true;
         }
     } else {
@@ -1698,8 +1699,8 @@ pub fn runner_job_show(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
         .map_err(|e| (ErrorKind::BadArgs, format!("runner_job_show args: {e}")))?;
     let inner = daemon.inner.lock().unwrap();
     match inner.runner_jobs.find(&args.job_id) {
-        Some(job) => Ok(serde_json::to_value(job.to_show()).unwrap()),
-        None => Err((ErrorKind::NotFound, format!("no job matches {:?}", args.job_id))),
+        Ok(job) => Ok(serde_json::to_value(job.to_show()).unwrap()),
+        Err(e) => Err(job_find_error(e, &args.job_id)),
     }
 }
 
@@ -1714,9 +1715,18 @@ pub fn runner_job_log(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
         .map_err(|e| (ErrorKind::BadArgs, format!("runner_job_log args: {e}")))?;
     let inner = daemon.inner.lock().unwrap();
     match inner.runner_jobs.find(&args.job_id) {
-        Some(job) => Ok(serde_json::to_value(job.to_log()).unwrap()),
-        None => Err((ErrorKind::NotFound, format!("no job matches {:?}", args.job_id))),
+        Ok(job) => Ok(serde_json::to_value(job.to_log()).unwrap()),
+        Err(e) => Err(job_find_error(e, &args.job_id)),
     }
+}
+
+fn job_find_error(e: crate::runner_jobs::FindError, job_id: &str) -> (ErrorKind, String) {
+    use crate::runner_jobs::FindError;
+    let kind = match e {
+        FindError::NotFound => ErrorKind::NotFound,
+        FindError::TooShort | FindError::Ambiguous => ErrorKind::BadArgs,
+    };
+    (kind, e.message(job_id))
 }
 
 // ---- M5b: replication (zero-knowledge device-chain backup) ------------

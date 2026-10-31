@@ -1753,6 +1753,10 @@ fn run_runner_verb(name: &str, args: &Value) -> Result<Value> {
                 .map_err(|e| anyhow::anyhow!("job_cancel args: {e}"))?;
             let text = match cancel_job(&socket, &a.job_id)? {
                 CancelOutcome::Cancelled => format!("job_cancel {}: cancelled", a.job_id),
+                CancelOutcome::Finished { exit_code } => format!(
+                    "job_cancel {}: already finished (exit {exit_code}); nothing to cancel",
+                    a.job_id
+                ),
                 CancelOutcome::Lost => {
                     format!("job_cancel {}: lost (expired past the TTL)", a.job_id)
                 }

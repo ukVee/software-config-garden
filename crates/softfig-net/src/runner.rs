@@ -118,6 +118,10 @@ pub enum JobState {
 /// the runner is alive while a job is quiet.
 pub const HEARTBEAT_DETAIL: &str = "heartbeat";
 
+/// What a requester is told when the job it is following was cancelled before
+/// it ran (the runner's terminal `JobEvent{Cancelled}` on the job's own stream).
+const CANCELLED_DETAIL: &str = "the job was cancelled before it started";
+
 /// How often the runner sends a heartbeat while a job runs or an attach waits.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -674,6 +678,9 @@ where
                     Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
                         return Err(JobError::Lost(e.detail));
                     }
+                    Some(frame::Kind::JobEvent(e)) if e.state == JobState::Cancelled as u32 => {
+                        return Err(JobError::Lost(CANCELLED_DETAIL.into()));
+                    }
                     Some(frame::Kind::JobEvent(e)) if e.detail == HEARTBEAT_DETAIL => {}
                     Some(frame::Kind::JobEvent(e)) => events.push(e),
                     _ => {
@@ -755,6 +762,18 @@ fn dial_and_verify(
     Ok((session, cert))
 }
 
+/// Read the [`RunnerCaps`] every runner advertises right after the handshake,
+/// before it reads the requester's first frame. An attach or cancel has no use
+/// for the caps but must still consume them, or they read as the reply.
+fn read_caps(
+    session: &mut RunnerSession<std::net::TcpStream>,
+) -> std::result::Result<(), RunFailure> {
+    match session.recv_frame().map_err(|_| RunFailure::NoRunner)?.kind {
+        Some(frame::Kind::RunnerCaps(_)) => Ok(()),
+        _ => Err(RunFailure::NoRunner),
+    }
+}
+
 /// [`run_remote`], but also returns the live `JobLog`/`JobEvent` frames the
 /// runner streamed before the terminal result. The requester-side job table
 /// (slice 007) records these into keeperd's bounded in-memory log ring.
@@ -823,6 +842,7 @@ pub fn run_remote_attach(
     now: i64,
 ) -> std::result::Result<(JobOutcome, Vec<JobLog>, Vec<JobEvent>), RunFailure> {
     let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    read_caps(&mut session)?;
     session
         .send_frame(&Frame::job_attach(JobAttach {
             job_id: job_id.to_vec(),
@@ -850,6 +870,9 @@ pub fn run_remote_attach(
             Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
                 return Err(lost(e.detail));
             }
+            Some(frame::Kind::JobEvent(e)) if e.state == JobState::Cancelled as u32 => {
+                return Err(lost(CANCELLED_DETAIL.into()));
+            }
             Some(frame::Kind::JobEvent(e)) if e.detail == HEARTBEAT_DETAIL => {}
             Some(frame::Kind::JobEvent(e)) => events.push(e),
             _ => return Err(lost("unexpected frame from the runner".into())),
@@ -860,9 +883,12 @@ pub fn run_remote_attach(
 
 /// The outcome of a [`run_remote_cancel`] (spec §6): `cancelled` (the runner
 /// marked the job and stopped its unit), `lost` (the runner no longer holds the
-/// job — expired past the TTL), or `rejected` (not-granted/disabled/…).
+/// job — expired past the TTL), `finished` (the job had already ended, with
+/// this exit code, so there was nothing to cancel), or `rejected`
+/// (not-granted/disabled/…).
 pub enum CancelOutcome {
     Cancelled,
+    Finished { exit_code: i32 },
     Lost,
     Rejected(JobRejectReason),
 }
@@ -878,6 +904,7 @@ pub fn run_remote_cancel(
     now: i64,
 ) -> std::result::Result<CancelOutcome, RunFailure> {
     let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    read_caps(&mut session)?;
     session
         .send_frame(&Frame::job_cancel(JobCancel {
             job_id: job_id.to_vec(),
@@ -891,6 +918,7 @@ pub fn run_remote_cancel(
         Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
             Ok(CancelOutcome::Lost)
         }
+        Some(frame::Kind::JobResult(r)) => Ok(CancelOutcome::Finished { exit_code: r.exit_code }),
         Some(frame::Kind::JobReject(r)) => Ok(CancelOutcome::Rejected(
             JobRejectReason::from_u32(r.reason).ok_or(RunFailure::NoRunner)?,
         )),

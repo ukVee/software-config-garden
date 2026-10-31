@@ -20,6 +20,11 @@ use super::run_config::Fallback;
 /// The exit code for a runner-side failure (spec §9).
 pub const RUNNER_FAILURE_EXIT: i32 = 254;
 
+/// Exit code when the requester itself fails (config, snapshot, signing, the
+/// daemon being down) — not a runner problem and not the job's own code. 1 is
+/// the job's most common failure code, so a requester failure must not use it.
+pub const REQUESTER_FAILURE_EXIT: i32 = 253;
+
 /// Why the runner path failed before producing a result. The reason string is
 /// what `softfig run` prints (and what the `ran LOCALLY: <reason>` line shows).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +118,13 @@ pub fn fallback_action(
         Fallback::Wait => FallbackAction::Wait,
         Fallback::Fail => FallbackAction::Fail,
     })
+}
+
+/// The exit code for a command killed by `signal`, as a shell reports it
+/// (128 + the signal). The runner encodes a signal-killed remote job this way
+/// and the local fallback exits with it, so the two read the same.
+pub fn signal_exit_code(signal: i32) -> i32 {
+    128 + signal
 }
 
 /// Map a job outcome to the process exit code (spec §9): the job's own code on
@@ -215,6 +227,19 @@ mod tests {
             attestation: Vec::new(),
         });
         assert_eq!(outcome_exit_code(&ok), 0);
+    }
+
+    #[test]
+    fn signal_exit_code_is_128_plus_the_signal() {
+        assert_eq!(signal_exit_code(9), 137);
+        assert_eq!(signal_exit_code(15), 143);
+    }
+
+    #[test]
+    fn requester_failure_exit_is_distinct_from_the_job_codes_it_could_collide_with() {
+        assert_eq!(REQUESTER_FAILURE_EXIT, 253);
+        assert_ne!(REQUESTER_FAILURE_EXIT, RUNNER_FAILURE_EXIT);
+        assert_ne!(REQUESTER_FAILURE_EXIT, 1);
     }
 
     #[test]
