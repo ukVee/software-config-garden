@@ -384,8 +384,16 @@ pub fn ik_responder<S: Read + Write>(
 /// the parsed certificate and its signature.
 pub struct RunnerSession<S> {
     session: NoiseSession<S>,
-    cert: crate::proto::RunnerCert,
+    presented: PresentedRunner,
+}
+
+/// What a runner put in its handshake payload: the certificate it is willing to
+/// serve under (absent when it holds none it may present), and the signed
+/// revocations it carries to the requester (M3).
+struct PresentedRunner {
+    cert: Option<crate::proto::RunnerCert>,
     signature: [u8; SIG_LEN],
+    revocations: Vec<crate::proto::RunnerCertRevoke>,
 }
 
 impl<S> RunnerSession<S> {
@@ -394,14 +402,24 @@ impl<S> RunnerSession<S> {
         self.session.peer_static()
     }
 
-    /// The runner certificate that rode the handshake (proto wire form).
-    pub fn cert(&self) -> &crate::proto::RunnerCert {
-        &self.cert
+    /// The runner certificate that rode the handshake (proto wire form), or
+    /// `None` when the runner presented none — it holds no certificate it may
+    /// serve under (revoked, or re-keyed and not yet re-certified).
+    pub fn cert(&self) -> Option<&crate::proto::RunnerCert> {
+        self.presented.cert.as_ref()
     }
 
-    /// The signing device's Ed25519 signature over the certificate.
+    /// The signing device's Ed25519 signature over the certificate (all zeros
+    /// when [`Self::cert`] is `None`).
     pub fn signature(&self) -> &[u8; SIG_LEN] {
-        &self.signature
+        &self.presented.signature
+    }
+
+    /// The `RunnerCertRevoke` records the runner carried in its handshake. Not
+    /// yet verified — the caller checks each with `verify_runner_cert_revoke`
+    /// and that it is signed by the runner's own device identity.
+    pub fn revocations(&self) -> &[crate::proto::RunnerCertRevoke] {
+        &self.presented.revocations
     }
 
     /// The Noise handshake hash (SAS derivation, if ever needed here).
@@ -455,12 +473,12 @@ pub fn runner_xx_initiator<S: Read + Write>(
     let n = hs.write_message(&[], &mut buf)?;
     write_lp(&mut io, &buf[..n])?;
     // <- e, ee, s, es   (the runner's certificate)
-    let (cert, signature) = read_runner_handshake(&mut hs, &read_lp(&mut io)?)?;
+    let presented = read_runner_handshake(&mut hs, &read_lp(&mut io)?)?;
     // -> s, se          (our hello)
     let n = hs.write_message(&hello.encode_to_vec(), &mut buf)?;
     write_lp(&mut io, &buf[..n])?;
 
-    finish_runner(io, hs, cert, signature)
+    finish_runner(io, hs, presented)
 }
 
 /// Run the runner `IK` handshake as the **initiator** (reconnect; we hold the
@@ -479,9 +497,9 @@ pub fn runner_ik_initiator<S: Read + Write>(
     let n = hs.write_message(&hello.encode_to_vec(), &mut buf)?;
     write_lp(&mut io, &buf[..n])?;
     // <- e, ee, se      (the runner's certificate)
-    let (cert, signature) = read_runner_handshake(&mut hs, &read_lp(&mut io)?)?;
+    let presented = read_runner_handshake(&mut hs, &read_lp(&mut io)?)?;
 
-    finish_runner(io, hs, cert, signature)
+    finish_runner(io, hs, presented)
 }
 
 /// Run the runner handshake as the **responder** (the runnerd side). One
@@ -548,25 +566,34 @@ fn read_handshake_hello(hs: &mut HandshakeState, msg: &[u8]) -> Result<HelloPayl
     Ok(HelloPayload::decode(&payload[..n])?)
 }
 
+/// The most revocations a runner's handshake may carry. A device revokes a
+/// serial per stolen-key recovery, so a handful is a lifetime; the cap keeps a
+/// hostile payload from making the requester verify an unbounded list.
+pub const MAX_HANDSHAKE_REVOCATIONS: usize = 64;
+
 /// Decrypt a handshake message whose payload is the runner's
-/// [`RunnerHandshake`] (certificate + signature). Returns the cert message and
-/// the 64-byte signature, validating the signature length.
-fn read_runner_handshake(
-    hs: &mut HandshakeState,
-    msg: &[u8],
-) -> Result<(crate::proto::RunnerCert, [u8; SIG_LEN])> {
+/// [`RunnerHandshake`] (certificate + signature + revocations). A certificate
+/// without a 64-byte signature, or an oversized revocation list, is a protocol
+/// error; a payload with neither a certificate nor a revocation is too.
+fn read_runner_handshake(hs: &mut HandshakeState, msg: &[u8]) -> Result<PresentedRunner> {
     let mut payload = vec![0u8; msg.len()];
     let n = hs.read_message(msg, &mut payload)?;
     let rh = RunnerHandshake::decode(&payload[..n])?;
-    let cert = rh
-        .cert
-        .ok_or(NetError::Protocol("runner handshake missing certificate"))?;
-    let signature: [u8; SIG_LEN] = rh
-        .signature
-        .as_slice()
-        .try_into()
-        .map_err(|_| NetError::Protocol("runner handshake signature wrong length"))?;
-    Ok((cert, signature))
+    if rh.revocations.len() > MAX_HANDSHAKE_REVOCATIONS {
+        return Err(NetError::Protocol("runner handshake carries too many revocations"));
+    }
+    let signature = match &rh.cert {
+        Some(_) => rh
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| NetError::Protocol("runner handshake signature wrong length"))?,
+        None => [0u8; SIG_LEN],
+    };
+    if rh.cert.is_none() && rh.revocations.is_empty() {
+        return Err(NetError::Protocol("runner handshake missing certificate"));
+    }
+    Ok(PresentedRunner { cert: rh.cert, signature, revocations: rh.revocations })
 }
 
 /// Capture the peer static and the handshake hash (both before the handshake
@@ -592,8 +619,7 @@ fn finish<S>(io: S, hs: HandshakeState, peer_hello: HelloPayload) -> Result<Nois
 fn finish_runner<S>(
     io: S,
     hs: HandshakeState,
-    cert: crate::proto::RunnerCert,
-    signature: [u8; SIG_LEN],
+    presented: PresentedRunner,
 ) -> Result<RunnerSession<S>> {
     let peer_static = remote_static(&hs)?;
     let handshake_hash = handshake_hash(&hs)?;
@@ -608,8 +634,7 @@ fn finish_runner<S>(
             peer_hello: HelloPayload::default(),
             handshake_hash,
         },
-        cert,
-        signature,
+        presented,
     })
 }
 
@@ -768,6 +793,7 @@ mod tests {
                 expires_at: 2,
             }),
             signature: vec![6u8; SIG_LEN],
+            revocations: vec![],
         };
 
         let (a, b) = UnixStream::pair().unwrap();
@@ -776,8 +802,67 @@ mod tests {
             assert_eq!(s.peer_hello().device_name, "initiator");
         });
         let initiator = runner_xx_initiator(a, &sk_i, &hello("initiator")).unwrap();
-        assert_eq!(initiator.cert().device_id, vec![9u8; 32]);
+        assert_eq!(initiator.cert().unwrap().device_id, vec![9u8; 32]);
         assert_eq!(initiator.signature(), &[6u8; SIG_LEN]);
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn runner_handshake_without_a_cert_still_carries_revocations() {
+        let sk_r = [64u8; 32];
+        let sk_i = [65u8; 32];
+        let revoke = crate::proto::RunnerCertRevoke {
+            device_id: vec![9u8; 32],
+            serial: vec![7u8; 16],
+            signature: vec![6u8; SIG_LEN],
+        };
+        let handshake = crate::proto::RunnerHandshake {
+            cert: None,
+            signature: vec![],
+            revocations: vec![revoke.clone()],
+        };
+        let (a, b) = UnixStream::pair().unwrap();
+        let responder = thread::spawn(move || {
+            runner_responder(b, &sk_r, &handshake).unwrap();
+        });
+        let initiator = runner_xx_initiator(a, &sk_i, &hello("initiator")).unwrap();
+        assert!(initiator.cert().is_none());
+        assert_eq!(initiator.revocations(), &[revoke]);
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn runner_handshake_with_neither_cert_nor_revocation_is_refused() {
+        let sk_r = [66u8; 32];
+        let sk_i = [67u8; 32];
+        let handshake = crate::proto::RunnerHandshake::default();
+        let (a, b) = UnixStream::pair().unwrap();
+        let responder = thread::spawn(move || {
+            let _ = runner_responder(b, &sk_r, &handshake);
+        });
+        assert!(runner_xx_initiator(a, &sk_i, &hello("initiator")).is_err());
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn runner_handshake_with_too_many_revocations_is_refused() {
+        let sk_r = [68u8; 32];
+        let sk_i = [69u8; 32];
+        let revoke = crate::proto::RunnerCertRevoke {
+            device_id: vec![9u8; 32],
+            serial: vec![7u8; 16],
+            signature: vec![6u8; SIG_LEN],
+        };
+        let handshake = crate::proto::RunnerHandshake {
+            cert: None,
+            signature: vec![],
+            revocations: vec![revoke; MAX_HANDSHAKE_REVOCATIONS + 1],
+        };
+        let (a, b) = UnixStream::pair().unwrap();
+        let responder = thread::spawn(move || {
+            let _ = runner_responder(b, &sk_r, &handshake);
+        });
+        assert!(runner_xx_initiator(a, &sk_i, &hello("initiator")).is_err());
         responder.join().unwrap();
     }
 
@@ -796,6 +881,7 @@ mod tests {
                 expires_at: 2,
             }),
             signature: vec![6u8; SIG_LEN],
+            revocations: vec![],
         };
 
         // The initiator already holds the runner's static (cached), so it dials

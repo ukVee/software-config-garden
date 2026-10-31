@@ -473,9 +473,17 @@ message RunnerCert {
 // The runner's in-handshake payload: the certificate plus the device identity's
 // signature over the canonical cert bytes (`runner_cert::signing_message`). Like
 // `HelloPayload`, it is not a Frame.
+//
+// `cert` is absent when the runner holds no certificate it may present (the
+// current one is revoked, or its keys were rotated and no new one is stored
+// yet). The runner still handshakes so the requester learns `revocations` —
+// the device identity's signed `RunnerCertRevoke` records (313), the delivery
+// path for a revocation (M3). A requester applies only those signed by the
+// runner's own device identity.
 message RunnerHandshake {
   RunnerCert cert = 1;
   bytes signature = 2;               // Ed25519 (64 bytes) over signing_message(cert)
+  repeated RunnerCertRevoke revocations = 3;
 }
 
 // 300: runner -> requester. Advertised right after the handshake so the

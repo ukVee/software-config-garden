@@ -453,7 +453,13 @@ impl RunnerCache {
     }
 
     /// Record a revoked serial (deduplicated). Returns `true` if it was new.
+    ///
+    /// A cached certificate carrying the serial is evicted: its pinned static
+    /// belongs to a runner that must not be trusted again, and keeping it would
+    /// make every later dial `IK` against that key and never reach the
+    /// replacement certificate.
     pub fn revoke(&mut self, serial_hex: &str) -> bool {
+        self.runners.retain(|_, c| hex::encode(c.cert.serial) != serial_hex);
         if self.revoked_serials.iter().any(|s| s == serial_hex) {
             return false;
         }
@@ -493,30 +499,39 @@ pub enum JobOutcome {
     Rejected(JobRejectReason),
 }
 
-/// Connect to a runner for one job (spec §3.3): `XX` on first contact, `IK` on
-/// reconnect (keyed by the cached static). Verifies the certificate — signature
-/// against the runner device's ring identity, expiry, revoked serials, and the
-/// handshake-static binding — and returns the session plus the verified cert so
-/// the caller can (re)cache it. A certificate that fails verification is a
-/// [`NetError::RunnerCert`], never a job.
-pub fn connect_runner<S: Read + Write>(
+/// Run the Noise handshake with a runner (spec §3.3): `IK` keyed by the cached
+/// static on reconnect, `XX` on first contact. Nothing is verified here — the
+/// caller admits the session with [`admit_runner`] (or [`verify_presented`]).
+pub fn runner_handshake<S: Read + Write>(
     io: S,
     local: &LocalDevice,
-    ring_identity: &[u8; KEY_LEN],
     cached: Option<&CachedRunner>,
-    revoked_serials: &[[u8; RUNNER_SERIAL_LEN]],
-    now: i64,
-) -> Result<(RunnerSession<S>, runner_cert::RunnerCert)> {
-    let session = match cached {
+) -> Result<RunnerSession<S>> {
+    match cached {
         Some(c) => runner_ik_initiator(
             io,
             &local.transport_secret,
             &c.cert.runner_transport_pubkey,
             &local.hello(),
-        )?,
-        None => runner_xx_initiator(io, &local.transport_secret, &local.hello())?,
-    };
-    let cert = runner_cert::RunnerCert::try_from(session.cert().clone())?;
+        ),
+        None => runner_xx_initiator(io, &local.transport_secret, &local.hello()),
+    }
+}
+
+/// Verify the certificate a runner presented in its handshake against the ring
+/// identity, `revoked_serials`, and the handshake's authenticated static key.
+/// A runner that presented no certificate (it holds none it may serve under) is
+/// a [`NetError::RunnerCert`], as is any failed check.
+pub fn verify_presented<S>(
+    session: &RunnerSession<S>,
+    ring_identity: &[u8; KEY_LEN],
+    revoked_serials: &[[u8; RUNNER_SERIAL_LEN]],
+    now: i64,
+) -> Result<runner_cert::RunnerCert> {
+    let msg = session
+        .cert()
+        .ok_or_else(|| NetError::RunnerCert("the runner presented no certificate".into()))?;
+    let cert = runner_cert::RunnerCert::try_from(msg.clone())?;
     if !verify_runner_handshake(
         &cert,
         session.signature(),
@@ -529,7 +544,97 @@ pub fn connect_runner<S: Read + Write>(
             "runner certificate failed verification".into(),
         ));
     }
+    Ok(cert)
+}
+
+/// Connect to a runner for one job (spec §3.3): `XX` on first contact, `IK` on
+/// reconnect (keyed by the cached static). Verifies the certificate — signature
+/// against the runner device's ring identity, expiry, revoked serials, and the
+/// handshake-static binding — and returns the session plus the verified cert so
+/// the caller can (re)cache it. A certificate that fails verification is a
+/// [`NetError::RunnerCert`], never a job. This takes the revoked serials as a
+/// fixed list; a requester that also learns revocations from the runner's
+/// handshake goes through [`admit_runner`] instead.
+pub fn connect_runner<S: Read + Write>(
+    io: S,
+    local: &LocalDevice,
+    ring_identity: &[u8; KEY_LEN],
+    cached: Option<&CachedRunner>,
+    revoked_serials: &[[u8; RUNNER_SERIAL_LEN]],
+    now: i64,
+) -> Result<(RunnerSession<S>, runner_cert::RunnerCert)> {
+    let session = runner_handshake(io, local, cached)?;
+    let cert = verify_presented(&session, ring_identity, revoked_serials, now)?;
     Ok((session, cert))
+}
+
+/// Why a runner's handshake was not admitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The certificate (or, when the runner presented none, the runner itself)
+    /// is revoked.
+    Revoked,
+    /// The certificate is missing, malformed, expired, mis-signed, or not bound
+    /// to this handshake.
+    Invalid(String),
+}
+
+/// Record the revocations a runner presented in its handshake into `cache` and
+/// return how many were new. Only a `RunnerCertRevoke` signed by `ring_identity`
+/// — the runner's own device, the one identity entitled to revoke its
+/// certificates — is believed; a record for any other device, or one whose
+/// signature does not verify, is ignored. Recording a serial also evicts a
+/// cached certificate carrying it, so the next dial is a fresh `XX` that can
+/// pick up the replacement.
+pub fn absorb_revocations(
+    cache: &mut RunnerCache,
+    ring_identity: &[u8; KEY_LEN],
+    revocations: &[RunnerCertRevoke],
+) -> usize {
+    revocations
+        .iter()
+        .filter(|r| r.device_id == ring_identity && verify_runner_cert_revoke(r))
+        .filter(|r| cache.revoke(&hex::encode(&r.serial)))
+        .count()
+}
+
+/// Admit a runner's handshake: absorb the revocations it carried into `cache`
+/// ([`absorb_revocations`]), then verify its certificate against the updated
+/// revoked list. The cache is changed even when the runner is refused — a
+/// revocation learned from a refused runner is exactly what the requester must
+/// keep.
+pub fn admit_runner<S>(
+    session: &RunnerSession<S>,
+    ring_identity: &[u8; KEY_LEN],
+    cache: &mut RunnerCache,
+    now: i64,
+) -> std::result::Result<runner_cert::RunnerCert, Refusal> {
+    absorb_revocations(cache, ring_identity, session.revocations());
+    let Some(msg) = session.cert() else {
+        // A runner that holds no certificate it may serve under says so by
+        // carrying the revocation that took its certificate away.
+        return Err(if session.revocations().is_empty() {
+            Refusal::Invalid("the runner presented no certificate".into())
+        } else {
+            Refusal::Revoked
+        });
+    };
+    let cert = runner_cert::RunnerCert::try_from(msg.clone())
+        .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    if cache.is_serial_revoked(&cert.serial) {
+        return Err(Refusal::Revoked);
+    }
+    if !verify_runner_handshake(
+        &cert,
+        session.signature(),
+        ring_identity,
+        now,
+        &cache.revoked_serial_bytes(),
+        session.peer_static(),
+    ) {
+        return Err(Refusal::Invalid("runner certificate failed verification".into()));
+    }
+    Ok(cert)
 }
 
 /// Run one job over an established runner session, including the source
@@ -779,27 +884,37 @@ fn dial_and_verify(
     now: i64,
 ) -> std::result::Result<(RunnerSession<std::net::TcpStream>, runner_cert::RunnerCert), RunFailure>
 {
-    // Revoked-cache fast path: refuse before dialing when the cached cert's
-    // serial is already revoked.
     let cached_key = hex::encode(ring_identity);
-    if let Some(c) = cache.get(&cached_key)
-        && cache.is_serial_revoked(&c.cert.serial)
-    {
-        return Err(RunFailure::RevokedCert);
-    }
+    let cached = cache.get(&cached_key).cloned();
 
     let stream = dial(endpoint, timeouts).map_err(|_| RunFailure::NoRunner)?;
+    let (session, relearned) = match runner_handshake(stream, local, cached.as_ref()) {
+        Ok(session) => (session, false),
+        Err(_) if cached.is_some() => {
+            // The pinned static did not complete `IK`. The usual cause is a
+            // re-keyed runner, which a requester cannot tell from a network
+            // fault on this connection: re-introduce over `XX`, once, and trust
+            // only what the new certificate proves (review 041 M3). The pin is
+            // replaced by a certificate that verifies, never dropped silently.
+            let stream = dial(endpoint, timeouts).map_err(|_| RunFailure::NoRunner)?;
+            match runner_handshake(stream, local, None) {
+                Ok(session) => (session, true),
+                Err(NetError::Io(_)) => return Err(RunFailure::NoRunner),
+                Err(e) => return Err(RunFailure::RunnerKeyRefused(e.to_string())),
+            }
+        }
+        Err(_) => return Err(RunFailure::NoRunner),
+    };
 
-    let cached = cache.get(&cached_key);
-    let revoked = cache.revoked_serial_bytes();
-    let (session, cert) = connect_runner(stream, local, ring_identity, cached, &revoked, now)
-        .map_err(|e| match e {
-            NetError::RunnerCert(_) => RunFailure::InvalidCert,
-            _ => RunFailure::NoRunner,
-        })?;
+    let cert = admit_runner(&session, ring_identity, cache, now).map_err(|refusal| match refusal {
+        Refusal::Revoked => RunFailure::RevokedCert,
+        Refusal::Invalid(detail) if relearned => RunFailure::RunnerKeyRefused(detail),
+        Refusal::Invalid(_) => RunFailure::InvalidCert,
+    })?;
 
     // Cache the verified certificate (keyed by the owner identity == the
-    // cert's device_id) for the next IK reconnect.
+    // cert's device_id) for the next IK reconnect; a re-learned one replaces the
+    // pin it superseded.
     cache.put(
         &cached_key,
         CachedRunner {
@@ -1213,26 +1328,172 @@ mod tests {
                 signature: hex::encode(sig),
             },
         );
-        assert!(cache.revoke(&hex::encode(cert.serial)));
-        assert!(!cache.revoke(&hex::encode(cert.serial))); // dedup
-
-        assert_eq!(
-            cache.get(&hex::encode(cert.device_id)).unwrap().cert,
-            cert
-        );
-        assert!(cache.is_serial_revoked(&cert.serial));
-        assert_eq!(cache.revoked_serial_bytes().len(), 1);
-
-        // Round-trip through the sidecar.
+        // The pin round-trips through the sidecar before any revocation.
         let dir = tempfile::tempdir().unwrap();
         let path = runner_cache_path(dir.path());
         cache.save(&path).unwrap();
-        let loaded = RunnerCache::load(&path).unwrap();
-        assert!(loaded.is_serial_revoked(&cert.serial));
         assert_eq!(
-            loaded.get(&hex::encode(cert.device_id)).unwrap().cert,
+            RunnerCache::load(&path).unwrap().get(&hex::encode(cert.device_id)).unwrap().cert,
             cert
         );
+
+        assert!(cache.revoke(&hex::encode(cert.serial)));
+        assert!(!cache.revoke(&hex::encode(cert.serial))); // dedup
+        // Revoking the serial evicts the pin that carried it: the next dial is
+        // a fresh `XX`, which can pick up the replacement certificate.
+        assert!(cache.get(&hex::encode(cert.device_id)).is_none());
+        assert!(cache.is_serial_revoked(&cert.serial));
+        assert_eq!(cache.revoked_serial_bytes().len(), 1);
+
+        // The revocation (and the eviction) survive the sidecar.
+        cache.save(&path).unwrap();
+        let loaded = RunnerCache::load(&path).unwrap();
+        assert!(loaded.is_serial_revoked(&cert.serial));
+        assert!(loaded.get(&hex::encode(cert.device_id)).is_none());
+    }
+
+    /// A `RunnerCertRevoke` for `serial`, signed by `id`.
+    fn revoke_record(id: &SigningKey, serial: [u8; RUNNER_SERIAL_LEN]) -> RunnerCertRevoke {
+        let device_id = id.verifying_key().to_bytes();
+        RunnerCertRevoke {
+            device_id: device_id.to_vec(),
+            serial: serial.to_vec(),
+            signature: id
+                .sign(&runner_cert::revocation_message(&device_id, &serial))
+                .to_bytes()
+                .to_vec(),
+        }
+    }
+
+    #[test]
+    fn absorb_believes_only_the_runners_own_signed_revocations() {
+        let owner = sk(20);
+        let ring = owner.verifying_key().to_bytes();
+        let mut forged = revoke_record(&owner, [3u8; RUNNER_SERIAL_LEN]);
+        forged.signature = sk(21).sign(b"not it").to_bytes().to_vec();
+        let revs = [
+            revoke_record(&owner, [1u8; RUNNER_SERIAL_LEN]),
+            // Validly signed, but by a device that is not the runner's owner.
+            revoke_record(&sk(22), [2u8; RUNNER_SERIAL_LEN]),
+            forged,
+            revoke_record(&owner, [1u8; RUNNER_SERIAL_LEN]), // duplicate
+        ];
+        let mut cache = RunnerCache::default();
+        assert_eq!(absorb_revocations(&mut cache, &ring, &revs), 1);
+        assert!(cache.is_serial_revoked(&[1u8; RUNNER_SERIAL_LEN]));
+        assert!(!cache.is_serial_revoked(&[2u8; RUNNER_SERIAL_LEN]));
+        assert!(!cache.is_serial_revoked(&[3u8; RUNNER_SERIAL_LEN]));
+    }
+
+    /// Run `handshake` through a real Noise handshake over a socket pair and
+    /// return the requester's side of it.
+    fn handshake_with(
+        handshake: proto::RunnerHandshake,
+    ) -> RunnerSession<std::os::unix::net::UnixStream> {
+        use std::os::unix::net::UnixStream;
+        let runner_secret = [50u8; 32];
+        let (a, b) = UnixStream::pair().unwrap();
+        let responder = std::thread::spawn(move || {
+            let _ = crate::transport::runner_responder(b, &runner_secret, &handshake);
+        });
+        let local = LocalDevice {
+            transport_secret: [51u8; 32],
+            device_id: [0u8; KEY_LEN],
+            device_name: "requester".into(),
+            static_attestation: [0u8; SIG_LEN],
+        };
+        let session = runner_handshake(a, &local, None).unwrap();
+        responder.join().unwrap();
+        session
+    }
+
+    /// A certificate signed by `owner` for the fixed runner transport static
+    /// [`handshake_with`] uses, as it rides a `RunnerHandshake`.
+    fn presented_cert(owner: &SigningKey, serial: u8) -> (proto::RunnerCert, Vec<u8>) {
+        let cert = runner_cert::RunnerCert {
+            device_id: owner.verifying_key().to_bytes(),
+            runner_transport_pubkey: x25519_dalek::x25519(
+                [50u8; 32],
+                x25519_dalek::X25519_BASEPOINT_BYTES,
+            ),
+            runner_attest_pubkey: [2u8; KEY_LEN],
+            serial: [serial; RUNNER_SERIAL_LEN],
+            issued_at: 1_800_000_000 - 100,
+            expires_at: 1_800_000_000 - 100 + 90 * 24 * 60 * 60,
+        };
+        let sig = owner.sign(&cert.signing_message()).to_bytes().to_vec();
+        let msg = proto::RunnerCert {
+            device_id: cert.device_id.to_vec(),
+            runner_transport_pubkey: cert.runner_transport_pubkey.to_vec(),
+            runner_attest_pubkey: cert.runner_attest_pubkey.to_vec(),
+            serial: cert.serial.to_vec(),
+            issued_at: cert.issued_at,
+            expires_at: cert.expires_at,
+        };
+        (msg, sig)
+    }
+
+    #[test]
+    fn admit_learns_a_revocation_carried_with_the_replacement_cert() {
+        let owner = sk(30);
+        let ring = owner.verifying_key().to_bytes();
+        let (cert, signature) = presented_cert(&owner, 2);
+        let session = handshake_with(proto::RunnerHandshake {
+            cert: Some(cert),
+            signature,
+            revocations: vec![revoke_record(&owner, [1u8; RUNNER_SERIAL_LEN])],
+        });
+        let mut cache = RunnerCache::default();
+        let admitted = admit_runner(&session, &ring, &mut cache, 1_800_000_000).unwrap();
+        assert_eq!(admitted.serial, [2u8; RUNNER_SERIAL_LEN]);
+        assert!(cache.is_serial_revoked(&[1u8; RUNNER_SERIAL_LEN]));
+        assert!(!cache.is_serial_revoked(&[2u8; RUNNER_SERIAL_LEN]));
+    }
+
+    #[test]
+    fn admit_refuses_a_cert_that_the_same_handshake_revokes() {
+        // A stolen-key runner cannot talk its way out: the revocation in its
+        // own handshake (or one learned earlier) outranks the certificate.
+        let owner = sk(31);
+        let ring = owner.verifying_key().to_bytes();
+        let (cert, signature) = presented_cert(&owner, 4);
+        let session = handshake_with(proto::RunnerHandshake {
+            cert: Some(cert),
+            signature,
+            revocations: vec![revoke_record(&owner, [4u8; RUNNER_SERIAL_LEN])],
+        });
+        let mut cache = RunnerCache::default();
+        assert_eq!(admit_runner(&session, &ring, &mut cache, 1_800_000_000), Err(Refusal::Revoked));
+        assert!(cache.is_serial_revoked(&[4u8; RUNNER_SERIAL_LEN]));
+    }
+
+    #[test]
+    fn admit_keeps_the_revocation_from_a_runner_with_no_certificate() {
+        let owner = sk(32);
+        let ring = owner.verifying_key().to_bytes();
+        let session = handshake_with(proto::RunnerHandshake {
+            cert: None,
+            signature: vec![],
+            revocations: vec![revoke_record(&owner, [5u8; RUNNER_SERIAL_LEN])],
+        });
+        let mut cache = RunnerCache::default();
+        assert_eq!(admit_runner(&session, &ring, &mut cache, 1_800_000_000), Err(Refusal::Revoked));
+        assert!(cache.is_serial_revoked(&[5u8; RUNNER_SERIAL_LEN]));
+    }
+
+    #[test]
+    fn admit_ignores_a_revocation_signed_by_someone_else() {
+        let owner = sk(33);
+        let ring = owner.verifying_key().to_bytes();
+        let (cert, signature) = presented_cert(&owner, 6);
+        let session = handshake_with(proto::RunnerHandshake {
+            cert: Some(cert),
+            signature,
+            revocations: vec![revoke_record(&sk(34), [6u8; RUNNER_SERIAL_LEN])],
+        });
+        let mut cache = RunnerCache::default();
+        assert!(admit_runner(&session, &ring, &mut cache, 1_800_000_000).is_ok());
+        assert!(!cache.is_serial_revoked(&[6u8; RUNNER_SERIAL_LEN]));
     }
 
     #[test]

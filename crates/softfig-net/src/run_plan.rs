@@ -36,6 +36,12 @@ pub enum RunFailure {
     InvalidCert,
     /// The runner's certificate serial is revoked.
     RevokedCert,
+    /// A runner whose key we hold pinned would not complete the pinned
+    /// handshake, and what it showed when re-introduced over `XX` did not
+    /// verify (or it would not talk at all). Either the runner was re-keyed
+    /// without a certificate we can trust, or something is impersonating it:
+    /// never a fallback (that would hide the event), exit 254.
+    RunnerKeyRefused(String),
     /// The runner rejected the offer with a closed reason.
     Rejected(JobRejectReason),
     /// The runner had already accepted the job when the session broke (wifi
@@ -63,6 +69,10 @@ impl RunFailure {
             Self::NoRunner => "no runner reachable".to_string(),
             Self::InvalidCert => "runner certificate invalid".to_string(),
             Self::RevokedCert => "runner certificate revoked".to_string(),
+            Self::RunnerKeyRefused(detail) => format!(
+                "the runner's key changed and its new certificate was refused: {detail} \
+                 (if the runner was re-keyed, `softfig runner rekey` on it, then retry)"
+            ),
             Self::Rejected(r) => format!("runner rejected: {}", r.as_str()),
             Self::Lost { job_id, detail } => format!(
                 "lost job {job_id} after the runner accepted it: {detail} \
@@ -95,6 +105,7 @@ pub fn is_fallback_trigger(failure: &RunFailure) -> bool {
         // The runner took the job: running it again here (or resubmitting under
         // `fallback = wait`) would run it twice. Pre-merge review B2.
         RunFailure::Lost { .. }
+        | RunFailure::RunnerKeyRefused(_)
         | RunFailure::Bundle(_)
         | RunFailure::Sign(_)
         | RunFailure::Attestation(_) => false,
