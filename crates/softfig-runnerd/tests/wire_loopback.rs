@@ -252,6 +252,15 @@ fn stage_runnerd(dir: &Path) -> PathBuf {
     let mut perms = std::fs::metadata(&dst).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&dst, perms).unwrap();
+    // The payload resolves its sandbox helpers from beside itself
+    // (`SandboxBinaries::next_to_runnerd`, the install layout), and the source
+    // step now runs git through them — stage them next to the copy.
+    let built = sandbox_bins();
+    for helper in [&built.init, &built.forwarder, &built.collect] {
+        if helper.exists() {
+            std::fs::copy(helper, dir.join(helper.file_name().unwrap())).unwrap();
+        }
+    }
     dst
 }
 

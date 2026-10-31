@@ -367,7 +367,7 @@ fn sandbox_command(
 /// Render a policy into a bwrap argv and run the command inside the sandbox,
 /// buffering its output. Used by the fetch and collect steps (whose output is
 /// machine-read or short); the run step streams instead (see [`run_streaming`]).
-fn run_sandboxed(
+pub fn run_sandboxed(
     policy: &Policy,
     cmd: &[String],
     bins: &SandboxBinaries,

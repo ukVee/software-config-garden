@@ -28,7 +28,6 @@ use softfig_net::proto::{
 };
 use softfig_net::{JobState, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL};
 use softfig_sandbox::JobContext;
-use softfig_source::SourceBackend;
 
 use crate::attestation::{
     ArtifactEntry, EnvBinding, ExitInfo, JobAttestation, SignedAttestation, SourceRef,
@@ -41,6 +40,7 @@ use crate::executor::{self, SandboxBinaries};
 use crate::jobs::{append_ndjson, Job, JobEnd, JobKey, JobRecord, JobTable};
 use crate::keys::RunnerKeys;
 use crate::log::{read_framed_chunks, JobLogs, LogSink};
+use crate::source_step::{self, SourceFail, SourceReport, SourceSpec, SourceStep};
 use crate::state::StateRoot;
 use crate::systemd::{
     battery_reject, on_battery, run_unit, stop_unit, unit_name, Caps, CapsHit, EnvSpec, JobReport,
@@ -407,18 +407,20 @@ impl WireServer {
         }
     }
     /// Serve the source step for an accepted job (spec §4.3): advertise the
-    /// have/want tips, read the bundle chunks, ingest + verify (a tree mismatch
-    /// is a `source-mismatch` [`JobReject`]), then materialize into a scratch
-    /// dir and return the stub result. The sandbox-wrapped ingest/materialize
-    /// and the real run step land in slice 006; here the git calls run under
-    /// `softfig_source`'s hardening config (hooks off, no network, fsck on).
+    /// have/want tips, read the bundle, ingest + verify (a tree mismatch is a
+    /// `source-mismatch` [`JobReject`]), then materialize into the job's scratch
+    /// dir. Every `git` call runs inside a `softfig-sandbox` profile
+    /// ([`crate::source_step`]), never as a child of runnerd itself (pre-merge
+    /// review M1); runnerd only moves the bundle's bytes to a file.
     fn prepare_source(
         &self,
         session: &mut softfig_net::NoiseSession<TcpStream>,
         offer: &softfig_net::proto::JobOffer,
         serve: &ServeConfig,
+        on_battery: bool,
         key: JobKey,
-    ) -> Result<Option<Prepared>> {
+        job: &Job,
+    ) -> Result<SourceOutcome> {
         let source_id = softfig_source::SourceId::decode(&offer.source_id)
             .ok_or_else(|| Error::Protocol("malformed source id in offer".into()))?;
         let repo_key: [u8; 32] = offer
@@ -426,71 +428,23 @@ impl WireServer {
             .as_slice()
             .try_into()
             .map_err(|_| Error::Protocol("repo_key wrong length".into()))?;
-        let backend = softfig_source::GitBackend::new(self.root.repos_dir());
+        let mirror = softfig_source::GitBackend::new(self.root.repos_dir()).mirror(&repo_key);
 
-        let haves = backend
-            .negotiate(&repo_key)
-            .map_err(|e| Error::Protocol(format!("negotiate failed: {e}")))?;
-        session.send_frame(&Frame::source_have(SourceHave {
-            repo_key: offer.repo_key.clone(),
-            tips: haves.tips,
-            recent_commits: haves.commits,
-        }))?;
-
-        // Read the bundle chunks until the `last` flag.
-        let mut bundle = Vec::new();
-        loop {
-            match session.recv_frame()?.kind {
-                Some(frame::Kind::SourceChunk(c)) => {
-                    bundle.extend_from_slice(&c.payload);
-                    if c.last {
-                        break;
-                    }
-                }
-                _ => return Err(Error::Protocol("expected SourceChunk during transfer".into())),
-            }
-        }
-
-        backend
-            .ingest(&repo_key, &source_id, &bundle)
-            .map_err(|e| Error::Protocol(format!("ingest failed: {e}")))?;
-        if let Err(e) = backend.verify(&repo_key, &source_id, &offer.snapshot_commit) {
-            if matches!(e, softfig_source::Error::SourceMismatch(_)) {
-                session.send_frame(&Frame::job_reject(JobReject {
-                    job_id: offer.job_id.clone(),
-                    reason: softfig_net::JobRejectReason::SourceMismatch.to_u32(),
-                }))?;
-                return Ok(None);
-            }
-            return Err(Error::Protocol(format!("verify failed: {e}")));
-        }
-
-        // Materialize into the job's scratch dir under the state root (never
-        // `/tmp`: the unit's `PrivateTmp` hides `/tmp` from its payload, and
+        // The job's scratch dir lives under the state root (never `/tmp`: the
+        // unit's `PrivateTmp` hides `/tmp` from its payload, and
         // `ProtectSystem=strict` re-opens only the state root via
-        // `ReadWritePaths`). Then run the real fetch → run → collect sequence.
+        // `ReadWritePaths`). The sandbox profiles need the whole job context to
+        // exist before the first git call, so it is built up front.
         let job_dir = key.scratch_dir(&self.root);
         std::fs::create_dir_all(&job_dir)?;
         let src_dir = job_dir.join("src");
-        backend
-            .materialize(
-                &repo_key,
-                &source_id,
-                &offer.snapshot_commit,
-                &src_dir,
-                false,
-            )
-            .map_err(|e| Error::Protocol(format!("materialize failed: {e}")))?;
 
         // The target cache: shared across a repo key, or a fresh empty dir when
         // the offer demands `cache = "fresh"` (spec §7.3).
         let target_cache = if offer.cache == "fresh" {
             job_dir.join("fresh-cache")
         } else {
-            self.root
-                .cache_dir()
-                .join(hex::encode(repo_key))
-                .join("target")
+            self.root.cache_dir().join(hex::encode(repo_key)).join("target")
         };
 
         // A minimal `/etc` (spec §7.1) per job, never the host's: the run etc
@@ -508,10 +462,130 @@ impl WireServer {
             scratch_size: executor::parse_size(&serve.scratch_max)?,
         };
         // bwrap binds require the source paths to exist.
+        std::fs::create_dir_all(&ctx.src)?;
+        std::fs::create_dir_all(&ctx.toolchain)?;
         std::fs::create_dir_all(&ctx.cargo_home)?;
         std::fs::create_dir_all(&ctx.target_cache)?;
 
-        Ok(Some(Prepared { source_id, repo_key, ctx, job_dir }))
+        let spec = |step| SourceSpec {
+            step,
+            ctx: ctx.clone(),
+            mirror: mirror.clone(),
+            source_id: hex::encode(source_id.encode()),
+            snapshot_commit: hex::encode(&offer.snapshot_commit),
+            bundle_dir: None,
+        };
+
+        let have = self.run_source(spec(SourceStep::Negotiate), serve, on_battery, key, &job_dir, job)?;
+        if job.is_cancelled() {
+            return Ok(SourceOutcome::Cancelled);
+        }
+        if let Some(fail) = have.error {
+            return Err(source_error(fail));
+        }
+        let decode = |hexes: Vec<String>| -> Result<Vec<Vec<u8>>> {
+            hexes
+                .iter()
+                .map(|h| hex::decode(h).map_err(|e| Error::Protocol(format!("negotiate tip: {e}"))))
+                .collect()
+        };
+        session.send_frame(&Frame::source_have(SourceHave {
+            repo_key: offer.repo_key.clone(),
+            tips: decode(have.tips)?,
+            recent_commits: decode(have.commits)?,
+        }))?;
+
+        // Receive the bundle chunks (until the `last` flag) straight into a
+        // file the ingest sandbox binds read-only. Writing bytes is not parsing
+        // them: nothing here looks inside the bundle.
+        let bundle_dir = job_dir.join("bundle-in");
+        std::fs::create_dir_all(&bundle_dir)?;
+        {
+            let mut file = std::fs::File::create(bundle_dir.join(source_step::BUNDLE_FILE))?;
+            loop {
+                match session.recv_frame()?.kind {
+                    Some(frame::Kind::SourceChunk(c)) => {
+                        std::io::Write::write_all(&mut file, &c.payload)?;
+                        if c.last {
+                            break;
+                        }
+                    }
+                    _ => return Err(Error::Protocol("expected SourceChunk during transfer".into())),
+                }
+            }
+        }
+
+        let mut ingest = spec(SourceStep::Ingest);
+        ingest.bundle_dir = Some(bundle_dir.clone());
+        let done = self.run_source(ingest, serve, on_battery, key, &job_dir, job)?;
+        // The bundle has served its purpose; do not carry it into the run.
+        let _ = std::fs::remove_dir_all(&bundle_dir);
+        if job.is_cancelled() {
+            return Ok(SourceOutcome::Cancelled);
+        }
+        match done.error {
+            None => Ok(SourceOutcome::Ready(Box::new(Prepared { source_id, repo_key, ctx, job_dir }))),
+            Some(SourceFail::Mismatch(_)) => {
+                session.send_frame(&Frame::job_reject(JobReject {
+                    job_id: offer.job_id.clone(),
+                    reason: softfig_net::JobRejectReason::SourceMismatch.to_u32(),
+                }))?;
+                Ok(SourceOutcome::Mismatch)
+            }
+            Some(fail) => Err(source_error(fail)),
+        }
+    }
+
+    /// Run one source step in a sandbox: in-process for the `Direct` test seam
+    /// (still through bwrap), otherwise in a short-lived `<job-unit>-src`
+    /// transient unit with the job's identity and caps — the long-lived service
+    /// cannot exec bwrap itself (`NoNewPrivileges`), and the step must run
+    /// before the job's own unit exists (negotiate precedes the transfer).
+    fn run_source(
+        &self,
+        spec: SourceSpec,
+        serve: &ServeConfig,
+        on_battery: bool,
+        key: JobKey,
+        job_dir: &Path,
+        job: &Job,
+    ) -> Result<SourceReport> {
+        if matches!(self.manager, Manager::Direct) {
+            return Ok(source_step::run_source_step(&spec, &self.sandbox_bins));
+        }
+        let step = spec.step.as_str();
+        let spec_path = job_dir.join(format!("source-{step}.json"));
+        let result_path = job_dir.join(format!("source-{step}.result.json"));
+        std::fs::write(&spec_path, serde_json::to_vec(&spec)?)?;
+
+        let unit = format!("{}-src", unit_name(&key));
+        // A cancel during the step stops this unit (`serve_cancel` reads `unit`).
+        *job.unit.lock().unwrap() = Some(unit.clone());
+        if job.is_cancelled() {
+            *job.unit.lock().unwrap() = None;
+            return Ok(SourceReport::default());
+        }
+        let caps = Caps::resolve(serve, on_battery)?;
+        let payload = vec![
+            self.runnerd_bin.display().to_string(),
+            "--source-step".to_string(),
+            spec_path.display().to_string(),
+            result_path.display().to_string(),
+        ];
+        let run = run_unit(self.manager, &unit, &caps, &payload, &[self.root.root().to_path_buf()]);
+        *job.unit.lock().unwrap() = None;
+        let (unit_result, _code) = run?;
+
+        if job.is_cancelled() {
+            return Ok(SourceReport::default());
+        }
+        if matches!(unit_result, UnitResult::TimedOut | UnitResult::OomKilled) {
+            return Err(Error::Protocol(format!("the {step} step hit its resource cap ({unit_result:?})")));
+        }
+        let bytes = std::fs::read(&result_path).map_err(|e| {
+            Error::Protocol(format!("the {step} step left no report ({unit_result:?}): {e}"))
+        })?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Serve the source step for an accepted job (spec §4.3) and run it. Every
@@ -543,11 +617,18 @@ impl WireServer {
         self.jobs.insert(job.clone());
 
         let Prepared { source_id, repo_key, ctx, job_dir } =
-            match self.prepare_source(&mut session, offer, serve, key) {
-                Ok(Some(p)) => p,
-                Ok(None) => {
+            match self.prepare_source(&mut session, offer, serve, on_battery, key, &job) {
+                Ok(SourceOutcome::Ready(p)) => *p,
+                Ok(SourceOutcome::Mismatch) => {
                     // `prepare_source` already sent the reject itself.
                     job.finish(JobEnd::Reject(softfig_net::JobRejectReason::SourceMismatch));
+                    let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
+                    return Ok(());
+                }
+                Ok(SourceOutcome::Cancelled) => {
+                    job.finish(JobEnd::Cancelled);
+                    let _ = session.send_frame(&end_frame(&offer.job_id, &JobEnd::Cancelled));
+                    let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
                     return Ok(());
                 }
                 Err(e) => {
@@ -1044,6 +1125,22 @@ impl WireServer {
 
 /// What the source step hands the run step: the verified source id + repo key
 /// and the sandbox context rooted in the job's scratch dir.
+/// How the source step ended.
+enum SourceOutcome {
+    Ready(Box<Prepared>),
+    /// The ingested tree did not match the offer; the reject is already sent.
+    Mismatch,
+    /// A cancel landed during the step.
+    Cancelled,
+}
+
+/// A failed source step as the error the connection ends with.
+fn source_error(fail: SourceFail) -> Error {
+    match fail {
+        SourceFail::Mismatch(why) | SourceFail::Other(why) => Error::Protocol(why),
+    }
+}
+
 struct Prepared {
     source_id: softfig_source::SourceId,
     repo_key: [u8; 32],
@@ -1229,7 +1326,7 @@ fn build_attestation(
 mod tests {
     use super::*;
     use crate::cert::StoredCert;
-    use crate::state::StateRoot;
+use crate::state::StateRoot;
     use ed25519_dalek::{Signer, SigningKey};
 
     fn hex_id(id: &SigningKey) -> String {

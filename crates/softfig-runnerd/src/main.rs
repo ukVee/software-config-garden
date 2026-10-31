@@ -87,6 +87,13 @@ fn main() -> ExitCode {
     // `--run-job <spec> <result>`: the transient unit's payload. Runs the
     // executor from a serialized [`JobSpec`] and writes the [`JobReport`],
     // exiting with the job's code (slice 006 chunk 2).
+    // `--source-step <spec> <result>`: the short-lived source unit's payload
+    // (negotiate, or ingest + verify + materialize), every git call run inside
+    // a sandbox profile (pre-merge review M1).
+    if std::env::args().any(|a| a == "--source-step") {
+        let argv: Vec<String> = std::env::args().collect();
+        return source_step_payload(&argv);
+    }
     if std::env::args().any(|a| a == "--run-job") {
         let argv: Vec<String> = std::env::args().collect();
         return run_job_payload(&argv);
@@ -140,6 +147,42 @@ fn main() -> ExitCode {
     }
     let _ = wire_thread.join();
     ExitCode::SUCCESS
+}
+
+/// Dispatch the source unit's payload mode (`--source-step <spec> <result>`).
+/// Exits 0 whenever a report was written (the report's `error` carries a failed
+/// step); 254 when the payload itself could not run.
+fn source_step_payload(argv: &[String]) -> ExitCode {
+    let mut it = argv.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--source-step" {
+            let (Some(spec), Some(result)) = (it.next(), it.next()) else {
+                eprintln!("softfig-runnerd: --source-step needs <spec> and <result>");
+                return ExitCode::from(2);
+            };
+            return match source_step_mode(Path::new(spec), Path::new(result)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("softfig-runnerd source-step: {e}");
+                    ExitCode::from(254)
+                }
+            };
+        }
+    }
+    eprintln!("softfig-runnerd: --source-step needs <spec> and <result>");
+    ExitCode::from(2)
+}
+
+fn source_step_mode(spec_path: &Path, result_path: &Path) -> Result<(), String> {
+    let spec: softfig_runnerd::source_step::SourceSpec = {
+        let bytes = std::fs::read(spec_path).map_err(|e| format!("read spec: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse spec: {e}"))?
+    };
+    let bins = softfig_runnerd::SandboxBinaries::next_to_runnerd()
+        .map_err(|e| format!("resolve helper bins: {e}"))?;
+    let report = softfig_runnerd::source_step::run_source_step(&spec, &bins);
+    std::fs::write(result_path, serde_json::to_vec(&report).map_err(|e| format!("encode report: {e}"))?)
+        .map_err(|e| format!("write report: {e}"))
 }
 
 /// Dispatch the transient-unit payload mode (`--run-job <spec> <result>`).
