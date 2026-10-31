@@ -50,6 +50,10 @@ pub enum RunFailure {
     /// The requester could not get its offer signed (keeperd locked or down).
     /// Local to this device: no fallback, 254.
     Sign(String),
+    /// The runner ran the job but its attestation did not verify (bad signature,
+    /// or it does not describe the job that was offered). The result is not to
+    /// be believed, and the job already ran there, so no fallback: 254.
+    Attestation(String),
 }
 
 impl RunFailure {
@@ -66,6 +70,7 @@ impl RunFailure {
             ),
             Self::Bundle(detail) => format!("could not build the source bundle: {detail}"),
             Self::Sign(detail) => format!("could not sign the job offer: {detail}"),
+            Self::Attestation(detail) => format!("attestation invalid: {detail}"),
         }
     }
 }
@@ -89,7 +94,10 @@ pub fn is_fallback_trigger(failure: &RunFailure) -> bool {
         RunFailure::Rejected(r) => FALLBACK_REJECT_REASONS.contains(r),
         // The runner took the job: running it again here (or resubmitting under
         // `fallback = wait`) would run it twice. Pre-merge review B2.
-        RunFailure::Lost { .. } | RunFailure::Bundle(_) | RunFailure::Sign(_) => false,
+        RunFailure::Lost { .. }
+        | RunFailure::Bundle(_)
+        | RunFailure::Sign(_)
+        | RunFailure::Attestation(_) => false,
     }
 }
 

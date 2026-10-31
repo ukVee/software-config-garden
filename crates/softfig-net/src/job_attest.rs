@@ -14,6 +14,19 @@ use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{NetError as Error, Result};
+use crate::proto::{JobOffer, JobResult};
+use crate::run_plan::signal_exit_code;
+use crate::runner_cert::RunnerCert;
+
+/// The `JobResult.exit_code` sentinel for a job killed by the time cap
+/// (`timeout(1)`'s conventional 124).
+pub const TIMEOUT_EXIT: i32 = 124;
+/// The `JobResult.exit_code` sentinel for a job killed by the memory cap
+/// (128 + SIGKILL).
+pub const OOM_EXIT: i32 = 137;
+/// `JobResult.exit_code` for a cancelled job (128 + SIGTERM). The attestation
+/// records the richer `exit.reason = "cancelled"`; this is the wire exit code.
+pub const CANCELLED_EXIT: i32 = 143;
 
 /// Domain-separation prefix for the attestation signing message. Versioned so a
 /// future attestation scheme can coexist; distinct from the runner-certificate
@@ -73,6 +86,22 @@ impl ExitInfo {
     /// A resource-cap kill (reason is `CapsHit::as_str()`: "time" | "memory").
     pub fn reason(reason: &str) -> Self {
         Self { code: None, signal: None, reason: Some(reason.to_string()) }
+    }
+
+    /// The process exit code this exit stands for, the way the runner reports it
+    /// on the wire: the code itself, `128 + signal` for a signal kill, and the
+    /// fixed sentinel for a cap kill or a cancel. `None` for anything that is not
+    /// exactly one well-formed exit — the requester treats that as invalid, never
+    /// as a guess.
+    pub fn wire_exit_code(&self) -> Option<i32> {
+        match (self.code, self.signal, self.reason.as_deref()) {
+            (Some(code), None, None) => Some(code),
+            (None, Some(signal), None) => Some(signal_exit_code(signal)),
+            (None, None, Some("time")) => Some(TIMEOUT_EXIT),
+            (None, None, Some("memory")) => Some(OOM_EXIT),
+            (None, None, Some("cancelled")) => Some(CANCELLED_EXIT),
+            _ => None,
+        }
     }
 }
 
@@ -182,6 +211,90 @@ impl SignedAttestation {
         };
         self.attestation.verify(attest_pubkey, &sig)
     }
+}
+
+/// Verify the parts of a runner's `JobResult` that need no offer (review 041
+/// M2): the attestation must carry a valid signature under the verified cert's
+/// `runner_attest_pubkey`, name this `job_id`, this cert's serial and device,
+/// and be the only source of the exit code (the unsigned `JobResult.exit_code`
+/// must agree with it). This is all an attach can check, since it has no offer
+/// in hand. Returns the signed attestation and its exit code.
+pub fn verify_result_identity(
+    result: &JobResult,
+    job_id: &[u8],
+    cert: &RunnerCert,
+) -> std::result::Result<(JobAttestation, i32), String> {
+    if result.attestation.is_empty() {
+        return Err("the runner returned no attestation".into());
+    }
+    let signed = SignedAttestation::from_bytes(&result.attestation)
+        .map_err(|e| format!("malformed attestation: {e}"))?;
+    if !signed.verify(&cert.runner_attest_pubkey) {
+        return Err("attestation signature does not verify under the runner's attest key".into());
+    }
+    let a = signed.attestation;
+    if a.job_id != hex::encode(job_id) || result.job_id != job_id {
+        return Err("attestation is for a different job".into());
+    }
+    if a.runner_cert_serial != hex::encode(cert.serial) || a.runner_device != hex::encode(cert.device_id)
+    {
+        return Err("attestation names a different runner certificate".into());
+    }
+    let exit = a
+        .exit
+        .wire_exit_code()
+        .ok_or_else(|| "attestation carries a malformed exit".to_string())?;
+    if result.exit_code != exit {
+        return Err(format!(
+            "attested exit {exit} disagrees with the reported exit {}",
+            result.exit_code
+        ));
+    }
+    Ok((a, exit))
+}
+
+/// [`verify_result_identity`], plus: the attestation must describe exactly the
+/// job that was offered (source, repo key, profile, cmd, env, network, cache).
+/// Returns the attested exit code, or the reason the result is not to be
+/// believed.
+pub fn verify_result(
+    result: &JobResult,
+    offer: &JobOffer,
+    cert: &RunnerCert,
+) -> std::result::Result<i32, String> {
+    let (a, exit) = verify_result_identity(result, &offer.job_id, cert)?;
+
+    let mut mismatch = Vec::new();
+    let mut check = |field: &str, ok: bool| {
+        if !ok {
+            mismatch.push(field.to_string());
+        }
+    };
+    let source = softfig_source::SourceId::decode(&offer.source_id);
+    check(
+        "source",
+        source.is_some_and(|id| {
+            a.source.format == id.format.as_str()
+                && a.source.root == id.hex()
+                && a.source.commit == hex::encode(&offer.snapshot_commit)
+        }),
+    );
+    check("repo_key", a.repo_key == hex::encode(&offer.repo_key));
+    check("profile", a.profile == offer.profile);
+    check("cmd", a.cmd == offer.cmd);
+    let mut env: Vec<EnvBinding> = offer
+        .env
+        .iter()
+        .map(|e| EnvBinding { name: e.name.clone(), value: e.value.clone() })
+        .collect();
+    env.sort_unstable_by(|x, y| x.name.cmp(&y.name));
+    check("env", a.env == env);
+    check("network", a.network == offer.network);
+    check("cache", a.cache == offer.cache);
+    if !mismatch.is_empty() {
+        return Err(format!("attestation does not match the offer: {}", mismatch.join(", ")));
+    }
+    Ok(exit)
 }
 
 #[cfg(test)]
@@ -308,5 +421,156 @@ mod tests {
         // digest, so the failure above is genuinely the domain, not the key.
         let vk = VerifyingKey::from_bytes(&pubkey).unwrap();
         assert!(vk.verify(&digest, &Signature::from_bytes(&bare_sig)).is_ok());
+    }
+
+    // ----- verify_result / verify_result_identity (review 041 M2) -----
+
+    use crate::proto::EnvEntry;
+
+    const ATTEST_SEED: [u8; 32] = [21; 32];
+
+    fn cert() -> RunnerCert {
+        RunnerCert {
+            device_id: [0x31; 32],
+            runner_transport_pubkey: [0x32; 32],
+            runner_attest_pubkey: SigningKey::from_bytes(&ATTEST_SEED).verifying_key().to_bytes(),
+            serial: [0x33; 16],
+            issued_at: 1_800_000_000,
+            expires_at: 1_800_086_400,
+        }
+    }
+
+    fn offer() -> JobOffer {
+        JobOffer {
+            job_id: vec![0xab; 16],
+            repo_key: vec![0xcc; 32],
+            source_id: {
+                let mut v = vec![1u8];
+                v.extend_from_slice(&[0xaa; 20]);
+                v
+            },
+            snapshot_commit: vec![0xbb; 20],
+            profile: "gate".into(),
+            cmd: vec!["cargo".into(), "test".into()],
+            env: vec![
+                EnvEntry { name: "B".into(), value: "2".into() },
+                EnvEntry { name: "A".into(), value: "1".into() },
+            ],
+            network: "none".into(),
+            cache: "shared".into(),
+            ..Default::default()
+        }
+    }
+
+    /// The attestation a faithful runner holding `cert()` would produce for
+    /// `offer()`.
+    fn faithful() -> JobAttestation {
+        let mut a = attestation();
+        a.job_id = hex::encode(vec![0xab; 16]);
+        a.runner_device = hex::encode([0x31u8; 32]);
+        a.runner_cert_serial = hex::encode([0x33u8; 16]);
+        a.repo_key = hex::encode(vec![0xcc; 32]);
+        // The runner sorts env by name (the canonical form).
+        a.env.sort_unstable_by(|x, y| x.name.cmp(&y.name));
+        a
+    }
+
+    fn result_for(a: &JobAttestation, exit_code: i32) -> JobResult {
+        let sk = SigningKey::from_bytes(&ATTEST_SEED);
+        let sig = a.sign(&sk).unwrap();
+        JobResult {
+            job_id: vec![0xab; 16],
+            exit_code,
+            attestation: SignedAttestation { attestation: a.clone(), signature: hex::encode(sig) }
+                .to_bytes()
+                .unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_faithful_signed_result_verifies_and_yields_the_attested_exit() {
+        assert_eq!(verify_result(&result_for(&faithful(), 0), &offer(), &cert()), Ok(0));
+        let mut a = faithful();
+        a.exit = ExitInfo::signal(9);
+        assert_eq!(verify_result(&result_for(&a, 137), &offer(), &cert()), Ok(137));
+        a.exit = ExitInfo::reason("time");
+        assert_eq!(verify_result(&result_for(&a, 124), &offer(), &cert()), Ok(124));
+    }
+
+    #[test]
+    fn a_result_signed_by_another_key_is_refused() {
+        let mut r = result_for(&faithful(), 0);
+        let mut signed = SignedAttestation::from_bytes(&r.attestation).unwrap();
+        let other = SigningKey::from_bytes(&[22; 32]);
+        signed.signature = hex::encode(signed.attestation.sign(&other).unwrap());
+        r.attestation = signed.to_bytes().unwrap();
+        let e = verify_result(&r, &offer(), &cert()).unwrap_err();
+        assert!(e.contains("signature"), "{e}");
+    }
+
+    #[test]
+    fn a_tampered_attestation_body_is_refused() {
+        let mut r = result_for(&faithful(), 0);
+        let mut signed = SignedAttestation::from_bytes(&r.attestation).unwrap();
+        signed.attestation.log_blake3 = "00".repeat(32);
+        r.attestation = signed.to_bytes().unwrap();
+        let e = verify_result(&r, &offer(), &cert()).unwrap_err();
+        assert!(e.contains("signature"), "{e}");
+    }
+
+    #[test]
+    fn an_empty_or_garbled_attestation_is_refused() {
+        let mut r = result_for(&faithful(), 0);
+        r.attestation.clear();
+        assert!(verify_result(&r, &offer(), &cert()).is_err());
+        r.attestation = b"not json".to_vec();
+        assert!(verify_result(&r, &offer(), &cert()).is_err());
+    }
+
+    #[test]
+    fn every_offered_field_is_compared() {
+        let cases: Vec<(&str, Box<dyn Fn(&mut JobAttestation)>)> = vec![
+            ("source", Box::new(|a| a.source.root = "00".repeat(20))),
+            ("source", Box::new(|a| a.source.format = "git-sha256".into())),
+            ("source", Box::new(|a| a.source.commit = "00".repeat(20))),
+            ("repo_key", Box::new(|a| a.repo_key = "00".repeat(32))),
+            ("profile", Box::new(|a| a.profile = "other".into())),
+            ("cmd", Box::new(|a| a.cmd = vec!["true".into()])),
+            ("env", Box::new(|a| a.env.pop().map(drop).unwrap_or(()))),
+            ("env", Box::new(|a| a.env[0].value = "9".into())),
+            ("network", Box::new(|a| a.network = "egress".into())),
+            ("cache", Box::new(|a| a.cache = "fresh".into())),
+        ];
+        for (field, mutate) in cases {
+            let mut a = faithful();
+            mutate(&mut a);
+            let e = verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err();
+            assert!(e.contains("does not match the offer") && e.contains(field), "{field}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_result_for_another_job_cert_or_exit_is_refused() {
+        let mut a = faithful();
+        a.job_id = hex::encode(vec![0x01; 16]);
+        assert!(verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err().contains("different job"));
+        let mut a = faithful();
+        a.runner_cert_serial = hex::encode([0x44u8; 16]);
+        assert!(verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err().contains("certificate"));
+        // The unsigned wire exit must agree with the signed one.
+        let e = verify_result(&result_for(&faithful(), 3), &offer(), &cert()).unwrap_err();
+        assert!(e.contains("disagrees"), "{e}");
+        // A malformed exit (both a code and a signal) is not guessed at.
+        let mut a = faithful();
+        a.exit = ExitInfo { code: Some(0), signal: Some(9), reason: None };
+        assert!(verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err().contains("malformed exit"));
+    }
+
+    #[test]
+    fn identity_check_alone_needs_no_offer() {
+        let (a, exit) =
+            verify_result_identity(&result_for(&faithful(), 0), &[0xab; 16], &cert()).unwrap();
+        assert_eq!((a.profile.as_str(), exit), ("gate", 0));
+        assert!(verify_result_identity(&result_for(&faithful(), 0), &[0x01; 16], &cert()).is_err());
     }
 }

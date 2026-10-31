@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attest::{KEY_LEN, SIG_LEN};
 use crate::error::{NetError, Result};
+use crate::job_attest;
 use crate::pairing::LocalDevice;
 use crate::proto::{self, frame, Frame, JobAttach, JobCancel, JobEvent, JobLog, JobOffer, JobResult, RunnerCaps, RunnerCertRevoke, SourceChunk};
 use crate::run_plan::RunFailure;
@@ -866,7 +867,13 @@ where
 
     match outcome {
         JobOutcome::Rejected(reason) => Err(RunFailure::Rejected(reason)),
-        accepted => Ok((accepted, logs, events)),
+        JobOutcome::Accepted(result) => {
+            // The runner is trusted for nothing it does not sign: refuse a
+            // result whose attestation does not verify or does not describe
+            // this offer (review 041 M2). Never a fallback.
+            job_attest::verify_result(&result, offer, &cert).map_err(RunFailure::Attestation)?;
+            Ok((JobOutcome::Accepted(result), logs, events))
+        }
     }
 }
 
@@ -915,7 +922,7 @@ pub fn run_remote_attach(
     from_seq: u64,
     now: i64,
 ) -> std::result::Result<(JobOutcome, Vec<JobLog>, Vec<JobEvent>), RunFailure> {
-    let (mut session, _cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
+    let (mut session, cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
     read_caps(&mut session)?;
     session
         .send_frame(&Frame::job_attach(JobAttach {
@@ -952,6 +959,11 @@ pub fn run_remote_attach(
             _ => return Err(lost("unexpected frame from the runner".into())),
         }
     };
+    // An attach has no offer in hand, so it checks what it can: the signature
+    // under the verified cert, the job id, the cert and the exit code.
+    if let JobOutcome::Accepted(result) = &outcome {
+        job_attest::verify_result_identity(result, job_id, &cert).map_err(RunFailure::Attestation)?;
+    }
     Ok((outcome, logs, events))
 }
 

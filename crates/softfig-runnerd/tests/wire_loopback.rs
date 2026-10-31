@@ -1523,6 +1523,152 @@ fn fake_runner(
     addr
 }
 
+/// What a lying runner changes before it signs and sends its result.
+struct Forge {
+    attestation: softfig_runnerd::JobAttestation,
+    exit_code: i32,
+    flip_signature: bool,
+}
+
+/// A fake runner that accepts, swallows the source bundle, and returns a
+/// `JobResult` whose attestation describes the offer faithfully (signed by the
+/// fixture's real attest key) after `forge` has had its way with it.
+fn attesting_fake_runner(fx: &RunnerFixture, forge: impl FnOnce(&mut Forge) + Send + 'static) -> String {
+    let keys = RunnerKeys::load(&fx.root.keys_dir()).unwrap();
+    let cert = fx.cert.clone();
+    fake_runner(fx, move |mut session, offer| {
+        session
+            .send_frame(&Frame::job_accept(softfig_net::proto::JobAccept {
+                job_id: offer.job_id.clone(),
+                queue_pos: 0,
+            }))
+            .unwrap();
+        session
+            .send_frame(&Frame::source_have(softfig_net::proto::SourceHave {
+                repo_key: offer.repo_key.clone(),
+                tips: vec![],
+                recent_commits: vec![],
+            }))
+            .unwrap();
+        loop {
+            match session.recv_frame().unwrap().kind {
+                Some(frame::Kind::SourceChunk(c)) if c.last => break,
+                Some(frame::Kind::SourceChunk(_)) => {}
+                other => panic!("expected SourceChunk, got {other:?}"),
+            }
+        }
+        let source = softfig_source::SourceId::decode(&offer.source_id).unwrap();
+        let mut env: Vec<_> = offer
+            .env
+            .iter()
+            .map(|e| softfig_runnerd::EnvBinding { name: e.name.clone(), value: e.value.clone() })
+            .collect();
+        env.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let attestation = softfig_runnerd::JobAttestation {
+            job_id: hex::encode(&offer.job_id),
+            requester_device: "aa".repeat(32),
+            runner_device: hex::encode(cert.device_id),
+            runner_cert_serial: hex::encode(cert.serial),
+            source: softfig_runnerd::SourceRef {
+                format: source.format.as_str().to_string(),
+                root: source.hex(),
+                commit: hex::encode(&offer.snapshot_commit),
+            },
+            repo_key: hex::encode(&offer.repo_key),
+            profile: offer.profile.clone(),
+            cmd: offer.cmd.clone(),
+            env,
+            network: offer.network.clone(),
+            cache: offer.cache.clone(),
+            toolchain: Default::default(),
+            sandbox_policy: None,
+            exit: softfig_runnerd::ExitInfo::code(0),
+            started_at: NOW,
+            finished_at: NOW + 1,
+            artifacts: vec![],
+            log_blake3: "00".repeat(32),
+        };
+        let mut forged = Forge { attestation, exit_code: 0, flip_signature: false };
+        forge(&mut forged);
+        let mut sig = forged.attestation.sign(keys.attest_signing()).unwrap();
+        if forged.flip_signature {
+            sig[0] ^= 1;
+        }
+        let signed = softfig_runnerd::SignedAttestation {
+            attestation: forged.attestation,
+            signature: hex::encode(sig),
+        };
+        session
+            .send_frame(&Frame::job_result(softfig_net::proto::JobResult {
+                job_id: offer.job_id,
+                exit_code: forged.exit_code,
+                attestation: signed.to_bytes().unwrap(),
+            }))
+            .unwrap();
+    })
+}
+
+/// Run `run_remote` against [`attesting_fake_runner`] and return its result.
+fn run_against_forged(
+    seed: u8,
+    forge: impl FnOnce(&mut Forge) + Send + 'static,
+) -> Result<JobOutcome, RunFailure> {
+    let req = Requester::new(seed, seed + 1);
+    let fx = RunnerFixture::new([seed; 16], NOW + 90 * 24 * 60 * 60);
+    let addr = attesting_fake_runner(&fx, forge);
+    let snap = SnapshotFixture::new([seed; 32]);
+    let mut offer = snap.offer();
+    run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&addr, Timeouts::default()),
+        &mut RunnerCache::default(),
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
+        |haves| snap.make_bundle(haves),
+        NOW,
+    )
+}
+
+/// M2: a faithful, correctly signed attestation is accepted (the control for
+/// the three refusals below).
+#[test]
+fn a_faithful_attestation_is_accepted() {
+    match run_against_forged(120, |_| {}) {
+        Ok(JobOutcome::Accepted(r)) => assert_eq!(r.exit_code, 0),
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+}
+
+/// M2: an attestation whose signature does not verify under the cert's attest
+/// key is refused, and is not a fallback trigger.
+#[test]
+fn a_tampered_attestation_signature_is_refused() {
+    let err = run_against_forged(122, |f| f.flip_signature = true).unwrap_err();
+    assert!(matches!(err, RunFailure::Attestation(_)), "got {err:?}");
+    assert!(!softfig_net::is_fallback_trigger(&err));
+    assert!(err.reason().starts_with("attestation invalid"), "{}", err.reason());
+}
+
+/// M2: a correctly signed attestation for a different command than the one
+/// offered is refused.
+#[test]
+fn an_attestation_for_a_different_command_is_refused() {
+    let err = run_against_forged(124, |f| f.attestation.cmd = vec!["true".into()]).unwrap_err();
+    match err {
+        RunFailure::Attestation(d) => assert!(d.contains("cmd"), "{d}"),
+        other => panic!("got {other:?}"),
+    }
+}
+
+/// M2: the exit code comes from the attestation; an unsigned `JobResult` code
+/// that disagrees with it is refused.
+#[test]
+fn an_exit_code_that_disagrees_with_the_attestation_is_refused() {
+    let err = run_against_forged(126, |f| f.exit_code = 7).unwrap_err();
+    assert!(matches!(err, RunFailure::Attestation(_)), "got {err:?}");
+}
+
 fn short_read(read_ms: u64) -> Timeouts {
     Timeouts { read: Duration::from_millis(read_ms), ..Timeouts::default() }
 }

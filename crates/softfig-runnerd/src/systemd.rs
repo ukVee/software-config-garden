@@ -159,15 +159,8 @@ impl Caps {
     }
 }
 
-/// The `JobResult.exit_code` sentinel for a job killed by the time cap
-/// (`timeout(1)`'s conventional 124).
-pub const TIMEOUT_EXIT: i32 = 124;
-/// The `JobResult.exit_code` sentinel for a job killed by the memory cap
-/// (128 + SIGKILL).
-pub const OOM_EXIT: i32 = 137;
-/// `JobResult.exit_code` for a cancelled job (128 + SIGTERM). The attestation
-/// records the richer `exit.reason = "cancelled"`; this is the wire exit code.
-pub const CANCELLED_EXIT: i32 = 143;
+// The wire exit sentinels live next to the attestation they are checked against.
+pub use softfig_net::job_attest::{CANCELLED_EXIT, OOM_EXIT, TIMEOUT_EXIT};
 
 /// Which resource cap killed a job (spec §6 step 9's `caps_hit`; folded into
 /// the attestation in chunk 3).
