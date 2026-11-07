@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use softfig_client_core::slice_index::{clamp_slice_status, derive_slice_status, SliceStatus};
 use softfig_protocol_keeperd::TreeEntry;
 
 #[derive(Debug, Clone)]

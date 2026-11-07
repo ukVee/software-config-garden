@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use softfig_client_core::command::{parse_command, Command};
 use softfig_client_core::forms::ActionKind;
 use softfig_client_core::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
+use softfig_client_core::slice_index::{derive_slice_status, parse_slice_index};
 use softfig_protocol_growlightd::{BatonReply, FleetStatusReply, QueueShowReply};
 use softfig_protocol_keeperd::{
     ChatMessage, CoordinationStatusReply, DeployAction, DeployApplyReply, DeployPlanEntry,
@@ -40,10 +41,7 @@ use crate::ipc::{IpcClient, ReqId, Reply, Tag};
 use crate::prefs::{self, UiPrefs};
 use crate::queue_v2_view::{self, HumanStatus, QueueV2View, StatusTarget, V2Action, V2RowKind};
 use crate::listpane::ListPane;
-use crate::tree::{
-    derive_slice_status, parse_slice_index, BacklogItem, BacklogKind, BacklogTree, LoopContextNode,
-    SliceChild, TreeModel,
-};
+use crate::tree::{BacklogItem, BacklogKind, BacklogTree, LoopContextNode, SliceChild, TreeModel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {

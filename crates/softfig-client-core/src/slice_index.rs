@@ -129,8 +129,8 @@ impl SliceStatus {
 /// * `queued` — not yet reviewed.
 ///
 /// The fourth status, `active` (the slice the live baton is working right now),
-/// is **not** derived here: it is a live overlay applied by [`BacklogTree::visible`]
-/// from [`BacklogTree::set_active`], because it moves as the loop advances and must
+/// is **not** derived here: it is a live overlay applied by `BacklogTree::visible`
+/// from `BacklogTree::set_active`, because it moves as the loop advances and must
 /// not clobber the stored file-derived base status.
 ///
 /// `body` is the slice file's contents when loaded (`None` until the right-pane
@@ -161,7 +161,7 @@ pub fn derive_slice_status(reviewed: Option<&str>, body: Option<&str>) -> SliceS
 /// * milestone `done` ⇒ every slice `done`;
 /// * milestone `active` ⇒ keep the file-derived status (the only case where
 ///   per-slice differentiation is real; the live-baton `active` overlay is applied
-///   on top by [`BacklogTree::visible`]);
+///   on top by `BacklogTree::visible`);
 /// * milestone not-started (`queued`/`deferred`/`blocked`/anything else) ⇒ nothing
 ///   is built yet, so every slice reads `queued` regardless of its Reviewed cell.
 pub fn clamp_slice_status(milestone_status: &str, derived: SliceStatus) -> SliceStatus {

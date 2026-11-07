@@ -11,3 +11,4 @@
 pub mod command;
 pub mod forms;
 pub mod growlight_source;
+pub mod slice_index;
