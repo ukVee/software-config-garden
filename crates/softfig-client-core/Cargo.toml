@@ -9,3 +9,5 @@ description = "soft-fig client derivations: the non-UI logic every frontend shar
 
 [dependencies]
 softfig-protocol-keeperd.workspace = true
+
+thiserror.workspace = true

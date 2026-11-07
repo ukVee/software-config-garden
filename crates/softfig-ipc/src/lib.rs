@@ -32,7 +32,6 @@
 #![warn(missing_debug_implementations)]
 
 pub mod backlog_doc;
-pub mod baton;
 pub mod claude_profiles;
 pub mod fleet;
 pub mod item_meta;
@@ -46,6 +45,7 @@ pub mod testing;
 pub mod tz;
 pub mod usage;
 
+pub use softfig_client_core::baton;
 pub use baton::{classify_status, parse_baton, BatonDisposition, BatonView};
 pub use fleet::fleet_marker;
 pub use member::{is_safe_member_id, MemberIdentity, MEMBER_ENV};

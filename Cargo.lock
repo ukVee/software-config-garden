@@ -3697,6 +3697,7 @@ name = "softfig-client-core"
 version = "1.0.0-alpha.1"
 dependencies = [
  "softfig-protocol-keeperd",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3787,6 +3788,7 @@ dependencies = [
  "serde",
  "serde_json",
  "softfig-client",
+ "softfig-client-core",
  "softfig-protocol-growlightd",
  "softfig-protocol-keeperd",
  "tempfile",
