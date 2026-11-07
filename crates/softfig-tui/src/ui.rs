@@ -8,12 +8,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
+use softfig_client_core::command::command_menu;
 
 use crate::app::{
     baton_headline, ceremony_state, runtime_baton_head, short_fp, App, BackupRow, BusRow,
     CeremonyState, CoordRow, FleetHeader, Overlay, PairField, PeerRow, View,
 };
-use crate::command::command_menu;
 use crate::editor::EditorMode;
 use crate::hit::{self, Hit, HitMap, ListId};
 use crate::tree::BacklogKind;

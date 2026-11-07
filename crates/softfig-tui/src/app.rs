@@ -13,6 +13,9 @@ use crossterm::event::{
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::{json, Value};
+use softfig_client_core::command::{parse_command, Command};
+use softfig_client_core::forms::ActionKind;
+use softfig_client_core::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
 use softfig_protocol_growlightd::{BatonReply, FleetStatusReply, QueueShowReply};
 use softfig_protocol_keeperd::{
     ChatMessage, CoordinationStatusReply, DeployAction, DeployApplyReply, DeployPlanEntry,
@@ -29,10 +32,9 @@ use softfig_protocol_keeperd::{
 
 use crate::bionic;
 use crate::clip;
-use crate::command::{parse_command, Command};// M3c editor — additive imports (see `meta/spec-keeper.md` "M3c").
+// M3c editor — additive imports (see `meta/spec-keeper.md` "M3c").
 use crate::editor::{Editor, EditorMode};
-use crate::forms::{ActionForm, ActionKind};
-use crate::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
+use crate::forms::ActionForm;
 use crate::hit::{self, Hit, HitMap, ListId};
 use crate::ipc::{IpcClient, ReqId, Reply, Tag};
 use crate::prefs::{self, UiPrefs};
