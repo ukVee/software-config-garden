@@ -1,0 +1,10 @@
+[package]
+name = "softfig-client-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "soft-fig client derivations: the non-UI logic every frontend shares. No IO, no toolkit."
+
+[dependencies]
