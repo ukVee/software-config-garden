@@ -22,6 +22,7 @@
 pub mod admin;
 pub mod admission;
 pub mod attestation;
+pub mod cache;
 pub mod cert;
 pub mod config;
 pub mod daemon;
