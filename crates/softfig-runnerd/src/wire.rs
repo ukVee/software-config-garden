@@ -32,6 +32,7 @@ use softfig_sandbox::JobContext;
 use crate::admission::Admission;
 use crate::attestation::{
     ArtifactEntry, EnvBinding, ExitInfo, JobAttestation, SignedAttestation, SourceRef,
+    ToolchainInfo,
 };
 use crate::cache;
 use crate::cert::{RevocationList, StoredCert, StoredRevocation};
@@ -894,7 +895,20 @@ impl WireServer {
                 );
                 (JobEnd::Reject(softfig_net::JobRejectReason::ToolchainMissing), None)
             }
-            Err(e) => (JobEnd::Lost(e.to_string()), Some(e)),
+            Err(e) => {
+                // The job ran (fetch → run → collect) and then failed: the
+                // durable log still records it (spec §6 step 9 — a row for
+                // every job that ran, failures after the run included).
+                if let Err(log_err) = journal_lost(
+                    &self.root, offer, &source_id, &repo_key, &key, &logs, started_at, finished_at,
+                ) {
+                    eprintln!(
+                        "softfig-runnerd: failed to journal lost job {}: {log_err}",
+                        hex::encode(&offer.job_id)
+                    );
+                }
+                (JobEnd::Lost(e.to_string()), Some(e))
+            }
         };
         *job.end.lock().unwrap() = Some(end.clone());
         let mut w = writer;
@@ -957,27 +971,19 @@ impl WireServer {
 
         // `attestation_hash` is the bare canonical digest, distinct from the
         // signing message.
-        let mut env_names: Vec<String> = offer.env.iter().map(|e| e.name.clone()).collect();
-        env_names.sort_unstable();
-        let record = JobRecord {
-            job_id: attestation.job_id.clone(),
-            requester_device: attestation.requester_device.clone(),
-            repo_key: attestation.repo_key.clone(),
-            source_id: source_id.hex(),
-            snapshot_commit: hex::encode(&offer.snapshot_commit),
-            profile: attestation.profile.clone(),
-            cmd: attestation.cmd.clone(),
-            env_names,
-            toolchain: attestation.toolchain.clone(),
-            caps_hit: caps_hit.map(|h| h.as_str().to_string()),
-            cache_mode: offer.cache.clone(),
-            started_at: attestation.started_at,
-            finished_at: attestation.finished_at,
-            exit: attestation.exit.clone(),
-            log_blake3: attestation.log_blake3.clone(),
-            attestation_hash: hex::encode(attestation.hash()?),
-            where_route: "lan".to_string(),
-        };
+        let record = record_for(
+            offer,
+            source_id,
+            repo_key,
+            key,
+            attestation.toolchain.clone(),
+            caps_hit,
+            attestation.exit.clone(),
+            attestation.log_blake3.clone(),
+            hex::encode(attestation.hash()?),
+            started_at,
+            finished_at,
+        );
         append_ndjson(&self.root, &record)?;
 
         // The attest key is read from disk per job; a `rekey` mid-job must not
@@ -1597,6 +1603,78 @@ fn build_attestation(
         artifacts,
         log_blake3: hex::encode(logs.log_blake3()),
     })
+}
+
+/// Build the durable `jobs.ndjson` row (spec §6 step 9) shared by the success
+/// and lost paths, so a job that ran and then failed is journaled exactly like
+/// one that succeeded.
+#[allow(clippy::too_many_arguments)]
+fn record_for(
+    offer: &softfig_net::proto::JobOffer,
+    source_id: &softfig_source::SourceId,
+    repo_key: &[u8; 32],
+    key: &JobKey,
+    toolchain: ToolchainInfo,
+    caps_hit: Option<CapsHit>,
+    exit: ExitInfo,
+    log_blake3: String,
+    attestation_hash: String,
+    started_at: i64,
+    finished_at: i64,
+) -> JobRecord {
+    let mut env_names: Vec<String> = offer.env.iter().map(|e| e.name.clone()).collect();
+    env_names.sort_unstable();
+    JobRecord {
+        job_id: hex::encode(&offer.job_id),
+        requester_device: hex::encode(key.device_id()),
+        repo_key: hex::encode(repo_key),
+        source_id: source_id.hex(),
+        snapshot_commit: hex::encode(&offer.snapshot_commit),
+        profile: offer.profile.clone(),
+        cmd: offer.cmd.clone(),
+        env_names,
+        toolchain,
+        caps_hit: caps_hit.map(|h| h.as_str().to_string()),
+        cache_mode: offer.cache.clone(),
+        started_at,
+        finished_at,
+        exit,
+        log_blake3,
+        attestation_hash,
+        where_route: "lan".to_string(),
+    }
+}
+
+/// Journal a job that ran and then failed (a fetch/run/collect error): the same
+/// `jobs.ndjson` row a successful job gets, with a `lost` exit and no
+/// attestation hash (spec §6 step 9 — a row for every job that ran).
+#[allow(clippy::too_many_arguments)]
+fn journal_lost(
+    root: &StateRoot,
+    offer: &softfig_net::proto::JobOffer,
+    source_id: &softfig_source::SourceId,
+    repo_key: &[u8; 32],
+    key: &JobKey,
+    logs: &JobLogs,
+    started_at: i64,
+    finished_at: i64,
+) -> Result<()> {
+    append_ndjson(
+        root,
+        &record_for(
+            offer,
+            source_id,
+            repo_key,
+            key,
+            ToolchainInfo::default(),
+            None,
+            ExitInfo::reason("lost"),
+            hex::encode(logs.log_blake3()),
+            String::new(),
+            started_at,
+            finished_at,
+        ),
+    )
 }
 
 #[cfg(test)]

@@ -196,11 +196,40 @@ pub struct JobRecord {
     pub where_route: String,
 }
 
-/// Append one row to `log/jobs.ndjson` (owner `softfig-runner`, mode 0600).
+/// Rotate `jobs.ndjson` once it grows past this size (spec §6 step 9 "rotation
+/// by size + age"). A row is a few hundred bytes, so 16 MiB is tens of
+/// thousands of jobs per archived file.
+pub const NDJSON_ROTATE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Rotate `jobs.ndjson` when the current file's mtime is older than this — the
+/// "age" half of spec §6 step 9. A quiet day of jobs keeps the log chunked so
+/// no single file grows without bound while the runner is rarely used.
+pub const NDJSON_ROTATE_AGE_SECS: i64 = 24 * 60 * 60;
+
+/// One process-wide lock, so a rotation and its append are atomic even when two
+/// jobs finish at once. Without it a size-rotating file could be renamed out
+/// from under a concurrent append, losing that job's row.
+static NDJSON_LOCK: Mutex<()> = Mutex::new(());
+
+/// Append one row to `log/jobs.ndjson` (owner `softfig-runner`, mode 0600),
+/// rotated by size + age and fsynced one line at a time (spec §6 step 9).
 pub fn append_ndjson(root: &StateRoot, record: &JobRecord) -> Result<()> {
+    append_ndjson_limited(root, record, NDJSON_ROTATE_BYTES, NDJSON_ROTATE_AGE_SECS)
+}
+
+/// [`append_ndjson`] with the rotation bounds supplied, so tests can force a
+/// rotation without writing tens of megabytes of rows.
+fn append_ndjson_limited(
+    root: &StateRoot,
+    record: &JobRecord,
+    rotate_bytes: u64,
+    rotate_age_secs: i64,
+) -> Result<()> {
+    let _guard = NDJSON_LOCK.lock().unwrap();
     let dir = root.log_dir();
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("jobs.ndjson");
+    rotate_if_needed(&path, rotate_bytes, rotate_age_secs)?;
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -209,6 +238,39 @@ pub fn append_ndjson(root: &StateRoot, record: &JobRecord) -> Result<()> {
     let mut line = serde_json::to_string(record)?;
     line.push('\n');
     f.write_all(line.as_bytes())?;
+    // One fsynced line at a time: a crash may tear the line being written, but
+    // every earlier line is already durable, so the next row can never start
+    // from a half-written line (spec §6 step 9).
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Rename `log/jobs.ndjson` to a timestamped archive once it exceeds the size
+/// or age bound. A missing file (nothing written yet) is not an error.
+fn rotate_if_needed(path: &std::path::Path, rotate_bytes: u64, rotate_age_secs: i64) -> Result<()> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let too_big = meta.len() >= rotate_bytes;
+    let modified = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_secs() as i64;
+    let too_old = now_unix() - modified >= rotate_age_secs;
+    if !too_big && !too_old {
+        return Ok(());
+    }
+    // A nanosecond timestamp makes the archived name unique; the rename never
+    // clobbers an earlier archive.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let archived = path.with_file_name(format!("jobs.ndjson.{nanos}"));
+    std::fs::rename(path, archived)?;
     Ok(())
 }
 
@@ -300,12 +362,8 @@ mod tests {
         assert!(table.get(&key(0xBB, 1)).is_some(), "removing one requester's job keeps the other's");
     }
 
-    #[test]
-    fn ndjson_appends_one_line_per_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = StateRoot::new(dir.path());
-        root.ensure_dirs().unwrap();
-        let record = JobRecord {
+    fn sample_record() -> JobRecord {
+        JobRecord {
             job_id: "ab".repeat(16),
             requester_device: "cd".repeat(32),
             repo_key: "ef".repeat(32),
@@ -323,7 +381,15 @@ mod tests {
             log_blake3: "33".repeat(32),
             attestation_hash: "44".repeat(32),
             where_route: "lan".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn ndjson_appends_one_line_per_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        root.ensure_dirs().unwrap();
+        let record = sample_record();
         append_ndjson(&root, &record).unwrap();
         append_ndjson(&root, &record).unwrap();
         let text = std::fs::read_to_string(root.log_dir().join("jobs.ndjson")).unwrap();
@@ -331,5 +397,51 @@ mod tests {
         assert_eq!(lines.len(), 2);
         let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed["attestation_hash"], "44".repeat(32));
+    }
+
+    #[test]
+    fn ndjson_rotates_by_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        root.ensure_dirs().unwrap();
+        let record = sample_record();
+
+        // A 1-byte bound: every append past the first sees a non-empty file and
+        // rotates it out, so the live file always holds exactly the latest row.
+        append_ndjson_limited(&root, &record, 1, NDJSON_ROTATE_AGE_SECS).unwrap();
+        append_ndjson_limited(&root, &record, 1, NDJSON_ROTATE_AGE_SECS).unwrap();
+        append_ndjson_limited(&root, &record, 1, NDJSON_ROTATE_AGE_SECS).unwrap();
+
+        let current = std::fs::read_to_string(root.log_dir().join("jobs.ndjson")).unwrap();
+        assert_eq!(current.lines().count(), 1, "only the newest row is in the live file");
+
+        let archives: Vec<_> = std::fs::read_dir(root.log_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("jobs.ndjson."))
+            .collect();
+        assert_eq!(archives.len(), 2, "each append past the first rotated one row out");
+    }
+
+    #[test]
+    fn ndjson_rotates_by_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        root.ensure_dirs().unwrap();
+        let record = sample_record();
+
+        // No size bound (huge). The first append creates the file; the second,
+        // with a zero age bound, sees the existing file as too old and rotates.
+        append_ndjson_limited(&root, &record, 1 << 30, NDJSON_ROTATE_AGE_SECS).unwrap();
+        append_ndjson_limited(&root, &record, 1 << 30, 0).unwrap();
+
+        let current = std::fs::read_to_string(root.log_dir().join("jobs.ndjson")).unwrap();
+        assert_eq!(current.lines().count(), 1, "the aged-out row was rotated away");
+        let archives: Vec<_> = std::fs::read_dir(root.log_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("jobs.ndjson."))
+            .collect();
+        assert_eq!(archives.len(), 1, "one age-rotated archive");
     }
 }

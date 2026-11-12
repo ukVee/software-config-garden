@@ -1481,6 +1481,46 @@ fn loopback_job_leaves_a_jobs_ndjson_row() {
     assert_eq!(row["exit"]["code"], 0);
 }
 
+/// M6: a job that ran and then failed (its collect step errored after the run)
+/// still leaves a `jobs.ndjson` row, with a `lost` exit (spec §6 step 9 — a row
+/// for every job that ran, failures after the run included).
+#[test]
+fn a_job_that_ran_then_failed_still_leaves_an_ndjson_row() {
+    if sandbox_skip() {
+        return;
+    }
+
+    let req = Requester::new(56, 57);
+    let fx = RunnerFixture::new([0x56; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([56u8; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "echo RAN_THEN_FAILED".into()];
+    // An invalid glob makes the collect step (which runs after the command)
+    // fail, so the job ran and was then lost.
+    offer.artifacts = vec!["[z-a]".into()];
+    req.sign_offer(&mut offer, &fx);
+    let err = run_job_collecting(&mut session, &offer, |haves| snap.make_bundle(haves))
+        .expect_err("the collect failure must read as a lost job");
+    assert!(
+        matches!(&err, softfig_net::NetError::RunnerLost(_)),
+        "a collect failure is a lost job, never a fallback: {err:?}"
+    );
+
+    // The durable log still records the job that ran (spec §6 step 9).
+    let text = std::fs::read_to_string(fx.root.log_dir().join("jobs.ndjson")).unwrap();
+    let row: serde_json::Value = text
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["job_id"] == serde_json::Value::String(hex::encode(&offer.job_id)))
+        .expect("a job that ran and failed must still leave a jobs.ndjson row");
+    assert_eq!(row["exit"]["reason"], "lost");
+    assert_eq!(row["attestation_hash"], "", "no attestation was built for a lost job");
+}
+
 // --- M7 / M9: bounded waits, heartbeats, attach terminal state --------------
 
 /// A fake runner on a fresh port: it completes the real handshake, sends caps,
