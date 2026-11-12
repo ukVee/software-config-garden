@@ -29,6 +29,7 @@ use softfig_net::proto::{
 use softfig_net::{JobState, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL};
 use softfig_sandbox::JobContext;
 
+use crate::admission::Admission;
 use crate::attestation::{
     ArtifactEntry, EnvBinding, ExitInfo, JobAttestation, SignedAttestation, SourceRef,
 };
@@ -68,6 +69,11 @@ const MAX_UNAUTH_CONNS: usize = 32;
 /// turn the accept loop into a spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
+/// How long a queued offer waits for a slot before it is rejected
+/// `busy-timeout` (spec §6). A runner at `max_jobs` holds the excess rather
+/// than letting them run unbounded (M6).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 /// The runner's job listener. Owns its `TcpListener`; the keys, the certificate,
 /// the revocations and the `accept.toml` / `serve.toml` configs are reloaded
 /// per connection, so a grant / revoke / apply / disable / `rekey` takes effect
@@ -98,6 +104,10 @@ pub struct WireServer {
     max_unauth: usize,
     /// Connections currently in the handshake, against `max_unauth`.
     unauth: Arc<AtomicUsize>,
+    /// Admission control: how many jobs run at once (M6).
+    admission: Arc<Admission>,
+    /// How long a queued offer waits for a slot before `busy-timeout` (M6).
+    busy_timeout: Duration,
     /// The wall clock the offer freshness check reads (tests pin it).
     clock: fn() -> i64,
 }
@@ -143,6 +153,8 @@ impl WireServer {
             io_timeout: IO_TIMEOUT,
             max_unauth: MAX_UNAUTH_CONNS,
             unauth: Arc::new(AtomicUsize::new(0)),
+            admission: Arc::new(Admission::new()),
+            busy_timeout: BUSY_TIMEOUT,
             clock: now_unix,
         })
     }
@@ -181,6 +193,11 @@ impl WireServer {
     pub fn set_handshake_limits(&mut self, timeout: Duration, max_unauth: usize) {
         self.handshake_timeout = timeout;
         self.max_unauth = max_unauth;
+    }
+
+    /// Set the queued-offer wait bound (tests). Default [`BUSY_TIMEOUT`] (5 m).
+    pub fn set_busy_timeout(&mut self, timeout: Duration) {
+        self.busy_timeout = timeout;
     }
 
     /// The bound address (useful for tests and for the mDNS announce).
@@ -341,10 +358,43 @@ impl WireServer {
                             }))?;
                             return Ok(());
                         }
-                        session.send_frame(&Frame::job_accept(JobAccept {
-                            job_id: offer.job_id.clone(),
-                            queue_pos: 0,
-                        }))?;
+                        // Admission (M6): at most `max_jobs` jobs run; an
+                        // offer beyond that queues with a real position and is
+                        // rejected `busy-timeout` once its wait outlasts the
+                        // bound. The slot guard releases on every exit path.
+                        let _slot = match self.admission.offer(serve.max_jobs) {
+                            Ok(slot) => {
+                                session.send_frame(&Frame::job_accept(JobAccept {
+                                    job_id: offer.job_id.clone(),
+                                    queue_pos: 0,
+                                }))?;
+                                slot
+                            }
+                            Err(pos) => {
+                                let accepted = session.send_frame(&Frame::job_accept(JobAccept {
+                                    job_id: offer.job_id.clone(),
+                                    queue_pos: pos as u32,
+                                }));
+                                if accepted.is_err() {
+                                    // The requester left before it could wait;
+                                    // give the queue position back.
+                                    self.admission.abandon();
+                                    return Ok(());
+                                }
+                                match self.admission.wait_slot(serve.max_jobs, self.busy_timeout) {
+                                    Some(slot) => slot,
+                                    None => {
+                                        self.jobs.remove(&job.key);
+                                        job.finish(JobEnd::Reject(softfig_net::JobRejectReason::BusyTimeout));
+                                        let _ = session.send_frame(&Frame::job_reject(JobReject {
+                                            job_id: offer.job_id.clone(),
+                                            reason: softfig_net::JobRejectReason::BusyTimeout.to_u32(),
+                                        }));
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                        };
                         self.serve_source(session, &offer, &serve, on_batt, job, &cert)?;
                     }
                     Some(reason) => {
@@ -453,13 +503,17 @@ impl WireServer {
             .unwrap_or(0);
         RunnerCaps {
             arch: std::env::consts::ARCH.to_string(),
-            triple: String::new(),
+            triple: host_triple(),
             cores,
-            mem_bytes: 0,
+            mem_bytes: total_mem_bytes(),
             toolchains: serve.toolchains.clone(),
             max_jobs: serve.max_jobs,
-            active_jobs: 0,
-            power: "unknown".into(),
+            active_jobs: self.admission.active(),
+            power: match on_battery(&self.power_supply_path) {
+                Ok(true) => "battery".into(),
+                Ok(false) => "ac".into(),
+                Err(_) => "unknown".into(),
+            },
         }
     }
     /// Serve the source step for an accepted job (spec §4.3): advertise the
@@ -1346,6 +1400,39 @@ fn decode_hex(s: &str, what: &'static str) -> Result<Vec<u8>> {
 }
 
 /// The current time in Unix seconds (the attestation's `started_at`/`finished_at`).
+/// The runner host's target triple (spec §11 frame 300). Assembled from the
+/// compile-time target so `RunnerCaps` advertises a real value without running
+/// `rustc` per connection; softfig targets Linux, whose Rust triple vendor is
+/// always `unknown`.
+fn host_triple() -> String {
+    let abi = if cfg!(target_env = "musl") {
+        "musl"
+    } else if cfg!(target_env = "gnu") {
+        "gnu"
+    } else {
+        std::env::consts::OS
+    };
+    format!("{}-unknown-{}-{}", std::env::consts::ARCH, std::env::consts::OS, abi)
+}
+
+/// Total RAM from `/proc/meminfo`, in bytes (0 if unreadable).
+fn total_mem_bytes() -> u64 {
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: u64 = rest
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            return kb * 1024;
+        }
+    }
+    0
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1532,6 +1619,30 @@ use crate::state::StateRoot;
         RunnerKeys::generate().persist(&root.keys_dir()).unwrap();
         let server = WireServer::bind(root, "127.0.0.1:0").unwrap();
         assert!(server.local_addr().unwrap().port() != 0);
+    }
+
+    /// M6: `RunnerCaps` advertises real values, not the slice-003 placeholders.
+    #[test]
+    fn runner_caps_reports_real_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        root.ensure_dirs().unwrap();
+        RunnerKeys::generate().persist(&root.keys_dir()).unwrap();
+        let serve = ServeConfig {
+            enabled: true,
+            max_jobs: 2,
+            ..ServeConfig::default()
+        };
+        serve.save(&root.serve_toml()).unwrap();
+        let server = WireServer::bind(root, "127.0.0.1:0").unwrap();
+
+        let caps = server.runner_caps(&serve);
+        assert!(!caps.triple.is_empty(), "triple must be real");
+        assert!(caps.triple.contains("linux"), "triple: {}", caps.triple);
+        assert!(caps.mem_bytes > 0, "mem_bytes must be read from /proc/meminfo");
+        assert_eq!(caps.max_jobs, 2);
+        assert_eq!(caps.active_jobs, 0, "no job has been offered yet");
+        assert!(matches!(caps.power.as_str(), "ac" | "battery" | "unknown"));
     }
 
     /// M7: one failed `accept()` (EMFILE) used to end the listener loop with

@@ -20,6 +20,7 @@
 #![deny(unsafe_code)]
 
 pub mod admin;
+pub mod admission;
 pub mod attestation;
 pub mod cert;
 pub mod config;
