@@ -541,6 +541,75 @@ fn happy_path_offer_accept_result() {
     assert!(signed.verify(&cert.runner_attest_pubkey));
 }
 
+/// M5: two granted requesters, A and B. A ingests its snapshot, populating A's
+/// mirror and cache. B then offers A's `repo_key` verbatim: B's mirror, cache
+/// and cargo home must all land under B's device id, never A's — the offered
+/// `repo_key` cannot address another requester's state (spec §4.3/§7.3/§12).
+#[test]
+fn a_requester_cannot_reach_anothers_mirror_or_cache_via_repo_key() {
+    let a = Requester::new(0x61, 0x62);
+    let b = Requester::new(0x71, 0x72);
+    let fx = RunnerFixture::new([0x55; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&a);
+    fx.grant(&b);
+
+    // A ingests its snapshot.
+    let snap_a = SnapshotFixture::new(a.device_id);
+    {
+        fx.serve_one();
+        let (mut session, _) = connect(&a, &fx, None, &[]);
+        let mut offer = snap_a.offer();
+        a.sign_offer(&mut offer, &fx);
+        let (_caps, outcome) =
+            softfig_net::run_job(&mut session, &offer, |haves| snap_a.make_bundle(haves)).unwrap();
+        assert!(matches!(outcome, JobOutcome::Accepted(_)), "A's job: {outcome:?}");
+    }
+
+    // B offers A's repo_key verbatim, with its own snapshot and signature.
+    let snap_b = SnapshotFixture::new(b.device_id);
+    let mut b_offer = snap_b.offer();
+    b_offer.repo_key = snap_a.repo_key.to_vec();
+    {
+        fx.serve_one();
+        let (mut session, _) = connect(&b, &fx, None, &[]);
+        b.sign_offer(&mut b_offer, &fx);
+        let (_caps, outcome) =
+            softfig_net::run_job(&mut session, &b_offer, |haves| snap_b.make_bundle(haves))
+                .unwrap();
+        assert!(matches!(outcome, JobOutcome::Accepted(_)), "B's job: {outcome:?}");
+    }
+
+    let repo_key_hex = hex::encode(snap_a.repo_key);
+    let a_device_hex = hex::encode(a.device_id);
+    let b_device_hex = hex::encode(b.device_id);
+
+    // Mirrors: disjoint, under each requester's device id, never the offered key.
+    let a_mirror = fx.root.repos_dir().join(&a_device_hex).join(format!("{repo_key_hex}.git"));
+    let b_mirror = fx.root.repos_dir().join(&b_device_hex).join(format!("{repo_key_hex}.git"));
+    assert!(a_mirror.exists(), "A's mirror exists under A's device id");
+    assert!(b_mirror.exists(), "B's mirror was created under B's device id");
+    assert!(
+        !fx.root.repos_dir().join(format!("{repo_key_hex}.git")).exists(),
+        "no shared, un-namespaced mirror exists"
+    );
+
+    // Caches: the shared cache root is created under each requester's device id.
+    let a_cache = fx.root.cache_dir().join(&a_device_hex).join(&repo_key_hex);
+    let b_cache = fx.root.cache_dir().join(&b_device_hex).join(&repo_key_hex);
+    assert!(a_cache.exists(), "A's cache root exists under A's device id");
+    assert!(b_cache.exists(), "B's cache root was created under B's device id");
+    assert!(
+        !fx.root.cache_dir().join(&repo_key_hex).exists(),
+        "no shared, un-namespaced cache exists"
+    );
+
+    // Cargo home: disjoint per requester.
+    let a_cargo = fx.root.cargo_home_dir().join(&a_device_hex);
+    let b_cargo = fx.root.cargo_home_dir().join(&b_device_hex);
+    assert!(a_cargo.exists(), "A's cargo home exists under A's device id");
+    assert!(b_cargo.exists(), "B's cargo home was created under B's device id");
+}
+
 #[test]
 fn run_remote_happy_path_returns_the_job_code() {
     let req = Requester::new(21, 22);

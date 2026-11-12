@@ -33,7 +33,7 @@ fn sandbox_bins() -> SandboxBinaries {
 fn run_in_sandbox(etc: &Path, script: &str) -> i32 {
     let work = tempfile::tempdir().unwrap();
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let ctx = JobContext {
+    let mut ctx = JobContext {
         src: work.path().to_path_buf(),
         target_cache: dirs[0].path().to_path_buf(),
         toolchain: dirs[1].path().to_path_buf(),
@@ -47,7 +47,7 @@ fn run_in_sandbox(etc: &Path, script: &str) -> i32 {
         cache: "fresh".into(),
         ..Default::default()
     };
-    execute(&ctx, &ServeConfig::default(), &offer, &sandbox_bins(), None).unwrap().exit_code
+    execute(&mut ctx, &ServeConfig::default(), &offer, &sandbox_bins(), None).unwrap().exit_code
 }
 
 #[test]

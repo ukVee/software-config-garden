@@ -66,15 +66,30 @@ impl StateRoot {
         self.root.join("revocations.toml")
     }
 
-    /// `repos/` — one bare mirror per repo key (slice 004). Purged by
-    /// `revoke`/`purge`.
+    /// `repos/` — the mirror root. Each requester's mirrors live under
+    /// `repos/<devicehex>/` (M5), so the offered `repo_key` can never address
+    /// another requester's mirror. Purged by `revoke`/`purge`.
     pub fn repos_dir(&self) -> PathBuf {
         self.root.join("repos")
     }
 
-    /// `cache/` — per-(repo key, toolchain) target caches (slice 006).
+    /// `repos/<devicehex>/` — one bare-mirror root per authenticated requester
+    /// (M5). A job's mirror is `<here>/<repo_key>.git`, keyed by the
+    /// session-authenticated device id, never the offered `repo_key` alone.
+    pub fn requester_repos_dir(&self, device_hex: &str) -> PathBuf {
+        self.repos_dir().join(device_hex)
+    }
+
+    /// `cache/` — per-(device, repo key, toolchain fingerprint) target caches
+    /// (M5). The eviction walks the nested layout.
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
+    }
+
+    /// `cache/<devicehex>/` — one target-cache root per authenticated requester
+    /// (M5); under it, `/<repo_key>/<fingerprint>/target`.
+    pub fn requester_cache_dir(&self, device_hex: &str) -> PathBuf {
+        self.cache_dir().join(device_hex)
     }
 
     /// `jobs/` — per-job scratch (the materialized tree, the transient unit's
@@ -87,10 +102,17 @@ impl StateRoot {
         self.root.join("jobs")
     }
 
-    /// `cargo/` — the cargo home the fetch step fills and the run step reads
-    /// read-only (spec §7.1). Shared across one requester's repos (§7.3).
+    /// `cargo/` — cargo-home roots, one per requester (M5).
     pub fn cargo_home_dir(&self) -> PathBuf {
         self.root.join("cargo")
+    }
+
+    /// `cargo/<devicehex>/` — one cargo home per authenticated requester (M5):
+    /// the fetch step fills it and the run step reads it read-only (spec §7.1).
+    /// Two requesters never share a cargo home, even if one sends the other's
+    /// `repo_key` (spec §7.3/§12).
+    pub fn requester_cargo_home_dir(&self, device_hex: &str) -> PathBuf {
+        self.cargo_home_dir().join(device_hex)
     }
 
     /// The rustup toolchain root (`RUSTUP_HOME`), bound read-only at
@@ -149,5 +171,22 @@ mod tests {
         let root = StateRoot::new(dir.path());
         root.ensure_dirs().unwrap();
         root.ensure_dirs().unwrap();
+    }
+
+    #[test]
+    fn requester_roots_namespace_by_device_id() {
+        // M5: two requesters get disjoint mirror/cache/cargo-home roots, so a
+        // second granted requester sending the first's `repo_key` still lands
+        // in its own subtree, never the first's.
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        let a = "aa".repeat(64);
+        let b = "bb".repeat(64);
+        assert_eq!(root.requester_repos_dir(&a), dir.path().join("repos").join(&a));
+        assert_eq!(root.requester_cache_dir(&a), dir.path().join("cache").join(&a));
+        assert_eq!(root.requester_cargo_home_dir(&a), dir.path().join("cargo").join(&a));
+        assert_ne!(root.requester_repos_dir(&a), root.requester_repos_dir(&b));
+        assert_ne!(root.requester_cache_dir(&a), root.requester_cache_dir(&b));
+        assert_ne!(root.requester_cargo_home_dir(&a), root.requester_cargo_home_dir(&b));
     }
 }

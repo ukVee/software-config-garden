@@ -83,7 +83,7 @@ fn execute_runs_fetch_build_collect_and_returns_artifacts() {
 
     let cargo_home = tempfile::tempdir().unwrap();
     let target_cache = tempfile::tempdir().unwrap();
-    let ctx = JobContext {
+    let mut ctx = JobContext {
         src: fixture.path().to_path_buf(),
         target_cache: target_cache.path().to_path_buf(),
         toolchain: PathBuf::from("/home/ukv/.rustup"),
@@ -109,7 +109,7 @@ fn execute_runs_fetch_build_collect_and_returns_artifacts() {
         ..Default::default()
     };
 
-    let outcome = execute(&ctx, &serve, &offer, &sandbox_bins(), None).unwrap();
+    let outcome = execute(&mut ctx, &serve, &offer, &sandbox_bins(), None).unwrap();
     assert_eq!(outcome.exit_code, 0, "the offline build must succeed");
 
     assert_eq!(outcome.artifacts.len(), 1, "one declared artifact: Cargo.lock");

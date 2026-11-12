@@ -175,7 +175,7 @@ pub fn parse_duration(s: &str) -> Result<u64> {
 /// toolchain the runner lacks (the wire maps that to a `toolchain-missing`
 /// [`JobReject`]).
 pub fn execute(
-    ctx: &JobContext,
+    ctx: &mut JobContext,
     serve: &ServeConfig,
     offer: &softfig_net::proto::JobOffer,
     bins: &SandboxBinaries,
@@ -191,6 +191,16 @@ pub fn execute(
     }
     // The toolchain the run step will resolve (spec §8 `toolchain`).
     let toolchain = toolchain_info(ctx, skel.toolchain.as_deref(), bins);
+
+    // Key the shared target cache by the resolved toolchain fingerprint (spec
+    // §7.3, M5): two toolchains never share a target dir, so an object a job
+    // built under one rustc is never linked by a job under another. A fresh
+    // cache is job-local and already unique, so it is left alone.
+    if offer.cache != "fresh" {
+        ctx.target_cache =
+            ctx.target_cache.join(toolchain_fingerprint(&toolchain)).join("target");
+        std::fs::create_dir_all(&ctx.target_cache)?;
+    }
 
     // A live egress proxy is needed when the fetch step has manifests to
     // resolve (cargo fetch) or the run step opts into network.
@@ -435,6 +445,21 @@ fn pump<R: Read>(mut reader: R, stream: u8, sink: &LogSink) {
 /// signal-killed command (the attestation records the signal separately).
 fn exit_code(out: &Output) -> i32 {
     out.status.code().unwrap_or(-1)
+}
+
+/// A stable short identifier for a resolved toolchain, used to key the shared
+/// target cache (spec §7.3, M5): BLAKE3 of the resolved `rustc` version, host
+/// triple and libc, truncated to 16 hex chars. Two toolchains resolve to
+/// different fingerprints, so a job built under one never links objects built
+/// under another.
+fn toolchain_fingerprint(t: &ToolchainInfo) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(t.rustc.as_bytes());
+    h.update(b"\0");
+    h.update(t.host_triple.as_bytes());
+    h.update(b"\0");
+    h.update(t.libc.as_bytes());
+    hex::encode(&h.finalize().as_bytes()[..8])
 }
 
 /// The runner's toolchain, as the run step will resolve it: `rustc -vV` inside

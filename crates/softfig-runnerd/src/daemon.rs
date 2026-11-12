@@ -178,7 +178,9 @@ fn grant(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
     AdminResponse::ok(serde_json::to_value(GrantReply { granted }).unwrap())
 }
 
-/// `revoke`: remove a requester from `accept.toml` and purge its mirrors.
+/// `revoke`: remove a requester from `accept.toml` and purge exactly that
+/// requester's mirrors, target caches and cargo home (spec §3.2/§7.3, M5) —
+/// not every requester's mirrors, and not no caches.
 fn revoke(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
     let args: RevokeArgs = match serde_json::from_value(args.clone()) {
         Ok(a) => a,
@@ -188,10 +190,12 @@ fn revoke(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
     if let Err(e) = runner.accept.save(&runner.root.accept_toml()) {
         return AdminResponse::err(format!("revoke failed: {e}"));
     }
-    // Best-effort purge of that requester's mirrors (slice 004 populates
-    // `repos/`); a missing dir is not an error.
+    // Best-effort purge of that requester's namespaced subtrees; a missing dir
+    // is not an error.
     if revoked {
-        let _ = std::fs::remove_dir_all(runner.root.repos_dir());
+        let _ = std::fs::remove_dir_all(runner.root.requester_repos_dir(&args.device_id));
+        let _ = std::fs::remove_dir_all(runner.root.requester_cache_dir(&args.device_id));
+        let _ = std::fs::remove_dir_all(runner.root.requester_cargo_home_dir(&args.device_id));
     }
     AdminResponse::ok(serde_json::to_value(RevokeReply { revoked }).unwrap())
 }

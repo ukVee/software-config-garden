@@ -236,7 +236,7 @@ fn run_job_payload(argv: &[String]) -> ExitCode {
 /// the report, and return the job's exit code (or 254 for a runner-side
 /// failure — the report's `error` field carries the reason).
 fn run_job_mode(spec_path: &Path, result_path: &Path) -> Result<u8, String> {
-    let spec: softfig_runnerd::JobSpec = {
+    let mut spec: softfig_runnerd::JobSpec = {
         let bytes = std::fs::read(spec_path).map_err(|e| format!("read spec: {e}"))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse spec: {e}"))?
     };
@@ -268,7 +268,7 @@ fn run_job_mode(spec_path: &Path, result_path: &Path) -> Result<u8, String> {
     let logs = softfig_runnerd::JobLogs::new();
     let sink = logs.sink().with_file(log_file);
 
-    let report = match softfig_runnerd::executor::execute(&spec.ctx, &serve, &offer, &bins, Some(&sink)) {
+    let report = match softfig_runnerd::executor::execute(&mut spec.ctx, &serve, &offer, &bins, Some(&sink)) {
         Ok(outcome) => softfig_runnerd::JobReport::ok(outcome),
         Err(softfig_runnerd::Error::ToolchainMissing(cmd)) => {
             softfig_runnerd::JobReport::err(format!("toolchain-missing: {cmd}"))

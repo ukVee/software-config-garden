@@ -540,7 +540,13 @@ impl WireServer {
             .as_slice()
             .try_into()
             .map_err(|_| Error::Protocol("repo_key wrong length".into()))?;
-        let mirror = softfig_source::GitBackend::new(self.root.repos_dir()).mirror(&repo_key);
+        // M5: the mirror is namespaced by the *session-authenticated* requester,
+        // never the offered `repo_key` (spec §4.3/§12 — two requesters never
+        // share a mirror, even if B sends A's repo key). `device_hex` is reused
+        // for the cache and cargo home below.
+        let device_hex = hex::encode(key.device_id());
+        let mirror = softfig_source::GitBackend::new(self.root.requester_repos_dir(&device_hex))
+            .mirror(&repo_key);
 
         // The job's scratch dir lives under the state root (never `/tmp`: the
         // unit's `PrivateTmp` hides `/tmp` from its payload, and
@@ -551,12 +557,14 @@ impl WireServer {
         std::fs::create_dir_all(&job_dir)?;
         let src_dir = job_dir.join("src");
 
-        // The target cache: shared across a repo key, or a fresh empty dir when
-        // the offer demands `cache = "fresh"` (spec §7.3).
+        // The shared target-cache root for this (device, repo key). The
+        // toolchain-fingerprint subdir is appended once the toolchain is
+        // resolved (`execute`), so two toolchains never share a cache (spec
+        // §7.3, M5). A fresh cache is job-local and never fingerprinted.
         let target_cache = if offer.cache == "fresh" {
             job_dir.join("fresh-cache")
         } else {
-            self.root.cache_dir().join(hex::encode(repo_key)).join("target")
+            self.root.requester_cache_dir(&device_hex).join(hex::encode(repo_key))
         };
 
         // A minimal `/etc` (spec §7.1) per job, never the host's: the run etc
@@ -569,7 +577,7 @@ impl WireServer {
             src: src_dir,
             target_cache,
             toolchain: self.root.rustup_home(),
-            cargo_home: self.root.cargo_home_dir(),
+            cargo_home: self.root.requester_cargo_home_dir(&device_hex),
             etc: etc_dir,
             scratch_size: executor::parse_size(&serve.scratch_max)?,
         };
@@ -716,7 +724,7 @@ impl WireServer {
         let key = job.key;
         let logs = job.logs.clone();
 
-        let Prepared { source_id, repo_key, ctx, job_dir } =
+        let Prepared { source_id, repo_key, mut ctx, job_dir } =
             match self.prepare_source(&mut session, offer, serve, on_battery, key, &job) {
                 Ok(SourceOutcome::Ready(p)) => *p,
                 Ok(SourceOutcome::Mismatch) => {
@@ -830,10 +838,10 @@ impl WireServer {
         };
         let run = match self.manager {
             Manager::Direct => {
-                self.run_job(&ctx, serve, offer, on_battery, &job_dir, Some(&logs.sink()), None, &job)
+                self.run_job(&mut ctx, serve, offer, on_battery, &job_dir, Some(&logs.sink()), None, &job)
             }
             Manager::System | Manager::User => {
-                let r = self.run_job(&ctx, serve, offer, on_battery, &job_dir, None, unit.as_deref(), &job);
+                let r = self.run_job(&mut ctx, serve, offer, on_battery, &job_dir, None, unit.as_deref(), &job);
                 // Stream the payload's framed log file back into the shared sink.
                 let _ = stream_unit_log(&job_dir, &logs);
                 r
@@ -1009,7 +1017,7 @@ impl WireServer {
     #[allow(clippy::too_many_arguments)]
     fn run_job(
         &self,
-        ctx: &JobContext,
+        ctx: &mut JobContext,
         serve: &ServeConfig,
         offer: &softfig_net::proto::JobOffer,
         on_battery: bool,

@@ -45,7 +45,7 @@ fn serve_hello() -> u16 {
 fn run_curl(port: u16, allowed_port: u16) -> i32 {
     let work = tempfile::tempdir().unwrap();
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let ctx = JobContext {
+    let mut ctx = JobContext {
         src: work.path().to_path_buf(),
         target_cache: dirs[0].path().to_path_buf(),
         toolchain: dirs[1].path().to_path_buf(),
@@ -64,7 +64,7 @@ fn run_curl(port: u16, allowed_port: u16) -> i32 {
         cache: "fresh".into(),
         ..Default::default()
     };
-    execute(&ctx, &serve, &offer, &sandbox_bins(), None).unwrap().exit_code
+    execute(&mut ctx, &serve, &offer, &sandbox_bins(), None).unwrap().exit_code
 }
 
 #[test]

@@ -1,5 +1,8 @@
 //! Target-cache LRU eviction (spec §7.3): bound the runner's `cache/` tree to
-//! `cache_max`, evicting the least-recently-used per-(repo key) caches first.
+//! `cache_max`, evicting the least-recently-used per-(device, repo key,
+//! toolchain fingerprint) caches first. The tree is
+//! `cache/<device>/<repo_key>/<fingerprint>/target`; each fingerprint dir is one
+//! cache and one LRU entry.
 //!
 //! The target cache is written by job code — untrusted by definition — so this
 //! walk never follows a symlink: a link planted inside a cache must not let the
@@ -68,28 +71,44 @@ fn plan(entries: &mut [CacheEntry], max_bytes: u64) -> Vec<PathBuf> {
     to_evict
 }
 
-/// Enforce `cache_max` on `cache_dir`: sum every per-(repo key) cache under it
-/// and, when the total exceeds `max_bytes`, remove the least-recently-used
-/// caches until it fits. Returns how many caches were evicted. A missing cache
-/// dir is an empty cache, not an error.
+/// The subdirectories of `dir`, in read order. Symlinks are never returned: a
+/// job can plant a link and it must not be walked or followed.
+fn subdirs(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
+}
+
+/// Enforce `cache_max` on `cache_dir`: sum every per-(device, repo key,
+/// toolchain fingerprint) cache under it and, when the total exceeds
+/// `max_bytes`, remove the least-recently-used caches until it fits. Returns
+/// how many caches were evicted. A missing cache dir is an empty cache, not an
+/// error.
 pub fn evict(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
     if !cache_dir.exists() {
         return Ok(0);
     }
     let mut entries = Vec::new();
-    for entry in fs::read_dir(cache_dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+    // `cache/<device>/<repo_key>/<fingerprint>/` — the fingerprint dir is one
+    // (device, repo key, toolchain) cache and one LRU entry (M5).
+    for device in subdirs(cache_dir)? {
+        for repo in subdirs(&device)? {
+            for fingerprint in subdirs(&repo)? {
+                let mut size = 0u64;
+                let mut newest = None;
+                scan(&fingerprint, &mut size, &mut newest)?;
+                entries.push(CacheEntry {
+                    path: fingerprint,
+                    size,
+                    newest: newest.unwrap_or(SystemTime::UNIX_EPOCH),
+                });
+            }
         }
-        let mut size = 0u64;
-        let mut newest = None;
-        scan(&entry.path(), &mut size, &mut newest)?;
-        entries.push(CacheEntry {
-            path: entry.path(),
-            size,
-            newest: newest.unwrap_or(SystemTime::UNIX_EPOCH),
-        });
     }
     let to_evict = plan(&mut entries, max_bytes);
     let count = to_evict.len();
@@ -145,24 +164,47 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
 
-        let write = |key: &str, bytes: usize| {
-            let p = cache.join(key).join("target");
+        let write = |device: &str, key: &str, bytes: usize| {
+            let p = cache.join(device).join(key).join("fp").join("target");
             fs::create_dir_all(&p).unwrap();
             fs::write(p.join("out"), vec![0u8; bytes]).unwrap();
             p
         };
-        write("aa", 1 << 20);
+        write("d1", "aa", 1 << 20);
         std::thread::sleep(Duration::from_millis(20));
-        write("bb", 1 << 20);
+        write("d1", "bb", 1 << 20);
         std::thread::sleep(Duration::from_millis(20));
-        write("cc", 1 << 20);
+        write("d1", "cc", 1 << 20);
 
-        // 3 MiB of caches, 2 MiB cap: the least-recently-used `aa` is evicted.
+        // 3 MiB of caches, 2 MiB cap: the least-recently-used `aa` is evicted
+        // (its whole fingerprint dir goes; the empty repo-key dir may remain).
         let evicted = evict(&cache, 2 << 20).unwrap();
         assert_eq!(evicted, 1);
-        assert!(!cache.join("aa").exists(), "the LRU cache was removed");
-        assert!(cache.join("bb").exists());
-        assert!(cache.join("cc").exists());
+        assert!(!cache.join("d1").join("aa").join("fp").exists(), "the LRU cache was removed");
+        assert!(cache.join("d1").join("bb").join("fp").exists());
+        assert!(cache.join("d1").join("cc").join("fp").exists());
+    }
+
+    #[test]
+    fn evict_namespaces_across_requesters() {
+        // Two requesters' caches are separate entries even for the same repo
+        // key, and the LRU eviction treats them independently (M5).
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let write = |device: &str, bytes: usize| {
+            let p = cache.join(device).join("repo").join("fp").join("target");
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("out"), vec![0u8; bytes]).unwrap();
+            p
+        };
+        write("d1", 1 << 20);
+        std::thread::sleep(Duration::from_millis(20));
+        write("d2", 1 << 20);
+        // 2 MiB of caches, 1 MiB cap: the LRU requester d1 is evicted, d2 kept.
+        let evicted = evict(&cache, 1 << 20).unwrap();
+        assert_eq!(evicted, 1);
+        assert!(!cache.join("d1").join("repo").join("fp").exists());
+        assert!(cache.join("d2").join("repo").join("fp").exists());
     }
 
     #[test]
@@ -188,11 +230,11 @@ mod tests {
         // dir — `Ok(1)` proves it stayed on the link.
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
-        let key = cache.join("aa").join("target");
+        let key = cache.join("d1").join("aa").join("fp").join("target");
         fs::create_dir_all(&key).unwrap();
         std::os::unix::fs::symlink("/", key.join("escape")).unwrap();
         let evicted = evict(&cache, 0).unwrap();
         assert_eq!(evicted, 1, "the (tiny) cache is evicted, not measured through the link");
-        assert!(!cache.join("aa").exists());
+        assert!(!cache.join("d1").join("aa").join("fp").exists());
     }
 }
