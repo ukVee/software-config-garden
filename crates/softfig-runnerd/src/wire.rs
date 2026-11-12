@@ -39,14 +39,14 @@ use crate::config::{AcceptConfig, ServeConfig};
 use crate::error::{Error, Result};
 use crate::etc;
 use crate::executor::{self, SandboxBinaries};
-use crate::jobs::{append_ndjson, Job, JobEnd, JobKey, JobRecord, JobTable};
+use crate::jobs::{append_ndjson, Job, JobEnd, JobKey, JobRecord, JobTable, JOB_ID_LEN};
 use crate::keys::RunnerKeys;
 use crate::log::{read_framed_chunks, JobLogs, LogSink};
 use crate::source_step::{self, SourceFail, SourceReport, SourceSpec, SourceStep};
 use crate::state::StateRoot;
 use crate::systemd::{
-    battery_reject, on_battery, run_unit, stop_unit, unit_name, Caps, CapsHit, EnvSpec, JobReport,
-    JobSpec, Manager, UnitResult, POWER_SUPPLY_PATH,
+    battery_reject, on_battery, run_unit, stop_orphan_units, stop_unit, unit_name, Caps, CapsHit,
+    EnvSpec, JobReport, JobSpec, Manager, UnitResult, POWER_SUPPLY_PATH,
 };
 
 /// The default hold for a finished job's result + log tail (spec §6 TTL).
@@ -737,11 +737,16 @@ impl WireServer {
                     return Err(e);
                 }
             };
+        // From here the job scratch dir is removed exactly once, on every exit
+        // path (M6): the run's own cleanup, a failed session split, a cancel
+        // during ingest, or a panicking drain thread. The guard makes a leak
+        // impossible.
+        let _scratch = JobScratch::new(job_dir.clone());
+
         // A cancel that landed during ingest ends the job before it runs.
         if job.is_cancelled() {
             job.finish(JobEnd::Cancelled);
             let _ = session.send_frame(&end_frame(&offer.job_id, &JobEnd::Cancelled));
-            let _ = std::fs::remove_dir_all(&job_dir);
             return Ok(());
         }
 
@@ -895,10 +900,10 @@ impl WireServer {
         let mut w = writer;
         let sent = w.send_frame(&end_frame(&offer.job_id, &end));
 
-        // Best-effort cleanup of the per-job scratch (the shared target cache
-        // stays; a fresh cache dies with the job, spec §6 step 8). The job's
-        // end + log tail stay in the table for the TTL.
-        let _ = std::fs::remove_dir_all(&job_dir);
+        // The per-job scratch is removed by the `JobScratch` guard on return
+        // (the shared target cache stays; a fresh cache dies with the job,
+        // spec §6 step 8). The job's end + log tail stay in the table for the
+        // TTL.
         match failure {
             Some(e) => Err(e),
             None => Ok(sent?),
@@ -1243,6 +1248,59 @@ impl WireServer {
             let _ = std::fs::remove_dir_all(key.scratch_dir(&self.root));
         }
     }
+
+    /// The boot sweep (M6): clear scratch dirs and stop transient units a
+    /// previous runnerd left behind. Called once at startup — before the
+    /// listener serves its first connection — when the table is empty, so
+    /// every leftover `jobs/` dir and `softfig-runner-*` unit is stale.
+    /// Best-effort: a failed sweep must not prevent the listener from binding.
+    pub fn sweep_stale(&self) {
+        self.sweep_stale_scratch();
+        stop_orphan_units(self.manager);
+    }
+
+    /// Remove every `jobs/<devicehex>/<jobhex>` dir whose job is not in the
+    /// live table (M6). A job that crashed mid-run (or a previous boot) leaves
+    /// its scratch behind with no table entry; those dirs are dead weight on
+    /// the runner disk and are swept. A dir whose key is still registered —
+    /// live, or held for the TTL — is left alone, and any entry that is not a
+    /// valid two-level job dir (not hex, or a stray file) is never touched.
+    fn sweep_stale_scratch(&self) {
+        let jobs = self.root.jobs_dir();
+        let Ok(devices) = std::fs::read_dir(&jobs) else {
+            return;
+        };
+        for device in devices.flatten() {
+            let Some(device_id) = hex::decode(device.file_name().to_string_lossy().as_bytes())
+                .ok()
+                .and_then(|v| <[u8; 32]>::try_from(v).ok())
+            else {
+                // Not a device dir this runner made (wrong length / not hex).
+                continue;
+            };
+            let Ok(entries) = std::fs::read_dir(device.path()) else {
+                continue;
+            };
+            for job in entries.flatten() {
+                let Some(job_id) = hex::decode(job.file_name().to_string_lossy().as_bytes())
+                    .ok()
+                    .and_then(|v| <[u8; JOB_ID_LEN]>::try_from(v).ok())
+                else {
+                    continue;
+                };
+                let Ok(key) = JobKey::new(device_id, &job_id) else {
+                    continue;
+                };
+                if self.jobs.get(&key).is_some() {
+                    // A live (or TTL-retained) job owns this dir.
+                    continue;
+                }
+                let _ = std::fs::remove_dir_all(job.path());
+            }
+            // Remove the device dir if the sweep emptied it.
+            let _ = std::fs::remove_dir(device.path());
+        }
+    }
 }
 
 /// What the source step hands the run step: the verified source id + repo key
@@ -1268,6 +1326,28 @@ struct Prepared {
     repo_key: [u8; 32],
     ctx: JobContext,
     job_dir: PathBuf,
+}
+
+/// Removes a job's scratch dir on drop (M6), so no exit path from
+/// [`WireServer::serve_source`] leaves `jobs/<devicehex>/<jobhex>` behind.
+/// The run path removes the dir at its end (before the result is delivered);
+/// the guard covers the error paths — a failed session split, a panicking
+/// drain thread, a cancel during ingest — so the dir is removed exactly once.
+struct JobScratch(PathBuf);
+
+impl JobScratch {
+    fn new(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+}
+
+impl Drop for JobScratch {
+    fn drop(&mut self) {
+        // Best-effort, like the rest of the runner's cleanup: a removal failure
+        // (already gone, or the runner uid lost a parent's permission) must not
+        // turn a finished job into a panic.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The terminal frame for a runner-side error after the offer was accepted:
@@ -1770,5 +1850,57 @@ use crate::state::StateRoot;
                 "skew {skew}"
             );
         }
+    }
+
+    /// M6: the scratch guard removes the job dir when it drops, so a
+    /// `serve_source` that returns early (a failed session split, a panicking
+    /// drain thread) still cleans up rather than leaking `jobs/<device>/<job>`.
+    #[test]
+    fn job_scratch_removes_the_dir_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let job_dir = dir.path().join("jobs").join("aa").join("bb");
+        std::fs::create_dir_all(job_dir.join("src")).unwrap();
+        std::fs::write(job_dir.join("src/lib.rs"), "fn m() {}").unwrap();
+        assert!(job_dir.exists());
+
+        drop(JobScratch::new(job_dir.clone()));
+        assert!(!job_dir.exists(), "the guard removes the scratch dir on drop");
+    }
+
+    /// M6: the boot sweep removes `jobs/` scratch whose job is not in the table
+    /// (a previous boot's leftovers), leaves a live job's dir alone, and never
+    /// touches an entry that is not a valid two-level job dir.
+    #[test]
+    fn sweep_stale_scratch_removes_stale_dirs_and_keeps_live_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = StateRoot::new(dir.path());
+        root.ensure_dirs().unwrap();
+        RunnerKeys::generate().persist(&root.keys_dir()).unwrap();
+        let server = WireServer::bind(root, "127.0.0.1:0").unwrap();
+
+        let device = [0xABu8; 32];
+        let live = JobKey::new(device, &[0x01u8; JOB_ID_LEN]).unwrap();
+        let stale = JobKey::new(device, &[0x02u8; JOB_ID_LEN]).unwrap();
+
+        // A live job (in the table) and a stale dir (left by a previous boot).
+        server.jobs.insert(Arc::new(Job {
+            key: live,
+            unit: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            logs: JobLogs::new(),
+            started_at: 0,
+            finished_at: Mutex::new(None),
+            end: Mutex::new(None),
+        }));
+        std::fs::create_dir_all(stale.scratch_dir(&server.root)).unwrap();
+        std::fs::create_dir_all(live.scratch_dir(&server.root)).unwrap();
+        // An unrelated, non-job entry must be left alone.
+        std::fs::create_dir_all(server.root.jobs_dir().join("keep-me")).unwrap();
+
+        server.sweep_stale_scratch();
+
+        assert!(!stale.scratch_dir(&server.root).exists(), "stale scratch must be swept");
+        assert!(live.scratch_dir(&server.root).exists(), "a live job's scratch stays");
+        assert!(server.root.jobs_dir().join("keep-me").exists(), "non-job entries are left alone");
     }
 }

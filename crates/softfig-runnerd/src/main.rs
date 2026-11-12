@@ -133,6 +133,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Boot sweep (M6): clear scratch dirs and stop transient units a previous
+    // runnerd left behind, before the listener serves its first connection.
+    wire.sweep_stale();
     let _mdns = if args.mdns {
         announce_mdns(&args.state_root, wire.local_addr().ok().map(|a| a.port()))
     } else {

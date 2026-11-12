@@ -316,6 +316,55 @@ pub fn stop_unit(manager: Manager, unit: &str) {
     let _ = cmd.output();
 }
 
+/// The unit names from `systemctl list-units --plain --no-legend` stdout that
+/// are this runner's transient units (M6). The first whitespace-delimited field
+/// of each line is the unit name; the runner's own `softfig-runner-` prefix
+/// selects them (the list command's glob already narrows to that prefix, so the
+/// filter here is belt-and-braces against a stray line).
+fn runner_unit_names(list_units_stdout: &str) -> Vec<&str> {
+    list_units_stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| name.starts_with("softfig-runner-"))
+        .collect()
+}
+
+/// Stop every transient unit whose name carries the runner's prefix
+/// (`softfig-runner-*`) but whose job is not in the live table (M6). After a
+/// runnerd restart, a job's unit keeps running under systemd while its in-memory
+/// table entry is gone; these orphaned units must be stopped before the new
+/// listener serves. Called once at boot, so every matching unit is orphaned.
+/// Best-effort: a `systemctl` failure is swallowed, never fatal to boot.
+pub fn stop_orphan_units(manager: Manager) {
+    if matches!(manager, Manager::Direct) {
+        return;
+    }
+    let mut cmd = Command::new("systemctl");
+    match manager {
+        Manager::System => {
+            cmd.arg("--system");
+        }
+        Manager::User => {
+            cmd.arg("--user");
+        }
+        Manager::Direct => unreachable!("guarded above"),
+    }
+    cmd.args([
+        "list-units",
+        "--type=service",
+        "--plain",
+        "--no-legend",
+        "softfig-runner-*",
+    ]);
+    let Ok(out) = cmd.output() else { return };
+    if !out.status.success() {
+        return;
+    }
+    for name in runner_unit_names(&String::from_utf8_lossy(&out.stdout)) {
+        stop_unit(manager, name);
+    }
+}
+
 // --- Payload/report types (the `--run-job` mode) -------------------------
 
 /// The executor-relevant subset of a job, serialized for the transient unit's
@@ -463,5 +512,21 @@ mod tests {
         assert!(props.contains(&"ProtectHome=yes".to_string()));
         assert!(props.contains(&"PrivateDevices=yes".to_string()));
         assert!(props.contains(&"PrivateTmp=yes".to_string()));
+    }
+
+    #[test]
+    fn runner_unit_names_selects_only_the_runner_prefix() {
+        // M6: the boot sweep stops orphaned `softfig-runner-*` units. The
+        // parse takes the first field of each `list-units --plain` line and
+        // keeps only the runner's own prefix — the source units
+        // (`-src` suffix) included, anything else excluded.
+        let out = "  softfig-runner-aa-bb.service  loaded active running  job\n\
+                     some-other.service        loaded active running  other\n\
+                     softfig-runner-cc-dd-src.service loaded active running source\n\
+                     sshd.service               loaded active running  ssh\n";
+        assert_eq!(
+            runner_unit_names(out),
+            vec!["softfig-runner-aa-bb.service", "softfig-runner-cc-dd-src.service"]
+        );
     }
 }
