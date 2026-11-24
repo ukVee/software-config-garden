@@ -14,6 +14,25 @@ use softfig_runnerd::{
     on_battery, run_unit, Caps, Manager, UnitResult,
 };
 
+/// The opt-out env var: when set, a test whose sandbox preconditions are unmet
+/// skips (returns early) instead of failing. Without it, an unmet precondition
+/// FAILS — a skipped sandbox property must be loud in the gate, never a silent
+/// `ok` (review 041 M14).
+fn skip_allowed() -> bool {
+    std::env::var_os("SOFTFIG_SANDBOX_SKIP").is_some()
+}
+
+/// Returns `true` when the test should skip: the preconditions are unmet AND the
+/// caller opted out. With no opt-out, an unmet precondition panics (fails loud).
+fn loud_skip(reason: &str) -> bool {
+    if skip_allowed() {
+        eprintln!("SKIPPED: {reason} (SOFTFIG_SANDBOX_SKIP set)");
+        true
+    } else {
+        panic!("{reason}: sandbox property untested — set SOFTFIG_SANDBOX_SKIP=1 to skip explicitly");
+    }
+}
+
 /// `true` when a `systemd-run --user` unit can't run, after a loud skip.
 fn systemd_skip() -> bool {
     let ok = Command::new("systemd-run")
@@ -22,9 +41,9 @@ fn systemd_skip() -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !ok {
-        eprintln!("SKIPPED: systemd-run --user cannot run a unit; cannot test the transient-unit path");
+        return loud_skip("systemd-run --user cannot run a unit; cannot test the transient-unit path");
     }
-    !ok
+    false
 }
 
 /// The built `softfig-runnerd` binary, beside this test's target dir.
@@ -192,8 +211,9 @@ fn runaway_job_is_killed_by_the_memory_cap() {
         return;
     }
     if Command::new("python3").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
-        eprintln!("SKIPPED: python3 unavailable; cannot run the memory-cap allocator");
-        return;
+        if loud_skip("python3 unavailable; cannot run the memory-cap allocator") {
+            return;
+        }
     }
     let serve = softfig_runnerd::ServeConfig {
         memory_max: "64M".into(),

@@ -64,12 +64,35 @@ fn python3_ok() -> bool {
         .unwrap_or(false)
 }
 
-/// Returns `true` when the bwrap/userns preconditions are unmet, after printing
-/// a loud skip line.
+/// The opt-out env var: when set, a test whose sandbox preconditions are unmet
+/// skips (returns early) instead of failing. Without it, an unmet precondition
+/// FAILS — a skipped sandbox property must be loud in the gate, never a silent
+/// `ok` (review 041 M14).
+fn skip_allowed() -> bool {
+    std::env::var_os("SOFTFIG_SANDBOX_SKIP").is_some()
+}
+
+/// Returns `true` when the test should skip: the preconditions are unmet AND the
+/// caller opted out. With no opt-out, an unmet precondition panics (fails loud).
+fn loud_skip(reason: &str) -> bool {
+    if skip_allowed() {
+        eprintln!("SKIPPED: {reason} (SOFTFIG_SANDBOX_SKIP set)");
+        true
+    } else {
+        panic!("{reason}: sandbox property untested — set SOFTFIG_SANDBOX_SKIP=1 to skip explicitly");
+    }
+}
+
 fn skip_bwrap() -> bool {
     if !bwrap_ok() || !userns_ok() {
-        eprintln!("SKIPPED: bwrap or user namespaces unavailable; cannot run the integration sandbox test");
-        return true;
+        return loud_skip("bwrap or user namespaces unavailable; cannot run the integration sandbox test");
+    }
+    false
+}
+
+fn skip_python3() -> bool {
+    if !python3_ok() {
+        return loud_skip("python3 unavailable; cannot run the probe");
     }
     false
 }
@@ -105,8 +128,7 @@ fn no_outbound_network() {
     if skip_bwrap() {
         return;
     }
-    if !python3_ok() {
-        eprintln!("SKIPPED: python3 unavailable; cannot run the network probe");
+    if skip_python3() {
         return;
     }
     let p = policy();
@@ -211,8 +233,7 @@ fn ptrace_is_denied() {
     if skip_bwrap() {
         return;
     }
-    if !python3_ok() {
-        eprintln!("SKIPPED: python3 unavailable; cannot run the ptrace probe");
+    if skip_python3() {
         return;
     }
     let p = policy();

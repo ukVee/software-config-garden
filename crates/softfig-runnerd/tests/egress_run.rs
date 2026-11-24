@@ -16,6 +16,26 @@ fn ok(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd).args(args).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// The opt-out env var: when set, a test whose sandbox preconditions are unmet
+/// skips (returns early) instead of failing. Without it, an unmet precondition
+/// FAILS — a skipped sandbox property must be loud in the gate, never a silent
+/// `ok` (review 041 M14).
+fn skip_allowed() -> bool {
+    std::env::var_os("SOFTFIG_SANDBOX_SKIP").is_some()
+}
+
+/// Returns `true` when the test should skip: the preconditions are unmet AND the
+/// caller opted out. With no opt-out, an unmet precondition panics (fails loud).
+fn loud_skip(reason: &str) -> bool {
+    if skip_allowed() {
+        eprintln!("SKIPPED: {reason} (SOFTFIG_SANDBOX_SKIP set)");
+        true
+    } else {
+        panic!("{reason}: sandbox property untested — set SOFTFIG_SANDBOX_SKIP=1 to skip explicitly");
+    }
+}
+
+
 fn sandbox_bins() -> SandboxBinaries {
     let exe = std::env::current_exe().unwrap();
     let profile_dir = exe.parent().unwrap().parent().unwrap();
@@ -71,8 +91,9 @@ fn run_curl(port: u16, allowed_port: u16) -> i32 {
 fn egress_run_reaches_allowlisted_host_and_is_refused_elsewhere() {
     if !ok("bwrap", &["--version"]) || !ok("unshare", &["-Ur", "true"]) || !ok("curl", &["--version"])
     {
-        eprintln!("SKIPPED: bwrap, user namespaces or curl unavailable; cannot run the egress test");
-        return;
+        if loud_skip("bwrap, user namespaces or curl unavailable; cannot run the egress test") {
+            return;
+        }
     }
     let allowed = serve_hello();
     let other = serve_hello();

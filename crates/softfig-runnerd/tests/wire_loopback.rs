@@ -289,22 +289,38 @@ fn sandbox_bins() -> SandboxBinaries {
     )
 }
 
+/// The opt-out env var: when set, a test whose sandbox preconditions are unmet
+/// skips (returns early) instead of failing. Without it, an unmet precondition
+/// FAILS — a skipped sandbox property must be loud in the gate, never a silent
+/// `ok` (review 041 M14).
+fn skip_allowed() -> bool {
+    std::env::var_os("SOFTFIG_SANDBOX_SKIP").is_some()
+}
+
+/// Returns `true` when the test should skip: the preconditions are unmet AND the
+/// caller opted out. With no opt-out, an unmet precondition panics (fails loud).
+fn loud_skip(reason: &str) -> bool {
+    if skip_allowed() {
+        eprintln!("SKIPPED: {reason} (SOFTFIG_SANDBOX_SKIP set)");
+        true
+    } else {
+        panic!("{reason}: sandbox property untested — set SOFTFIG_SANDBOX_SKIP=1 to skip explicitly");
+    }
+}
+
 /// `true` when the sandbox preconditions for the loopback executor test are
 /// unmet, after printing a loud skip.
 fn sandbox_skip() -> bool {
     if !Command::new("bwrap").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
         || !Command::new("unshare").args(["-Ur", "true"]).status().map(|s| s.success()).unwrap_or(false)
     {
-        eprintln!("SKIPPED: bwrap or user namespaces unavailable; cannot run the loopback executor test");
-        return true;
+                return loud_skip("bwrap or user namespaces unavailable; cannot run the loopback executor test");
     }
     if !Command::new("cargo").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
-        eprintln!("SKIPPED: cargo unavailable; cannot run the loopback executor test");
-        return true;
+                return loud_skip("cargo unavailable; cannot run the loopback executor test");
     }
     if std::net::TcpStream::connect(("index.crates.io", 443)).is_err() {
-        eprintln!("SKIPPED: no network to index.crates.io; cannot run the loopback executor test");
-        return true;
+                return loud_skip("no network to index.crates.io; cannot run the loopback executor test");
     }
     false
 }
@@ -1132,9 +1148,9 @@ fn systemd_skip() -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !ok {
-        eprintln!("SKIPPED: systemd-run --user unavailable; cannot run the transient-unit loopback test");
+        return loud_skip("systemd-run --user unavailable; cannot run the transient-unit loopback test");
     }
-    !ok
+    false
 }
 
 /// The slice-006 chunk-2 "done when": a loopback job runs fetch → run → collect

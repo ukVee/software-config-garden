@@ -19,6 +19,26 @@ fn sandbox_available() -> bool {
     bwrap && userns
 }
 
+/// The opt-out env var: when set, a test whose sandbox preconditions are unmet
+/// skips (returns early) instead of failing. Without it, an unmet precondition
+/// FAILS — a skipped sandbox property must be loud in the gate, never a silent
+/// `ok` (review 041 M14).
+fn skip_allowed() -> bool {
+    std::env::var_os("SOFTFIG_SANDBOX_SKIP").is_some()
+}
+
+/// Returns `true` when the test should skip: the preconditions are unmet AND the
+/// caller opted out. With no opt-out, an unmet precondition panics (fails loud).
+fn loud_skip(reason: &str) -> bool {
+    if skip_allowed() {
+        eprintln!("SKIPPED: {reason} (SOFTFIG_SANDBOX_SKIP set)");
+        true
+    } else {
+        panic!("{reason}: sandbox property untested — set SOFTFIG_SANDBOX_SKIP=1 to skip explicitly");
+    }
+}
+
+
 fn sandbox_bins() -> SandboxBinaries {
     let exe = std::env::current_exe().unwrap();
     let profile_dir = exe.parent().unwrap().parent().unwrap();
@@ -53,8 +73,9 @@ fn run_in_sandbox(etc: &Path, script: &str) -> i32 {
 #[test]
 fn unlisted_host_etc_files_are_not_visible_in_the_sandbox() {
     if !sandbox_available() {
-        eprintln!("SKIPPED: bwrap or user namespaces unavailable; cannot run the minimal-etc test");
-        return;
+        if loud_skip("bwrap or user namespaces unavailable; cannot run the minimal-etc test") {
+            return;
+        }
     }
     let tmp = tempfile::tempdir().unwrap();
     let host_etc: PathBuf = tmp.path().join("host-etc");
