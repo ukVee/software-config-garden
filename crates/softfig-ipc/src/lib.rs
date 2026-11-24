@@ -17,8 +17,10 @@
 //! - `softfig-protocol-growlightd` — the growlightd wire types (`growlightd`).
 //! - `softfig-client` — `client`, `socket`, the reconnecting call, and
 //!   `compat` (the build stamp and version handshake, release-pipeline).
+//! - `softfig-client-core` — `baton` (`feat/tui-split-core`), the pure baton
+//!   head parse and classification every client shares.
 //!
-//! What is left here is the daemon-shared garden code: `backlog_doc`, `baton`,
+//! What is left here is the daemon-shared garden code: `backlog_doc`,
 //! `claude_profiles`, `item_meta`, `item_repo`, `member`, `model_choice`,
 //! `opencode`, `slot_name`, `testing`, `tz`, `usage`, the `queue_v2` state-file
 //! half (`validate`, and the IO-bound `migrate` plan) and the `fleet` item-doc
