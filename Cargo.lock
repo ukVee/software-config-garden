@@ -3706,6 +3706,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
+ "signal-hook",
  "softfig-deploy",
  "softfig-growlightd",
  "softfig-growlightd-client",

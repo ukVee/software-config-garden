@@ -1712,7 +1712,8 @@ fn run_runner_verb(name: &str, args: &Value) -> Result<Value> {
             };
             let resolved = config.resolve(&repo, a.profile.as_deref(), ad_hoc)?;
             let completed =
-                run_remote_job(&socket, &repo, &resolved, &config.use_.peers, None).map_err(
+                run_remote_job(&socket, &repo, &resolved, &config.use_.peers, None, |_| {}, |_| {})
+                    .map_err(
                     |f| match f {
                         AttemptFailure::Fatal(e) => e,
                         AttemptFailure::Runner(r) => anyhow::anyhow!("runner: {}", r.reason()),

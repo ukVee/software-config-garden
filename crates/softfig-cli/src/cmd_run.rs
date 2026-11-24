@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
 use clap::{Args, Subcommand, ValueEnum};
@@ -24,9 +25,10 @@ use softfig_ipc::{
     verbs::{op, RunnerJobLsReply, RunnerJobShowReply},
 };
 use softfig_net::{
-    fallback_action, is_fallback_trigger, outcome_exit_code, CancelOutcome, Fallback,
-    FallbackAction, ResolvedRun, RunFailure,
+    fallback_action, is_fallback_trigger, outcome_exit_code, strip_control_sequences,
+    CancelOutcome, Fallback, FallbackAction, ResolvedRun, RunFailure,
 };
+use softfig_net::proto::JobLog;
 use softfig_run::{
     attach_job, cancel_job, load_config, log_bytes, read_job_log, run_remote_job,
     start_detached_job, AttemptFailure,
@@ -203,8 +205,35 @@ fn run_job(args: RunArgs) -> Result<()> {
 
     let cli_fallback = args.fallback.map(Fallback::from);
 
-    match run_remote_job(&socket, &cwd, &resolved, &config.use_.peers, args.on.as_deref()) {
-        Ok(completed) => std::process::exit(outcome_exit_code(&completed.outcome)),
+    // Synchronous run (spec §9): surface the job id up front and stream each
+    // log frame live (review 041 M10); Ctrl-C cancels the running job and exits
+    // 130. The `running` row is recorded in `run_remote_job` before the dial.
+    let job_id_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    install_cancel_on_ctrl_c(&socket, Arc::clone(&job_id_slot));
+    let slot_for_start = Arc::clone(&job_id_slot);
+
+    match run_remote_job(
+        &socket,
+        &cwd,
+        &resolved,
+        &config.use_.peers,
+        args.on.as_deref(),
+        |log: &JobLog| {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&strip_control_sequences(&log.bytes));
+            let _ = out.flush();
+        },
+        |job_id| {
+            *slot_for_start.lock().unwrap() = Some(job_id.to_string());
+            println!("job {job_id}");
+        },
+    ) {
+        Ok(completed) => {
+            let code = outcome_exit_code(&completed.outcome);
+            eprintln!("job {} ran remotely (exit {code})", completed.job_id);
+            std::process::exit(code);
+        }
         Err(AttemptFailure::Fatal(e)) => Err(e),
         Err(AttemptFailure::Runner(failure)) => {
             match fallback_action(config.use_.fallback, cli_fallback, &failure) {
@@ -228,6 +257,38 @@ fn run_job(args: RunArgs) -> Result<()> {
                 }
             }
         }
+    }
+}
+
+/// Install the synchronous run's Ctrl-C handler (review 041 M10): on SIGINT,
+/// cancel the running job (by the id `run_remote_job` published via its start
+/// callback) and exit 130 — the code a shell reports for an interrupted
+/// foreground job. A Ctrl-C before the id is known just exits 130.
+fn install_cancel_on_ctrl_c(socket: &Path, job_id_slot: Arc<Mutex<Option<String>>>) {
+    use signal_hook::consts::SIGINT;
+    use signal_hook::iterator::Signals;
+
+    let socket = socket.to_path_buf();
+    let installed = Signals::new([SIGINT]).map(|mut signals| {
+        std::thread::spawn(move || {
+            for sig in signals.forever() {
+                if sig == SIGINT {
+                    if let Some(id) = job_id_slot.lock().ok().and_then(|g| (*g).clone()) {
+                        match cancel_job(&socket, &id) {
+                            Ok(CancelOutcome::Cancelled) => eprintln!("cancelled {id}"),
+                            Ok(CancelOutcome::Finished { exit_code }) => {
+                                eprintln!("job {id} already finished (exit {exit_code})");
+                            }
+                            Ok(_) | Err(_) => eprintln!("job {id} not cancelled"),
+                        }
+                    }
+                    std::process::exit(130);
+                }
+            }
+        });
+    });
+    if let Err(e) = installed {
+        eprintln!("warning: could not install the Ctrl-C cancel handler: {e}");
     }
 }
 
@@ -387,7 +448,7 @@ fn wait_and_retry(
             std::process::exit(softfig_net::RUNNER_FAILURE_EXIT);
         }
         std::thread::sleep(Duration::from_secs(2));
-        match run_remote_job(socket, cwd, resolved, peers, on) {
+        match run_remote_job(socket, cwd, resolved, peers, on, |_| {}, |_| {}) {
             Ok(completed) => std::process::exit(outcome_exit_code(&completed.outcome)),
             Err(AttemptFailure::Fatal(e)) => {
                 eprintln!("runner: {e:#}");

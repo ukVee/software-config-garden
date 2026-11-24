@@ -24,7 +24,7 @@ use softfig_ipc::{
 };
 use softfig_net::proto::{EnvEntry, JobLog, JobOffer};
 use softfig_net::{
-    run_remote_attach, run_remote_cancel, run_remote_collecting, run_remote_start,
+    run_remote_attach, run_remote_cancel, run_remote_collecting_stream, run_remote_start,
     runner_cache_path, strip_control_sequences, LocalDevice, REQUESTER_LOG_RING_BYTES,
     ResolvedRun, RunFailure, RunnerCache, RunnerConfig, Target, Timeouts,
 };
@@ -82,16 +82,25 @@ pub fn load_config(socket: &Path) -> Result<RunnerConfig> {
 
 /// Run one job on a runner (spec §3.3, §4, §6, §9): snapshot the worktree,
 /// build + sign the offer via keeperd, resolve the runner, transfer the source,
-/// and wait for the result. Records the completed job into keeperd's bounded
-/// in-memory table (best-effort — a recording failure never changes the job's
-/// own outcome). Returns the outcome, or a fallback-driving failure.
-pub fn run_remote_job(
+/// and wait for the result. Records a `running` row BEFORE dialing (review 041
+/// M10) so a Ctrl-C'd run has a job `cancel` can find, then the completed job
+/// into keeperd's bounded in-memory table (best-effort — a recording failure
+/// never changes the job's own outcome). `on_start` is called once with the hex
+/// job id before the dial; `on_log` observes each live `JobLog` frame as it
+/// arrives. Returns the outcome, or a fallback-driving failure.
+pub fn run_remote_job<H, S>(
     socket: &Path,
     cwd: &Path,
     resolved: &ResolvedRun,
     peers: &[String],
     on: Option<&str>,
-) -> Result<CompletedRun, AttemptFailure> {
+    on_log: H,
+    on_start: S,
+) -> Result<CompletedRun, AttemptFailure>
+where
+    H: FnMut(&JobLog),
+    S: FnOnce(&str),
+{
     // This device's transport material (the identity signing secret never
     // leaves the vault; only the X25519 static is handed to this process).
     let local = local_device(socket)?;
@@ -120,7 +129,18 @@ pub fn run_remote_job(
     let repo = cwd.to_path_buf();
     let now = unix_now();
     let started_at = now;
-    let result = run_remote_collecting(
+
+    // Record the `running` row and surface the job id BEFORE dialing (review
+    // 041 M10): a Ctrl-C'd synchronous run must have a row `cancel` can find —
+    // today the row is only written on completion, so an interrupted job runs
+    // on with nothing to cancel. A `Lost` job keeps this row (it may still be
+    // running on the runner); a job that never starts there leaves it until the
+    // bounded in-memory table evicts it.
+    let job_id = hex::encode(&offer.job_id);
+    on_start(&job_id);
+    record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
+
+    let result = run_remote_collecting_stream(
         &local,
         &ring_identity,
         &Target::new(&endpoint, timeouts),
@@ -131,21 +151,13 @@ pub fn run_remote_job(
             create_bundle(&repo, &source_id, &commit, haves).map_err(|e| e.to_string())
         },
         now,
+        on_log,
     );
     // Saved on the failure path too: a revocation learned from a refused
     // runner is the very state the next attempt must not forget.
     save_runner_cache(&cache, &cache_path);
-    let (outcome, logs, _events) = result.map_err(|f| {
-        // A lost job may still be running on the runner: leave a `running` row
-        // so the `softfig run attach <job>` the failure message names can find
-        // the runner (the completed-job row is only written on success).
-        if matches!(f, RunFailure::Lost { .. }) {
-            record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
-        }
-        AttemptFailure::Runner(f)
-    })?;
+    let (outcome, logs, _events) = result.map_err(AttemptFailure::Runner)?;
 
-    let job_id = hex::encode(&offer.job_id);
     record_job(
         socket,
         &local,

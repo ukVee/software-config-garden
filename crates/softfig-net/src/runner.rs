@@ -724,7 +724,7 @@ where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    let (caps, outcome, _logs, _events) = run_job_inner(session, offer, make_bundle)?;
+    let (caps, outcome, _logs, _events) = run_job_inner(session, offer, make_bundle, |_| {})?;
     Ok((caps, outcome))
 }
 
@@ -742,7 +742,7 @@ where
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
 {
-    Ok(run_job_inner(session, offer, make_bundle)?)
+    Ok(run_job_inner(session, offer, make_bundle, |_| {})?)
 }
 
 /// A job-session failure, tagged by where in the lifecycle it struck (pre-merge
@@ -861,15 +861,17 @@ where
 /// Drive one job, reading the interleaved [`JobLog`]/[`JobEvent`] frames the
 /// runner streams ahead of the terminal [`JobResult`]/[`JobReject`] (spec §6).
 /// A terminal `JobEvent{Lost}` ends the job with the runner's own reason.
-fn run_job_inner<S, F, E>(
+fn run_job_inner<S, F, E, H>(
     session: &mut RunnerSession<S>,
     offer: &JobOffer,
     make_bundle: F,
+    mut on_log: H,
 ) -> std::result::Result<(RunnerCaps, JobOutcome, Vec<JobLog>, Vec<JobEvent>), JobError>
 where
     S: Read + Write,
     F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
     E: std::fmt::Display,
+    H: FnMut(&JobLog),
 {
     use JobError::PostAccept;
 
@@ -894,7 +896,10 @@ where
                         ))?;
                         return Ok((caps, JobOutcome::Rejected(reason), logs.into_vec(), events));
                     }
-                    Some(frame::Kind::JobLog(l)) => logs.push(l),
+                    Some(frame::Kind::JobLog(l)) => {
+                        on_log(&l);
+                        logs.push(l);
+                    }
                     Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
                         return Err(JobError::Lost(e.detail));
                     }
@@ -1044,11 +1049,46 @@ where
     E: std::fmt::Display,
     G: FnOnce(&JobOffer) -> std::result::Result<Vec<u8>, String>,
 {
+    run_remote_collecting_stream(
+        local,
+        ring_identity,
+        target,
+        cache,
+        offer,
+        sign,
+        make_bundle,
+        now,
+        |_| {},
+    )
+}
+
+/// [`run_remote_collecting`], but also streams each live `JobLog` frame through
+/// `on_log` as it arrives (before it lands in the bounded ring) — the
+/// synchronous `softfig run` path prints logs live (review 041 M10). `on_log`
+/// is an observer, never a filter: the returned ring is unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn run_remote_collecting_stream<E, F, G, H>(
+    local: &LocalDevice,
+    ring_identity: &[u8; KEY_LEN],
+    target: &Target<'_>,
+    cache: &mut RunnerCache,
+    offer: &mut JobOffer,
+    sign: G,
+    make_bundle: F,
+    now: i64,
+    on_log: H,
+) -> std::result::Result<(JobOutcome, Vec<JobLog>, Vec<JobEvent>), RunFailure>
+where
+    F: FnOnce(&[Vec<u8>]) -> std::result::Result<Vec<u8>, E>,
+    E: std::fmt::Display,
+    G: FnOnce(&JobOffer) -> std::result::Result<Vec<u8>, String>,
+    H: FnMut(&JobLog),
+{
     let (mut session, cert) = dial_and_verify(local, ring_identity, target.endpoint, cache, &target.timeouts, now)?;
     bind_and_sign(offer, &cert, sign)?;
     let offer = &*offer;
 
-    let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle)
+    let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle, on_log)
         .map_err(|e| e.into_failure(&offer.job_id))?;
 
     match outcome {

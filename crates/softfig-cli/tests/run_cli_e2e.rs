@@ -27,7 +27,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 use softfig_ipc::{
     connect,
-    verbs::{op, ReplaceFileArgs, RunnerLocalDeviceReply},
+    verbs::{op, ReplaceFileArgs, RunnerJobLsReply, RunnerLocalDeviceReply},
     Request, Response,
 };
 use softfig_keeperd::{Daemon, KeeperConfig};
@@ -44,8 +44,6 @@ use softfig_vault::{params::VaultParams, Vault};
 use softfig_vcs::Repo;
 
 const PASS: &str = "pw-test-12345";
-/// A fixed "now" so the runner certificate's expiry is deterministic.
-const NOW: i64 = 1_800_000_000;
 
 /// The runner's delegated-certificate signer (its device identity) — a fixed
 /// seed, so the forged ring entry and the certificate always agree.
@@ -82,6 +80,7 @@ fn sandbox_bins() -> SandboxBinaries {
         profile_dir.join("softfig-sandbox-init"),
         profile_dir.join("softfig-sandbox-forward"),
         profile_dir.join("softfig-sandbox-collect"),
+        profile_dir.join("softfig-runnerd"),
     )
 }
 
@@ -204,13 +203,19 @@ fn boot(serve_enabled: bool, grant: bool) -> Fixture {
     let keys = RunnerKeys::generate();
     keys.persist(&root.keys_dir()).unwrap();
 
+    // The cert must be valid at the real clock (m6 refuses a far-future
+    // `issued_at`), so issue it relative to now rather than a fixed epoch.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let cert = softfig_net::RunnerCert {
         device_id: signer.verifying_key().to_bytes(),
         runner_transport_pubkey: keys.transport_pubkey(),
         runner_attest_pubkey: keys.attest_pubkey(),
         serial: [0xAA; softfig_net::RUNNER_SERIAL_LEN],
-        issued_at: NOW - 100,
-        expires_at: NOW + 90 * 24 * 60 * 60,
+        issued_at: now - 100,
+        expires_at: now - 100 + softfig_net::RUNNER_MAX_LIFETIME_SECS,
     };
     let cert_sig = signer.sign(&cert.signing_message()).to_bytes();
     StoredCert {
@@ -409,4 +414,86 @@ fn run_falls_back_locally_on_no_runner() {
         "stderr: {}",
         stderr(&out)
     );
+}
+
+
+/// Spawn `softfig run run --on <on> [extra…]` without waiting, for tests that
+/// drive the process (SIGINT). stdout/stderr are piped so `wait_with_output`
+/// can read them.
+fn spawn_run(fx: &Fixture, on: &str, extra: &[&str]) -> std::process::Child {
+    let mut argv: Vec<String> = vec!["run".into(), "run".into(), "--on".into(), on.to_string()];
+    argv.extend(extra.iter().map(|s| s.to_string()));
+    Command::new(env!("CARGO_BIN_EXE_softfig"))
+        .args(&argv)
+        .env("XDG_RUNTIME_DIR", &fx.xdg)
+        .current_dir(&fx.repo)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("softfig spawns")
+}
+
+/// The keeperd job table (newest first), read over the fixture's socket.
+fn jobs(fx: &Fixture) -> RunnerJobLsReply {
+    let socket = fx.xdg.join("softfig-keeperd.sock");
+    serde_json::from_value(rpc(&socket, op::RUNNER_JOB_LS, json!({}))).unwrap()
+}
+
+/// A synchronous run prints its job id up front and streams the job's log live
+/// (review 041 M10): the echoed marker reaches stdout even though the job is not
+/// detached, and a `job <32-hex>` line precedes it.
+#[test]
+fn run_prints_the_job_id_and_streams_the_log_live() {
+    if execution_skip() {
+        return;
+    }
+    let fx = boot(true, true);
+    serve_one(&fx);
+    let out = run_on(&fx, &fx.addr, &["--", "sh", "-c", "echo m10-live-marker"]);
+    assert_eq!(code(&out), Some(0), "stdout: {}\nstderr: {}", stdout(&out), stderr(&out));
+    let out_stdout = stdout(&out);
+    assert!(out_stdout.contains("m10-live-marker"), "stdout: {out_stdout}");
+    let job_line = out_stdout
+        .lines()
+        .find(|l| {
+            let rest = l.strip_prefix("job ").unwrap_or("");
+            rest.len() == 32 && rest.chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .unwrap_or_else(|| panic!("no `job <32-hex>` line in stdout: {out_stdout}"));
+    assert!(job_line.starts_with("job "));
+}
+
+/// Ctrl-C on a synchronous run cancels the remote job and exits 130 (review 041
+/// M10): the `running` row is recorded pre-dial, so the cancel handler has a job
+/// id to cancel even though the run had not completed.
+#[test]
+fn run_sigint_cancels_the_job_and_exits_130() {
+    if execution_skip() {
+        return;
+    }
+    let fx = boot(true, true);
+
+    // Serve every connection (the run + the cancel re-dial) on their own thread.
+    let runner = Arc::clone(&fx.runner);
+    std::thread::spawn(move || {
+        let _ = runner.run();
+    });
+
+    let child = spawn_run(&fx, &fx.addr, &["--", "sh", "-c", "sleep 30"]);
+
+    // Wait for the `running` row (recorded before the dial).
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !jobs(&fx).jobs.iter().any(|j| j.state == "running") {
+        assert!(std::time::Instant::now() < deadline, "no running row appeared");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Give the runner a moment to accept the job so the cancel finds it.
+    std::thread::sleep(Duration::from_secs(3));
+
+    let pid = child.id() as i32;
+    let killed = Command::new("kill").args(["-INT", &pid.to_string()]).status().expect("kill");
+    assert!(killed.success(), "kill -INT failed");
+
+    let out = child.wait_with_output().expect("softfig exits");
+    assert_eq!(code(&out), Some(130), "stdout: {}\nstderr: {}", stdout(&out), stderr(&out));
 }
