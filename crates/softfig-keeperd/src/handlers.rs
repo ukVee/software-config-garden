@@ -1711,6 +1711,9 @@ pub fn runner_job_record(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
             log,
         });
     }
+    // The table-wide budget (spec §6): after any insert/append, trim the oldest
+    // rows' rings so the SUM of every job's log stays within one bound.
+    inner.runner_jobs.enforce_log_budget();
     Ok(serde_json::json!({}))
 }
 

@@ -2,7 +2,7 @@
 //! short loop so the Stopping state takes effect promptly, and spawns
 //! one thread per accepted connection.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -18,6 +18,36 @@ use crate::state::State;
 use crate::watcher;
 
 const ACCEPT_POLL_MS: u64 = 100;
+
+/// The maximum bytes keeperd reads for one `\n`-framed request line (spec
+/// remote-runner §6 Logs): a client sending a longer line is refused before the
+/// line is ever fully buffered, so one oversized `RUNNER_JOB_RECORD` can never
+/// make keeperd read unbounded memory. Comfortably above the largest legitimate
+/// line (a 4 MiB log ring → ~5.6 MiB base64, plus the JSON envelope).
+pub const MAX_IPC_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Read one `\n`-framed line, refusing (with `None`) a line longer than `cap`
+/// bytes instead of buffering it without bound. `Some(0)` is EOF before any
+/// byte. The cap is a parameter so a test can exercise the refusal with a small
+/// value; the server passes [`MAX_IPC_LINE_BYTES`].
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    line: &mut String,
+    cap: usize,
+) -> std::io::Result<Option<usize>> {
+    // `take` stops at cap+1 bytes, so an over-long line reads cap+1 bytes
+    // WITHOUT a newline and is detected below rather than growing `line`
+    // without bound.
+    let mut limited = reader.by_ref().take((cap + 1) as u64);
+    let n = limited.read_line(line)?;
+    if n == 0 {
+        return Ok(Some(0));
+    }
+    if !line.ends_with('\n') {
+        return Ok(None);
+    }
+    Ok(Some(n))
+}
 
 /// Current unix time in seconds (for relock-blob expiry pruning).
 fn now_secs() -> i64 {
@@ -136,9 +166,23 @@ fn handle_connection(daemon: Daemon, mut stream: UnixStream) -> Result<()> {
 
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
-    let n = reader.read_line(&mut line)?;
-    if n == 0 {
-        return Ok(());
+    match read_line_bounded(&mut reader, &mut line, MAX_IPC_LINE_BYTES)? {
+        Some(0) => return Ok(()),
+        Some(_) => {}
+        None => {
+            // A request line longer than the cap is refused with a clean reply
+            // (spec remote-runner §6: the read is bounded BEFORE parsing), never
+            // buffered without bound.
+            let resp = Response::err(
+                ErrorKind::BadArgs,
+                format!("request line exceeds {MAX_IPC_LINE_BYTES} bytes"),
+            );
+            let mut bytes = serde_json::to_vec(&resp)?;
+            bytes.push(b'\n');
+            stream.write_all(&bytes)?;
+            stream.flush()?;
+            return Ok(());
+        }
     }
 
     // Parse first so a `shutdown` can be told apart: its teardown must run only
@@ -840,5 +884,33 @@ mod tests {
         );
         let (kind, _) = err_of(missing);
         assert_eq!(kind, ErrorKind::NotFound);
+    }
+
+    /// M8: the IPC read is bounded BEFORE parsing — a line within the cap is
+    /// read whole, an over-long line is refused (`None`), and EOF is `Some(0)`.
+    #[test]
+    fn ipc_read_is_bounded_before_parsing() {
+        let mut line = String::new();
+
+        // A short line (including its newline) reads whole.
+        let mut short = &b"hello\n"[..];
+        assert_eq!(read_line_bounded(&mut short, &mut line, 16).unwrap(), Some(6));
+        assert_eq!(line, "hello\n");
+
+        // A line exactly at the cap still fits (cap bytes + newline).
+        let mut line2 = String::new();
+        let mut exact = &b"12345\n"[..];
+        assert_eq!(read_line_bounded(&mut exact, &mut line2, 5).unwrap(), Some(6));
+        assert_eq!(line2, "12345\n");
+
+        // A line past the cap is refused, not buffered without bound.
+        let mut line3 = String::new();
+        let mut over = &b"this line is way too long\n"[..];
+        assert_eq!(read_line_bounded(&mut over, &mut line3, 4).unwrap(), None);
+
+        // EOF before any byte.
+        let mut line4 = String::new();
+        let mut eof = &b""[..];
+        assert_eq!(read_line_bounded(&mut eof, &mut line4, 16).unwrap(), Some(0));
     }
 }

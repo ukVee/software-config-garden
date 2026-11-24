@@ -1661,6 +1661,21 @@ fn summarize(name: &str, data: &Value) -> String {
     format!("{name}: commit {hash}")
 }
 
+/// The default `job_log` window in bytes when the caller gives no `max_bytes`.
+const JOB_LOG_DEFAULT_BYTES: usize = 8192;
+/// The hard cap on a `job_log` window (spec §6, review 041 M8): a caller cannot
+/// ask for, and the MCP server cannot ship, more than this many log bytes.
+const JOB_LOG_MAX_BYTES: usize = 64 * 1024;
+/// The byte cap on the `run_job` tail (spec §6, review 041 M8): the tail is
+/// byte-bounded, not only line-bounded.
+const RUN_TAIL_MAX_BYTES: usize = 64 * 1024;
+
+/// The effective `job_log` byte window: the caller's `max_bytes`, clamped to
+/// [`JOB_LOG_MAX_BYTES`] (default [`JOB_LOG_DEFAULT_BYTES`]).
+fn job_log_cap(requested: Option<usize>) -> usize {
+    requested.unwrap_or(JOB_LOG_DEFAULT_BYTES).min(JOB_LOG_MAX_BYTES)
+}
+
 /// The remote-runner MCP verbs (spec §9): `run_job` / `job_log` / `job_cancel`.
 /// These orchestrate over [`softfig_run`] and several keeperd verbs in THIS
 /// process (snapshot/sign/connect/run block on git + the network for the job's
@@ -1712,9 +1727,9 @@ fn run_runner_verb(name: &str, args: &Value) -> Result<Value> {
             let attestation = attestation_hash(&completed.outcome)
                 .unwrap_or_else(|| "(none)".to_string());
             let exit_s = exit.map(|e| e.to_string()).unwrap_or_else(|| "?".to_string());
-            let tail = log_tail(&completed.logs, 60);
+            let tail = log_tail(&completed.logs, 60, RUN_TAIL_MAX_BYTES);
             let text = format!(
-                "run_job {}: {state} (exit {exit_s}) on remote\nattestation: {attestation}\ntail (last 60 lines):\n{tail}",
+                "run_job {}: {state} (exit {exit_s}) on remote\nattestation: {attestation}\ntail (last 60 lines, <= 64 KiB):\n{tail}",
                 completed.job_id
             );
             Ok(json!({ "content": [{ "type": "text", "text": text }] }))
@@ -1735,7 +1750,7 @@ fn run_runner_verb(name: &str, args: &Value) -> Result<Value> {
             let _ = a.from_seq;
 
             let bytes = read_job_log(&socket, &a.job_id)?;
-            let max = a.max_bytes.unwrap_or(8192);
+            let max = job_log_cap(a.max_bytes);
             let window = if bytes.len() > max {
                 &bytes[bytes.len() - max..]
             } else {
@@ -1893,6 +1908,18 @@ mod tests {
         ] {
             assert!(names.contains(&n), "missing tool {n}");
         }
+    }
+
+    /// M8: `job_log` clamps `max_bytes` to a hard cap instead of trusting the
+    /// caller — an agent cannot ask for (and the MCP server cannot ship) an
+    /// unbounded log window.
+    #[test]
+    fn job_log_max_bytes_is_clamped() {
+        assert_eq!(job_log_cap(None), 8192);
+        assert_eq!(job_log_cap(Some(100)), 100);
+        assert_eq!(job_log_cap(Some(64 * 1024)), 64 * 1024);
+        assert_eq!(job_log_cap(Some(100_000_000)), 64 * 1024);
+        assert_eq!(job_log_cap(Some(usize::MAX)), 64 * 1024);
     }
 
     #[test]

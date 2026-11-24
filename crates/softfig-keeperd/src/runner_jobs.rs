@@ -22,6 +22,11 @@ pub const DEFAULT_MAX_JOBS: usize = 128;
 /// The default bound on a single job's in-memory log ring (spec §6: ~4 MiB).
 pub const LOG_RING_CAP: usize = 4 * 1024 * 1024;
 
+/// The table-wide log byte budget (spec §6 Logs): the sum of every row's ring
+/// is capped here, replacing the review's "128 × 4 MiB" worst case with one
+/// number. Trimmed oldest-first; job metadata is never dropped for log bytes.
+pub const JOB_TABLE_LOG_BUDGET: usize = 32 * 1024 * 1024;
+
 /// The lifecycle-state label for a job still running (no terminal row yet).
 pub const STATE_RUNNING: &str = "running";
 
@@ -55,6 +60,16 @@ impl JobLogRing {
         }
         let tail = chunk.len().min(self.cap);
         self.bytes.extend_from_slice(&chunk[chunk.len() - tail..]);
+    }
+
+    /// Drop the oldest `n` bytes (all of them when `n >= len`), keeping the
+    /// tail — the table-wide budget trims the oldest job's ring with this.
+    pub fn drop_oldest(&mut self, n: usize) {
+        if n >= self.bytes.len() {
+            self.bytes.clear();
+        } else {
+            self.bytes.drain(..n);
+        }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -163,6 +178,8 @@ impl RunnerJob {
 pub struct RunnerJobTable {
     jobs: VecDeque<RunnerJob>,
     max_jobs: usize,
+    /// The total byte budget across every row's log ring (spec §6).
+    log_budget: usize,
 }
 
 /// The shortest job-id prefix that `find` accepts.
@@ -193,6 +210,37 @@ impl RunnerJobTable {
         Self {
             jobs: VecDeque::new(),
             max_jobs,
+            log_budget: JOB_TABLE_LOG_BUDGET,
+        }
+    }
+
+    /// A table with an explicit log budget (tests).
+    pub fn with_log_budget(max_jobs: usize, log_budget: usize) -> Self {
+        Self {
+            jobs: VecDeque::new(),
+            max_jobs,
+            log_budget,
+        }
+    }
+
+    /// The sum of every row's log ring, in bytes.
+    pub fn total_log_bytes(&self) -> usize {
+        self.jobs.iter().map(|j| j.log.len()).sum()
+    }
+
+    /// Enforce the table-wide log budget (spec §6): trim the OLDEST job's log
+    /// ring first (dropping its oldest bytes). Rows are never dropped here —
+    /// the row count is bounded by `max_jobs`, not the log budget — so job
+    /// metadata (id, exit, endpoint) survives even when every log is trimmed.
+    pub fn enforce_log_budget(&mut self) {
+        let mut excess = self.total_log_bytes().saturating_sub(self.log_budget);
+        for job in self.jobs.iter_mut().rev() {
+            if excess == 0 {
+                break;
+            }
+            let freed = job.log.len().min(excess);
+            job.log.drop_oldest(freed);
+            excess -= freed;
         }
     }
 
@@ -354,5 +402,24 @@ mod tests {
         // `cancelled` is terminal and wins over a (stale) exit code.
         j.exit = Some(0);
         assert_eq!(j.state(), "cancelled");
+    }
+
+    /// M8: the table-wide budget bounds the SUM of every row's log, trimming
+    /// oldest-first, while job rows (metadata) survive — the review's
+    /// "128 × 4 MiB" worst case becomes one table-wide number.
+    #[test]
+    fn table_enforces_a_total_log_byte_budget_without_dropping_rows() {
+        let mut t = RunnerJobTable::with_log_budget(128, 1000);
+        for id in ["a", "b", "c", "d"] {
+            let mut j = job(id);
+            j.log.append(&vec![b'x'; 400]);
+            t.insert(j);
+        }
+        t.enforce_log_budget();
+        assert!(t.total_log_bytes() <= 1000, "total {} > budget", t.total_log_bytes());
+        assert_eq!(t.len(), 4, "rows (metadata) survive log trimming");
+        assert_eq!(t.find("d").unwrap().log.len(), 400, "newest keeps its full ring");
+        assert_eq!(t.find("a").unwrap().log.len(), 0, "oldest is trimmed first");
+        assert_eq!(t.find("b").unwrap().log.len(), 200, "next-oldest trimmed to fit");
     }
 }

@@ -15,7 +15,7 @@
 //! domain-separated, length-prefixed bytes re-derived from the fields, never a
 //! re-serialization (same discipline as `turn` / `ceremony` / `offer`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -33,6 +33,75 @@ use crate::proto::{self, frame, Frame, JobAttach, JobCancel, JobEvent, JobLog, J
 use crate::run_plan::RunFailure;
 use crate::runner_cert::{self, RUNNER_SERIAL_LEN};
 use crate::transport::{runner_ik_initiator, runner_xx_initiator, RunnerSession};
+
+/// The requester-side log-ring byte budget (spec §6 Logs): the requester keeps
+/// at most this many bytes of a job's log in memory, regardless of how long the
+/// job ran. Matches the runner's default per-job ring so the requester never
+/// ships more than the runner retains.
+pub const REQUESTER_LOG_RING_BYTES: usize = 4 * 1024 * 1024;
+
+/// The requester-side log ring (spec §6 Logs): a fixed **byte** budget of
+/// [`JobLog`] frames (oldest evicted past the cap; at least one frame is always
+/// retained). Chunk-structured so a `seq` gap — a frame the runner streamed but
+/// the requester never saw — is detected and marked with a synthetic `system`
+/// frame rather than silently vanishing. The requester ships this ring (never
+/// the whole unbounded stream) up to keeperd, so the shipped log is bounded
+/// however long the job ran.
+#[derive(Debug, Default)]
+struct RequesterLogRing {
+    frames: VecDeque<JobLog>,
+    bytes: usize,
+    cap: usize,
+    next_seq: u64,
+    seen: bool,
+}
+
+impl RequesterLogRing {
+    fn new(cap: usize) -> Self {
+        Self { cap, ..Self::default() }
+    }
+
+    /// Append one live frame, first marking a `seq` gap when the frame's
+    /// sequence skips ahead of the expected next one (spec §6 Logs: the
+    /// requester detects `seq` gaps and says so). The marker is a synthetic
+    /// `system` frame (`stream == 2`) so a renderer shows where frames are
+    /// missing instead of silently concatenating across the hole.
+    fn push(&mut self, frame: JobLog) {
+        if self.seen && frame.seq > self.next_seq {
+            let marker = JobLog {
+                job_id: frame.job_id.clone(),
+                seq: self.next_seq,
+                stream: 2,
+                bytes: format!("[log gap: seq {}..{} missing]\n", self.next_seq, frame.seq)
+                    .into_bytes(),
+            };
+            self.push_frame(marker);
+        }
+        let next = frame.seq.saturating_add(1);
+        self.push_frame(frame);
+        self.next_seq = next;
+        self.seen = true;
+    }
+
+    /// Push one frame and evict the oldest until the byte budget holds. At
+    /// least one frame is always retained, so a single frame over the cap is
+    /// kept (bounded, never empty).
+    fn push_frame(&mut self, frame: JobLog) {
+        self.frames.push_back(frame);
+        self.bytes += self.frames.back().map(|f| f.bytes.len()).unwrap_or(0);
+        while self.bytes > self.cap && self.frames.len() > 1 {
+            if let Some(front) = self.frames.pop_front() {
+                self.bytes -= front.bytes.len();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn into_vec(self) -> Vec<JobLog> {
+        self.frames.into_iter().collect()
+    }
+}
 
 // --- Closed reason enum (spec §6) -----------------------------------------
 
@@ -805,23 +874,25 @@ where
     use JobError::PostAccept;
 
     let (caps, transfer) = transfer_source(session, offer, make_bundle)?;
-    let mut logs = Vec::new();
+    let mut logs = RequesterLogRing::new(REQUESTER_LOG_RING_BYTES);
     let mut events = Vec::new();
     match transfer {
-        TransferOutcome::Rejected(reason) => Ok((caps, JobOutcome::Rejected(reason), logs, events)),
+        TransferOutcome::Rejected(reason) => {
+            Ok((caps, JobOutcome::Rejected(reason), logs.into_vec(), events))
+        }
         TransferOutcome::Accepted => {
             // The runner streams JobLog/JobEvent frames before the terminal
             // JobResult/JobReject; consume them in arrival order.
             loop {
                 match session.recv_frame().map_err(PostAccept)?.kind {
                     Some(frame::Kind::JobResult(r)) => {
-                        return Ok((caps, JobOutcome::Accepted(r), logs, events));
+                        return Ok((caps, JobOutcome::Accepted(r), logs.into_vec(), events));
                     }
                     Some(frame::Kind::JobReject(r)) => {
                         let reason = JobRejectReason::from_u32(r.reason).ok_or(PostAccept(
                             NetError::Protocol("runner sent an unknown reject reason"),
                         ))?;
-                        return Ok((caps, JobOutcome::Rejected(reason), logs, events));
+                        return Ok((caps, JobOutcome::Rejected(reason), logs.into_vec(), events));
                     }
                     Some(frame::Kind::JobLog(l)) => logs.push(l),
                     Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
@@ -1052,7 +1123,7 @@ pub fn run_remote_attach(
         job_id: hex::encode(job_id),
         detail,
     };
-    let mut logs = Vec::new();
+    let mut logs = RequesterLogRing::new(REQUESTER_LOG_RING_BYTES);
     let mut events = Vec::new();
     let outcome = loop {
         match session.recv_frame().map_err(|e| lost(e.to_string()))?.kind {
@@ -1079,7 +1150,7 @@ pub fn run_remote_attach(
     if let JobOutcome::Accepted(result) = &outcome {
         job_attest::verify_result_identity(result, job_id, &cert).map_err(RunFailure::Attestation)?;
     }
-    Ok((outcome, logs, events))
+    Ok((outcome, logs.into_vec(), events))
 }
 
 /// The outcome of a [`run_remote_cancel`] (spec §6): `cancelled` (the runner
@@ -1523,5 +1594,48 @@ mod tests {
                 .to_vec(),
         };
         assert!(!verify_runner_cert_revoke(&forged));
+    }
+
+    fn mk_log(seq: u64, bytes: &[u8]) -> JobLog {
+        JobLog {
+            job_id: vec![0xAB; 16],
+            seq,
+            stream: 0,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    /// M8 (requester side): the requester ring is bounded to its byte budget
+    /// however much a job prints — a `cargo test --workspace` can no longer grow
+    /// the requester's memory without bound.
+    #[test]
+    fn requester_ring_is_bounded_when_a_job_prints_past_the_cap() {
+        let mut ring = RequesterLogRing::new(64);
+        for i in 0..1000 {
+            ring.push(mk_log(i, &[b'x'; 32]));
+        }
+        let frames = ring.into_vec();
+        let total: usize = frames.iter().map(|f| f.bytes.len()).sum();
+        assert!(total <= 64, "ring grew past the cap: {total}");
+        assert!(!frames.is_empty(), "the ring keeps at least one frame");
+    }
+
+    /// M8 (requester side): a `seq` gap is marked with a `system` frame naming
+    /// the missing range, never silently concatenated away.
+    #[test]
+    fn requester_ring_marks_a_seq_gap() {
+        let mut ring = RequesterLogRing::new(1 << 20);
+        ring.push(mk_log(0, b"a"));
+        ring.push(mk_log(1, b"b"));
+        ring.push(mk_log(5, b"c")); // seq jumps 1 -> 5: frames 2,3,4 are missing
+        let frames = ring.into_vec();
+        let marker = frames
+            .iter()
+            .find(|f| f.stream == 2 && String::from_utf8_lossy(&f.bytes).contains("log gap"))
+            .expect("a seq gap is marked");
+        let text = String::from_utf8_lossy(&marker.bytes);
+        assert!(text.contains("2..5"), "marker names the gap: {text}");
+        // The real frames are all still present alongside the marker.
+        assert_eq!(frames.iter().filter(|f| f.stream == 0).count(), 3);
     }
 }

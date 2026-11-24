@@ -100,6 +100,7 @@ pub use runner::{
     runner_cache_path, verify_offer_sig, verify_presented, verify_runner_cert_revoke, verify_runner_handshake, runner_handshake, Refusal,
     enable_keepalive, CancelOutcome, CachedRunner, JobOutcome, JobRejectReason, JobState,
     RunnerCache, Target, Timeouts, OFFER_FRESHNESS_SECS, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL, RUNNER_CACHE_FILE,
+    REQUESTER_LOG_RING_BYTES,
 };
 pub use run_config::{
     parse_duration as parse_runner_duration, Fallback, ProjectConfig, ProfileConfig, ResolvedRun,

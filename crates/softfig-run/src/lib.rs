@@ -25,7 +25,7 @@ use softfig_ipc::{
 use softfig_net::proto::{EnvEntry, JobLog, JobOffer};
 use softfig_net::{
     run_remote_attach, run_remote_cancel, run_remote_collecting, run_remote_start,
-    runner_cache_path, strip_control_sequences, LocalDevice,
+    runner_cache_path, strip_control_sequences, LocalDevice, REQUESTER_LOG_RING_BYTES,
     ResolvedRun, RunFailure, RunnerCache, RunnerConfig, Target, Timeouts,
 };
 use softfig_source::{create_bundle, repo_key, root_commits, snapshot_repo, SubmodulePolicy};
@@ -329,11 +329,18 @@ pub fn log_bytes(logs: &[JobLog]) -> Vec<u8> {
 }
 
 /// The last `lines` lines of a run's log (by `JobLog.seq`), control sequences
-/// stripped, joined as text. Bounded so an agent surface never ships the whole
-/// log by default.
-pub fn log_tail(logs: &[JobLog], lines: usize) -> String {
+/// stripped, joined as text. Bounded by BOTH `lines` and `max_bytes`: the tail
+/// is cut to the last `max_bytes` bytes first, so a single enormous line cannot
+/// carry an unbounded tail (spec §6, review 041 M8) — an agent surface never
+/// ships more than the caller asks.
+pub fn log_tail(logs: &[JobLog], lines: usize, max_bytes: usize) -> String {
     let stripped = log_bytes(logs);
-    let text = String::from_utf8_lossy(&stripped);
+    let window = if stripped.len() > max_bytes {
+        &stripped[stripped.len() - max_bytes..]
+    } else {
+        &stripped[..]
+    };
+    let text = String::from_utf8_lossy(window);
     let mut ls: Vec<&str> = text.lines().collect();
     if ls.len() > lines {
         ls = ls.split_off(ls.len() - lines);
@@ -405,6 +412,12 @@ fn outcome_row(
     let mut buf = Vec::new();
     for l in ordered {
         buf.extend_from_slice(&l.bytes);
+    }
+    // Bound the shipped log to the requester ring size (spec §6 Logs): a single
+    // `RUNNER_JOB_RECORD` line stays bounded even if the caller hands an
+    // unbounded log slice. Keep the newest tail.
+    if buf.len() > REQUESTER_LOG_RING_BYTES {
+        buf = buf.split_off(buf.len() - REQUESTER_LOG_RING_BYTES);
     }
 
     (
@@ -1121,7 +1134,25 @@ mod tests {
             bytes: bytes.to_vec(),
         };
         let logs = vec![mk(1, b"one\n"), mk(0, b"zero\n"), mk(2, b"two\n")];
-        assert_eq!(log_tail(&logs, 2), "one\ntwo");
-        assert_eq!(log_tail(&logs, 10), "zero\none\ntwo");
+        assert_eq!(log_tail(&logs, 2, 1024), "one\ntwo");
+        assert_eq!(log_tail(&logs, 10, 1024), "zero\none\ntwo");
+    }
+
+    /// M8: the tail is byte-bounded too — a single enormous line is truncated,
+    /// never shipped whole (review 041 M8: the run tail was line- but not
+    /// byte-bounded).
+    #[test]
+    fn log_tail_is_byte_bounded_across_one_huge_line() {
+        let mk = |seq: u64, bytes: &[u8]| JobLog {
+            job_id: Vec::new(),
+            seq,
+            stream: 0,
+            bytes: bytes.to_vec(),
+        };
+        let big = vec![b'a'; 4096];
+        let logs = vec![mk(0, &big)];
+        let tail = log_tail(&logs, 10, 128);
+        assert_eq!(tail.len(), 128);
+        assert!(tail.bytes().all(|b| b == b'a'));
     }
 }
