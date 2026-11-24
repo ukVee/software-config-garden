@@ -46,7 +46,6 @@ serde_jcs.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
-# The streaming loopback test cross-checks the attestation's `log_blake3`
-# against the BLAKE3 of the streamed log bytes.
-blake3.workspace = true
+# `tempfile` and `blake3` are already workspace deps of this crate (slice 004
+# materialize / slice 006 attestation + log ring), so the tests take them from
+# there — no duplicate listing (m13).
