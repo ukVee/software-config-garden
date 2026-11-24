@@ -327,6 +327,13 @@ fn stderr(out: &Output) -> String {
 /// The happy path: a granted job's own exit code passes straight through the
 /// process — including a non-zero "ran and failed" code, which is a real
 /// result, never a fallback trigger (spec §9).
+///
+/// `--fallback fail` is deliberate (review 041 M14): with the fixture's default
+/// `fallback = "local"`, a post-accept loss would silently re-run the command
+/// locally and still exit 0/7, so the test would pass without ever reaching the
+/// runner. With `fail`, any fallback trigger exits 254, so a passing assertion
+/// proves the code really came from the runner's exit — and the extra `ran
+/// LOCALLY` guard makes that explicit.
 #[test]
 fn run_returns_the_jobs_own_exit_code() {
     if execution_skip() {
@@ -336,13 +343,23 @@ fn run_returns_the_jobs_own_exit_code() {
 
     // exit 0 passes through.
     serve_one(&fx);
-    let out = run_on(&fx, &fx.addr, &["--", "sh", "-c", "exit 0"]);
+    let out = run_on(&fx, &fx.addr, &["--fallback", "fail", "--", "sh", "-c", "exit 0"]);
     assert_eq!(code(&out), Some(0), "stdout: {}\nstderr: {}", stdout(&out), stderr(&out));
+    assert!(
+        !stderr(&out).contains("ran LOCALLY"),
+        "exit 0 must come from the runner, not a local re-run: {}",
+        stderr(&out)
+    );
 
     // A non-zero "ran and failed" code passes through unchanged (NOT a fallback).
     serve_one(&fx);
-    let out = run_on(&fx, &fx.addr, &["--", "sh", "-c", "exit 7"]);
+    let out = run_on(&fx, &fx.addr, &["--fallback", "fail", "--", "sh", "-c", "exit 7"]);
     assert_eq!(code(&out), Some(7), "stdout: {}\nstderr: {}", stdout(&out), stderr(&out));
+    assert!(
+        !stderr(&out).contains("ran LOCALLY"),
+        "exit 7 must come from the runner, not a local re-run: {}",
+        stderr(&out)
+    );
 }
 
 /// A runner-side failure that is NOT a fallback trigger (an ungranted requester
