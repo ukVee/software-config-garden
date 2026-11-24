@@ -516,6 +516,8 @@ message JobOffer {
   int64 requested_at = 12;           // Unix seconds
   bytes signature = 13;              // Ed25519 (64 bytes) over offer_signing_bytes(...)
   bytes runner_serial = 14;          // serial of the runner cert this offer is for (16 bytes, signed)
+  string time_max = 15;              // requested per-job time cap ("45m"); empty = no request (use [serve] time_max)
+  string fetch = 16;                 // fetch kind: "cargo" | "none" (spec §7.2)
 }
 
 // One named environment binding (deterministic: sorted by name when signed).

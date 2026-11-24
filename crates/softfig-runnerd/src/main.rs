@@ -243,7 +243,6 @@ fn run_job_mode(spec_path: &Path, result_path: &Path) -> Result<u8, String> {
     let bins = softfig_runnerd::SandboxBinaries::next_to_runnerd()
         .map_err(|e| format!("resolve helper bins: {e}"))?;
     let serve = softfig_runnerd::ServeConfig {
-        toolchains: spec.toolchains,
         egress: spec.egress,
         ..Default::default()
     };

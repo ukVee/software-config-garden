@@ -31,7 +31,7 @@ use softfig_sandbox::{
 use crate::attestation::ToolchainInfo;
 use crate::config::ServeConfig;
 use crate::error::{Error, Result};
-use crate::fetch::toolchain_missing;
+use crate::fetch::toolchain_add_command;
 use crate::log::LogSink;
 use crate::proxy::EgressProxy;
 use crate::skeleton_step::extract_in_sandbox;
@@ -169,6 +169,15 @@ pub fn parse_duration(s: &str) -> Result<u64> {
     Ok(n * mult)
 }
 
+/// Whether the fetch step runs: the offer asks for it (`fetch != "none"`) and
+/// the tree has manifests to resolve (spec §7.2). `fetch = "none"` is offline
+/// only — no fetch, no proxy, the run step relies on a pre-populated cargo
+/// home. The offer kind is the *only* signal: this no longer keys off whether
+/// manifests exist alone (pre-merge review M13).
+fn should_fetch(offer: &softfig_net::proto::JobOffer, manifests: usize) -> bool {
+    offer.fetch != "none" && manifests > 0
+}
+
 /// Run a job's fetch → run → collect sequence over the materialized tree in
 /// `ctx.src`. Returns a [`RunOutcome`] (the run step's real exit code plus the
 /// collected artifacts), or [`Error::ToolchainMissing`] when the tree pins a
@@ -186,11 +195,17 @@ pub fn execute(
     //    The tree is attacker-supplied, so the walk runs in a sandbox (M1).
     let extracted = extract_in_sandbox(ctx, bins)?;
     let skel = &extracted.summary;
-    if let Some(add_cmd) = toolchain_missing(skel.toolchain.as_deref(), serve) {
-        return Err(Error::ToolchainMissing(add_cmd));
-    }
-    // The toolchain the run step will resolve (spec §8 `toolchain`).
+    // The toolchain the run step will resolve (spec §8 `toolchain`): `rustc -vV`
+    // pinned to the tree's declared channel. An empty result for a *declared*
+    // channel means the runner does not have it installed — reject
+    // `toolchain-missing` so the owner runs `softfig runner toolchain add`
+    // (spec §7.2). The offer's toolchain *kind* is checked at authorize time.
     let toolchain = toolchain_info(ctx, skel.toolchain.as_deref(), bins);
+    if let Some(channel) = skel.toolchain.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        && toolchain.rustc.is_empty()
+    {
+        return Err(Error::ToolchainMissing(toolchain_add_command(channel)));
+    }
 
     // Key the shared target cache by the resolved toolchain fingerprint (spec
     // §7.3, M5): two toolchains never share a target dir, so an object a job
@@ -202,13 +217,15 @@ pub fn execute(
         std::fs::create_dir_all(&ctx.target_cache)?;
     }
 
-    // A live egress proxy is needed when the fetch step has manifests to
-    // resolve (cargo fetch) or the run step opts into network.
-    let need_proxy = skel.manifests > 0 || offer.network == "egress";
+    // A live egress proxy is needed when the fetch step runs (the offer asks to
+    // fetch and the tree has manifests) or the run step opts into network.
+    let wants_fetch = should_fetch(offer, skel.manifests);
+    let need_proxy = wants_fetch || offer.network == "egress";
     let proxy = if need_proxy { Some(JobProxy::start(&serve.egress)?) } else { None };
 
-    // 2. Fetch, unless the tree has no manifests (nothing for cargo to resolve).
-    if skel.manifests > 0 {
+    // 2. Fetch, unless the offer says `fetch = "none"` (offline only) or the
+    // tree has no manifests (nothing for cargo to resolve) (spec §7.2).
+    if wants_fetch {
         let cfg = proxy.as_ref().expect("proxy started for the fetch step").config();
         let exit = fetch_step(ctx, &extracted.root(), &cfg, bins)?;
         if exit != 0 {
@@ -600,6 +617,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// M13: the fetch step keys off the offer's `fetch` kind, not just the
+    /// presence of manifests — `fetch = "none"` skips fetch entirely.
+    #[test]
+    fn should_fetch_keys_off_the_offer_kind() {
+        let offer = |fetch: &str| softfig_net::proto::JobOffer {
+            fetch: fetch.into(),
+            ..Default::default()
+        };
+        assert!(should_fetch(&offer("cargo"), 3));
+        assert!(should_fetch(&offer("cargo"), 1));
+        assert!(!should_fetch(&offer("none"), 3), "fetch = none never fetches");
+        assert!(!should_fetch(&offer("cargo"), 0), "no manifests, nothing to fetch");
+        assert!(!should_fetch(&offer("none"), 0));
+        // An empty fetch kind (an older offer) still fetches — never a silent
+        // default that turns an existing run offline.
+        assert!(should_fetch(&offer(""), 3));
+    }
 
     #[test]
     fn parse_size_handles_suffixes_and_bare_bytes() {

@@ -742,6 +742,8 @@ mod tests {
             toolchain: "rust".into(),
             network: "none".into(),
             cache: "shared".into(),
+            fetch: String::new(),
+            time_max: String::new(),
             artifacts: vec!["target/release/softfig".into()],
             requested_at: 1_800_000_000,
             signature: Vec::new(),

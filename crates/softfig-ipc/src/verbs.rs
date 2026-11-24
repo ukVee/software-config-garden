@@ -1627,6 +1627,12 @@ pub struct RunnerSignOfferArgs {
     pub toolchain: String,
     pub network: String,
     pub cache: String,
+    /// Fetch kind: "cargo" | "none" (spec §7.2).
+    #[serde(default)]
+    pub fetch: String,
+    /// Requested per-job time cap ("45m"); empty = no request (spec §6 step 1).
+    #[serde(default)]
+    pub time_max: String,
     #[serde(default)]
     pub artifacts: Vec<String>,
     /// Unix seconds.

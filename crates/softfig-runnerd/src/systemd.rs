@@ -94,6 +94,34 @@ pub fn battery_reject(serve: &ServeConfig, on_battery: bool) -> Option<softfig_n
     }
 }
 
+/// Whether an offer's requested `time_max` exceeds the runner's `[serve]` cap
+/// (battery-lowered when on battery), reason `limits-exceed` (spec §6 step 1).
+/// An empty request (no limit) is satisfied. An unparsable request or cap is
+/// treated as exceeding — fail closed, never a silent default (slice 007).
+pub fn limits_exceed(
+    offer: &softfig_net::proto::JobOffer,
+    serve: &ServeConfig,
+    on_battery: bool,
+) -> Option<softfig_net::JobRejectReason> {
+    let requested = offer.time_max.trim();
+    if requested.is_empty() {
+        return None;
+    }
+    let requested_secs = match parse_duration(requested) {
+        Ok(s) => s,
+        Err(_) => return Some(softfig_net::JobRejectReason::LimitsExceed),
+    };
+    let cap_secs = match Caps::resolve(serve, on_battery) {
+        Ok(c) => c.time_max_sec,
+        Err(_) => return Some(softfig_net::JobRejectReason::LimitsExceed),
+    };
+    if requested_secs > cap_secs {
+        Some(softfig_net::JobRejectReason::LimitsExceed)
+    } else {
+        None
+    }
+}
+
 /// The resolved caps + hardening for one job's transient unit. `[serve]` is the
 /// ceiling; `on_battery_caps` lowers the cgroup caps when the runner is on
 /// battery (spec §5.2). The hardening flags are fixed by spec §7.1 layer 2 and
@@ -374,8 +402,6 @@ pub struct JobSpec {
     pub ctx: JobContext,
     /// `[serve] egress` — the fetch proxy's allowlist.
     pub egress: Vec<String>,
-    /// `[serve] toolchains` — for the toolchain check.
-    pub toolchains: Vec<String>,
     /// The offered command.
     pub cmd: Vec<String>,
     /// The offered environment (name/value pairs).
@@ -435,6 +461,46 @@ mod tests {
         assert_eq!(
             battery_reject(&serve("refuse", None), true),
             Some(softfig_net::JobRejectReason::OnBattery)
+        );
+    }
+
+    fn offer(time_max: &str) -> softfig_net::proto::JobOffer {
+        softfig_net::proto::JobOffer {
+            time_max: time_max.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn limits_exceed_compares_the_request_against_the_serve_cap() {
+        let s = serve("allow", None); // time_max = "60m"
+        assert_eq!(limits_exceed(&offer(""), &s, false), None, "no request is satisfied");
+        assert_eq!(limits_exceed(&offer("45m"), &s, false), None, "within the cap is satisfied");
+        assert_eq!(limits_exceed(&offer("60m"), &s, false), None, "at the cap is satisfied");
+        assert_eq!(
+            limits_exceed(&offer("90m"), &s, false),
+            Some(softfig_net::JobRejectReason::LimitsExceed)
+        );
+        assert_eq!(
+            limits_exceed(&offer("not-a-duration"), &s, false),
+            Some(softfig_net::JobRejectReason::LimitsExceed),
+            "an unparsable request fails closed"
+        );
+    }
+
+    #[test]
+    fn limits_exceed_uses_the_battery_lowered_cap() {
+        let s = serve("allow", Some(BatteryCaps {
+            cpu_weight: 10,
+            memory_max: "4G".into(),
+            tasks_max: 2048,
+            time_max: "20m".into(),
+        }));
+        assert_eq!(limits_exceed(&offer("45m"), &s, false), None, "on AC the full 60m cap applies");
+        assert_eq!(
+            limits_exceed(&offer("45m"), &s, true),
+            Some(softfig_net::JobRejectReason::LimitsExceed),
+            "on battery the 20m cap applies"
         );
     }
 

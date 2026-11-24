@@ -1597,6 +1597,8 @@ pub fn runner_sign_offer(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         toolchain: args.toolchain,
         network: args.network,
         cache: args.cache,
+        fetch: args.fetch,
+        time_max: args.time_max,
         artifacts: args.artifacts,
         requested_at: args.requested_at,
         signature: Vec::new(),

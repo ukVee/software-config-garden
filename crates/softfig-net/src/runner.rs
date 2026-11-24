@@ -401,6 +401,8 @@ pub fn offer_signing_bytes(offer: &JobOffer) -> Vec<u8> {
     put_str(&mut m, &offer.toolchain);
     put_str(&mut m, &offer.network);
     put_str(&mut m, &offer.cache);
+    put_str(&mut m, &offer.fetch);
+    put_str(&mut m, &offer.time_max);
     put_len(&mut m, offer.artifacts.len());
     for a in &offer.artifacts {
         put_str(&mut m, a);
@@ -1293,6 +1295,8 @@ mod tests {
             toolchain: "rust".into(),
             network: "none".into(),
             cache: "shared".into(),
+            fetch: "cargo".into(),
+            time_max: "45m".into(),
             artifacts: vec!["target/release/softfig".into()],
             requested_at: 1_800_000_000,
             signature: Vec::new(),
@@ -1331,6 +1335,27 @@ mod tests {
             &id.verifying_key().to_bytes(),
             &sig
         ));
+    }
+
+    /// M13: the added `fetch` and `time_max` fields are signed — tampering
+    /// either fails verification, so a runner can trust the request it reads.
+    #[test]
+    fn offer_fetch_and_time_max_are_signed() {
+        let id = sk(2);
+        let o = offer();
+        let sig = id.sign(&offer_signing_bytes(&o)).to_bytes();
+        for field in ["fetch", "time_max"] {
+            let mut t = o.clone();
+            match field {
+                "fetch" => t.fetch = "none".into(),
+                "time_max" => t.time_max = "90m".into(),
+                _ => unreachable!(),
+            }
+            assert!(
+                !verify_offer_sig(&t, &id.verifying_key().to_bytes(), &sig),
+                "tampering {field} must fail verification"
+            );
+        }
     }
 
     #[test]

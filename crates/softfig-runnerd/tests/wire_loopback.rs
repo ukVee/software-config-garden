@@ -321,6 +321,8 @@ fn job_offer() -> softfig_net::proto::JobOffer {
         toolchain: "rust".into(),
         network: "none".into(),
         cache: "shared".into(),
+        fetch: "cargo".into(),
+        time_max: String::new(),
         artifacts: vec![],
         requested_at: NOW,
         signature: Vec::new(),
@@ -413,6 +415,8 @@ impl SnapshotFixture {
             toolchain: "rust".into(),
             network: "none".into(),
             cache: "shared".into(),
+            fetch: "cargo".into(),
+            time_max: String::new(),
             artifacts: vec![],
             requested_at: NOW,
             signature: Vec::new(),
@@ -498,6 +502,8 @@ impl CargoSnapshotFixture {
             toolchain: "rust".into(),
             network: "none".into(),
             cache: "shared".into(),
+            fetch: "cargo".into(),
+            time_max: String::new(),
             artifacts: vec!["Cargo.lock".into()],
             requested_at: NOW,
             signature: Vec::new(),
@@ -1059,9 +1065,11 @@ fn revoked_serial_is_refused() {
     );
 }
 
-/// A job whose tree pins a toolchain the runner does not serve is rejected with
-/// `toolchain-missing` (spec §7.2) — over the wire, before any sandbox runs, so
-/// this needs no bwrap/cargo/network, only git (snapshot + materialize).
+/// A job whose tree pins a toolchain channel the runner does not have installed
+/// is rejected with `toolchain-missing` (spec §7.2) — over the wire, before any
+/// sandbox runs, so this needs no bwrap/cargo/network, only git (snapshot +
+/// materialize). The offer's toolchain *kind* is still "rust", which the runner
+/// serves; the pinned *channel* ("1.85.0") is what it lacks (M13).
 #[test]
 fn toolchain_missing_is_rejected_over_the_wire() {
     let req = Requester::new(30, 31);

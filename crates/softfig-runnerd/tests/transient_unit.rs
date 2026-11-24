@@ -245,7 +245,6 @@ fn payload_runs_executor_through_the_unit() {
     let spec = softfig_runnerd::JobSpec {
         ctx,
         egress: vec![],
-        toolchains: vec!["rust".into()],
         cmd: vec![],
         env: vec![],
         network: "none".into(),

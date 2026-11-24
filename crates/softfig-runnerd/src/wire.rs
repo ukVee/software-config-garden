@@ -46,7 +46,8 @@ use crate::log::{for_each_framed_chunk, JobLogs, LogSink};
 use crate::source_step::{self, SourceFail, SourceReport, SourceSpec, SourceStep};
 use crate::state::StateRoot;
 use crate::systemd::{
-    battery_reject, on_battery, run_unit, stop_orphan_units, stop_unit, unit_name, Caps, CapsHit,
+    battery_reject, limits_exceed, on_battery, run_unit, stop_orphan_units, stop_unit, unit_name,
+    Caps, CapsHit,
     EnvSpec, JobReport, JobSpec, Manager, UnitResult, POWER_SUPPLY_PATH,
 };
 
@@ -339,6 +340,15 @@ impl WireServer {
                             }))?;
                             return Ok(());
                         }
+                        // The requested limits must fit within `[serve]` (spec
+                        // §6 step 1, reason `limits-exceed`).
+                        if let Some(reason) = limits_exceed(&offer, &serve, on_batt) {
+                            session.send_frame(&Frame::job_reject(JobReject {
+                                job_id: offer.job_id.clone(),
+                                reason: reason.to_u32(),
+                            }))?;
+                            return Ok(());
+                        }
                         // The job is registered at accept, before the source step, so
                         // a cancel or attach that lands during ingest finds it (m9)
                         // instead of "no such job" while the job goes on to run. The
@@ -492,6 +502,13 @@ impl WireServer {
         }
         if !softfig_net::offer_is_fresh(offer.requested_at, now) {
             return Some(softfig_net::JobRejectReason::StaleOffer);
+        }
+        // The offer names the toolchain *kind* it needs (e.g. "rust"); it must
+        // be one this runner serves (spec §6 step 1 "it offers the toolchain",
+        // reason `toolchain-missing`). An empty kind is an older/ad-hoc offer
+        // and is not checked — only the tree's pinned channel is, later.
+        if !offer.toolchain.is_empty() && !serve.toolchains.iter().any(|t| t == &offer.toolchain) {
+            return Some(softfig_net::JobRejectReason::ToolchainMissing);
         }
         None
     }
@@ -1066,7 +1083,6 @@ impl WireServer {
         let spec = JobSpec {
             ctx: ctx.clone(),
             egress: serve.egress.clone(),
-            toolchains: serve.toolchains.clone(),
             cmd: offer.cmd.clone(),
             env: offer
                 .env
@@ -1934,6 +1950,33 @@ use crate::state::StateRoot;
                 "skew {skew}"
             );
         }
+
+        // M13: the offer's toolchain *kind* must be one this runner serves
+        // (`[serve] toolchains`), matching the spec example `["rust"]`. The
+        // tree's pinned channel is checked separately, against the installed
+        // toolchains, never against this kind list.
+        serve.toolchains = vec!["rust".into()];
+        let mut rust_offer = offer.clone();
+        rust_offer.toolchain = "rust".into();
+        rust_offer.signature = sign(&rust_offer);
+        assert_eq!(
+            server.authorize(&rust_offer, &device_id, &static_, &accept, &serve, &cert, NOW),
+            None,
+            "a kind the runner serves is accepted"
+        );
+        let mut go_offer = offer.clone();
+        go_offer.toolchain = "go".into();
+        go_offer.signature = sign(&go_offer);
+        assert_eq!(
+            server.authorize(&go_offer, &device_id, &static_, &accept, &serve, &cert, NOW),
+            Some(softfig_net::JobRejectReason::ToolchainMissing),
+            "a kind the runner does not serve is rejected toolchain-missing"
+        );
+        // An empty kind (an older offer, or ad-hoc) is not checked.
+        assert_eq!(
+            server.authorize(&offer, &device_id, &static_, &accept, &serve, &cert, NOW),
+            None
+        );
     }
 
     /// M6: the scratch guard removes the job dir when it drops, so a
