@@ -325,6 +325,169 @@ fn sandbox_skip() -> bool {
     false
 }
 
+/// `true` when the sandbox preconditions for the *source-step-only* loopback
+/// tests are unmet (bwrap + user namespaces + git + the sandbox init helper),
+/// after a loud skip. Unlike [`sandbox_skip`] this needs no cargo and no
+/// network: the tests it guards ingest/verify/materialize a git bundle and run
+/// at most a shell command — never a real fetch/build.
+fn source_skip() -> bool {
+    let works = |cmd: &mut Command| cmd.output().map(|o| o.status.success()).unwrap_or(false);
+    if !works(Command::new("bwrap").arg("--version"))
+        || !works(Command::new("unshare").args(["-Ur", "true"]))
+    {
+        return loud_skip("bwrap or user namespaces unavailable; cannot run the source-step loopback test");
+    }
+    if !works(Command::new("git").arg("--version")) {
+        return loud_skip("git unavailable; cannot run the source-step loopback test");
+    }
+    if !sandbox_bins().init.exists() {
+        return loud_skip("softfig-sandbox-init not built; cannot run the source-step loopback test");
+    }
+    false
+}
+
+/// `true` (after a loud skip line) when `python3` is unavailable — the
+/// network-denial test needs a command that can attempt an outbound connect.
+fn python3_skip() -> bool {
+    let ok = Command::new("python3")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return loud_skip("python3 unavailable; cannot run the network-denial loopback test");
+    }
+    false
+}
+
+/// M14: a byte-tampered bundle (a valid bundle whose header is corrupted) is
+/// rejected over the wire — the ingest step's `git fetch` refuses it inside the
+/// sandbox, the runner reports the job lost, and the requester neither accepts
+/// it nor falls back locally (a local re-run is the "ran twice" hazard the
+/// runner exists to remove).
+#[test]
+fn a_tampered_bundle_is_rejected_over_the_wire() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(74, 75);
+    let fx = RunnerFixture::new([0x74; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([74u8; 32]);
+    let mut offer = snap.offer();
+    let mut cache = RunnerCache::default();
+    let err = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), Timeouts::default()),
+        &mut cache,
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
+        |haves| -> softfig_source::Result<Vec<u8>> {
+            let mut bundle = snap.make_bundle(haves)?;
+            // Corrupt the bundle header (`# v2 git bundle\n…`): the ingest
+            // step's `git fetch` must refuse it.
+            bundle[0] ^= 0xFF;
+            Ok(bundle)
+        },
+        NOW,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, RunFailure::Lost { .. }),
+        "a tampered bundle must read as lost, got {err:?}"
+    );
+    assert!(
+        !softfig_net::is_fallback_trigger(&err),
+        "a tampered bundle must never trigger a local fallback"
+    );
+}
+
+/// M14: `cache = "fresh"` gives the job a job-local cache and never creates (or
+/// touches) the shared per-requester cache — a fresh job starts empty. The
+/// shared-cache side (a `shared` job *does* create `cache/<device>/<repo_key>`)
+/// is already asserted by `a_requester_cannot_reach_anothers_mirror_or_cache_via_repo_key`.
+#[test]
+fn cache_fresh_never_creates_the_shared_cache() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(76, 77);
+    let fx = RunnerFixture::new([0x76; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([76u8; 32]);
+    let mut offer = snap.offer();
+    offer.cache = "fresh".into();
+    req.sign_offer(&mut offer, &fx);
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    let result = match outcome {
+        JobOutcome::Accepted(r) => r,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    assert_eq!(result.exit_code, 0, "the fresh-cache job must run");
+
+    let shared = fx
+        .root
+        .requester_cache_dir(&hex::encode(req.device_id))
+        .join(hex::encode(snap.repo_key));
+    assert!(
+        !shared.exists(),
+        "cache = fresh must never create the shared cache: {}",
+        shared.display()
+    );
+}
+
+/// M14: a job whose command attempts an outbound TCP connection is denied —
+/// `network = "none"` unshares the net namespace (loopback only), so the
+/// connect fails and the command's own exit reflects it. The wire-level
+/// companion to `softfig-sandbox`'s `no_outbound_network`, which exercises the
+/// profile directly.
+#[test]
+fn a_job_attempting_network_is_denied_over_the_wire() {
+    if source_skip() {
+        return;
+    }
+    if python3_skip() {
+        return;
+    }
+    let req = Requester::new(78, 79);
+    let fx = RunnerFixture::new([0x78; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([78u8; 32]);
+    let mut offer = snap.offer();
+    // Exit 0 iff the connect succeeds; an unhandled OSError (no network) exits
+    // non-zero.
+    offer.cmd = vec![
+        "python3".into(),
+        "-c".into(),
+        "import socket,sys; s=socket.socket(); s.settimeout(2); s.connect(('1.1.1.1',443))"
+            .into(),
+    ];
+    offer.network = "none".into();
+    req.sign_offer(&mut offer, &fx);
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let (_caps, outcome) =
+        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    let result = match outcome {
+        JobOutcome::Accepted(r) => r,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    assert_ne!(
+        result.exit_code, 0,
+        "connect() to 1.1.1.1:443 must fail under network = \"none\""
+    );
+}
+
 fn job_offer() -> softfig_net::proto::JobOffer {
     softfig_net::proto::JobOffer {
         job_id: vec![0x01; 16],
