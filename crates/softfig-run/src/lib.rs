@@ -529,6 +529,43 @@ fn record_start(
     }
 }
 
+/// Record a local-fallback run (spec §9): a `where: local` row with the
+/// command's own exit code and no endpoint/attestation (the job ran on this
+/// device, not a runner — review 041 m10). Mirrors [`record_job`] for the
+/// fields a local run has.
+pub fn record_local(socket: &Path, resolved: &ResolvedRun, started_at: i64, exit: i32) {
+    let mut env_names: Vec<String> = resolved.env.keys().cloned().collect();
+    env_names.sort();
+    let requester_device = local_device(socket).map(|l| l.device_name).unwrap_or_default();
+
+    let args = RunnerJobRecordArgs {
+        job_id: hex::encode(random_job_id()),
+        requester_device,
+        repo_key: String::new(),
+        source_id: String::new(),
+        snapshot_commit: String::new(),
+        profile: resolved.profile.clone(),
+        cmd: resolved.cmd.clone(),
+        env_names,
+        toolchain: resolved.toolchain.clone(),
+        cache: resolved.cache.clone(),
+        where_: "local".to_string(),
+        started_at,
+        exit: Some(exit),
+        attestation_hash: None,
+        attestation: None,
+        finished_at: Some(unix_now()),
+        log_base64: String::new(),
+        endpoint: String::new(),
+        runner_identity: String::new(),
+        cancelled: false,
+    };
+
+    if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
+        eprintln!("warning: could not record the local job in the keeperd table: {e:#}");
+    }
+}
+
 /// Record the terminal outcome of an `attach` (spec §6): upserts the existing
 /// row, appending the resumed log and setting exit/attestation/finish.
 fn record_attach_terminal(

@@ -463,6 +463,47 @@ fn run_prints_the_job_id_and_streams_the_log_live() {
     assert!(job_line.starts_with("job "));
 }
 
+/// The `local` fallback runs the command at the repo root (not the caller's cwd)
+/// and records a `where: local` row (review 041 m10).
+#[test]
+fn run_falls_back_locally_at_the_repo_root_recording_a_local_row() {
+    let fx = boot(true, true);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = listener.local_addr().unwrap().to_string();
+    drop(listener);
+
+    // `pwd > cwd.txt` writes the command's cwd beside the resolved repo root.
+    let out = run_on(&fx, &dead, &["--", "sh", "-c", "pwd > cwd.txt"]);
+    assert_eq!(code(&out), Some(0), "stdout: {}\nstderr: {}", stdout(&out), stderr(&out));
+    assert!(
+        stderr(&out).contains("ran LOCALLY: no runner reachable"),
+        "stderr: {}",
+        stderr(&out)
+    );
+
+    // The file landed at the repo ROOT (fx.xdg), not the caller's cwd (fx.repo).
+    let written = fx.xdg.join("cwd.txt");
+    assert!(
+        written.exists(),
+        "cwd.txt should be written at the repo root ({})",
+        fx.xdg.display()
+    );
+    assert!(
+        !fx.repo.join("cwd.txt").exists(),
+        "must NOT write at the caller cwd ({})",
+        fx.repo.display()
+    );
+
+    // A `where: local` row is recorded.
+    let ls = jobs(&fx);
+    assert!(
+        ls.jobs.iter().any(|j| j.where_ == "local"),
+        "expected a `where: local` row: {:?}",
+        ls.jobs.iter().map(|j| (&j.where_, &j.state)).collect::<Vec<_>>()
+    );
+}
+
 /// Ctrl-C on a synchronous run cancels the remote job and exits 130 (review 041
 /// M10): the `running` row is recorded pre-dial, so the cancel handler has a job
 /// id to cancel even though the run had not completed.

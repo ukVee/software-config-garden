@@ -30,7 +30,7 @@ use softfig_net::{
 };
 use softfig_net::proto::JobLog;
 use softfig_run::{
-    attach_job, cancel_job, load_config, log_bytes, read_job_log, run_remote_job,
+    attach_job, cancel_job, load_config, log_bytes, read_job_log, record_local, run_remote_job,
     start_detached_job, AttemptFailure,
 };
 
@@ -237,7 +237,7 @@ fn run_job(args: RunArgs) -> Result<()> {
         Err(AttemptFailure::Fatal(e)) => Err(e),
         Err(AttemptFailure::Runner(failure)) => {
             match fallback_action(config.use_.fallback, cli_fallback, &failure) {
-                Some(FallbackAction::RunLocal) => run_local(&resolved, &failure),
+                Some(FallbackAction::RunLocal) => run_local(&socket, &resolved, &failure),
                 Some(FallbackAction::Wait) => wait_and_retry(
                     &socket,
                     &cwd,
@@ -466,14 +466,20 @@ fn wait_and_retry(
 }
 
 /// Run the resolved command locally in the repo (spec §9 local fallback): not
-/// sandboxed (same as running locally today), and it propagates the command's
-/// own exit code. Never returns.
-fn run_local(resolved: &ResolvedRun, reason: &RunFailure) -> ! {
+/// sandboxed (same as running locally today), at the repo root (review 041 m10),
+/// propagating the command's own exit code and recording a `where: local` row.
+/// Never returns.
+fn run_local(socket: &Path, resolved: &ResolvedRun, reason: &RunFailure) -> ! {
     eprintln!("ran LOCALLY: {}", reason.reason());
     let (program, rest) = resolved.cmd.split_first().expect("resolved cmd is non-empty");
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let status = Command::new(program)
         .args(rest)
         .envs(&resolved.env)
+        .current_dir(&resolved.repo)
         .status()
         .unwrap_or_else(|e| {
             eprintln!("failed to run {program:?}: {e}");
@@ -485,5 +491,6 @@ fn run_local(resolved: &ResolvedRun, reason: &RunFailure) -> ! {
         .code()
         .or_else(|| status.signal().map(softfig_net::signal_exit_code))
         .unwrap_or(1);
+    record_local(socket, resolved, started_at, code);
     std::process::exit(code);
 }
