@@ -56,15 +56,15 @@ impl From<FallbackArg> for Fallback {
 pub enum RunCmd {
     /// Run a job on a runner, falling back locally per spec §9.
     Run(RunArgs),
-    /// List recent jobs (needs the keeperd job table — a later chunk).
+    /// List recent jobs.
     Ls,
-    /// Show one job's result (needs the keeperd job table).
+    /// Show one job's result.
     Show(JobArgs),
-    /// Print a job's log (needs the keeperd job table).
+    /// Print a job's log.
     Logs(LogsArgs),
-    /// Re-attach to a detached job (needs the keeperd job table).
+    /// Re-attach to a detached job.
     Attach(JobArgs),
-    /// Cancel a running job (needs the keeperd job table).
+    /// Cancel a running job.
     Cancel(JobArgs),
     /// Fetch a job's artifact (parked on report #057).
     Fetch(FetchArgs),
@@ -81,7 +81,7 @@ pub struct RunArgs {
     /// Override `[use] fallback` for this call.
     #[arg(long, value_enum)]
     fallback: Option<FallbackArg>,
-    /// Detach and resume later (needs the keeperd job table — later chunk).
+    /// Detach and resume later.
     #[arg(long)]
     detach: bool,
     /// Artifact glob to fetch after the job (parked on report #057).
@@ -371,7 +371,7 @@ fn job_log(args: &LogsArgs) -> Result<()> {
     use std::io::Write as _;
     stdout.write_all(&bytes)?;
     if args.follow {
-        eprintln!("note: `-f` (live follow) needs the detached-job session — a later slice-007 chunk");
+        eprintln!("note: `-f` (live follow) is parsed but not wired yet — printing the log once");
     }
     Ok(())
 }

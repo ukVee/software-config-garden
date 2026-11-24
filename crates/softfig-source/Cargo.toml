@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "soft-fig source snapshot + have/want transfer + sandboxed ingest/materialize (spec remote-runner §4); the SourceBackend trait with git as implementation #1, plus the fetch-step skeleton (spec §7.2)."
+description = "soft-fig source snapshot + have/want transfer + ingest/verify/materialize (spec remote-runner §4); the SourceBackend trait with git as implementation #1, plus the fetch-step skeleton (spec §7.2). Sandboxed by the caller (softfig-runnerd), not by this crate."
 
 [dependencies]
 blake3 = { workspace = true }

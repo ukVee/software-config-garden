@@ -8,10 +8,9 @@
 //! collect step BLAKE3s the declared artifact globs inside the sandbox view so
 //! a symlink can never leak a host file.
 //!
-//! **Chunk-1 scope.** The transient systemd unit, the resource caps, log
-//! streaming, attach/cancel/TTL, and the *signed* attestation are chunk 2+.
-//! Here the steps run unsandboxed-from-systemd (bwrap still confines them) and
-//! the result carries the real exit code with an empty attestation.
+//! Each step runs inside the job's transient systemd unit, which carries the
+//! `[serve]` resource caps and `User=softfig-runner`; logs stream live, and the
+//! result carries the signed canonical-JSON attestation.
 
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;

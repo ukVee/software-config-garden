@@ -10,10 +10,11 @@
 //! reads the signed [`JobOffer`], and replies [`JobAccept`] / [`JobReject`]
 //! with spec §6's closed reason enum.
 //!
-//! There is **no real execution yet** (slice 003): an accepted offer gets a
-//! canned [`JobResult`] from a stub executor, so the wire can be tested end to
-//! end on its own. The runner never reads a garden; its trust material is the
-//! `cert.toml` + `accept.toml` + `serve.toml` in its own state root.
+//! An accepted offer runs for real: the source step ingests/verifies/
+//! materializes inside a sandbox, then the executor runs fetch → run → collect
+//! in the job's transient systemd unit. The runner never reads a garden; its
+//! trust material is the `cert.toml` + `accept.toml` + `serve.toml` in its own
+//! state root.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -266,7 +267,7 @@ impl WireServer {
     }
 
     /// Serve one connection: handshake, requester verification, caps, offer,
-    /// accept/reject, and the stub result. Errors are per-connection (the
+    /// accept/reject, and the job's execution. Errors are per-connection (the
     /// caller drops them); a refused requester sees a `JobReject`, and a failed
     /// handshake / attestation sees the connection close.
     pub fn serve_connection(&self, stream: TcpStream) -> Result<()> {

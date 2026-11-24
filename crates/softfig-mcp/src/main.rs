@@ -1079,7 +1079,7 @@ fn tool_defs() -> Vec<Value> {
                 "required": ["repo"],
                 "properties": {
                     "repo": { "type": "string", "description": "absolute path of the repo to run" },
-                    "profile": { "type": "string", "description": "named [[project]] profile; defaults to the matched project's default" },
+                    "profile": { "type": "string", "description": "named [[project]] profile; omit it and give `cmd` for an ad-hoc run (there is no default profile)" },
                     "cmd": { "type": "array", "items": { "type": "string" }, "description": "ad-hoc command (instead of a profile); the `softfig run -- <cmd…>` form" },
                     "wait_secs": { "type": "integer", "description": "accepted for the §9 shape; the run is synchronous this build (bounded by the runner's time_max + connect_timeout)" },
                 },

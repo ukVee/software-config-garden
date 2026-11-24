@@ -114,7 +114,9 @@ daemon cycle. A log file is written only on request, defaulting to
 - `softfig run ls` — recent jobs.
 - `softfig run show <job> [--attestation]` — one job's result (+ its signed
   attestation hash; `attestation: (none — local run)` for a local fallback).
-- `softfig run logs <job> [-f]` — the sanitized log (follow live with `-f`).
+- `softfig run logs <job> [-f]` — the sanitized log, printed once. `-f`
+  (live follow) is parsed but not wired yet; live logs stream during a
+  synchronous `softfig run run` instead.
 - `softfig run attach <job>` — re-attach to a detached job and replay the tail.
 - `softfig run cancel <job>` — cancel a running job.
 
