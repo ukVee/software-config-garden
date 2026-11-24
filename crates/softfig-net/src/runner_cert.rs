@@ -519,12 +519,33 @@ mod tests {
 
     #[test]
     fn domain_separation_against_transport_attestation() {
+        // The signing-byte prefixes themselves must be disjoint (review 041
+        // M14: the old test signed two *different-length* messages and checked
+        // they didn't cross-verify — trivially true of any two distinct bytes,
+        // so it never exercised the domain prefix). Neither domain may equal or
+        // be a prefix of the other, or a signature over a shared tail could be
+        // re-labelled across the two contexts.
+        assert_ne!(RUNNER_CERT_DOMAIN, crate::attest::ATTEST_DOMAIN);
+        assert!(
+            !RUNNER_CERT_DOMAIN.starts_with(crate::attest::ATTEST_DOMAIN)
+                && !crate::attest::ATTEST_DOMAIN.starts_with(RUNNER_CERT_DOMAIN),
+            "signing domains must not share a prefix: {:?} vs {:?}",
+            RUNNER_CERT_DOMAIN,
+            crate::attest::ATTEST_DOMAIN
+        );
+
         // The same identity key, over the *same* runner transport key, signed
-        // under two different domains. Neither signature may verify under the
-        // other domain's rules.
+        // under two different domains. Each signing message starts with its own
+        // domain and not the other's.
         let id = signer(19);
         let cert = sample_cert(&id, 20);
         let transport = cert.runner_transport_pubkey;
+        let cert_msg = signing_message(&cert);
+        let attest_msg = crate::attest::static_attestation_message(&transport);
+        assert!(cert_msg.starts_with(RUNNER_CERT_DOMAIN));
+        assert!(!cert_msg.starts_with(crate::attest::ATTEST_DOMAIN));
+        assert!(attest_msg.starts_with(crate::attest::ATTEST_DOMAIN));
+        assert!(!attest_msg.starts_with(RUNNER_CERT_DOMAIN));
 
         let cert_sig = sign_cert(&id, &cert);
         let attest_sig = id
@@ -549,17 +570,27 @@ mod tests {
 
     #[test]
     fn domain_separation_against_commit_signature() {
-        // Commit signatures (softfig-vcs) sign the BLAKE3 hash of a
-        // JCS-canonical JSON object — a fixed 32-byte digest, no domain
-        // byte-prefix. A runner certificate signs the raw field bytes. Signing
-        // the same identity key over the commit shape must not verify as a
-        // runner cert, and a runner-cert signature must not verify as a commit
-        // signature over that digest.
+        // Commit signatures (softfig-vcs) sign the bare 32-byte BLAKE3 hash of a
+        // JCS-canonical JSON object — no domain byte-prefix. A runner certificate
+        // signs its domain prefix + the field bytes, so the two signing-message
+        // spaces are disjoint by shape (review 041 M14): a cert message is longer
+        // than a digest and begins with ASCII, so it can never be a bare digest,
+        // and a 32-byte digest can never begin with the cert domain.
         let id = signer(21);
         let cert = sample_cert(&id, 22);
         let cert_sig = sign_cert(&id, &cert);
 
         let commit_hash = blake3::hash(br#"{"intent":"gate","root_tree":"00"}"#);
+        assert_eq!(commit_hash.as_bytes().len(), 32, "a commit signs a 32-byte digest");
+
+        let cert_msg = signing_message(&cert);
+        assert!(cert_msg.len() > 32, "a cert message must exceed a bare digest");
+        assert!(cert_msg.starts_with(RUNNER_CERT_DOMAIN));
+        assert!(
+            !commit_hash.as_bytes().starts_with(RUNNER_CERT_DOMAIN),
+            "a 32-byte digest can never start with the cert domain"
+        );
+
         let commit_sig = id.sign(commit_hash.as_bytes()).to_bytes();
 
         // A commit-shaped signature does not verify as a runner certificate.
