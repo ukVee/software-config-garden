@@ -18,14 +18,17 @@
 //! and nothing is written to a file unless a caller asks.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::io::{Read, Seek, Write};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 
+/// Per-chunk framing overhead: one stream byte + four length bytes (u32 LE).
+const FRAMED_OVERHEAD: usize = 5;
+
 /// The live-forward channel's capacity in chunks: a bounded buffer so a job
-/// spewing output can never grow runnerd's memory without bound. A chunk is
-/// dropped only when a subscriber's buffer is full — the ring + hash still hold
-/// every byte, so `log_blake3` and the attach tail stay correct.
+/// spewing output can never grow runnerd's memory without bound. A full
+/// subscriber applies backpressure — the producer blocks instead of dropping a
+/// chunk, so live forwarding is lossless (spec §6 Logs).
 const LIVE_CHANNEL_CAP: usize = 256;
 
 /// The default per-job log-ring bound (spec §6 Logs).
@@ -75,21 +78,37 @@ impl Default for Inner {
 pub struct LogSink {
     inner: Arc<Mutex<Inner>>,
     /// Optional framed file the payload writes (unit mode), so the runner can
-    /// stream the transient unit's output back after it completes.
-    file: Option<Arc<Mutex<std::fs::File>>>,
+    /// stream the transient unit's output back after it completes. Bounded to
+    /// ~2× the ring size: past that the file is rewritten from the ring's tail.
+    file: Option<Arc<Mutex<FileTail>>>,
+}
+
+/// A bounded, framed on-disk spool of the run step's output (unit mode). Kept
+/// at ~2× the ring cap: once the file passes the bound it is rewritten from the
+/// ring's tail, so it always holds the newest bytes and never grows without
+/// bound on the runner's disk (spec §6 Logs).
+struct FileTail {
+    file: std::fs::File,
+    bytes: usize,
+    cap: usize,
 }
 
 impl LogSink {
     /// A sink that additionally writes every chunk, framed, to `file` (unit
-    /// mode's `--run-job` payload).
+    /// mode's `--run-job` payload). The spool is bounded to the ring's size.
     pub fn with_file(&self, file: std::fs::File) -> Self {
-        Self { inner: Arc::clone(&self.inner), file: Some(Arc::new(Mutex::new(file))) }
+        let cap = self.inner.lock().unwrap().ring_cap;
+        Self {
+            inner: Arc::clone(&self.inner),
+            file: Some(Arc::new(Mutex::new(FileTail { file, bytes: 0, cap }))),
+        }
     }
 
     /// Append `bytes` to `stream`: hash them, ring them, write them to the file
-    /// (when present), and forward a live chunk to every subscriber. A full
-    /// subscriber drops the chunk without blocking — the ring + hash still hold
-    /// every byte.
+    /// (when present, bounded), and forward a live chunk to every subscriber.
+    /// Forwarding is **lossless** (spec §6 Logs): a full subscriber blocks the
+    /// producer (backpressure) rather than dropping the chunk, so the requester
+    /// never sees a silent gap in the middle of a long job.
     pub fn push(&self, stream: u8, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -108,15 +127,29 @@ impl LogSink {
                 break;
             }
         }
-        if let Some(file) = &self.file
-            && let Ok(mut f) = file.lock()
-        {
-            let _ = write_framed_chunk(&mut *f, stream, bytes);
+        if let Some(ft) = &self.file {
+            let mut spool = ft.lock().unwrap();
+            // Best-effort: a file-capture failure never fails the run.
+            if write_framed_chunk(&mut spool.file, stream, bytes).is_ok() {
+                spool.bytes += FRAMED_OVERHEAD + bytes.len();
+            }
+            // Bound the spool: once past 2× the ring cap, rewrite it from the
+            // ring's tail (which is itself capped), keeping the newest bytes.
+            if spool.bytes > 2 * spool.cap {
+                let tail: Vec<LogChunk> = inner.ring.iter().cloned().collect();
+                let _ = spool.file.set_len(0);
+                let _ = spool.file.seek(std::io::SeekFrom::Start(0));
+                spool.bytes = 0;
+                for c in &tail {
+                    if write_framed_chunk(&mut spool.file, c.stream, &c.bytes).is_ok() {
+                        spool.bytes += FRAMED_OVERHEAD + c.bytes.len();
+                    }
+                }
+            }
         }
-        inner.subscribers.retain(|tx| match tx.try_send(chunk.clone()) {
+        inner.subscribers.retain(|tx| match tx.send(chunk.clone()) {
             Ok(()) => true,
-            Err(TrySendError::Full(_)) => true,
-            Err(TrySendError::Disconnected(_)) => false,
+            Err(mpsc::SendError(_)) => false,
         });
     }
 }
@@ -201,26 +234,38 @@ pub fn write_framed_chunk(w: &mut impl Write, stream: u8, bytes: &[u8]) -> std::
 /// payload killed mid-write). Returns `(stream, bytes)` pairs.
 pub fn read_framed_chunks(r: &mut impl Read) -> std::io::Result<Vec<(u8, Vec<u8>)>> {
     let mut out = Vec::new();
+    for_each_framed_chunk(r, |stream, bytes| out.push((stream, bytes)))?;
+    Ok(out)
+}
+
+/// Stream framed chunks from `r` one at a time, calling `f(stream, bytes)` for
+/// each, until EOF — never reading the whole spool into memory at once (spec
+/// §6 Logs). Tolerates a truncated final chunk (a payload killed mid-write) and
+/// a corrupt length (bounded, 16 MiB per chunk).
+pub fn for_each_framed_chunk(
+    r: &mut impl Read,
+    mut f: impl FnMut(u8, Vec<u8>),
+) -> std::io::Result<()> {
     loop {
         let mut head = [0u8; 5];
         let n = read_full(r, &mut head)?;
         if n == 0 {
-            return Ok(out);
+            return Ok(());
         }
         if n < 5 {
-            return Ok(out);
+            return Ok(());
         }
         let stream = head[0];
         let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
         // A corrupt/truncated length must not allocate unbounded memory.
         if len > 16 * 1024 * 1024 {
-            return Ok(out);
+            return Ok(());
         }
         let mut bytes = vec![0u8; len];
         if read_full(r, &mut bytes)? < len {
-            return Ok(out);
+            return Ok(());
         }
-        out.push((stream, bytes));
+        f(stream, bytes);
     }
 }
 
@@ -323,5 +368,85 @@ mod tests {
         buf.truncate(buf.len() - 3);
         let chunks = read_framed_chunks(&mut &buf[..]).unwrap();
         assert!(chunks.is_empty(), "a truncated chunk is dropped, not returned");
+    }
+
+    #[test]
+    fn for_each_framed_chunk_streams_each_chunk() {
+        let mut buf = Vec::new();
+        write_framed_chunk(&mut buf, 0, b"one").unwrap();
+        write_framed_chunk(&mut buf, 1, b"two").unwrap();
+        let mut got = Vec::new();
+        for_each_framed_chunk(&mut &buf[..], |s, b| got.push((s, b))).unwrap();
+        assert_eq!(got, vec![(0, b"one".to_vec()), (1, b"two".to_vec())]);
+    }
+
+    #[test]
+    fn live_forwarding_is_lossless_under_a_slow_reader() {
+        let logs = JobLogs::new();
+        let rx = logs.subscribe();
+        let sink = logs.sink();
+        // Push 4× the channel cap without the reader keeping up. A lossy push
+        // (try_send) would silently drop chunks past the 256-slot buffer; the
+        // lossless push blocks instead, so every chunk arrives in order.
+        let producer = std::thread::spawn(move || {
+            for i in 0..(4 * LIVE_CHANNEL_CAP) as u64 {
+                sink.push(0, &i.to_le_bytes());
+            }
+        });
+        let mut seqs = Vec::new();
+        while let Ok(c) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            seqs.push(c.seq);
+            if seqs.len() == 4 * LIVE_CHANNEL_CAP {
+                break;
+            }
+        }
+        producer.join().unwrap();
+        assert_eq!(seqs.len(), 4 * LIVE_CHANNEL_CAP, "a chunk was dropped");
+        for w in seqs.windows(2) {
+            assert_eq!(w[1], w[0] + 1, "seq gap: forwarding was lossy");
+        }
+    }
+
+    #[test]
+    fn file_spool_is_bounded_and_keeps_the_tail() {
+        let logs = JobLogs::with_capacity(64);
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let sink = logs.sink().with_file(tmp.reopen().unwrap());
+        // ~1 KiB total, well past the 64-byte cap.
+        for i in 0..100u32 {
+            sink.push(0, format!("chunk-{i:02} ").as_bytes());
+        }
+        let mut f = tmp.reopen().unwrap();
+        let chunks = read_framed_chunks(&mut f).unwrap();
+        let total: usize = chunks.iter().map(|(_, b)| b.len()).sum();
+        assert!(total < 2 * 64, "spool grew past the cap: {total} bytes");
+        let last = String::from_utf8_lossy(&chunks.last().unwrap().1).into_owned();
+        assert_eq!(last.trim(), "chunk-99", "spool keeps the head, not the tail");
+    }
+
+    #[test]
+    fn ring_and_spool_stay_bounded_when_a_job_prints_past_the_cap() {
+        let cap = 64 * 1024;
+        let logs = JobLogs::with_capacity(cap);
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let sink = logs.sink().with_file(tmp.reopen().unwrap());
+        // 256 KiB in 8 KiB writes (the executor's pump chunk size).
+        let line = [b'x'; 8192];
+        for _ in 0..32 {
+            sink.push(0, &line);
+        }
+        // The in-memory ring is bounded to the cap.
+        assert!(logs.tail().len() <= cap, "ring grew past the cap");
+        // The on-disk spool is bounded too, and keeps the tail.
+        let mut f = tmp.reopen().unwrap();
+        let spool: usize =
+            read_framed_chunks(&mut f).unwrap().iter().map(|(_, b)| b.len()).sum();
+        assert!(spool <= 2 * cap, "spool grew past the cap: {spool} bytes");
+        // The full-log hash still covers every pushed byte (lossless).
+        let mut expected = blake3::Hasher::new();
+        for _ in 0..32 {
+            expected.update(&line);
+        }
+        assert_eq!(logs.log_blake3(), *expected.finalize().as_bytes());
     }
 }

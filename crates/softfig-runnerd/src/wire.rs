@@ -42,7 +42,7 @@ use crate::etc;
 use crate::executor::{self, SandboxBinaries};
 use crate::jobs::{append_ndjson, Job, JobEnd, JobKey, JobRecord, JobTable, JOB_ID_LEN};
 use crate::keys::RunnerKeys;
-use crate::log::{read_framed_chunks, JobLogs, LogSink};
+use crate::log::{for_each_framed_chunk, JobLogs, LogSink};
 use crate::source_step::{self, SourceFail, SourceReport, SourceSpec, SourceStep};
 use crate::state::StateRoot;
 use crate::systemd::{
@@ -1435,9 +1435,7 @@ fn stream_unit_log(job_dir: &std::path::Path, logs: &JobLogs) -> Result<()> {
         Err(_) => return Ok(()),
     };
     let sink = logs.sink();
-    for (stream, bytes) in read_framed_chunks(&mut f)? {
-        sink.push(stream, &bytes);
-    }
+    for_each_framed_chunk(&mut f, |stream, bytes| sink.push(stream, &bytes))?;
     Ok(())
 }
 

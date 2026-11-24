@@ -56,7 +56,7 @@ pub use executor::{parse_duration, parse_size, Artifact, RunOutcome, SandboxBina
 pub use fetch::{toolchain_add_command, toolchain_missing};
 pub use jobs::{append_ndjson, Job, JobKey, JobRecord, JobTable, JOB_ID_LEN};
 pub use keys::RunnerKeys;
-pub use log::{read_framed_chunks, write_framed_chunk, DEFAULT_LOG_RING_BYTES, JobLogs, LogChunk, LogSink};
+pub use log::{for_each_framed_chunk, read_framed_chunks, write_framed_chunk, DEFAULT_LOG_RING_BYTES, JobLogs, LogChunk, LogSink};
 pub use proxy::{host_allowed, EgressProxy};
 pub use state::{StateRoot, DEFAULT_ADMIN_SOCKET, DEFAULT_STATE_ROOT};
 pub use systemd::{
