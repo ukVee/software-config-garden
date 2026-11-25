@@ -11,6 +11,7 @@ pub mod app;
 pub mod bionic;
 pub mod clip;
 pub mod editor;
+pub mod event_loop;
 pub mod forms;
 pub mod hit;
 pub mod ipc;

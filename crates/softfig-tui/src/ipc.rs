@@ -189,6 +189,22 @@ impl IpcClient {
         }
     }
 
+    /// A client with no worker thread behind it, for tests of the run loop: the
+    /// returned sender plays the daemon and hands `drain` hand-made replies,
+    /// and requests sent through the client go nowhere.
+    pub fn detached() -> (Self, Sender<Reply>) {
+        let (cmd_tx, _cmd_rx) = std::sync::mpsc::channel::<Command>();
+        let (rep_tx, rep_rx) = std::sync::mpsc::channel::<Reply>();
+        (
+            Self {
+                tx: cmd_tx,
+                rx: rep_rx,
+                next_id: 1,
+            },
+            rep_tx,
+        )
+    }
+
     pub fn send(&mut self, op: &str, args: Value, tag: Tag) -> ReqId {
         let id = self.next_id;
         self.next_id += 1;
