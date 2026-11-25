@@ -242,12 +242,16 @@ falls back to direct mode **only** when the socket is absent
 `vault_locked`) is surfaced verbatim — never bypassed — so the
 "daemon, when present, is the sole writer" invariant holds.
 
-## IPC surface (softfig-protocol-keeperd, softfig-protocol-growlightd, softfig-client)
+## IPC surface (softfig-protocol-keeperd, softfig-protocol-growlightd, softfig-client, softfig-client-core)
 
 The wire types live in `softfig-protocol-keeperd` (the envelope and keeperd
 verbs) and `softfig-protocol-growlightd`, which depends on it one way. Neither
 does IO. `softfig-client` holds connect, call, reconnect and the socket paths.
-`softfig-ipc` re-exports all three, so every `softfig_ipc::…` path still
+`softfig-client-core` holds the pure derivations every frontend would otherwise
+re-implement (the baton parse and classification, the artifact resolver, the
+slice-index parse, the palette parse, the form validators); it does no IO and
+names no toolkit, and only the baton is reached through the facade.
+`softfig-ipc` re-exports all four, so every `softfig_ipc::…` path still
 compiles. keeperd, growlightd and the CLI stay on that facade until the unmerged
 branches land. `softfig-tui`, `softfig-growlight-gui` and
 `softfig-growlightd-client` no longer depend on it, and `softfig-mcp` keeps it
