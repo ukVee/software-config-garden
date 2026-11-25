@@ -1,5 +1,9 @@
 //! Action-form derivations: the pure half of the TUI's forms, which any
 //! frontend shares. The form state itself stays with the toolkit.
+//!
+//! The validators mirror the daemon's `actions::conventions` rules for instant
+//! client-side feedback. The daemon stays the authority: a value that slips
+//! through is still refused by keeperd with a typed `ErrorKind`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
