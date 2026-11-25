@@ -9,8 +9,9 @@
 //! separate single-agent reader was retired (milestone
 //! growlightd-single-control-plane).
 //!
-//! The parse + the classification live here in `softfig-ipc` as the ONE shared
-//! implementation — there is exactly one status vocabulary
+//! The parse + the classification live here in `softfig-client-core` as the ONE
+//! shared implementation (`softfig-ipc` only re-exports it as
+//! `softfig_ipc::baton`) — there is exactly one status vocabulary
 //! and one frontmatter parser, never a re-derived copy that can drift
 //! (`feedback_no_patchwork_fixes`). See
 //! `journal/decisions/decision-growlight-fleet-loop-spin.md`: the fleet missing
