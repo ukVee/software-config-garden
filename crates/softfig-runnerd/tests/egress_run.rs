@@ -89,11 +89,10 @@ fn run_curl(port: u16, allowed_port: u16) -> i32 {
 
 #[test]
 fn egress_run_reaches_allowlisted_host_and_is_refused_elsewhere() {
-    if !ok("bwrap", &["--version"]) || !ok("unshare", &["-Ur", "true"]) || !ok("curl", &["--version"])
+    if (!ok("bwrap", &["--version"]) || !ok("unshare", &["-Ur", "true"]) || !ok("curl", &["--version"]))
+        && loud_skip("bwrap, user namespaces or curl unavailable; cannot run the egress test")
     {
-        if loud_skip("bwrap, user namespaces or curl unavailable; cannot run the egress test") {
-            return;
-        }
+        return;
     }
     let allowed = serve_hello();
     let other = serve_hello();

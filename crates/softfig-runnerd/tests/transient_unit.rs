@@ -210,10 +210,10 @@ fn runaway_job_is_killed_by_the_memory_cap() {
     if systemd_skip() {
         return;
     }
-    if Command::new("python3").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
-        if loud_skip("python3 unavailable; cannot run the memory-cap allocator") {
-            return;
-        }
+    if Command::new("python3").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true)
+        && loud_skip("python3 unavailable; cannot run the memory-cap allocator")
+    {
+        return;
     }
     let serve = softfig_runnerd::ServeConfig {
         memory_max: "64M".into(),

@@ -72,10 +72,8 @@ fn run_in_sandbox(etc: &Path, script: &str) -> i32 {
 
 #[test]
 fn unlisted_host_etc_files_are_not_visible_in_the_sandbox() {
-    if !sandbox_available() {
-        if loud_skip("bwrap or user namespaces unavailable; cannot run the minimal-etc test") {
-            return;
-        }
+    if !sandbox_available() && loud_skip("bwrap or user namespaces unavailable; cannot run the minimal-etc test") {
+        return;
     }
     let tmp = tempfile::tempdir().unwrap();
     let host_etc: PathBuf = tmp.path().join("host-etc");
