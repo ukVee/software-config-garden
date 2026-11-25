@@ -4,7 +4,8 @@
 //! The binary owns the terminal and the crossterm event source and hands both
 //! in as closures: `draw` paints a frame, `next_event` waits (up to the poll
 //! interval) for one input event. The order of the steps below is what makes
-//! the [`RedrawGate`] work, so the tests at the bottom pin it.
+//! the [`RedrawGate`] work, so the tests at the bottom pin it: drain, poll the
+//! fleet, draw if dirty, then block on input.
 
 use std::time::{Duration, Instant};
 
@@ -52,10 +53,6 @@ impl EventLoop {
         mut draw: impl FnMut(&mut App) -> Result<()>,
         next_event: impl FnOnce() -> Result<Option<Event>>,
     ) -> Result<bool> {
-        if self.gate.take() {
-            draw(app)?;
-        }
-
         let replies = ipc.drain();
         self.gate.on_replies(replies.len());
         for reply in replies {
@@ -70,6 +67,16 @@ impl EventLoop {
             app.apply_reply(reply, ipc);
         }
         self.poll_fleet(app, growlightd);
+
+        // Paint after everything above has had its say and right before the one
+        // call that blocks, so a reply drained this iteration doesn't wait out the
+        // poll for pixels. `take` consumes the flag: one draw per change, and an
+        // idle iteration still draws nothing. An event handled below marks the
+        // gate and is painted at this point of the next iteration, with only
+        // the non-blocking drains in between.
+        if self.gate.take() {
+            draw(app)?;
+        }
 
         // The 100 ms poll stays: it is how IPC replies are noticed. It is
         // cheap; the draw above is not.
@@ -218,40 +225,53 @@ mod tests {
 
     /// Fails if `gate.on_replies(len)` is dropped from the keeperd drain.
     #[test]
-    fn a_keeperd_reply_produces_exactly_one_draw() {
+    fn a_keeperd_reply_is_painted_in_the_iteration_that_drained_it() {
         let mut h = Harness::new();
         h.step();
-        let before = h.draws();
+        h.log.clear();
         h.keeperd.send(Harness::reply(Tag::Status)).unwrap();
-        for _ in 0..5 {
-            h.step();
-        }
-        assert_eq!(h.draws() - before, 1);
+        h.step();
+        assert_eq!(h.log, ["draw", "poll"], "painted before the loop blocks again");
+        h.step();
+        assert_eq!(h.draws(), 1, "and the next idle iteration draws nothing");
     }
 
     /// Fails if `gate.on_replies(len)` is dropped from the growlightd drain.
     #[test]
-    fn a_growlightd_reply_produces_exactly_one_draw() {
+    fn a_growlightd_reply_is_painted_in_the_iteration_that_drained_it() {
         let mut h = Harness::new();
         h.step();
-        let before = h.draws();
+        h.log.clear();
         h.fleet.send(Harness::reply(Tag::FleetStatus)).unwrap();
-        for _ in 0..5 {
-            h.step();
-        }
-        assert_eq!(h.draws() - before, 1);
+        h.step();
+        assert_eq!(h.log, ["draw", "poll"], "painted before the loop blocks again");
+        h.step();
+        assert_eq!(h.draws(), 1, "and the next idle iteration draws nothing");
     }
 
+    /// The pre-blocking draw point: every draw precedes the poll of its own
+    /// iteration. Fails if the draw moves to the tail of the iteration.
     #[test]
-    fn a_key_press_produces_exactly_one_draw() {
+    fn the_draw_comes_before_the_blocking_poll() {
         let mut h = Harness::new();
         h.step();
-        let before = h.draws();
+        assert_eq!(h.log, ["draw", "poll"]);
+    }
+
+    /// Input must not lose a frame against the old head-of-loop draw: a key
+    /// handled at the bottom of one iteration is painted at the pre-poll point of
+    /// the next, before that iteration blocks.
+    #[test]
+    fn a_key_press_is_painted_before_the_next_poll() {
+        let mut h = Harness::new();
+        h.step();
+        h.log.clear();
         h.step_with(Some(press('j')));
-        for _ in 0..5 {
-            h.step();
-        }
-        assert_eq!(h.draws() - before, 1);
+        assert_eq!(h.log, ["poll"], "handled after the poll, not yet painted");
+        h.step();
+        assert_eq!(h.log, ["poll", "draw", "poll"]);
+        h.step();
+        assert_eq!(h.draws(), 1, "one draw per change");
     }
 
     #[test]
