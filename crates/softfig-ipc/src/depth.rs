@@ -72,35 +72,9 @@ impl std::str::FromStr for Harness {
     }
 }
 
-/// The injection switches for one session (spec §8b). Slice 1 carries the
-/// compiled defaults; the `[depth]` config layers land with the renderer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Switches {
-    pub inject_router: bool,
-    pub inject_rules: bool,
-    pub detail: Detail,
-    pub cap_bytes: usize,
-}
+pub mod switches;
 
-impl Switches {
-    /// The compiled defaults for `harness`.
-    pub fn defaults_for(harness: Harness) -> Self {
-        match harness {
-            Harness::Claude => Self {
-                inject_router: false,
-                inject_rules: true,
-                detail: Detail::Lean,
-                cap_bytes: DEFAULT_CAP_BYTES,
-            },
-            Harness::Opencode => Self {
-                inject_router: true,
-                inject_rules: true,
-                detail: Detail::Full,
-                cap_bytes: DEFAULT_CAP_BYTES,
-            },
-        }
-    }
-}
+pub use switches::{ContextBudget, DepthConfig, DepthConfigError, Layer, Provider, Resolved, Switches};
 
 /// One rule file, `rules/NNN-slug.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,7 +369,7 @@ pub fn touched_paths(
 /// Levels render shallow first; once the cap is reached, the rest become
 /// one-line pointers (spec §2).
 pub fn render(root_label: &str, levels: &[Level], sw: &Switches) -> String {
-    if sw.detail == Detail::Off || (!sw.inject_router && !sw.inject_rules) {
+    if !sw.enabled || sw.detail == Detail::Off || (!sw.inject_router && !sw.inject_rules) {
         return String::new();
     }
     let blocks: Vec<(String, &Level)> = levels
@@ -679,6 +653,9 @@ mod tests {
         let mut sw = Switches::defaults_for(Harness::Opencode);
         sw.detail = Detail::Off;
         assert!(render("garden", &s, &sw).is_empty());
+        let mut sw = Switches::defaults_for(Harness::Opencode);
+        sw.enabled = false;
+        assert!(render("garden", &s, &sw).is_empty(), "the master switch");
         assert!(render("garden", &[], &Switches::defaults_for(Harness::Opencode)).is_empty());
         // Claude, rules only: a router-only level contributes nothing.
         let router_only = vec![Level {

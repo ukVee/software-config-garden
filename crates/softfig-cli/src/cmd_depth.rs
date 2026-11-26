@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
-use softfig_ipc::depth::{self, Detail, Harness, Ledger, Level, Switches};
+use softfig_ipc::depth::{self, DepthConfig, Detail, Harness, Ledger, Level, Resolved};
 use softfig_ipc::runtime_socket_path;
 
 use crate::cmd_growlight::resolve_garden_root;
@@ -43,7 +43,10 @@ pub struct ShowArgs {
     /// Render as this harness gets it.
     #[arg(long, value_enum, default_value_t = HarnessArg::Opencode)]
     pub harness: HarnessArg,
-    /// Override the harness's detail level.
+    /// The session's model (`provider/model`), for `[depth.model."…"]`.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Override the resolved detail level.
     #[arg(long, value_enum)]
     pub detail: Option<DetailArg>,
     /// The garden root (default: asked of the running daemon; without one,
@@ -61,7 +64,10 @@ pub struct HookArgs {
     /// injection itself, for a plugin to append to the tool result.
     #[arg(long, value_enum, default_value_t = HookFormat::Claude)]
     pub format: HookFormat,
-    /// Override the harness's detail level.
+    /// The session's model (`provider/model`), for `[depth.model."…"]`.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Override the resolved detail level.
     #[arg(long, value_enum)]
     pub detail: Option<DetailArg>,
     /// The garden root. Generated hook configs always pass it, so a hook
@@ -127,12 +133,30 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
     }
 }
 
-fn switches(harness: HarnessArg, detail: Option<DetailArg>) -> Switches {
-    let mut sw = Switches::defaults_for(harness.into());
+/// The session's switches: the garden's `[depth]` table layered over the
+/// compiled defaults, then `--detail`. A config that doesn't parse falls back
+/// to the compiled defaults and says so on stderr, so a typo in the garden
+/// never stops a hook.
+fn switches(
+    garden: Option<&Path>,
+    harness: HarnessArg,
+    model: Option<&str>,
+    detail: Option<DetailArg>,
+) -> Resolved {
+    let cfg = match garden.map(DepthConfig::load) {
+        Some(Ok(cfg)) => cfg,
+        Some(Err(e)) => {
+            eprintln!("softfig depth: {e}; using the compiled defaults");
+            DepthConfig::default()
+        }
+        None => DepthConfig::default(),
+    };
+    let mut r = cfg.resolve(harness.into(), model);
     if let Some(d) = detail {
-        sw.detail = d.into();
+        r.switches.detail = d.into();
+        r.origin.insert("detail", depth::Layer::Flag);
     }
-    sw
+    r
 }
 
 /// The garden root from `--garden-root`, else the daemon, else none.
@@ -167,13 +191,25 @@ fn show(args: ShowArgs) -> Result<()> {
         );
         return Ok(());
     };
-    let sw = switches(args.harness, args.detail);
+    let resolved = switches(
+        garden.as_deref(),
+        args.harness,
+        args.model.as_deref(),
+        args.detail,
+    );
+    let sw = &resolved.switches;
     let levels = depth::stack(&root, &path);
     println!("root     {}", root.display());
     println!(
-        "harness  {:?}  detail {:?}  router {}  rules {}  cap {} B",
-        args.harness, sw.detail, sw.inject_router, sw.inject_rules, sw.cap_bytes
+        "harness  {}  model {}",
+        Harness::from(args.harness).as_str(),
+        args.model.as_deref().unwrap_or("-")
     );
+    println!("\nswitches");
+    for (name, value, layer) in resolved.rows() {
+        println!("  {name:<18} {value:<10} {layer}");
+    }
+    println!();
     for l in &levels {
         println!("{}", summary_line(l));
         for r in &l.rules {
@@ -185,7 +221,7 @@ fn show(args: ShowArgs) -> Result<()> {
             println!("           {:03} {}{verbs}", r.number, r.title);
         }
     }
-    let text = depth::render(&root_label(&root, garden.as_deref()), &levels, &sw);
+    let text = depth::render(&root_label(&root, garden.as_deref()), &levels, sw);
     if text.is_empty() {
         println!("\n(nothing to inject)");
     } else {
@@ -241,7 +277,13 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     let file = depth::ledger_file(&dir, session)
         .ok_or_else(|| anyhow!("session id {session:?} has no usable characters"))?;
     let mut ledger = Ledger::parse(&fs::read_to_string(&file).unwrap_or_default());
-    let sw = switches(args.harness, args.detail);
+    let sw = switches(
+        garden.as_deref(),
+        args.harness,
+        args.model.as_deref(),
+        args.detail,
+    )
+    .switches;
 
     let mut text = String::new();
     for path in touched {
@@ -292,6 +334,7 @@ mod tests {
         HookArgs {
             harness,
             format,
+            model: None,
             detail: None,
             garden_root: Some(g.to_path_buf()),
         }
