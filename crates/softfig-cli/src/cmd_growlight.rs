@@ -827,19 +827,26 @@ fn resolve_model_choice(
     let flagged = args.opencode || args.backend.is_some() || args.model.is_some();
 
     let spec = if should_prompt(flagged, args.no_launch, stdin().is_terminal()) {
-        // Slice 002: the picker lists all available claude models. The extras
-        // come from two best-effort sources — the active slot's `.claude.json`
-        // `additionalModelOptionsCache[].value` (pre-switcher-merge the slot's
-        // `.claude.json` is `~/.claude.json`) and `config/growlight.toml`
-        // `[claude] models = [...]`, in that order, deduped first-wins. Any
-        // read error → the row is simply absent.
+        // Slice 002: the picker lists all available claude models. The claude
+        // extras come from two best-effort sources — the active slot's
+        // `.claude.json` `additionalModelOptionsCache[].value` (pre-switcher-merge
+        // the slot's `.claude.json` is `~/.claude.json`) and `config/growlight.toml`
+        // `[claude] models = [...]`, in that order, deduped first-wins. The
+        // opencode rows follow, from `[opencode] models = [...]` (a local model
+        // such as the laptop's Qwen has no fixed letter key). Any read error →
+        // the row is simply absent.
         let claude_json = home_dir().ok().map(|h| h.join(".claude.json"));
         let growlight_toml = garden_root
             .join("config")
             .join(softfig_ipc::GROWLIGHT_CONFIG_FILE);
-        let extras = claude_picker_extras(claude_json.as_deref(), Some(&growlight_toml));
+        let mut rows: Vec<String> =
+            claude_picker_extras(claude_json.as_deref(), Some(&growlight_toml))
+                .into_iter()
+                .map(|id| format!("claude:{id}"))
+                .collect();
+        rows.extend(opencode_picker_extras(&growlight_toml));
         let mut stdin = BufReader::new(stdin().lock());
-        prompt_for_model_in(&mut stdin, &extras)?
+        prompt_for_model_in(&mut stdin, &rows)?
     } else if let Some(spec) = flag_spec(args)? {
         spec
     } else {
@@ -900,6 +907,10 @@ const CLAUDE_PICKER_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 
 /// The interactive picker (slice 002). Thin wrapper around
 /// [`prompt_for_model_in`] that locks real stdin.
+///
+/// `extras` are the numbered rows after the claude aliases, each a full spec in
+/// the shared `--model` grammar (`claude:<id>`, `provider/model variant=<v>`),
+/// shown and parsed exactly as written.
 fn prompt_for_model_in<R: BufRead>(reader: &mut R, extras: &[String]) -> Result<ModelSpec> {
     // The extras list is capped only by what the sources deliver; the picker
     // never limits it, so a human who added five entries to `[claude] models`
@@ -912,7 +923,7 @@ fn prompt_for_model_in<R: BufRead>(reader: &mut R, extras: &[String]) -> Result<
             println!("  {}) claude:{alias}", 2 + i);
         }
         for (i, extra) in extras.iter().enumerate() {
-            println!("  {}) claude:{extra}", first_extra + i);
+            println!("  {}) {extra}", first_extra + i);
         }
         println!("  r) reasoning            ({DEEPSEEK_REASONING})");
         println!("  f) flash                ({DEEPSEEK_FLASH})");
@@ -969,13 +980,12 @@ fn picker_fixed_choice(input: &str, extras: &[String]) -> Result<Option<ModelSpe
                     ))));
                 }
                 if n >= first_extra && n < first_extra + extras.len() {
-                    let m = &extras[n - first_extra];
-                    // Validate through the shared parser so a slot-local id
-                    // picked by number produces the same argv a typed
-                    // `claude:<m>` would.
-                    return Ok(Some(parse_model_spec(&format!("claude:{m}")).with_context(
-                        || format!("picker extra `claude:{m}` (from .claude.json / growlight.toml)"),
-                    )?));
+                    let row = &extras[n - first_extra];
+                    // Validate through the shared parser so a row picked by
+                    // number produces the same choice the typed spec would.
+                    return Ok(Some(parse_model_spec(row).with_context(|| {
+                        format!("picker row `{row}` (from .claude.json / growlight.toml)")
+                    })?));
                 }
             }
             return Ok(None);
@@ -999,7 +1009,7 @@ fn claude_picker_extras(
         out.extend(read_claude_json_models(path));
     }
     if let Some(path) = growlight_toml {
-        out.extend(read_growlight_toml_claude_models(path));
+        out.extend(read_growlight_toml_models(path, "claude"));
     }
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     out.retain(|v| {
@@ -1036,13 +1046,44 @@ fn read_claude_json_models(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Pull `[claude] models = [...]` out of `config/growlight.toml`. Same
-/// best-effort posture as [`read_claude_json_models`]: a missing file / bad
-/// TOML / wrong-shaped section is an empty list. The growlightd parse of the
-/// same file does not know about `[claude]` and ignores it (the top-level
-/// `Doc` struct has no `deny_unknown_fields`), so adding this section cannot
+/// The opencode rows the picker shows after the claude extras:
+/// `config/growlight.toml`'s `[opencode] models = [...]`, each entry a spec in
+/// the shared `--model` grammar (`provider/model`, optionally ` variant=<v>`).
+/// Best-effort like the claude sources: an unreadable file or a missing table
+/// is no rows. An entry that does not parse, or that resolves to claude or to
+/// `auto`, is skipped with a warning, so a typo shows up without blocking the
+/// launch. Duplicates collapse first-wins. The launch still runs the chosen
+/// model through the opencode catalog check, so a well-formed id opencode does
+/// not know is refused there.
+fn opencode_picker_extras(growlight_toml: &Path) -> Vec<String> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for spec in read_growlight_toml_models(growlight_toml, "opencode") {
+        match parse_model_spec(&spec) {
+            Ok(ModelSpec::Fixed(c)) if c.backend == Backend::Opencode => {
+                if seen.insert(spec.clone()) {
+                    out.push(spec);
+                }
+            }
+            Ok(_) => eprintln!(
+                "warning: growlight.toml [opencode] models: `{spec}` is not an opencode \
+                 model (claude ids belong in [claude] models); skipped"
+            ),
+            Err(e) => {
+                eprintln!("warning: growlight.toml [opencode] models: `{spec}`: {e:#}; skipped")
+            }
+        }
+    }
+    out
+}
+
+/// Pull `[<table>] models = [...]` out of `config/growlight.toml` (`claude` or
+/// `opencode`). Same best-effort posture as [`read_claude_json_models`]: a
+/// missing file / bad TOML / wrong-shaped section is an empty list. The
+/// growlightd parse of the same file knows neither table and ignores both (the
+/// top-level `Doc` struct has no `deny_unknown_fields`), so adding them cannot
 /// disable the fleet.
-fn read_growlight_toml_claude_models(path: &Path) -> Vec<String> {
+fn read_growlight_toml_models(path: &Path, table: &str) -> Vec<String> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -1050,7 +1091,7 @@ fn read_growlight_toml_claude_models(path: &Path) -> Vec<String> {
         return Vec::new();
     };
     let Some(arr) = root
-        .get("claude")
+        .get(table)
         .and_then(|c| c.get("models"))
         .and_then(|m| m.as_array())
     else {
@@ -6579,12 +6620,16 @@ mod tests {
     }
 
     /// The picker's number mapping is pure: `1`/Enter is the harness default,
-    /// `2..=5` are the aliases in menu order, `6..` are the extras in the
-    /// order the dedup produced, and `r`/`f`/`a` take DeepSeek + auto. A key
-    /// outside the menu returns `None` so the caller tries a typed spec.
+    /// `2..=5` are the aliases in menu order, `6..` are the extra rows (full
+    /// specs, as the launcher builds them) in the order the dedup produced,
+    /// and `r`/`f`/`a` take DeepSeek + auto. A key outside the menu returns
+    /// `None` so the caller tries a typed spec.
     #[test]
     fn slice_002_picker_number_mapping_covers_aliases_and_extras() {
-        let extras = vec!["claude-opus-4-7".to_string(), "claude-fable-5-1[1m]".to_string()];
+        let extras = vec![
+            "claude:claude-opus-4-7".to_string(),
+            "claude:claude-fable-5-1[1m]".to_string(),
+        ];
 
         // Enter and `1` both resolve to the harness default (muscle memory).
         for key in ["", "1"] {
@@ -6644,6 +6689,75 @@ mod tests {
         assert!(picker_fixed_choice("8", &extras).unwrap().is_none());
         assert!(picker_fixed_choice("99", &extras).unwrap().is_none());
         assert!(picker_fixed_choice("claude:opus", &extras).unwrap().is_none());
+    }
+
+    /// An opencode row picked by number is the same choice as the typed spec,
+    /// variant included, on the opencode backend; through the stdin seam too.
+    #[test]
+    fn picker_opencode_row_by_number_matches_typed_spec() {
+        let rows = vec![
+            "claude:claude-opus-4-7".to_string(),
+            "llm-router/qwen3.6-mtp-96k-ub1024 variant=high".to_string(),
+        ];
+        let typed = match parse_model_spec(&rows[1]).unwrap() {
+            ModelSpec::Fixed(c) => c,
+            ModelSpec::Auto => unreachable!(),
+        };
+        match picker_fixed_choice("7", &rows).unwrap().unwrap() {
+            ModelSpec::Fixed(c) => {
+                assert_eq!(c, typed);
+                assert_eq!(c.backend, Backend::Opencode);
+                assert_eq!(c.opencode_model_ref(), "llm-router/qwen3.6-mtp-96k-ub1024#high");
+            }
+            ModelSpec::Auto => panic!("an opencode row must not resolve to auto"),
+        }
+        let mut r = std::io::Cursor::new(b"7\n".to_vec());
+        match prompt_for_model_in(&mut r, &rows).unwrap() {
+            ModelSpec::Fixed(c) => assert_eq!(c, typed),
+            ModelSpec::Auto => panic!(),
+        }
+    }
+
+    /// `[opencode] models` is read in file order and deduped first-wins.
+    /// Anything that is not an opencode spec (a claude id, `auto`, a malformed
+    /// variant, an empty string) is skipped instead of failing the launch, and
+    /// an absent file or table is no rows.
+    #[test]
+    fn opencode_picker_extras_validate_and_dedup() {
+        let dir = tempfile::tempdir().unwrap();
+        let growlight = dir.path().join("growlight.toml");
+        fs::write(
+            &growlight,
+            r#"[opencode]
+models = [
+  "llm-router/qwen3.6-mtp-96k-ub1024",
+  "llm-router/qwen3.6-128k-ub2048 variant=high",
+  "claude:opus",
+  "auto",
+  "llm-router/qwen3.6-mtp-96k-ub1024",
+  "llm-router/qwen3.6-mtp-64k-ub2048 variant=",
+  "",
+]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opencode_picker_extras(&growlight),
+            vec![
+                "llm-router/qwen3.6-mtp-96k-ub1024".to_string(),
+                "llm-router/qwen3.6-128k-ub2048 variant=high".to_string(),
+            ],
+        );
+
+        assert!(opencode_picker_extras(&dir.path().join("none.toml")).is_empty());
+        let claude_only = dir.path().join("claude-only.toml");
+        fs::write(&claude_only, "[claude]\nmodels = [\"claude-opus-4-7\"]\n").unwrap();
+        assert!(opencode_picker_extras(&claude_only).is_empty());
+        // The claude reader is unaffected by an `[opencode]` table beside it.
+        assert_eq!(
+            read_growlight_toml_models(&growlight, "claude"),
+            Vec::<String>::new()
+        );
     }
 
     /// The picker stdin seam carries typed specs through the shared grammar;
