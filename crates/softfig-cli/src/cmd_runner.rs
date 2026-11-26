@@ -240,8 +240,26 @@ fn renew(args: RunnerArgs) -> Result<()> {
              run `softfig runner rekey` to generate fresh keys and a new certificate"
         ));
     }
+    // Renewal re-signs the same keys under a new serial, so the certificate it
+    // replaces would otherwise stay valid until its own expiry (up to 90 days).
+    // Revoke that superseded serial. The order matters: the revocation is signed
+    // first (the step that can fail — keeperd must be unlocked), the new
+    // certificate is stored next, and only then is the revocation recorded.
+    // runnerd copies a revoked certificate's keys into the record only while that
+    // certificate is the stored one, so recording after `store-cert` leaves a
+    // serial-only revocation that does not retire the keys the new certificate
+    // carries (recording before would make `store-cert` refuse them).
+    let superseded = match st["cert"]["serial"].as_str() {
+        Some(serial) => Some((serial.to_string(), sign_revocation(&dsock, serial)?)),
+        None => None,
+    };
     sign_and_store(&c, &dsock, transport, attest)?;
-    println!("certificate renewed");
+    if let Some((serial, signed)) = superseded {
+        store_revocation(&c, &serial, signed)?;
+        println!("certificate renewed; superseded certificate {serial} revoked");
+    } else {
+        println!("certificate renewed");
+    }
     Ok(())
 }
 
@@ -260,23 +278,31 @@ fn keys_are_retired(st: &Value) -> bool {
     })
 }
 
-/// Have keeperd sign a revocation of `serial` and hand it to runnerd.
-fn sign_and_store_revocation(c: &AdminClient, dsock: &Path, serial: &str) -> Result<()> {
+/// Have keeperd sign a revocation of `serial`.
+fn sign_revocation(dsock: &Path, serial: &str) -> Result<RunnerSignRevokeReply> {
     let revoke_args = serde_json::to_value(RunnerSignRevokeArgs {
         serial: serial.to_string(),
     })?;
-    let reply: RunnerSignRevokeReply =
-        serde_json::from_value(daemon_call(dsock, op::RUNNER_SIGN_REVOKE, revoke_args)?)?;
+    Ok(serde_json::from_value(daemon_call(dsock, op::RUNNER_SIGN_REVOKE, revoke_args)?)?)
+}
+
+/// Hand a keeperd-signed revocation of `serial` to runnerd.
+fn store_revocation(c: &AdminClient, serial: &str, signed: RunnerSignRevokeReply) -> Result<()> {
     runner_call(
         c,
         "revoke-cert",
         serde_json::json!({
-            "device_id": reply.device_id,
+            "device_id": signed.device_id,
             "serial": serial,
-            "signature": reply.signature,
+            "signature": signed.signature,
         }),
     )?;
     Ok(())
+}
+
+/// Have keeperd sign a revocation of `serial` and hand it to runnerd.
+fn sign_and_store_revocation(c: &AdminClient, dsock: &Path, serial: &str) -> Result<()> {
+    store_revocation(c, serial, sign_revocation(dsock, serial)?)
 }
 
 /// Stolen-key recovery: revoke the current certificate (unless already
@@ -624,6 +650,34 @@ mod tests {
         assert_eq!(after["revocations"].as_array().unwrap().len(), 1, "no double revoke");
         // The fresh keys renew normally.
         renew(args_of(&a)).unwrap();
+    }
+
+    /// 063 D3: `renew` re-signs the same keys under a new serial, so it must
+    /// revoke the certificate it supersedes — without retiring the keys the new
+    /// certificate carries (a second renew still works).
+    #[test]
+    fn renew_revokes_the_superseded_serial_but_not_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = boot(dir.path());
+        enable(args_of(&a)).unwrap();
+        let first = status_of(&a);
+        let first_serial = first["cert"]["serial"].as_str().unwrap().to_string();
+        let transport = first["transport_pubkey"].as_str().unwrap().to_string();
+
+        renew(args_of(&a)).unwrap();
+        let st = status_of(&a);
+        let second_serial = st["cert"]["serial"].as_str().unwrap().to_string();
+        assert_ne!(second_serial, first_serial, "renew issues a new serial");
+        assert_eq!(st["transport_pubkey"], transport.as_str(), "renew keeps the keys");
+        let revoked: Vec<_> = st["revocations"].as_array().unwrap().iter().map(|r| r["serial"].as_str().unwrap()).collect();
+        assert_eq!(revoked, [first_serial.as_str()], "the superseded serial is revoked, the new one is not");
+        assert!(!keys_are_retired(&st), "the keys stay usable");
+
+        // The next renew supersedes the second certificate in turn.
+        renew(args_of(&a)).unwrap();
+        let st = status_of(&a);
+        assert_eq!(st["revocations"].as_array().unwrap().len(), 2);
+        assert_ne!(st["cert"]["serial"], second_serial.as_str());
     }
 
     /// M3: `rekey` on a live (unrevoked) runner revokes the old certificate

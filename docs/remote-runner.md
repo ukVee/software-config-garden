@@ -69,7 +69,7 @@ rm -rf /var/lib/softfig-runner
 ```
 softfig runner status                     # certificate expiry + accepted requesters
 softfig runner enable                     # generate keys + issue the certificate
-softfig runner renew                      # re-issue (new serial + window)
+softfig runner renew                      # re-issue (new serial + window), revoking the superseded serial
 softfig runner revoke-cert                # sign + store a revocation for the serial
 softfig runner grant <peer>               # allow a ring peer (reads the ring)
 softfig runner revoke <peer>              # remove + purge that peer
