@@ -18,6 +18,10 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../test-support/sandbox_skip.rs"]
+mod sandbox_skip;
+use sandbox_skip::loud_skip;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -93,7 +97,8 @@ fn sandbox_bins_missing() -> bool {
 }
 
 /// `true` when the execution e2e test cannot run a real sandboxed command
-/// (no bwrap, or the sandbox helper bins are absent), after a loud skip.
+/// (no bwrap, or the sandbox helper bins are absent) AND the caller opted out via
+/// `SOFTFIG_SANDBOX_SKIP=1`; without the opt-out an unmet precondition fails loud.
 fn execution_skip() -> bool {
     if !Command::new("bwrap")
         .arg("--version")
@@ -101,14 +106,12 @@ fn execution_skip() -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false)
     {
-        eprintln!("SKIPPED: bwrap unavailable; cannot run the execution e2e test");
-        return true;
+        return loud_skip("bwrap unavailable; cannot run the execution e2e test");
     }
     if sandbox_bins_missing() {
-        eprintln!(
-            "SKIPPED: sandbox helper binaries absent (build --workspace); cannot run the execution e2e test"
+        return loud_skip(
+            "sandbox helper binaries absent (build --workspace); cannot run the execution e2e test",
         );
-        return true;
     }
     false
 }

@@ -14,24 +14,9 @@ use softfig_runnerd::{
     on_battery, run_unit, Caps, Manager, UnitResult,
 };
 
-/// The opt-out env var: when set, a test whose sandbox preconditions are unmet
-/// skips (returns early) instead of failing. Without it, an unmet precondition
-/// FAILS — a skipped sandbox property must be loud in the gate, never a silent
-/// `ok` (review 041 M14).
-fn skip_allowed() -> bool {
-    std::env::var_os("SOFTFIG_SANDBOX_SKIP").is_some()
-}
-
-/// Returns `true` when the test should skip: the preconditions are unmet AND the
-/// caller opted out. With no opt-out, an unmet precondition panics (fails loud).
-fn loud_skip(reason: &str) -> bool {
-    if skip_allowed() {
-        eprintln!("SKIPPED: {reason} (SOFTFIG_SANDBOX_SKIP set)");
-        true
-    } else {
-        panic!("{reason}: sandbox property untested — set SOFTFIG_SANDBOX_SKIP=1 to skip explicitly");
-    }
-}
+#[path = "../../../test-support/sandbox_skip.rs"]
+mod sandbox_skip;
+use sandbox_skip::loud_skip;
 
 /// `true` when a `systemd-run --user` unit can't run, after a loud skip.
 fn systemd_skip() -> bool {

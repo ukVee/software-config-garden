@@ -166,6 +166,8 @@ cargo run -p softfig-cli -- vault --help
 cargo run -p softfig-cli -- init --help
 ```
 
+Sandbox-dependent tests (bwrap + user namespaces, `git`, `python3`, `systemd-run --user`, mDNS loopback, the `softfig-sandbox-init` helper) **fail loud** when a precondition is missing — a skipped sandbox property must never read as `ok`. To skip them knowingly on a host that cannot run them, set exactly `SOFTFIG_SANDBOX_SKIP=1` (any other value, including `0`, is not an opt-out); each skip prints a `SKIPPED:` line (`-- --nocapture`). CI installs the preconditions and leaves the variable unset. The policy lives in `test-support/sandbox_skip.rs`, `#[path]`-included by each such test file.
+
 Tests use minimum Argon2id cost (`m_cost=8 KiB, t_cost=1, p_cost=1`) so the suite runs in <1 second; production defaults are OWASP 2023.
 
 ## CLI surface

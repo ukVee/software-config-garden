@@ -5,8 +5,9 @@
 //! them fails here instead of on the two-device smoke.
 //!
 //! Multicast is not guaranteed on a build host (containers, CI, a downed
-//! interface), so when mDNS cannot be exercised the test **skips loudly**:
-//! `SKIPPED:` on stderr, visible with `--nocapture`. It never skips silently.
+//! interface). When mDNS cannot be exercised the test fails loud, like every
+//! sandbox-dependent test; only an explicit `SOFTFIG_SANDBOX_SKIP=1` turns that
+//! into a `SKIPPED:` line on stderr. It never skips silently.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -14,13 +15,17 @@ use std::time::Duration;
 use mdns_sd::{IfKind, ServiceDaemon};
 use softfig_net::discovery::{announce_runner, find_runner, RunnerAdvertisement};
 
-/// A loopback-only daemon, or `None` (with the loud skip printed) when this host
-/// cannot run one.
+#[path = "../../../test-support/sandbox_skip.rs"]
+mod sandbox_skip;
+use sandbox_skip::loud_skip;
+
+/// A loopback-only daemon, or `None` (the opted-out loud skip) when this host
+/// cannot run one; without the opt-out an unusable host panics.
 fn loopback_daemon(role: &str) -> Option<ServiceDaemon> {
     let daemon = match ServiceDaemon::new() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("SKIPPED: mdns_loopback: no mDNS {role} daemon on this host: {e}");
+            loud_skip(&format!("mdns_loopback: no mDNS {role} daemon on this host: {e}"));
             return None;
         }
     };
@@ -28,7 +33,7 @@ fn loopback_daemon(role: &str) -> Option<ServiceDaemon> {
         .disable_interface(IfKind::All)
         .and_then(|()| daemon.enable_interface(IfKind::LoopbackV4));
     if let Err(e) = pinned {
-        eprintln!("SKIPPED: mdns_loopback: cannot pin the {role} daemon to loopback: {e}");
+        loud_skip(&format!("mdns_loopback: cannot pin the {role} daemon to loopback: {e}"));
         return None;
     }
     Some(daemon)
@@ -63,10 +68,15 @@ fn a_requester_browse_finds_an_announced_runner_by_signing_device() {
     let found = find_runner(&requester, &ad.fingerprint(), Duration::from_secs(8)).expect("browse");
     match found {
         Some(endpoint) => assert_eq!(endpoint, "127.0.0.1:9217"),
-        None => eprintln!(
-            "SKIPPED: mdns_loopback: announced on loopback but nothing was browsed within 8s \
-             — multicast loopback delivery is unavailable on this host"
-        ),
+        None => {
+            let _ = loud_skip(
+                "mdns_loopback: announced on loopback but nothing was browsed within 8s \
+                 — multicast loopback delivery is unavailable on this host",
+            );
+            let _ = runner.shutdown();
+            let _ = requester.shutdown();
+            return;
+        }
     }
 
     // A different signing device must not be matched by the same browse.
