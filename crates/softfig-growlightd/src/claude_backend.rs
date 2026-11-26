@@ -1380,7 +1380,11 @@ impl BackendFlavor for ClaudeFlavor {
         Ok(())
     }
 
-    fn generate_preapproval(&self, agent: &str) -> Result<AgentPaths, SpawnError> {
+    fn generate_preapproval(
+        &self,
+        agent: &str,
+        _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+    ) -> Result<AgentPaths, SpawnError> {
         self.preapproval.generate(agent).map_err(|e| {
             SpawnError(format!(
                 "pre-approval generation failed for agent {agent}: {e}"

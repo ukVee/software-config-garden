@@ -107,7 +107,9 @@ pub struct Rule {
 }
 
 impl Rule {
-    fn new(action: &str, resource: impl Into<String>, effect: Effect) -> Self {
+    /// One rule. The floor's own rules come from [`floor`]; this is for the
+    /// rules a caller appends after it ([`crate::agents::guard_rules`]).
+    pub fn new(action: &str, resource: impl Into<String>, effect: Effect) -> Self {
         Self {
             action: action.to_string(),
             resource: resource.into(),

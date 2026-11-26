@@ -19,7 +19,7 @@
 //!   `compat` (the build stamp and version handshake, release-pipeline).
 //!
 //! What is left here is the daemon-shared garden code: `backlog_doc`, `baton`,
-//! `claude_profiles`, `item_meta`, `item_repo`, `member`, `model_choice`,
+//! `agents` (the shared harness-config renderer), `claude_profiles`, `item_meta`, `item_repo`, `member`, `model_choice`,
 //! `opencode`, `slot_name`, `testing`, `tz`, `usage`, the `queue_v2` state-file
 //! half (`validate`, and the IO-bound `migrate` plan) and the `fleet` item-doc
 //! scanner.
@@ -31,6 +31,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod agents;
 pub mod backlog_doc;
 pub mod baton;
 pub mod claude_profiles;

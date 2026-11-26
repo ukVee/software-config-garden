@@ -25,6 +25,7 @@ use softfig_ipc::{
     ClientError, ErrorKind, NoRuntimeDir, Request, growlightd_runtime_socket_path, runtime_socket_path,
     baton::parse_baton,
     claude_profiles,
+    depth::{DepthConfig, Harness},
     growlightd::{
         self, AgentDeltaKind, BuildCapsSummary, Event, FleetStatusReply, ForceStopArgs,
         PausedReply, QueueShowEntry, QueueShowReply, ResumeItemArgs, ResumeItemReply,
@@ -571,6 +572,16 @@ fn start(args: StartArgs) -> Result<()> {
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         &home_dir()?,
     );
+    // The garden's `[depth]` switches for this model (spec-depth §8b). A table
+    // that doesn't parse falls back to the compiled defaults, which carry every
+    // guard, and says so.
+    let depth = DepthConfig::load(&garden_root).unwrap_or_else(|e| {
+        eprintln!("warning: {e}; the opencode config uses the compiled [depth] defaults");
+        DepthConfig::default()
+    });
+    let switches = depth
+        .resolve(Harness::Opencode, Some(choice.opencode_model()))
+        .switches;
     let opencode_cfg = opencode_context(&garden_root, &claude_projects).and_then(|context| {
         opencode_config(&OpencodeConfigInputs {
             agent_name: AGENT_NAME,
@@ -583,6 +594,7 @@ fn start(args: StartArgs) -> Result<()> {
             opencode_data: &opencode_data,
             model: choice.opencode_model(),
             variant: choice.variant.as_deref(),
+            switches: &switches,
         })
     });
     match backend {

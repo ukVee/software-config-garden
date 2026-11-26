@@ -77,6 +77,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use softfig_ipc::agents;
+use softfig_ipc::depth::{DepthConfig, Harness, Switches};
 use softfig_ipc::opencode::{context, file_ref, floor, Context, Floor, MemoryPolicy, Posture};
 
 use crate::preapproval::{agent_paths, validate_agent_id, write_file, AgentPaths, GenError};
@@ -164,7 +166,13 @@ impl OpencodePreApproval {
     /// The agent id doubles as the opencode **agent name** (`agents.<id>`, and
     /// what the argv passes to `--agent`), so one member id names its runtime dir,
     /// its baton, and its agent block.
-    pub fn generate(&self, agent: &str) -> Result<AgentPaths, GenError> {
+    ///
+    /// `model` is the `provider/model` this spawn runs, for the garden's
+    /// `[depth.model."…"]` switches. The `[depth]` table is read per spawn, like
+    /// the memory context; one that doesn't parse falls back to the compiled
+    /// defaults (every guard on) with an operator line on stderr, rather than
+    /// hold the fleet on a typo.
+    pub fn generate(&self, agent: &str, model: Option<&str>) -> Result<AgentPaths, GenError> {
         validate_agent_id(agent)?;
         let paths = agent_paths(&self.agents_dir, agent);
         // Defense-in-depth on the locked decision: never write under ~/.claude,
@@ -181,6 +189,13 @@ impl OpencodePreApproval {
             memory: MEMBER_MEMORY,
         })
         .map_err(GenError::Context)?;
+        let switches = DepthConfig::load(&self.garden_root)
+            .unwrap_or_else(|e| {
+                eprintln!("growlightd: {e}; member {agent} gets the compiled [depth] defaults");
+                DepthConfig::default()
+            })
+            .resolve(Harness::Opencode, model)
+            .switches;
         // Rendered before anything touches the filesystem, so a bad floor leaves
         // no half-written member dir behind.
         let config = opencode_json(&AgentInputs {
@@ -192,6 +207,7 @@ impl OpencodePreApproval {
             claude_projects: &self.claude_projects(),
             opencode_data: &self.opencode_data,
             mcp_bin: &self.mcp_bin,
+            switches: &switches,
         })?;
         fs::create_dir_all(&paths.dir)
             .map_err(|e| GenError::io("create agent dir", &paths.dir, e))?;
@@ -225,6 +241,9 @@ struct AgentInputs<'a> {
     opencode_data: &'a Path,
     /// The `softfig-mcp` binary the project-scoped `mcp` block runs.
     mcp_bin: &'a Path,
+    /// The member's `[depth]` switches (harness opencode, its model): the
+    /// shared renderer's `compaction`, `codemode` and guard rules.
+    switches: &'a Switches,
 }
 
 /// Render a headless member's `opencode.json`. Pure — builds the string, never
@@ -254,7 +273,9 @@ fn opencode_json(cfg: &AgentInputs<'_>) -> Result<String, GenError> {
         system.push_str(cfg.context);
     }
 
-    let permissions = floor(
+    // The shared floor, then the switches' guard rules after it (the legacy
+    // queue verbs and the secret reads denied), so those are the last match.
+    let mut permissions = floor(
         Posture::Headless,
         &Floor {
             runtime_root: cfg.runtime_root,
@@ -264,32 +285,38 @@ fn opencode_json(cfg: &AgentInputs<'_>) -> Result<String, GenError> {
         },
     )
     .map_err(GenError::Floor)?;
+    permissions.extend(agents::guard_rules(cfg.switches));
 
     // No `model` key: `run` ignores the agent's model on 2.x, so the member's
     // model rides argv (see the module doc). A key here would be dead config that
     // reads as if it pinned something. No agent-level `permissions` either: the
     // floor is top-level so it also governs the subagents (see the module doc).
-    let mut agents = serde_json::Map::new();
-    agents.insert(
+    let mut agent_blocks = serde_json::Map::new();
+    agent_blocks.insert(
         cfg.agent_name.to_string(),
         serde_json::json!({ "mode": AGENT_MODE, "system": system }),
     );
 
-    let v = serde_json::json!({
-        "$schema": "https://opencode.ai/config.json",
+    // The mcp block (with this member's identity) and `compaction` come from the
+    // shared renderer, so the semi-auto loop and a member can't drift on them.
+    let mut v = serde_json::json!({
+        "$schema": agents::OPENCODE_SCHEMA,
         "permissions": permissions,
         "mcp": {
             "servers": {
-                "softfig-mcp": {
-                    "type": "local",
-                    "command": [ cfg.mcp_bin.display().to_string() ],
-                    "environment": { softfig_ipc::MEMBER_ENV: cfg.agent_name },
-                }
+                (agents::MCP_SERVER): agents::softfig_mcp_server(
+                    cfg.mcp_bin,
+                    Some(cfg.agent_name),
+                    cfg.switches,
+                ),
             }
         },
-        "agents": Value::Object(agents),
+        "agents": Value::Object(agent_blocks),
     });
-    Ok(format!("{}\n", serde_json::to_string_pretty(&v).unwrap()))
+    if let Some(c) = agents::compaction(cfg.switches) {
+        v["compaction"] = c;
+    }
+    Ok(agents::pretty(&v))
 }
 
 #[cfg(test)]
@@ -311,7 +338,7 @@ mod tests {
     fn generated(agent: &str) -> (Value, AgentPaths, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let agents = tmp.path().join("softfig/growlight/agents");
-        let paths = pre(&agents).generate(agent).expect("generates");
+        let paths = pre(&agents).generate(agent, None).expect("generates");
         let raw = fs::read_to_string(&paths.opencode_config).unwrap();
         (serde_json::from_str(&raw).expect("emitted JSON parses"), paths, tmp)
     }
@@ -355,6 +382,18 @@ mod tests {
                 "edit * deny",
                 "edit /home/u/.config/softfig/** allow",
                 "edit /home/u/.claude/projects/** deny",
+                // The shared renderer's guard rules, last (spec-depth §6, §9).
+                "softfig-mcp_add_backlog_item * deny",
+                "softfig-mcp_add_slice * deny",
+                "softfig-mcp_reorder_backlog_item * deny",
+                "softfig-mcp_set_item_status * deny",
+                "read */.ssh/* deny",
+                "read */.gnupg/* deny",
+                "read */.credentials.json deny",
+                "read */opencode/auth.json deny",
+                "read */.softfig/* deny",
+                "read */softfig/peers/* deny",
+                "read */secrets.toml deny",
             ],
         );
         // Top level, NOT on the agent: top-level rules govern every agent the
@@ -446,7 +485,7 @@ mod tests {
             )
         }
         fn system(&self, agent: &str) -> String {
-            let paths = self.pre().generate(agent).expect("generates");
+            let paths = self.pre().generate(agent, None).expect("generates");
             let v: Value =
                 serde_json::from_str(&fs::read_to_string(&paths.opencode_config).unwrap()).unwrap();
             v["agents"][agent]["system"].as_str().unwrap().to_string()
@@ -477,6 +516,44 @@ mod tests {
             "projects/{}/memory",
             g.root().display().to_string().replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
         )));
+    }
+
+    #[test]
+    fn the_gardens_depth_switches_reach_the_member_for_its_model() {
+        let g = Garden::new(false);
+        fs::create_dir_all(g.root().join("config")).unwrap();
+        fs::write(
+            g.root().join("config/growlight.toml"),
+            "[depth.model.\"llm-router/*\"]\ncodemode = false\nsecret_guard = false\n",
+        )
+        .unwrap();
+        let config = |model: Option<&str>| -> Value {
+            let paths = g.pre().generate("a", model).unwrap();
+            serde_json::from_str(&fs::read_to_string(&paths.opencode_config).unwrap()).unwrap()
+        };
+        let reads_denied = |v: &Value| {
+            v["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["resource"] == "*/.ssh/*")
+        };
+
+        let qwen = config(Some("llm-router/qwen3.6-mtp-96k"));
+        assert_eq!(qwen["mcp"]["servers"]["softfig-mcp"]["codemode"], false);
+        assert!(!reads_denied(&qwen));
+        // Another model, or none, keeps the compiled defaults.
+        for other in [config(Some("deepseek/deepseek-flash")), config(None)] {
+            assert!(other["mcp"]["servers"]["softfig-mcp"].get("codemode").is_none());
+            assert!(reads_denied(&other));
+        }
+
+        // A typo falls back to the defaults, every guard on, rather than hold the
+        // fleet.
+        fs::write(g.root().join("config/growlight.toml"), "[depth]\nwrite_gaurd = 1\n").unwrap();
+        let v = config(Some("llm-router/qwen3.6-mtp-96k"));
+        assert!(reads_denied(&v));
+        assert_eq!(v["compaction"]["auto"], false);
     }
 
     #[test]
@@ -514,7 +591,7 @@ mod tests {
             "/home/u/.claude",
             "/home/u/.local/share/opencode",
         );
-        let err = g.generate("a1").expect_err("a `}` would cut the {file:} short");
+        let err = g.generate("a1", None).expect_err("a `}` would cut the {file:} short");
         assert!(matches!(err, GenError::Context(_)), "{err}");
         assert!(err.to_string().starts_with("opencode session context: protocol "), "{err}");
         assert!(!agents.exists(), "no member dir is left behind");
@@ -550,7 +627,7 @@ mod tests {
             // The rest of the config keeps its shape: the same top-level keys.
             let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
             keys.sort_unstable();
-            assert_eq!(keys, ["$schema", "agents", "mcp", "permissions"], "{agent}");
+            assert_eq!(keys, ["$schema", "agents", "compaction", "mcp", "permissions"], "{agent}");
         }
     }
 
@@ -570,7 +647,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let agents = tmp.path().join("softfig/growlight/agents");
         let paths = pre(&agents)
-            .generate("builder")
+            .generate("builder", None)
             .expect("generates");
 
         assert_eq!(paths.dir, agents.join("builder"));
@@ -591,9 +668,9 @@ mod tests {
     fn generate_is_idempotent_so_a_reroll_relays_the_pre_approval() {
         let tmp = tempfile::tempdir().unwrap();
         let g = pre(&tmp.path().join("agents"));
-        let first = g.generate("a1").unwrap();
+        let first = g.generate("a1", None).unwrap();
         let before = fs::read_to_string(&first.opencode_config).unwrap();
-        let second = g.generate("a1").unwrap();
+        let second = g.generate("a1", None).unwrap();
         assert_eq!(first, second);
         assert_eq!(before, fs::read_to_string(&second.opencode_config).unwrap());
     }
@@ -605,7 +682,7 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "../escape", "x\0y"] {
             assert!(
                 matches!(
-                    g.generate(bad),
+                    g.generate(bad, None),
                     Err(GenError::BadAgentId(_))
                 ),
                 "an unsafe id {bad:?} is rejected, not written",
@@ -629,7 +706,7 @@ mod tests {
         );
         assert!(
             matches!(
-                g.generate("a1"),
+                g.generate("a1", None),
                 Err(GenError::ClaudeDir(_))
             ),
             "a target under ~/.claude is refused, not written",
@@ -652,7 +729,7 @@ mod tests {
             "/home/u/.claude",
             "/home/u/.local/share/opencode",
         );
-        let err = g.generate("a1").expect_err("a relative floor root is refused");
+        let err = g.generate("a1", None).expect_err("a relative floor root is refused");
         assert!(matches!(err, GenError::Floor(_)), "{err}");
         assert!(
             err.to_string().starts_with("opencode permission floor: runtime_root growlight is not absolute"),
@@ -670,7 +747,7 @@ mod tests {
         let g = pre(&blocker);
         assert!(
             matches!(
-                g.generate("a1"),
+                g.generate("a1", None),
                 Err(GenError::Io { .. })
             ),
             "an un-creatable dir fails closed",

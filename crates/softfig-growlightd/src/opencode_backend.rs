@@ -796,9 +796,14 @@ fn opencode_command_argv(
 const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG";
 
 impl BackendFlavor for OpencodeFlavor {
-    fn generate_preapproval(&self, agent: &str) -> Result<AgentPaths, SpawnError> {
+    fn generate_preapproval(
+        &self,
+        agent: &str,
+        choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+    ) -> Result<AgentPaths, SpawnError> {
+        let model = self.selection(choice).model;
         self.preapproval
-            .generate(agent)
+            .generate(agent, Some(&model))
             .map_err(|e| {
                 SpawnError(format!(
                     "opencode pre-approval generation failed for agent {agent}: {e}"

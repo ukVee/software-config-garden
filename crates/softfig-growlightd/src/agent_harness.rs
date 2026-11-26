@@ -409,8 +409,15 @@ pub trait BackendFlavor: std::fmt::Debug + Send + Sync {
     /// headless agent errors out on the first un-approved tool, so an agent whose
     /// pre-approval can't be written must NOT be spawned. The `Err` becomes the
     /// [`SpawnError`] the drive loop surfaces as an operator alert — the flavor
-    /// owns the message so it can name its own generator.
-    fn generate_preapproval(&self, agent: &str) -> Result<AgentPaths, SpawnError>;
+    /// owns the message so it can name its own generator. `choice` is the same
+    /// per-spawn model [`command_argv`](Self::command_argv) gets, so a config
+    /// that depends on the model (opencode's `[depth.model."…"]` switches) is
+    /// generated for the model the member actually runs.
+    fn generate_preapproval(
+        &self,
+        agent: &str,
+        choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+    ) -> Result<AgentPaths, SpawnError>;
 
     /// The command argv (program first) that goes AFTER `systemd-run … --`, given
     /// the agent being launched and the paths this spawn's pre-approval just
@@ -942,7 +949,9 @@ impl Harness {
         // a spawned-but-doomed session). Regenerated every spawn, so a re-roll
         // re-lays the current pre-approval. The generated paths are the spec's
         // (derived identically at assembly); we shell the freshly-written ones.
-        let paths = self.flavor.generate_preapproval(&spec.agent)?;
+        let paths = self
+            .flavor
+            .generate_preapproval(&spec.agent, spec.model.as_ref())?;
         // Launch wrapped in a per-agent transient systemd user scope so the
         // child's whole `agent → cargo → rustc` tree is in its OWN cgroup, not
         // `softfig-growlightd.service`'s (incident growlightd-resource-down-build).
@@ -1463,7 +1472,11 @@ mod tests {
             fn finish(&self, _at: i64) {}
         }
         impl BackendFlavor for Counting {
-            fn generate_preapproval(&self, agent: &str) -> Result<AgentPaths, SpawnError> {
+            fn generate_preapproval(
+                &self,
+                agent: &str,
+                _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+            ) -> Result<AgentPaths, SpawnError> {
                 Ok(crate::preapproval::agent_paths(&self.agents, agent))
             }
             fn command_argv(

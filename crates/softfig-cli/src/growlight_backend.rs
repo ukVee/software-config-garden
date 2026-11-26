@@ -14,7 +14,9 @@ use std::process::Command;
 
 use anyhow::Result;
 use serde_json::Value;
+use softfig_ipc::agents;
 use softfig_ipc::claude_profiles::{CONFIG_DIR_ENV, SlotDir};
+use softfig_ipc::depth::Switches;
 use softfig_ipc::opencode::{
     Context as SessionContext, Floor, MemoryPolicy, Posture, context, file_ref, floor,
 };
@@ -254,19 +256,16 @@ pub struct OpencodeConfigInputs<'a> {
     /// The resolved opencode `variant`, rendered as the model's `#variant` suffix
     /// and omitted when `None`.
     pub variant: Option<&'a str>,
+    /// The session's `[depth]` switches (harness opencode, this model), which
+    /// decide the shared renderer's `compaction`, `codemode` and guard rules
+    /// (`softfig_ipc::agents`).
+    pub switches: &'a Switches,
 }
 
-/// The protocol §2b override an opencode session gets ahead of its step-0 line.
-/// `usage.json` is written only by Claude Code's statusline, so here it reports
-/// the Claude subscription's rate windows and says nothing about this session's
-/// provider.
-pub const OPENCODE_BUDGET_NOTE: &str = "§2b ON THIS BACKEND: `usage.json` is written by \
-    Claude Code's statusline, so it holds the Claude subscription's rate windows, not this \
-    opencode session's. They do not bind you: never halt on them, and omit `session_5h_pct` \
-    / `session_7d_pct` from the baton head, saying in prose that this backend's rate windows \
-    are not read. A baton a Claude session left HALTED_RATE_LIMIT on a Claude window is \
-    resumable here immediately; set it IN_PROGRESS and run its NEXT ACTION. The context \
-    budget (§2) still applies.";
+/// The protocol §2b overlay, now rendered by the shared renderer
+/// ([`softfig_ipc::agents`]); re-exported so this module's call sites and tests
+/// keep their name.
+pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
 
 /// Generate the opencode-native equivalent of claude's `loop.json` + `mcp.json`:
 /// an `opencode.json` (loaded via `OPENCODE_CONFIG=<path>` — opencode's analog of
@@ -340,6 +339,7 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         opencode_data,
         model,
         variant,
+        switches,
     } = *cfg;
 
     // The system prompt: the protocol by reference (opencode expands `{file:…}`
@@ -366,7 +366,9 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         system.push_str(context);
     }
 
-    let permissions = floor(
+    // The shared floor, then the switches' guard rules after it (the legacy
+    // queue verbs and the secret reads denied), so those are the last match.
+    let mut permissions = floor(
         Posture::Interactive,
         &Floor {
             runtime_root,
@@ -375,15 +377,16 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
             memory: INTERACTIVE_MEMORY,
         },
     )?;
+    permissions.extend(agents::guard_rules(switches));
 
-    let mut agents = serde_json::Map::new();
-    agents.insert(
+    let mut agent_blocks = serde_json::Map::new();
+    agent_blocks.insert(
         agent_name.to_string(),
         serde_json::json!({ "mode": "primary", "system": system }),
     );
 
-    let v = serde_json::json!({
-        "$schema": "https://opencode.ai/config.json",
+    let mut v = serde_json::json!({
+        "$schema": agents::OPENCODE_SCHEMA,
         // Top-level, where 2.x honors it (see the doc above). No variant → the bare
         // id, which leaves the model on its own default variant.
         "model": opencode_model_ref(model, variant),
@@ -394,15 +397,16 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         "permissions": permissions,
         "mcp": {
             "servers": {
-                "softfig-mcp": {
-                    "type": "local",
-                    "command": [ mcp_bin.display().to_string() ],
-                }
+                (agents::MCP_SERVER): agents::softfig_mcp_server(mcp_bin, None, switches),
             }
         },
-        "agents": Value::Object(agents),
+        "agents": Value::Object(agent_blocks),
     });
-    Ok(format!("{}\n", serde_json::to_string_pretty(&v).unwrap()))
+    // Under a token budget the session's own stop comes first (spec-depth §7.1).
+    if let Some(c) = agents::compaction(switches) {
+        v["compaction"] = c;
+    }
+    Ok(agents::pretty(&v))
 }
 
 #[cfg(test)]
@@ -509,6 +513,9 @@ mod tests {
     /// The generator's inputs with the paths a given test doesn't care about
     /// already filled in, so each test states only what it is actually asserting.
     fn opencode_inputs<'a>(model: &'a str, variant: Option<&'a str>) -> OpencodeConfigInputs<'a> {
+        static SWITCHES: std::sync::LazyLock<Switches> = std::sync::LazyLock::new(|| {
+            Switches::defaults_for(softfig_ipc::depth::Harness::Opencode)
+        });
         OpencodeConfigInputs {
             agent_name: "softfig-loop",
             protocol: Path::new("/g/growlight/protocol.md"),
@@ -520,6 +527,7 @@ mod tests {
             opencode_data: Path::new("/home/u/.local/share/opencode"),
             model,
             variant,
+            switches: &SWITCHES,
         }
     }
 
@@ -620,8 +628,24 @@ mod tests {
                 "edit /* ask",
                 "edit /rt/** allow",
                 "edit /home/u/.claude/projects/** allow",
+                // The shared renderer's guard rules, after the floor so they are
+                // the last match (spec-depth §6, §9; `softfig_ipc::agents`).
+                "softfig-mcp_add_backlog_item * deny",
+                "softfig-mcp_add_slice * deny",
+                "softfig-mcp_reorder_backlog_item * deny",
+                "softfig-mcp_set_item_status * deny",
+                "read */.ssh/* deny",
+                "read */.gnupg/* deny",
+                "read */.credentials.json deny",
+                "read */opencode/auth.json deny",
+                "read */.softfig/* deny",
+                "read */softfig/peers/* deny",
+                "read */secrets.toml deny",
             ],
         );
+        // Under the opencode defaults (a token budget) compaction is off, so the
+        // session's own stop comes first (spec-depth §7.1).
+        assert_eq!(v["compaction"], serde_json::json!({"auto": false, "background": false}));
         // Top level, NOT on the agent, so a subagent or a Tab to `build` cannot
         // step outside it.
         assert!(v["agents"]["softfig-loop"].get("permissions").is_none(), "{v}");
@@ -637,7 +661,7 @@ mod tests {
             serde_json::from_str(&opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).unwrap())
                 .unwrap();
         assert_eq!(
-            rule_lines(&v).last().map(String::as_str),
+            rule_lines(&v).iter().rfind(|l| l.starts_with("edit ")).map(String::as_str),
             Some("edit /home/u/.claude/projects/** allow"),
         );
 
