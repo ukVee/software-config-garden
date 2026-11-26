@@ -64,6 +64,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// source transfer, and a requester that stopped reading its log stream.
 const IO_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The longest the source-bundle transfer may take in total (review 063 D6).
+/// The per-read [`IO_TIMEOUT`] bounds a silent peer, not one that trickles; this
+/// bounds the whole transfer, which holds an admission slot. A policy default:
+/// a bundle is the delta against the runner's mirror, so 30 minutes is generous
+/// even for a first full sync of a large tree over a slow link.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// The most connections that may sit in the handshake at once (M7). Past it a
 /// new connection is dropped on arrival, so a flood of idle sockets cannot
 /// exhaust the runner's threads.
@@ -105,6 +112,8 @@ pub struct WireServer {
     /// The unauthenticated-connection deadline and cap (M7).
     handshake_timeout: Duration,
     io_timeout: Duration,
+    /// Total time bound on the source-bundle transfer (D6).
+    transfer_timeout: Duration,
     max_unauth: usize,
     /// Connections currently in the handshake, against `max_unauth`.
     unauth: Arc<AtomicUsize>,
@@ -155,6 +164,7 @@ impl WireServer {
             heartbeat_interval: HEARTBEAT_INTERVAL,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             io_timeout: IO_TIMEOUT,
+            transfer_timeout: TRANSFER_TIMEOUT,
             max_unauth: MAX_UNAUTH_CONNS,
             unauth: Arc::new(AtomicUsize::new(0)),
             admission: Arc::new(Admission::new()),
@@ -199,9 +209,21 @@ impl WireServer {
         self.max_unauth = max_unauth;
     }
 
+    /// Set the total bound on a source-bundle transfer (tests). Default
+    /// [`TRANSFER_TIMEOUT`] (30 m).
+    pub fn set_transfer_timeout(&mut self, timeout: Duration) {
+        self.transfer_timeout = timeout;
+    }
+
     /// Set the queued-offer wait bound (tests). Default [`BUSY_TIMEOUT`] (5 m).
     pub fn set_busy_timeout(&mut self, timeout: Duration) {
         self.busy_timeout = timeout;
+    }
+
+    /// How many jobs hold an admission slot right now (tests assert a failed
+    /// transfer gave its slot back).
+    pub fn active_jobs(&self) -> u32 {
+        self.admission.active()
     }
 
     /// The bound address (useful for tests and for the mDNS announce).
@@ -283,7 +305,7 @@ impl WireServer {
         // The socket timeouts above bound each read, not the handshake: a peer
         // dripping a byte per interval resets them for ever. This bounds the
         // whole pre-auth phase (review 063 D1b / #193).
-        let deadline = HandshakeDeadline::start(&ctl, self.handshake_timeout);
+        let deadline = ConnDeadline::start(&ctl, self.handshake_timeout);
 
         let cert = StoredCert::load(&self.root.cert_toml())
             .map_err(|_| Error::Protocol("runner has no certificate (run `softfig runner enable`)".into()))?;
@@ -413,7 +435,7 @@ impl WireServer {
                                 }
                             }
                         };
-                        self.serve_source(session, &offer, &serve, on_batt, job, &cert)?;
+                        self.serve_source(session, &ctl, &offer, &serve, on_batt, job, &cert)?;
                     }
                     Some(reason) => {
                         session.send_frame(&Frame::job_reject(JobReject {
@@ -550,6 +572,7 @@ impl WireServer {
     fn prepare_source(
         &self,
         session: &mut softfig_net::NoiseSession<TcpStream>,
+        conn: &TcpStream,
         offer: &softfig_net::proto::JobOffer,
         serve: &ServeConfig,
         on_battery: bool,
@@ -640,14 +663,26 @@ impl WireServer {
 
         // Receive the bundle chunks (until the `last` flag) straight into a
         // file the ingest sandbox binds read-only. Writing bytes is not parsing
-        // them: nothing here looks inside the bundle.
+        // them: nothing here looks inside the bundle. The transfer holds an
+        // admission slot, so it is bounded in bytes (the job's scratch bound —
+        // the bundle lives in scratch) and in total time, not only per read
+        // (review 063 D6). Either failure ends the job, and the slot with it.
         let bundle_dir = job_dir.join("bundle-in");
         std::fs::create_dir_all(&bundle_dir)?;
         {
+            let _deadline = ConnDeadline::start(conn, self.transfer_timeout);
             let mut file = std::fs::File::create(bundle_dir.join(source_step::BUNDLE_FILE))?;
+            let mut received: u64 = 0;
             loop {
                 match session.recv_frame()?.kind {
                     Some(frame::Kind::SourceChunk(c)) => {
+                        received = received.saturating_add(c.payload.len() as u64);
+                        if received > ctx.scratch_size {
+                            return Err(Error::Protocol(format!(
+                                "source bundle exceeds the {}-byte scratch bound",
+                                ctx.scratch_size
+                            )));
+                        }
                         std::io::Write::write_all(&mut file, &c.payload)?;
                         if c.last {
                             break;
@@ -738,6 +773,7 @@ impl WireServer {
     fn serve_source(
         &self,
         mut session: softfig_net::NoiseSession<TcpStream>,
+        conn: &TcpStream,
         offer: &softfig_net::proto::JobOffer,
         serve: &ServeConfig,
         on_battery: bool,
@@ -748,7 +784,7 @@ impl WireServer {
         let logs = job.logs.clone();
 
         let Prepared { source_id, repo_key, mut ctx, job_dir } =
-            match self.prepare_source(&mut session, offer, serve, on_battery, key, &job) {
+            match self.prepare_source(&mut session, conn, offer, serve, on_battery, key, &job) {
                 Ok(SourceOutcome::Ready(p)) => *p,
                 Ok(SourceOutcome::Mismatch) => {
                     // `prepare_source` already sent the reject itself.
@@ -1387,16 +1423,17 @@ fn heartbeat_frame(job_id: &[u8]) -> Frame {
     })
 }
 
-/// A total deadline on a connection's pre-auth phase. Socket read timeouts are
-/// per call, so a peer that sends one byte just inside each interval keeps a
-/// blocked handshake read alive indefinitely and pins an unauthenticated slot.
+/// A total deadline on one phase of a connection (the pre-auth handshake, the
+/// source transfer). Socket read timeouts are per call, so a peer that sends one
+/// byte just inside each interval keeps a blocked read alive indefinitely and
+/// pins an unauthenticated or admission slot.
 /// A watchdog thread shuts the socket down when the deadline passes before
 /// [`finish`](Self::finish) (or drop); the blocked read then fails at once.
-struct HandshakeDeadline {
+struct ConnDeadline {
     state: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
 
-impl HandshakeDeadline {
+impl ConnDeadline {
     fn start(conn: &TcpStream, limit: Duration) -> Self {
         let state = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         if let Ok(conn) = conn.try_clone() {
@@ -1424,7 +1461,7 @@ impl HandshakeDeadline {
     }
 }
 
-impl Drop for HandshakeDeadline {
+impl Drop for ConnDeadline {
     fn drop(&mut self) {
         self.finish();
     }

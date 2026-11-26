@@ -102,6 +102,12 @@ toolchains = ["rust"]
 egress = ["index.crates.io", "static.crates.io", "crates.io", "github.com", "codeload.github.com"]
 ```
 
+`scratch_max` also bounds the source-bundle upload: the bundle is written into
+the job's scratch dir, so a requester that streams more than `scratch_max` bytes
+is cut off and the job reads as lost. The whole transfer is also limited to 30
+minutes (a compiled-in default, not a `[serve]` key), so a requester that
+trickles bytes cannot hold an admission slot indefinitely.
+
 ## Hardening (provisional)
 
 `packaging/systemd/softfig-runnerd.service` carries a **provisional** hardening

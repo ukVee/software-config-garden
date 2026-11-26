@@ -236,6 +236,22 @@ impl RunnerFixture {
         accept.save(&self.root.accept_toml()).unwrap();
     }
 
+    /// [`Self::serve_one`], reporting the connection's error line (nothing is
+    /// sent when the connection ended cleanly).
+    fn serve_one_logged(&self) -> std::sync::mpsc::Receiver<String> {
+        let s = Arc::clone(&self.server);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stream = testing::accept_within(s.listener(), "runner");
+            let mut log = Vec::new();
+            s.serve_logged(stream, &mut log);
+            if !log.is_empty() {
+                let _ = tx.send(String::from_utf8_lossy(&log).into_owned());
+            }
+        });
+        rx
+    }
+
     /// Spawn a thread that accepts one connection and serves it.
     fn serve_one(&self) {
         let s = Arc::clone(&self.server);
@@ -2500,6 +2516,68 @@ fn a_byte_drip_handshake_is_cut_off_at_the_total_deadline() {
         .recv_timeout(Duration::from_secs(3))
         .expect("the drip must be cut off at the total handshake deadline");
     assert!(log.contains("softfig-runnerd: connection from"), "log: {log:?}");
+}
+
+/// D6 (review 063): the source transfer is bounded in bytes. The bundle lands in
+/// the job's scratch dir, so `scratch_max` is its cap; a requester that streams
+/// past it is cut off with a `lost` job instead of filling the disk.
+#[test]
+fn an_oversized_bundle_is_refused_at_the_scratch_bound() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(0x7A, 0x7B);
+    let fx = RunnerFixture::new([0x7A; 16], NOW + 90 * 24 * 60 * 60);
+    fx.grant(&req);
+    let mut serve = ServeConfig::load(&fx.root.serve_toml()).unwrap();
+    serve.scratch_max = "1M".into();
+    serve.save(&fx.root.serve_toml()).unwrap();
+    let conn_log = fx.serve_one_logged();
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([0x7A; 32]);
+    let mut offer = snap.offer();
+    req.sign_offer(&mut offer, &fx);
+    // The runner stops reading at the cap, so the tail of this write may fail.
+    let _ = softfig_net::run_job(&mut session, &offer, |_haves| -> softfig_source::Result<Vec<u8>> {
+        Ok(vec![0u8; 3 * 1024 * 1024])
+    });
+    let log = conn_log
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the runner must end the connection at the bundle cap");
+    assert!(log.contains("exceeds the 1048576-byte scratch bound"), "log: {log:?}");
+}
+
+/// D6: the transfer is also bounded in total time. A requester that is accepted
+/// and then trickles (here: goes quiet, with the socket open) is cut off at the
+/// transfer deadline rather than after the 120 s per-read timeout, and the
+/// admission slot it held is released with the connection.
+#[test]
+fn a_stalled_bundle_transfer_is_cut_off_at_the_total_deadline() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(0x7C, 0x7D);
+    let fx = RunnerFixture::new_tweaked([0x7C; 16], NOW + 90 * 24 * 60 * 60, |s| {
+        s.set_transfer_timeout(Duration::from_millis(500));
+    });
+    fx.grant(&req);
+    let conn_log = fx.serve_one_logged();
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([0x7C; 32]);
+    let mut offer = snap.offer();
+    req.sign_offer(&mut offer, &fx);
+    std::thread::spawn(move || {
+        let _ = softfig_net::run_job(&mut session, &offer, |_haves| -> softfig_source::Result<Vec<u8>> {
+            std::thread::sleep(Duration::from_secs(8));
+            Ok(Vec::new())
+        });
+    });
+    conn_log
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a stalled transfer must be cut off at the total transfer deadline");
+    assert_eq!(fx.server.active_jobs(), 0, "the stalled job's slot must be released");
 }
 
 // --- M3: revocation reaches requesters; a re-keyed runner is re-learned -------
