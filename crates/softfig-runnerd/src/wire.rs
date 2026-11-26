@@ -280,6 +280,10 @@ impl WireServer {
         ctl.set_read_timeout(Some(self.handshake_timeout))?;
         ctl.set_write_timeout(Some(self.handshake_timeout))?;
         let _ = softfig_net::enable_keepalive(&ctl);
+        // The socket timeouts above bound each read, not the handshake: a peer
+        // dripping a byte per interval resets them for ever. This bounds the
+        // whole pre-auth phase (review 063 D1b / #193).
+        let deadline = HandshakeDeadline::start(&ctl, self.handshake_timeout);
 
         let cert = StoredCert::load(&self.root.cert_toml())
             .map_err(|_| Error::Protocol("runner has no certificate (run `softfig runner enable`)".into()))?;
@@ -309,6 +313,7 @@ impl WireServer {
         // Verify the requester's identity<->static binding before trusting the
         // claimed device_id for the allowlist + signature checks.
         let device_id = self.verify_requester(&session)?;
+        deadline.finish();
         drop(slot);
         ctl.set_read_timeout(Some(self.io_timeout))?;
         ctl.set_write_timeout(Some(self.io_timeout))?;
@@ -1380,6 +1385,49 @@ fn heartbeat_frame(job_id: &[u8]) -> Frame {
         state: JobState::Running as u32,
         detail: HEARTBEAT_DETAIL.into(),
     })
+}
+
+/// A total deadline on a connection's pre-auth phase. Socket read timeouts are
+/// per call, so a peer that sends one byte just inside each interval keeps a
+/// blocked handshake read alive indefinitely and pins an unauthenticated slot.
+/// A watchdog thread shuts the socket down when the deadline passes before
+/// [`finish`](Self::finish) (or drop); the blocked read then fails at once.
+struct HandshakeDeadline {
+    state: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl HandshakeDeadline {
+    fn start(conn: &TcpStream, limit: Duration) -> Self {
+        let state = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        if let Ok(conn) = conn.try_clone() {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let (done, cv) = &*state;
+                let guard = done.lock().unwrap_or_else(|e| e.into_inner());
+                let (done, timeout) = cv
+                    .wait_timeout_while(guard, limit, |finished| !*finished)
+                    .unwrap_or_else(|e| e.into_inner());
+                // Decided under the lock, so a `finish()` that won the race
+                // is never followed by a shutdown of an authenticated socket.
+                if timeout.timed_out() && !*done {
+                    let _ = conn.shutdown(std::net::Shutdown::Both);
+                }
+            });
+        }
+        Self { state }
+    }
+
+    fn finish(&self) {
+        let (done, cv) = &*self.state;
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+}
+
+impl Drop for HandshakeDeadline {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 /// One slot of the unauthenticated-connection budget, held until the requester

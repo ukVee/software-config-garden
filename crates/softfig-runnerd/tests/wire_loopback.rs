@@ -2466,6 +2466,42 @@ fn stalled_handshakes_time_out_and_the_unauthenticated_cap_holds() {
     assert!(log_a.contains("softfig-runnerd: connection from"), "log: {log_a:?}");
 }
 
+/// D1b / #193: the handshake deadline is total, not per read. A peer that
+/// drips one byte inside every per-read timeout is still cut off at the
+/// deadline, freeing its unauthenticated slot.
+#[test]
+fn a_byte_drip_handshake_is_cut_off_at_the_total_deadline() {
+    use std::io::Write;
+    let fx = RunnerFixture::new_tweaked([0x79; 16], NOW + 90 * 24 * 60 * 60, |s| {
+        s.set_handshake_limits(Duration::from_millis(500), 1);
+    });
+    let mut dripper = testing::connect_within(fx.addr(), "byte-drip client");
+    let conn = testing::accept_within(fx.server.listener(), "runner");
+    let server = Arc::clone(&fx.server);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = Vec::new();
+        server.serve_logged(conn, &mut log);
+        let _ = tx.send(String::from_utf8(log).unwrap());
+    });
+    // A length prefix promising a large handshake message, then one byte every
+    // 100 ms for 6 s — far inside the 500 ms per-read timeout, far past the
+    // 500 ms total.
+    std::thread::spawn(move || {
+        let _ = dripper.write_all(&[0xEA, 0x60]);
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(100));
+            if dripper.write_all(&[0u8]).is_err() {
+                break;
+            }
+        }
+    });
+    let log = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the drip must be cut off at the total handshake deadline");
+    assert!(log.contains("softfig-runnerd: connection from"), "log: {log:?}");
+}
+
 // --- M3: revocation reaches requesters; a re-keyed runner is re-learned -------
 
 impl RunnerFixture {
