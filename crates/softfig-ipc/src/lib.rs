@@ -34,6 +34,7 @@
 pub mod backlog_doc;
 pub mod baton;
 pub mod claude_profiles;
+pub mod depth;
 pub mod fleet;
 pub mod item_meta;
 pub mod item_repo;
