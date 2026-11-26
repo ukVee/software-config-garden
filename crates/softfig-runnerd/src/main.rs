@@ -243,20 +243,10 @@ fn run_job_mode(spec_path: &Path, result_path: &Path) -> Result<u8, String> {
     let bins = softfig_runnerd::SandboxBinaries::next_to_runnerd()
         .map_err(|e| format!("resolve helper bins: {e}"))?;
     let serve = softfig_runnerd::ServeConfig {
-        egress: spec.egress,
+        egress: spec.egress.clone(),
         ..Default::default()
     };
-    let offer = softfig_net::proto::JobOffer {
-        cmd: spec.cmd,
-        env: spec
-            .env
-            .into_iter()
-            .map(|e| softfig_net::proto::EnvEntry { name: e.name, value: e.value })
-            .collect(),
-        network: spec.network,
-        artifacts: spec.artifacts,
-        ..Default::default()
-    };
+    let offer = spec.to_offer();
 
     // The run step's output is streamed, framed, to `run.log` beside the result,
     // so the runner can stream it back after the unit completes (unit-mode log

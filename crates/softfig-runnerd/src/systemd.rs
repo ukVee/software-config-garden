@@ -410,6 +410,58 @@ pub struct JobSpec {
     pub network: String,
     /// The declared artifact globs.
     pub artifacts: Vec<String>,
+    /// `"none" | "egress"`-style fetch kind. No serde default: an absent
+    /// field must fail the parse, never fall back to "fetch" (review 063 D1).
+    pub fetch: String,
+    /// `"fresh" | "shared"` target-cache kind (same no-default rule).
+    pub cache: String,
+    /// The offer's job id (`SOFTFIG_JOB_ID`).
+    pub job_id: Vec<u8>,
+}
+
+impl JobSpec {
+    /// The payload's spec for `offer`. Every offer field the executor reads
+    /// must be carried here — [`JobSpec::to_offer`] is its inverse, and the
+    /// round-trip test below pins the pair.
+    pub fn from_offer(
+        ctx: JobContext,
+        egress: Vec<String>,
+        offer: &softfig_net::proto::JobOffer,
+    ) -> Self {
+        Self {
+            ctx,
+            egress,
+            cmd: offer.cmd.clone(),
+            env: offer
+                .env
+                .iter()
+                .map(|e| EnvSpec { name: e.name.clone(), value: e.value.clone() })
+                .collect(),
+            network: offer.network.clone(),
+            artifacts: offer.artifacts.clone(),
+            fetch: offer.fetch.clone(),
+            cache: offer.cache.clone(),
+            job_id: offer.job_id.clone(),
+        }
+    }
+
+    /// The offer the payload's executor runs (inverse of [`JobSpec::from_offer`]).
+    pub fn to_offer(&self) -> softfig_net::proto::JobOffer {
+        softfig_net::proto::JobOffer {
+            cmd: self.cmd.clone(),
+            env: self
+                .env
+                .iter()
+                .map(|e| softfig_net::proto::EnvEntry { name: e.name.clone(), value: e.value.clone() })
+                .collect(),
+            network: self.network.clone(),
+            artifacts: self.artifacts.clone(),
+            fetch: self.fetch.clone(),
+            cache: self.cache.clone(),
+            job_id: self.job_id.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,6 +514,43 @@ mod tests {
             battery_reject(&serve("refuse", None), true),
             Some(softfig_net::JobRejectReason::OnBattery)
         );
+    }
+
+    #[test]
+    fn job_spec_round_trips_the_offer_fields_the_executor_reads() {
+        let offer = softfig_net::proto::JobOffer {
+            cmd: vec!["cargo".into(), "test".into()],
+            env: vec![softfig_net::proto::EnvEntry { name: "A".into(), value: "b".into() }],
+            network: "egress".into(),
+            artifacts: vec!["target/*.bin".into()],
+            fetch: "none".into(),
+            cache: "fresh".into(),
+            job_id: vec![0xab; 16],
+            ..Default::default()
+        };
+        let ctx = JobContext {
+            src: "/s".into(),
+            target_cache: "/t".into(),
+            toolchain: "/r".into(),
+            cargo_home: "/c".into(),
+            etc: "/etc".into(),
+            scratch_size: 1,
+        };
+        let spec = JobSpec::from_offer(ctx, vec![], &offer);
+        // Through JSON, as the unit's payload reads it.
+        let back: JobSpec = serde_json::from_slice(&serde_json::to_vec(&spec).unwrap()).unwrap();
+        let got = back.to_offer();
+        assert_eq!(got.fetch, "none", "fetch = none must survive unit mode");
+        assert_eq!(got.cache, "fresh");
+        assert_eq!(got.job_id, offer.job_id, "SOFTFIG_JOB_ID must survive unit mode");
+        assert_eq!((got.cmd, got.network, got.artifacts), (offer.cmd, offer.network, offer.artifacts));
+        assert_eq!(got.env.len(), 1);
+    }
+
+    #[test]
+    fn job_spec_without_fetch_fails_to_parse() {
+        let json = r#"{"ctx":{"src":"/s","target_cache":"/t","toolchain":"/r","cargo_home":"/c","etc":"/etc","scratch_size":1},"egress":[],"cmd":[],"env":[],"network":"none","artifacts":[]}"#;
+        assert!(serde_json::from_str::<JobSpec>(json).is_err());
     }
 
     fn offer(time_max: &str) -> softfig_net::proto::JobOffer {

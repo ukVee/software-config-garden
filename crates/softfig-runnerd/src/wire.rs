@@ -49,7 +49,7 @@ use crate::state::StateRoot;
 use crate::systemd::{
     battery_reject, limits_exceed, on_battery, run_unit, stop_orphan_units, stop_unit, unit_name,
     Caps, CapsHit,
-    EnvSpec, JobReport, JobSpec, Manager, UnitResult, POWER_SUPPLY_PATH,
+    JobReport, JobSpec, Manager, UnitResult, POWER_SUPPLY_PATH,
 };
 
 /// The default hold for a finished job's result + log tail (spec §6 TTL).
@@ -1081,18 +1081,7 @@ impl WireServer {
             ));
         }
 
-        let spec = JobSpec {
-            ctx: ctx.clone(),
-            egress: serve.egress.clone(),
-            cmd: offer.cmd.clone(),
-            env: offer
-                .env
-                .iter()
-                .map(|e| EnvSpec { name: e.name.clone(), value: e.value.clone() })
-                .collect(),
-            network: offer.network.clone(),
-            artifacts: offer.artifacts.clone(),
-        };
+        let spec = JobSpec::from_offer(ctx.clone(), serve.egress.clone(), offer);
         let spec_path = job_dir.join("spec.json");
         let result_path = job_dir.join("result.json");
         std::fs::write(&spec_path, serde_json::to_vec(&spec)?)?;

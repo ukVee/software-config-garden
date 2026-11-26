@@ -269,6 +269,9 @@ fn payload_runs_executor_through_the_unit() {
         env: vec![],
         network: "none".into(),
         artifacts: vec![],
+        fetch: "none".into(),
+        cache: "fresh".into(),
+        job_id: vec![],
     };
     let spec_path = scratch.join("spec.json");
     let result_path = scratch.join("result.json");
