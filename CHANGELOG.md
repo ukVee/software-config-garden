@@ -9,6 +9,17 @@ decision record or crate that owns it, rather than at every internal change.
 
 ## [Unreleased]
 
+### Added
+
+- **opencode rows in the semi-auto picker.** `softfig growlight start` lists
+  `config/growlight.toml`'s `[opencode] models = [...]` as numbered rows after the
+  claude extras. A model with no letter key, such as one served by a local
+  llama.cpp router, can now be picked by number instead of typed. Each entry is a
+  spec in the shared `--model` grammar (`provider/model`, optional ` variant=<v>`).
+  An entry that does not parse, or is not an opencode model, is skipped with a
+  warning. The opencode catalog check still runs at launch, and growlightd ignores
+  the table. (`softfig-cli` `cmd_growlight`)
+
 ## [1.0.0-alpha.3] - 2026-11-24
 
 ### Added
