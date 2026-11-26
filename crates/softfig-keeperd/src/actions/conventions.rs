@@ -18,17 +18,20 @@ pub const PROJECT_NAME_MAX: usize = 64;
 pub const SEQ_FILE: &str = ".seq";
 
 /// Reserved-name folders that hold numbered single-doc entries (Slice 1 of
-/// the small-files redesign; `code-reviews` added by task 020). The basename
+/// the small-files redesign; `code-reviews` added by task 020; `rules`, one
+/// short rule per file that agents are given as they enter the folder, added
+/// by garden `meta/spec-depth.md` §3). The basename
 /// of a `revise_note` `dir` must be one of these; the add verbs gate on the
 /// genre subsets below.
-pub const ACCRETIVE_FOLDERS: [&str; 3] = ["notes", "troubleshooting", "code-reviews"];
+pub const ACCRETIVE_FOLDERS: [&str; 4] = ["notes", "troubleshooting", "code-reviews", "rules"];
 
 /// The note-genre accretive folders `add_note` may write into. A code review
 /// is a distinct genre — `add_code_review` owns `code-reviews/` — so the two
 /// add verbs stay out of each other's folders even though `revise_note`,
 /// numbering, indexes, and backlinks treat all of [`ACCRETIVE_FOLDERS`]
-/// uniformly.
-pub const NOTE_FOLDERS: [&str; 2] = ["notes", "troubleshooting"];
+/// uniformly. A rule file is a note in shape (title, `Last reviewed`, body),
+/// so `rules` is a note genre and shares the note intents.
+pub const NOTE_FOLDERS: [&str; 3] = ["notes", "troubleshooting", "rules"];
 
 /// The code-review-genre accretive folders `add_code_review` may write into
 /// (task 020). Primary home `projects/<project>/code-reviews/`; the name is
@@ -74,7 +77,8 @@ pub fn is_accretive_dir(dir_rel: &str) -> bool {
 /// can touch a note's `Last reviewed:` line must re-derive it — keeping that
 /// decision keyed on one list is what stops the next genre from re-opening the
 /// drift.
-pub const INDEXED_FOLDERS: [&str; 4] = ["notes", "troubleshooting", "code-reviews", "slices"];
+pub const INDEXED_FOLDERS: [&str; 5] =
+    ["notes", "troubleshooting", "code-reviews", "rules", "slices"];
 
 /// Whether `dir_rel`'s basename names a folder with a derived index table in
 /// its parent `CLAUDE.md`. See [`INDEXED_FOLDERS`].
@@ -502,6 +506,8 @@ mod tests {
         assert!(is_accretive_dir("notes"));
         assert!(is_accretive_dir("input/controllers/troubleshooting"));
         assert!(is_accretive_dir("projects/demo/code-reviews"));
+        assert!(is_accretive_dir("growlight/backlog/rules"));
+        assert!(!is_accretive_dir("growlight/rules.md"));
         assert!(!is_accretive_dir("services/waydroid"));
         assert!(!is_accretive_dir("notes.md"));
         assert!(!is_accretive_dir("journal/decisions"));

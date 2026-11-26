@@ -118,9 +118,7 @@ impl<'a> WorkTree<'a> {
     pub fn check_write_bytes(&self, rel: &str, bytes: &[u8]) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
-        if is_budgeted_claude_md(rel) {
-            claude_md_budget(rel, self.read(rel).as_deref(), bytes)?;
-        }
+        prose_budget(rel, self.read(rel).as_deref(), bytes)?;
         self.guard_member_write(rel, Some(bytes), Bytes::Caller)
     }
 
@@ -147,9 +145,7 @@ impl<'a> WorkTree<'a> {
     pub fn check_write_bytes_over(&self, rel: &str, old: Option<&[u8]>, bytes: &[u8]) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
-        if is_budgeted_claude_md(rel) {
-            claude_md_budget(rel, old, bytes)?;
-        }
+        prose_budget(rel, old, bytes)?;
         self.guard_member_change(rel, old, Some(bytes), Bytes::Caller)
     }
 
@@ -603,6 +599,56 @@ impl<'a> WorkTree<'a> {
             }
         }
     }
+}
+
+/// The size budgets a caller's write must respect: a routing `CLAUDE.md`
+/// ([`claude_md_budget`]) and a rule file ([`rule_file_budget`]). Every other
+/// path is unbudgeted. Daemon upkeep (`write_derived`, `write_structured`)
+/// never reaches this.
+fn prose_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
+    if is_budgeted_claude_md(rel) {
+        claude_md_budget(rel, old, new)
+    } else if is_rule_file(rel) {
+        rule_file_budget(rel, old, new)
+    } else {
+        Ok(())
+    }
+}
+
+/// The limit on one rule file, `<dir>/rules/NNN-slug.md` (garden
+/// `meta/spec-depth.md` §3). Agents are given a folder's rules as they enter
+/// it, so each file is one short rule: aim for 600 bytes.
+const RULE_FILE_LIMIT: usize = 1024;
+
+/// Whether `rel` is a markdown file directly inside a `rules/` folder.
+fn is_rule_file(rel: &str) -> bool {
+    let path = Path::new(rel);
+    path.extension().is_some_and(|e| e == "md")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|d| d == "rules")
+}
+
+/// Refuse a caller's write that leaves a rule file over [`RULE_FILE_LIMIT`]
+/// and larger than it was. Managed regions (its backlinks) don't count, and a
+/// file already over may always shrink — the same shape as
+/// [`claude_md_budget`].
+fn rule_file_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
+    let prose = |b: &[u8]| super::managed::prose_len(&String::from_utf8_lossy(b));
+    let after = prose(new);
+    if after <= RULE_FILE_LIMIT || after <= old.map_or(0, prose) {
+        return Ok(());
+    }
+    Err((
+        ErrorKind::BadArgs,
+        format!(
+            "{rel} would hold {after} bytes, over the {RULE_FILE_LIMIT}-byte limit for a rule \
+             file, and this write grows it. A rule file holds one rule: the rule as its title, \
+             the verb to use, and a pointer to the reason. Put the reasoning in a note and point \
+             at it (meta/spec-depth.md §3)."
+        ),
+    ))
 }
 
 /// The limit on hand-written text in a routing `CLAUDE.md`. These docs auto-load
@@ -1153,6 +1199,40 @@ mod tests {
         wt.write("c/notes.md", over.as_bytes()).expect("only CLAUDE.md is budgeted");
         wt.write("growlight/backlog/milestones/m/CLAUDE.md", over.as_bytes())
             .expect("the backlog is out for now");
+    }
+
+    /// The rule-file budget (spec-depth §3): a caller's write may not grow a
+    /// `rules/*.md` file past the limit. Managed regions don't count, an
+    /// over-limit file may shrink, daemon upkeep is exempt, and only files
+    /// directly in a `rules/` folder are covered.
+    #[test]
+    fn a_write_may_not_grow_a_rule_file_past_the_budget() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        let over = format!("# rule\n\n{}", "x".repeat(RULE_FILE_LIMIT));
+
+        let err = wt.write("g/rules/001-a.md", over.as_bytes()).unwrap_err();
+        assert!(err.1.contains("A rule file holds one rule"), "{}", err.1);
+        wt.check_write_bytes_over("g/rules/001-a.md", None, over.as_bytes()).unwrap_err();
+        wt.write("g/rules/001-a.md", b"# Never hand-edit queue.toml\n").expect("under the limit");
+
+        let region = format!(
+            "<!-- softfig:backlinks -->\n{}\n<!-- /softfig:backlinks -->\n",
+            "r".repeat(RULE_FILE_LIMIT * 2)
+        );
+        wt.write("g/rules/002-b.md", format!("# b\n\n{region}").as_bytes())
+            .expect("a managed region doesn't count");
+
+        wt.write_derived("g/rules/003-c.md", over.as_bytes()).expect("daemon upkeep is exempt");
+        let longer = format!("{over}y");
+        wt.write("g/rules/003-c.md", longer.as_bytes()).unwrap_err();
+        wt.write("g/rules/003-c.md", &over.as_bytes()[1..]).expect("an over-limit file may shrink");
+
+        wt.write("g/notes/001-a.md", over.as_bytes()).expect("notes are not budgeted");
+        wt.write("g/rules/sub/001-a.md", over.as_bytes()).expect("only files directly in rules/");
+        wt.write("g/rules.md", over.as_bytes()).expect("a rules.md monolith is not a rule file");
     }
 
     /// The same worktree-level guard refuses a member's add, change and remove

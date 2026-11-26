@@ -170,7 +170,8 @@ fn resolve_note_dir(
         return Err((
             ErrorKind::NotAccretiveDir,
             format!(
-                "{dir_rel}: notes live only in an accretive folder (notes / troubleshooting)"
+                "{dir_rel}: notes live only in an accretive folder ({})",
+                conventions::NOTE_FOLDERS.join(" / ")
             ),
         ));
     }

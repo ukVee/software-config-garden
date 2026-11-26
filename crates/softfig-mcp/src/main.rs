@@ -181,8 +181,12 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "add_note",
-            "description": "Append a numbered note to an accretive folder (a notes/ or \
-                            troubleshooting/ dir). The daemon assigns the next number from the \
+            "description": "Append a numbered note to an accretive folder (a notes/, \
+                            troubleshooting/ or rules/ dir). In rules/, a note is ONE rule that \
+                            agents are shown when they enter the folder: the title is the rule \
+                            as one imperative line, the body names the verb or command to use \
+                            (an optional first line `> Verbs: a, b`) and points at the reason; \
+                            under 600 bytes, 1 KB at most. The daemon assigns the next number from the \
                             folder's hidden .seq counter, writes dir/NNN-slug.md, and stamps the \
                             '# <title>' header + '> Last reviewed:' line — you supply only dir, \
                             slug, and body (title defaults to slug). Prefer this over \

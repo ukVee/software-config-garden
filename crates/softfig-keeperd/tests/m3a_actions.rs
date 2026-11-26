@@ -945,6 +945,57 @@ fn add_note_builds_index_in_parent_claude_md() {
     assert_eq!(fx.tip_intent().0, "note_added");
 }
 
+/// spec-depth §3: `rules/` is a note-genre accretive folder. `add_note` writes
+/// a rule file, the parent `CLAUDE.md` gets its own `rules` index, the stamped
+/// file parses with the depth engine's parser (one format, two crates), and a
+/// rule over the per-file budget is refused.
+#[test]
+fn add_note_writes_a_rule_file_with_its_own_index_and_budget() {
+    let fx = Fixture::start();
+    write_doc(&fx, "growlight/CLAUDE.md", "# growlight/\n\nrouting prose\n");
+
+    let resp = fx.call(
+        op::ADD_NOTE,
+        serde_json::json!({
+            "dir": "growlight/rules",
+            "slug": "never-hand-edit-the-queue",
+            "title": "Never hand-edit queue.toml",
+            "body": "> Verbs: queue_update_entry, `queue_add_entry`\n\nWhy: notes/007.",
+        }),
+    );
+    let reply: AddNoteReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.path, "growlight/rules/001-never-hand-edit-the-queue.md");
+    assert_eq!(fx.tip_intent().0, "note_added");
+
+    let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
+    let rule = softfig_ipc::depth::parse_rule("001-never-hand-edit-the-queue.md", &content)
+        .expect("a stamped rule file parses as a rule");
+    assert_eq!(rule.title, "Never hand-edit queue.toml");
+    assert_eq!(rule.verbs, vec!["queue_update_entry", "queue_add_entry"]);
+    assert_eq!(rule.body, "Why: notes/007.");
+
+    let claude = std::fs::read_to_string(fx.garden.join("growlight/CLAUDE.md")).unwrap();
+    assert!(claude.contains("<!-- softfig:index rules -->"), "{claude}");
+    assert!(
+        claude.contains(
+            "| 001 | [Never hand-edit queue.toml](rules/001-never-hand-edit-the-queue.md) |"
+        ),
+        "{claude}"
+    );
+
+    let resp = fx.call(
+        op::ADD_NOTE,
+        serde_json::json!({
+            "dir": "growlight/rules",
+            "slug": "too-long",
+            "title": "Too long",
+            "body": "x".repeat(1100),
+        }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::BadArgs);
+    assert!(!fx.garden.join("growlight/rules/002-too-long.md").exists());
+}
+
 /// `revise_note` re-stamps the reviewed date, so the index's Reviewed
 /// column must follow.
 #[test]
