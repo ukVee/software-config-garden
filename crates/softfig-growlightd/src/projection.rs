@@ -347,6 +347,19 @@ mod tests {
     const H: i64 = 3600;
 
     #[test]
+    fn an_idle_projection_does_not_move_with_the_clock() {
+        // tui-split-subscribe R1: the drive loop re-stores the projection every
+        // tick, and the state feed publishes a status frame when it differs. With
+        // no new reading, a later `now` (short of the reset) projects the same rows.
+        let readings: Vec<_> = (0..=24).map(|h| week(h * H, 40 + h as u8)).collect();
+        let ring = ring_of(&readings);
+        assert_eq!(
+            project("slot1", &ring, 20, 24 * H),
+            project("slot1", &ring, 20, 24 * H + 1800)
+        );
+    }
+
+    #[test]
     fn a_steady_burn_projects_one_time_from_every_span() {
         // 1% an hour, sampled hourly for a day: every span reads the same burn.
         let readings: Vec<_> = (0..=24).map(|h| week(h * H, 40 + h as u8)).collect();

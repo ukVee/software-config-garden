@@ -379,6 +379,11 @@ pub struct GrowlightdConfig {
     /// (spec §7). Static per-device config, defaults-only today (see
     /// [`RateLimits`]); not part of the wire `set_policy`/`status` surface.
     pub rate_limits: RateLimits,
+    /// The growlight runtime dir the default baton is read from (the `baton`
+    /// verb, a subscription's first frame and the state feed). Defaults to
+    /// [`runtime_growlight_dir`](crate::fleet::runtime_growlight_dir); tests
+    /// point it at a tempdir.
+    pub runtime_dir: PathBuf,
 }
 
 impl GrowlightdConfig {
@@ -389,7 +394,14 @@ impl GrowlightdConfig {
             garden_root,
             policy: Policy::default(),
             rate_limits: RateLimits::default(),
+            runtime_dir: crate::fleet::runtime_growlight_dir(),
         }
+    }
+
+    /// Read the runtime baton from `dir` instead of the environment's.
+    pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
+        self.runtime_dir = dir;
+        self
     }
 
     /// Override the policy (builder-style).

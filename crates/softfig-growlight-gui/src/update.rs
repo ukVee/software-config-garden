@@ -113,7 +113,11 @@ fn apply_event(app: &mut App, e: Event) {
             to,
             kind,
             body,
+            number: _,
         } => app.reconcile_or_push_chat(from, to, kind, body),
+        // The status and baton snapshots have no panel here yet; the TUI is
+        // their first consumer (tui-split-subscribe D5).
+        Event::FleetStatus { .. } | Event::Baton { .. } => {}
     }
 }
 
@@ -213,6 +217,52 @@ mod tests {
         );
         assert_eq!(app.budgets.session_5h_pct, Some(20));
         assert_eq!(app.budgets.session_7d_pct, Some(7), "7d retained");
+    }
+
+    #[test]
+    fn state_frames_leave_the_gui_state_unchanged() {
+        let mut app = App::default();
+        fold(&mut app, ClientEvent::Connected);
+        fold(
+            &mut app,
+            ClientEvent::Event(Event::agent_delta(
+                "loop-1",
+                AgentDeltaKind::Assistant,
+                "hi",
+            )),
+        );
+        let before = format!("{app:?}");
+        let status: softfig_protocol_growlightd::FleetStatusReply =
+            serde_json::from_value(serde_json::json!({
+                "state": "running",
+                "garden_root": "/g",
+                "protocol_version": 1,
+                "policy": {
+                    "max_concurrent_agents": 2,
+                    "ctx_roll_pct": 50,
+                    "ctx_handoff_pct": 60,
+                    "session_5h_halt_pct": 85,
+                    "session_7d_halt_pct": 95,
+                },
+            }))
+            .unwrap();
+        fold(
+            &mut app,
+            ClientEvent::Event(Event::FleetStatus {
+                status: Box::new(status),
+            }),
+        );
+        fold(
+            &mut app,
+            ClientEvent::Event(Event::Baton {
+                baton: softfig_protocol_growlightd::BatonReply {
+                    agent: None,
+                    path: "/r/baton.md".into(),
+                    text: "# NEXT ACTION\n".into(),
+                },
+            }),
+        );
+        assert_eq!(format!("{app:?}"), before);
     }
 
     #[test]

@@ -1190,6 +1190,23 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_status_block_does_not_move_between_edges() {
+        // tui-split-subscribe R1: the drive loop re-stores this block every tick,
+        // and the state feed publishes a status frame when it differs. Between two
+        // edges the block is the same whatever the clock reads.
+        let cfg = schedule("windows = [\"23:00-07:00\"]\n");
+        let block = |now| summary(&eval(&cfg, now), &BTreeSet::new(), Vec::new(), Vec::new());
+        assert_eq!(
+            block(at(2026, 10, 28, 12, 0, EDT)),
+            block(at(2026, 10, 28, 12, 7, EDT))
+        );
+        assert_eq!(
+            block(at(2026, 10, 29, 1, 0, EDT)),
+            block(at(2026, 10, 29, 6, 59, EDT))
+        );
+    }
+
+    #[test]
     fn the_status_block_names_the_zone_the_local_edge_reserves_and_overruns() {
         let cfg = schedule(concat!(
             "windows = [\"23:00-07:00\"]\n",

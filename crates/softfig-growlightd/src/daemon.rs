@@ -477,6 +477,12 @@ impl Daemon {
         self.inner.lock().unwrap().config.socket_path.clone()
     }
 
+    /// The growlight runtime dir the default baton lives in
+    /// ([`GrowlightdConfig::runtime_dir`]). Brief-lock clone.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.inner.lock().unwrap().config.runtime_dir.clone()
+    }
+
     /// The garden root growlightd serves — derived from the keeperd `status`
     /// handshake at boot (never a literal). The fleet assembler reads it to anchor
     /// each agent's pre-approval (the `Edit`/`Write` garden-deny rules + the

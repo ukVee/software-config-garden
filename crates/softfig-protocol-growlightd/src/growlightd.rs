@@ -219,7 +219,9 @@ pub mod op {
 
 /// Reply to `status`: the orchestrator's own state, the garden root it derived
 /// from keeperd, the active per-device policy, and the (phase-1: empty) fleet.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `PartialEq` is what growlightd's state feed compares to decide whether an
+/// [`Event::FleetStatus`] frame is due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetStatusReply {
     /// "running" or "stopping".
     pub state: String,
@@ -619,9 +621,13 @@ pub struct BatonReply {
 ///
 /// Producers arrive across phases: agent deltas + budgets with the
 /// fleet (concurrency/admission milestones), leases with the scheduler, and
-/// [`Event::BusMessage`] with the coordination-bus milestone. The bus variant is
-/// defined here *now* so every client can already decode the stream — but
-/// growlightd does **not** emit it in phase 1 (no bus exists yet).
+/// [`Event::BusMessage`] with the coordination-bus milestone.
+///
+/// The stream opens with a snapshot: a new subscriber's first frame is
+/// [`Event::FleetStatus`], then [`Event::Baton`], then the live events. After
+/// that both state frames are published again whenever what they carry changes,
+/// each as the whole reply (never a diff), so a dropped frame heals on the next
+/// change and a repeated one does no harm.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -667,9 +673,8 @@ pub enum Event {
         /// Coarse lease state, e.g. "granted", "released", "waiting".
         state: String,
     },
-    /// A message on the coordination bus (spec §13 Coordinate). **Not produced
-    /// in phase 1** — the bus is the `growlight-coordination-bus` milestone; the
-    /// variant exists here so clients can already decode the stream once it does.
+    /// A message on the coordination bus (spec §13 Coordinate), bridged from
+    /// keeperd's bus, or one of growlightd's own alerts.
     BusMessage {
         /// Sender — an agent id, or "human".
         from: String,
@@ -679,6 +684,25 @@ pub enum Event {
         kind: String,
         /// The message body.
         body: String,
+        /// The keeperd bus message number, so a client that also tails the bus
+        /// can skip a frame it already has. `None` for growlightd's own alerts,
+        /// which never touch the bus. Additive and skipped when absent, so an
+        /// older frame still decodes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u32>,
+    },
+    /// The whole `status` reply, sent first on every subscription and again
+    /// whenever it changes. Boxed because the reply dwarfs every other variant.
+    FleetStatus {
+        /// The reply `status` would give right now.
+        status: Box<FleetStatusReply>,
+    },
+    /// The default runtime baton (`agent = None`), sent first on every
+    /// subscription (after [`Event::FleetStatus`]) and again whenever the file
+    /// changes.
+    Baton {
+        /// The reply `baton` with no `agent` would give right now.
+        baton: BatonReply,
     },
 }
 
@@ -714,6 +738,25 @@ impl Event {
             to: to.into(),
             kind: kind.into(),
             body: body.into(),
+            number: None,
+        }
+    }
+
+    /// [`Event::bus_message`] for a message bridged off keeperd's bus, carrying
+    /// its bus `number`.
+    pub fn bus_message_numbered(
+        number: u32,
+        from: impl Into<String>,
+        to: impl Into<String>,
+        kind: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        Event::BusMessage {
+            from: from.into(),
+            to: to.into(),
+            kind: kind.into(),
+            body: body.into(),
+            number: Some(number),
         }
     }
 }
@@ -1983,14 +2026,58 @@ mod tests {
 
     #[test]
     fn bus_message_decodes_even_though_phase1_never_emits_it() {
-        let e = Event::BusMessage {
-            from: "human".into(),
-            to: "all".into(),
-            kind: "note".into(),
-            body: "hi".into(),
-        };
+        let e = Event::bus_message_numbered(7, "human", "all", "note", "hi");
         let back: Event = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn bus_message_without_number_still_decodes() {
+        // A frame from a growlightd that predates `number` (or one of its own
+        // alerts) carries no key at all, and reads back as `None`.
+        let line = r#"{"type":"bus_message","from":"a","to":"all","kind":"alert","body":"b"}"#;
+        assert_eq!(
+            serde_json::from_str::<Event>(line).unwrap(),
+            Event::bus_message("a", "all", "alert", "b")
+        );
+        // And `None` is skipped on the way out, so the wire stays what it was.
+        let out = serde_json::to_string(&Event::bus_message("a", "all", "alert", "b")).unwrap();
+        assert!(!out.contains("number"), "{out}");
+    }
+
+    #[test]
+    fn fleet_status_and_baton_events_round_trip() {
+        let status: FleetStatusReply = serde_json::from_value(serde_json::json!({
+            "state": "running",
+            "garden_root": "/g",
+            "protocol_version": 1,
+            "policy": {
+                "max_concurrent_agents": 2,
+                "ctx_roll_pct": 50,
+                "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85,
+                "session_7d_halt_pct": 95,
+            },
+            "paused": true,
+        }))
+        .unwrap();
+        let e = Event::FleetStatus {
+            status: Box::new(status),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.starts_with(r#"{"type":"fleet_status""#), "{json}");
+        assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), e);
+
+        let b = Event::Baton {
+            baton: BatonReply {
+                agent: None,
+                path: "/r/baton.md".into(),
+                text: "# NEXT ACTION\n".into(),
+            },
+        };
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(json.starts_with(r#"{"type":"baton""#), "{json}");
+        assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), b);
     }
 
     #[test]

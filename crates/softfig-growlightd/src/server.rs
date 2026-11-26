@@ -15,11 +15,11 @@ use std::path::Path;
 
 use softfig_ipc::growlightd::{
     AgentSpendSummary, AgentSummary, BACKEND_CLAUDE, BACKEND_OPENCODE, BatonArgs, BatonReply,
-    FleetStatusReply, ForceStopArgs, InjectMessageArgs, InjectReply, MemberCall, MemberVerbReply,
-    PausedReply, QueueLiveReply, QueuePickArgs, QueuePickAssignment, QueuePickReply, QueuePickSkip,
-    QueueShowReply, RefusalCode, ReleaseLeaseArgs, RequestLeaseArgs, RequestRestartArgs,
-    ResumeItemArgs, ResumeItemReply, SetPolicyArgs, SetResourcesArgs, SetResourcesReply,
-    StopAfterSliceArgs, StopLevel, StopReply, op,
+    Event, FleetStatusReply, ForceStopArgs, InjectMessageArgs, InjectReply, MemberCall,
+    MemberVerbReply, PausedReply, QueueLiveReply, QueuePickArgs, QueuePickAssignment,
+    QueuePickReply, QueuePickSkip, QueueShowReply, RefusalCode, ReleaseLeaseArgs, RequestLeaseArgs,
+    RequestRestartArgs, ResumeItemArgs, ResumeItemReply, SetPolicyArgs, SetResourcesArgs,
+    SetResourcesReply, StopAfterSliceArgs, StopLevel, StopReply, op,
 };
 use softfig_ipc::model_choice::{Backend, ModelList};
 use softfig_ipc::verbs::{SliceInsertArgs, SliceUpdateArgs};
@@ -158,7 +158,7 @@ fn handle_connection(daemon: Daemon, mut stream: UnixStream) -> Result<()> {
         op::SUBSCRIBE => stream_subscription(&daemon, stream),
         op::STATUS => write_one_shot(&mut stream, status(&daemon)),
         // Read-only transitional bridge to the out-of-garden runtime baton.
-        op::BATON => write_one_shot(&mut stream, baton(&req)),
+        op::BATON => write_one_shot(&mut stream, baton(&daemon, &req)),
         // Control family — all one-shot (spec §13 Control). The state they set is
         // intent the future drive loop reads at safe handoff boundaries (§8).
         op::PAUSE => write_one_shot(&mut stream, set_paused(&daemon, true)),
@@ -232,22 +232,34 @@ fn write_one_shot(stream: &mut UnixStream, resp: Response) -> Result<()> {
 /// asked to subscribe). Ends when the client disconnects (a write fails) or the
 /// daemon enters `Stopping`. All per-subscriber buffering lives in the hub, so a
 /// slow client here can never stall the event producer (spec §13 Observe).
+///
+/// The stream opens with a snapshot: `FleetStatus`, then the default `Baton`.
+/// The hub subscription is registered first, so a change landing between the
+/// snapshot and the loop is still delivered; at worst a frame repeats.
 fn stream_subscription(daemon: &Daemon, mut stream: UnixStream) -> Result<()> {
     let subscription = daemon.hub.subscribe();
+    let snapshot = [
+        Event::FleetStatus {
+            status: Box::new(status_reply(daemon)),
+        },
+        Event::Baton {
+            baton: read_runtime_baton(&daemon.runtime_dir(), None),
+        },
+    ];
+    for event in &snapshot {
+        // A write error means the client hung up before the stream began.
+        if write_event(&mut stream, event).is_err() {
+            return Ok(());
+        }
+    }
     loop {
         if daemon.state() == State::Stopping {
             break;
         }
         match subscription.recv_timeout(Duration::from_millis(SUBSCRIBE_POLL_MS)) {
             Ok(event) => {
-                let mut bytes = serde_json::to_vec(&event)?;
-                bytes.push(b'\n');
                 // A write error means the client hung up — end the subscription.
-                if stream
-                    .write_all(&bytes)
-                    .and_then(|_| stream.flush())
-                    .is_err()
-                {
+                if write_event(&mut stream, &event).is_err() {
                     break;
                 }
             }
@@ -257,6 +269,15 @@ fn stream_subscription(daemon: &Daemon, mut stream: UnixStream) -> Result<()> {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    Ok(())
+}
+
+/// Write one `\n`-framed [`Event`] and flush.
+fn write_event(stream: &mut UnixStream, event: &Event) -> Result<()> {
+    let mut bytes = serde_json::to_vec(event)?;
+    bytes.push(b'\n');
+    stream.write_all(&bytes)?;
+    stream.flush()?;
     Ok(())
 }
 
@@ -274,6 +295,12 @@ fn stream_subscription(daemon: &Daemon, mut stream: UnixStream) -> Result<()> {
 /// (incident 20260622). The roster is a handful of members, so cloning it out is
 /// cheaper than the hazard.
 fn status(daemon: &Daemon) -> Response {
+    ok_reply(&status_reply(daemon), "status")
+}
+
+/// The [`FleetStatusReply`] behind `status`, shared with the first frame of a
+/// subscription and the state feed so all three read the fleet the same way.
+pub(crate) fn status_reply(daemon: &Daemon) -> FleetStatusReply {
     let router = daemon.backend_router();
     // Everything the daemon lock owns, taken in one brief hold.
     let (
@@ -318,7 +345,7 @@ fn status(daemon: &Daemon) -> Response {
             .collect(),
         None => Vec::new(),
     };
-    let reply = FleetStatusReply {
+    FleetStatusReply {
         state,
         garden_root,
         protocol_version: softfig_ipc::PROTOCOL_VERSION,
@@ -335,8 +362,7 @@ fn status(daemon: &Daemon) -> Response {
         live_scopes: daemon.live_scope_units(),
         held,
         schedule,
-    };
-    ok_reply(&reply, "status")
+    }
 }
 
 /// One armed member's live `status` row: its lifecycle read off the backend
@@ -434,10 +460,10 @@ fn model_label(selection: &ModelSelection) -> String {
 /// `agent` → the fleet/legacy single-agent runtime baton (`<growlight>/baton.md`);
 /// `agent:"a"` → that member's `<growlight>/agents/<id>/baton.md`. A missing file
 /// soft-fails to an empty `text` (the runtime may hold no baton yet), never an
-/// error. Resolves the runtime dir from the environment (like the fleet
-/// assembler) so it answers even when the fleet is disarmed and no store is
-/// assembled. Stateless — takes no daemon lock.
-fn baton(req: &Request) -> Response {
+/// error. Reads the runtime dir from the daemon config
+/// ([`Daemon::runtime_dir`], the environment's by default) so it answers even
+/// when the fleet is disarmed and no store is assembled.
+fn baton(daemon: &Daemon, req: &Request) -> Response {
     let args: BatonArgs = match parse_args(req) {
         Ok(a) => a,
         Err(resp) => return resp,
@@ -454,8 +480,10 @@ fn baton(req: &Request) -> Response {
             format!("agent id {id:?} must be a bare name (no path separators)"),
         );
     }
-    let dir = crate::fleet::runtime_growlight_dir();
-    ok_reply(&read_runtime_baton(&dir, args.agent.as_deref()), "baton")
+    ok_reply(
+        &read_runtime_baton(&daemon.runtime_dir(), args.agent.as_deref()),
+        "baton",
+    )
 }
 
 /// Whether `id` is a safe single path component for the per-member baton path: a
@@ -1902,8 +1930,12 @@ mod tests {
             op::BATON,
             serde_json::json!({ "agent": "../../etc/passwd" }),
         );
+        let daemon = Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            "/garden".into(),
+        ));
         assert!(
-            matches!(baton(&bad), Response::Err { .. }),
+            matches!(baton(&daemon, &bad), Response::Err { .. }),
             "traversal id refused"
         );
         assert!(!is_simple_agent_id("../x"));
