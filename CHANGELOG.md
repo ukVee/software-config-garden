@@ -122,6 +122,13 @@ decision record or crate that owns it, rather than at every internal change.
   source's bytes, so archiving a 4 KB doc into a `rules`-named archive chapter is
   refused like a write there would be, instead of landing a rule the depth engine
   then injects. (keeperd `actions/worktree.rs`)
+- **A failed tool call is redacted too** (review 064 D31): the opencode plugin's
+  secret guard ran only on a completed call, so a rejected request echoing its own
+  `Authorization` header, or a shell printing `env`, reached the model with the
+  token intact — exactly where one surfaces. A failed call's error text and result
+  are now redacted as well, and the redaction floor drops from 12 characters to 8,
+  so an eight-character key is covered while ordinary short values stay readable.
+  (spec-depth §9, `templates/agents/opencode/softfig-depth.ts`)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 

@@ -150,6 +150,53 @@ test("redaction rewrites every text part and string output, and counts hits", ()
   assert.equal(str.output, "x [redacted:X_API_KEY]");
 });
 
+test("a failed call is redacted too, in its error and its result", () => {
+  // review 064 D31: redaction used to skip `status === "error"`, which is
+  // exactly where a token surfaces (a rejected request echoing its own
+  // Authorization header, a shell printing env).
+  const secrets = t.secretValues({ X_API_KEY: "sk-probe-SECRET-1234567890" }, "");
+  const s = { status: "error", error: "401: bad key sk-probe-SECRET-1234567890" };
+  assert.equal(t.redactFailure(s, secrets), 1);
+  assert.equal(s.error, "401: bad key [redacted:X_API_KEY]");
+
+  // An Error object: its message is the text the harness shows, and its own
+  // enumerable fields are redacted as well.
+  const e = Object.assign(new Error("boom sk-probe-SECRET-1234567890"), {
+    detail: "sk-probe-SECRET-1234567890",
+  });
+  const ev = {
+    status: "error",
+    error: e,
+    result: { content: [{ type: "text", text: "sk-probe-SECRET-1234567890" }] },
+  };
+  assert.equal(t.redactFailure(ev, secrets), 3);
+  assert.equal(e.message, "boom [redacted:X_API_KEY]");
+  assert.equal(e.detail, "[redacted:X_API_KEY]");
+  assert.equal(ev.result.content[0].text, "[redacted:X_API_KEY]");
+
+  // Nothing to redact, and a frozen error keeps its text without throwing.
+  assert.equal(t.redactFailure({ status: "error", error: "x" }, []), 0);
+  assert.equal(t.redactFailure(undefined, secrets), 0);
+  assert.equal(
+    t.redactFailure({ error: Object.freeze({ message: "sk-probe-SECRET-1234567890" }) }, secrets),
+    0,
+  );
+});
+
+test("the secret floor is eight characters, and it is best effort", () => {
+  // A short token is more likely to appear as an ordinary substring, so the
+  // floor keeps false hits down rather than missing an eight-character key
+  // (review 064 D31).
+  const s = t.secretValues(
+    { A_API_KEY: "12345678", B_API_KEY: "1234567", C_API_KEY: "123456789" },
+    "",
+  );
+  assert.deepEqual(
+    s.map((x) => x.name).sort(),
+    ["A_API_KEY", "C_API_KEY"],
+  );
+});
+
 test("the handoff note is the last assistant text", () => {
   const messages = [
     { type: "user", content: [{ type: "text", text: "go" }] },

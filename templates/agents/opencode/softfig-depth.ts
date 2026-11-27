@@ -48,7 +48,13 @@ const MCP_PREFIX = "softfig-mcp_";
 // (review 064 D7).
 const SHELL_TOOLS = ["bash", "shell"];
 const REPEAT_LIMIT = 3;
-const MIN_SECRET_LEN = 12;
+// The shortest value worth redacting. Best effort, not a boundary: a short
+// secret is more likely to appear as a substring of ordinary output, so the
+// floor trades those false hits (and the noise they make) against a token too
+// short to redact cheaply. Eight keeps a real credential — an 8-character API
+// key, an `sk-…` fragment — covered while a `true` or a two-letter flag is not
+// (review 064 D31).
+const MIN_SECRET_LEN = 8;
 const SECRET_NAME = /(API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL)/i;
 const FALLBACK_KICK =
   "Begin your next iteration: read your baton and follow the operating protocol in your instructions.";
@@ -347,6 +353,48 @@ function redactResult(result, secrets) {
   return hits;
 }
 
+/**
+ * Redact a failed tool call in place: its error, and whatever result came with
+ * it. A failure is exactly where a secret tends to surface — a shell echoing
+ * `env`, a request echoing its own `Authorization` header back in a 4xx body —
+ * so the secret guard covers it too, not only a completed result (review 064
+ * D31). `ev.error` is a string, or an Error-like object whose `message` is the
+ * text the harness shows; a frozen error keeps its text rather than throwing.
+ */
+function redactFailure(ev, secrets) {
+  if (!ev || secrets.length === 0) return 0;
+  let hits = 0;
+  if (typeof ev.error === "string") {
+    const r = redactText(ev.error, secrets);
+    if (r.hits) {
+      ev.error = r.text;
+      hits += r.hits;
+    }
+  } else if (ev.error && typeof ev.error === "object") {
+    if (typeof ev.error.message === "string") {
+      const r = redactText(ev.error.message, secrets);
+      if (r.hits) {
+        try {
+          ev.error.message = r.text;
+          hits += r.hits;
+        } catch {
+          // A frozen or read-only error keeps its text; the result below still
+          // gets its pass.
+        }
+      }
+    }
+    try {
+      const r = redactValue(ev.error, secrets);
+      if (r.hits) hits += r.hits;
+    } catch {
+      // A frozen error refuses the in-place rewrite; what was handled above
+      // stays redacted and the call is never failed over it.
+    }
+  }
+  if (ev.result !== undefined) hits += redactResult(ev.result, secrets);
+  return hits;
+}
+
 /** The text of the last assistant message in a session transcript. */
 function lastAssistantText(messages) {
   if (!Array.isArray(messages)) return "";
@@ -446,6 +494,7 @@ export const __test = {
   secretValues,
   redactText,
   redactResult,
+  redactFailure,
   lastAssistantText,
   continuationPrompt,
   rollPlan,
@@ -612,7 +661,13 @@ export default {
       try {
         const s = state(ev.sessionID);
         const p = policyOf(s);
-        if (p.secret_guard && ev.status === "completed") redactResult(ev.result, secrets);
+        if (p.secret_guard) {
+          // A failure gets the same pass, and more needs it: the error text is
+          // where a rejected request or a shell's output carries a token
+          // (review 064 D31).
+          if (ev.status === "error") redactFailure(ev, secrets);
+          else if (ev.status === "completed") redactResult(ev.result, secrets);
+        }
         const failed = isFailure(ev);
         if (p.repeat_nudge) {
           const n = recordCall(s.repeat, callSignature(ev.tool, ev.input), failed);
