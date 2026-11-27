@@ -106,9 +106,37 @@ pub fn softfig_mcp_server(mcp_bin: &Path, member: Option<&str>, sw: &Switches) -
 /// budget (spec-depth §7.1, §13: `auto: false` disables automatic compaction,
 /// manual still works), so the session's own stop always comes first. `None`
 /// under a percentage budget, which leaves opencode's default alone.
-pub fn compaction(sw: &Switches) -> Option<Value> {
-    (sw.enabled && sw.context_budget == ContextBudget::Tokens)
+///
+/// `guard_current` is whether the depth plugin that carries that stop is
+/// installed and current on this device ([`plugin_installed_current`]). Without
+/// it there is no stop, so compaction is opencode's only net and stays on
+/// (`None`): a session would otherwise run to the model window and die mid-step
+/// (review 064 D10). Callers say so with [`COMPACTION_LEFT_ON`].
+pub fn compaction(sw: &Switches, guard_current: bool) -> Option<Value> {
+    (guard_current && sw.enabled && sw.context_budget == ContextBudget::Tokens)
         .then(|| json!({ "auto": false, "background": false }))
+}
+
+/// What a config builder says when [`compaction`] left opencode's automatic
+/// compaction on because no current depth plugin is installed (review 064 D10).
+pub const COMPACTION_LEFT_ON: &str =
+    "opencode compaction left on: the depth plugin is not installed";
+
+/// Whether the depth plugin in `<config_dir>/plugins/` is byte-identical to a
+/// fresh [`opencode_plugin`] render for `garden_root` and `softfig_bin` — that
+/// is, whether this device has the guard that enforces the context stop
+/// (review 064 D10). A missing, unreadable or drifted file is `false`, as is an
+/// empty `config_dir` (no `$HOME` to find it from). A symlink to the same bytes
+/// (a system manager shipping the render) counts as installed.
+///
+/// A pure file check: whether opencode itself is on `PATH`, or inside the
+/// supported range, is the scaffold's and the launch check's call.
+pub fn plugin_installed_current(config_dir: &Path, garden_root: &Path, softfig_bin: &Path) -> bool {
+    if config_dir.as_os_str().is_empty() {
+        return false;
+    }
+    let plugin = config_dir.join("plugins").join(OPENCODE_PLUGIN_FILE);
+    fs::read(plugin).is_ok_and(|b| b == opencode_plugin(garden_root, softfig_bin).as_bytes())
 }
 
 /// The rules a generated loop config appends **after** the floor
@@ -144,10 +172,16 @@ pub fn guard_rules(sw: &Switches) -> Vec<Rule> {
 /// syncs, and a key that starts code would turn a garden write into code
 /// execution on every device. opencode merges a project config over the global
 /// one, so a partial server entry only flips that key.
-pub fn garden_opencode_json(sw: &Switches) -> String {
+///
+/// `guard_current` is the rendering device's [`plugin_installed_current`]: the
+/// compaction key is written only where a current plugin enforces the stop
+/// (review 064 D10). The file syncs, so a device that renders it for itself can
+/// disagree with another; [`garden_json_acceptable`] is how a launch check
+/// tolerates that.
+pub fn garden_opencode_json(sw: &Switches, guard_current: bool) -> String {
     let mut v = Map::new();
     v.insert("$schema".into(), json!(OPENCODE_SCHEMA));
-    if let Some(c) = compaction(sw) {
+    if let Some(c) = compaction(sw, guard_current) {
         v.insert("compaction".into(), c);
     }
     if sw.enabled && !sw.codemode {
@@ -157,6 +191,19 @@ pub fn garden_opencode_json(sw: &Switches) -> String {
         );
     }
     pretty(&Value::Object(v))
+}
+
+/// Whether `bytes` are a garden-root `opencode.json` a session on this device may
+/// launch under: this device's own render ([`garden_opencode_json`] with
+/// `guard_current`), or the render with compaction left on. The second is always
+/// safe — opencode's own compaction stays the net — and it is what a sibling
+/// device with no current plugin writes into the synced garden, so accepting it
+/// keeps that device's unlock from blocking this one's launches. The reverse is
+/// not accepted: compaction off where no current plugin enforces the stop is the
+/// hazard review 064 D10 names, so it is drift.
+pub fn garden_json_acceptable(bytes: &[u8], sw: &Switches, guard_current: bool) -> bool {
+    bytes == garden_opencode_json(sw, guard_current).as_bytes()
+        || bytes == garden_opencode_json(sw, false).as_bytes()
 }
 
 /// The installed plugin's file name in opencode's global `plugins/` dir.
@@ -704,9 +751,13 @@ pub const MEMORY_WRITE_MD: &str = include_str!(concat!(
 /// Every garden file the scaffold owns, garden-relative, with its fresh
 /// render. `opencode` is the switches resolved for harness opencode with no
 /// model: the garden config is the project config of every model's session.
-pub fn garden_files(opencode: &Switches) -> Vec<(&'static str, String)> {
+/// `guard_current` is the rendering device's [`plugin_installed_current`].
+pub fn garden_files(opencode: &Switches, guard_current: bool) -> Vec<(&'static str, String)> {
     vec![
-        (GARDEN_OPENCODE_JSON, garden_opencode_json(opencode)),
+        (
+            GARDEN_OPENCODE_JSON,
+            garden_opencode_json(opencode, guard_current),
+        ),
         (
             crate::opencode::MEMORY_READ_RULES,
             MEMORY_READ_MD.to_string(),
@@ -847,6 +898,14 @@ pub fn guard_check(garden_root: &Path, softfig_bin: &Path, switches: &Switches) 
 /// the comparison at a tempdir rather than the process env. `expect_plugin = true`
 /// means a missing or differing plugin is drift; `false` skips the plugin (a
 /// claude-only device has none and must still launch).
+///
+/// The garden `opencode.json` must be a render (anything else is tamper). Where
+/// a plugin is expected, it is judged by [`garden_json_acceptable`] against
+/// whether that plugin is current (review 064 D10): compaction off is drift when
+/// no current plugin enforces the stop, while compaction left on — what a sibling
+/// device without a plugin writes into the synced garden — always passes. Where
+/// no plugin is expected (no supported opencode here, so nothing on this device
+/// reads the key), either render passes.
 pub fn guard_check_at(
     opencode_dir: &Path,
     garden_root: &Path,
@@ -855,22 +914,13 @@ pub fn guard_check_at(
     expect_plugin: bool,
 ) -> Vec<PathBuf> {
     let mut drifted = Vec::new();
-    if expect_plugin {
-        let plugin = opencode_dir.join("plugins").join(OPENCODE_PLUGIN_FILE);
-        let want = opencode_plugin(garden_root, softfig_bin);
-        if !fs::read(&plugin)
-            .map(|b| b == want.as_bytes())
-            .unwrap_or(false)
-        {
-            drifted.push(plugin);
-        }
+    let guard_current = plugin_installed_current(opencode_dir, garden_root, softfig_bin);
+    if expect_plugin && !guard_current {
+        drifted.push(opencode_dir.join("plugins").join(OPENCODE_PLUGIN_FILE));
     }
+    let may_stop = guard_current || !expect_plugin;
     let garden_json = garden_root.join(GARDEN_OPENCODE_JSON);
-    let want = garden_opencode_json(switches);
-    if !fs::read(&garden_json)
-        .map(|b| b == want.as_bytes())
-        .unwrap_or(false)
-    {
+    if !fs::read(&garden_json).is_ok_and(|b| garden_json_acceptable(&b, switches, may_stop)) {
         drifted.push(garden_json);
     }
     drifted
@@ -906,15 +956,16 @@ mod tests {
     #[test]
     fn compaction_is_off_only_under_a_token_budget() {
         assert_eq!(
-            compaction(&oc()),
+            compaction(&oc(), true),
             Some(json!({"auto": false, "background": false}))
         );
         let mut pct = Switches::defaults_for(Harness::Claude);
         pct.context_budget = ContextBudget::Percent;
-        assert_eq!(compaction(&pct), None);
+        assert_eq!(compaction(&pct, true), None);
         let mut sw = oc();
         sw.enabled = false;
-        assert_eq!(compaction(&sw), None, "the master switch");
+        assert_eq!(compaction(&sw, true), None, "the master switch");
+        assert_eq!(compaction(&oc(), false), None, "no plugin, no stop");
     }
 
     #[test]
@@ -951,14 +1002,14 @@ mod tests {
 
     #[test]
     fn the_garden_config_carries_inert_keys_only() {
-        let v: Value = serde_json::from_str(&garden_opencode_json(&oc())).unwrap();
+        let v: Value = serde_json::from_str(&garden_opencode_json(&oc(), true)).unwrap();
         assert_eq!(
             v,
             json!({"$schema": OPENCODE_SCHEMA, "compaction": {"auto": false, "background": false}})
         );
         let cfg = DepthConfig::parse("[depth.harness.opencode]\ncodemode = false\n").unwrap();
         let sw = cfg.resolve(Harness::Opencode, None).switches;
-        let v: Value = serde_json::from_str(&garden_opencode_json(&sw)).unwrap();
+        let v: Value = serde_json::from_str(&garden_opencode_json(&sw, true)).unwrap();
         assert_eq!(
             v["mcp"],
             json!({"servers": {"softfig-mcp": {"codemode": false}}})
@@ -978,7 +1029,7 @@ mod tests {
         let mut off = sw.clone();
         off.enabled = false;
         assert_eq!(
-            serde_json::from_str::<Value>(&garden_opencode_json(&off)).unwrap(),
+            serde_json::from_str::<Value>(&garden_opencode_json(&off, true)).unwrap(),
             json!({"$schema": OPENCODE_SCHEMA})
         );
     }
@@ -1284,7 +1335,7 @@ mod tests {
 
     #[test]
     fn the_garden_files_are_the_config_and_both_memory_halves() {
-        let files = garden_files(&oc());
+        let files = garden_files(&oc(), true);
         let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
         assert_eq!(
             paths,
@@ -1294,7 +1345,11 @@ mod tests {
                 "growlight/memory-write.md"
             ]
         );
-        assert_eq!(files[0].1, garden_opencode_json(&oc()));
+        assert_eq!(files[0].1, garden_opencode_json(&oc(), true));
+        assert_eq!(
+            garden_files(&oc(), false)[0].1,
+            garden_opencode_json(&oc(), false)
+        );
         assert!(!files[1].1.is_empty() && !files[2].1.is_empty());
         for (p, _) in &files[1..] {
             assert!(!is_agent_config_rel(p), "{p} is ordinary garden prose");
@@ -1554,16 +1609,27 @@ mod tests {
             opencode_plugin(&garden, bin),
         )
         .unwrap();
-        fs::write(garden.join("opencode.json"), garden_opencode_json(&sw)).unwrap();
+        fs::write(
+            garden.join("opencode.json"),
+            garden_opencode_json(&sw, true),
+        )
+        .unwrap();
         assert!(guard_check_at(&opencode_dir, &garden, bin, &sw, true).is_empty());
 
-        // Removing the plugin (review 064 D3's tamper) reports just that path.
+        // Removing the plugin (review 064 D3's tamper) reports it — and the
+        // garden file now turns compaction off with no stop behind it (D10).
         fs::remove_file(opencode_dir.join("plugins/softfig-depth.ts")).unwrap();
         let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, true);
-        assert_eq!(drifted, vec![opencode_dir.join("plugins/softfig-depth.ts")]);
+        assert_eq!(
+            drifted,
+            vec![
+                opencode_dir.join("plugins/softfig-depth.ts"),
+                garden.join("opencode.json")
+            ]
+        );
 
-        // A claude-only device (no plugin expected) ignores the missing plugin but
-        // still checks the garden file.
+        // A claude-only device (no plugin expected) ignores the missing plugin,
+        // and nothing there reads the compaction key, so either render passes.
         let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, false);
         assert!(drifted.is_empty(), "{drifted:?}");
 
@@ -1571,5 +1637,84 @@ mod tests {
         fs::write(garden.join("opencode.json"), "{}\n").unwrap();
         let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, false);
         assert_eq!(drifted, vec![garden.join("opencode.json")]);
+    }
+
+    #[test]
+    fn no_compaction_key_without_a_current_plugin() {
+        // review 064 D10: compaction was turned off on the token budget alone, so
+        // an unsupported or managed opencode (no plugin, no stop) ran to the
+        // model window and died mid-step.
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config/opencode");
+        let garden = tmp.path().join("garden");
+        let bin = Path::new("/usr/bin/softfig");
+        let sw = oc();
+
+        // A bogus config dir, an empty one, and a missing plugin: not current.
+        assert!(!plugin_installed_current(
+            Path::new("/nonexistent/opencode"),
+            &garden,
+            bin
+        ));
+        assert!(!plugin_installed_current(Path::new(""), &garden, bin));
+        assert!(!plugin_installed_current(&config_dir, &garden, bin));
+        assert_eq!(compaction(&sw, false), None);
+        let v: Value = serde_json::from_str(&garden_opencode_json(&sw, false)).unwrap();
+        assert!(v.get("compaction").is_none(), "{v}");
+        assert_eq!(v, json!({"$schema": OPENCODE_SCHEMA}));
+
+        // A drifted plugin (another garden, another binary, a hand edit) is not.
+        let plugin = config_dir.join("plugins").join(OPENCODE_PLUGIN_FILE);
+        fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        for stale in [
+            opencode_plugin(Path::new("/elsewhere"), bin),
+            opencode_plugin(&garden, Path::new("/tmp/softfig")),
+            format!("{}// edited\n", opencode_plugin(&garden, bin)),
+        ] {
+            fs::write(&plugin, stale).unwrap();
+            assert!(!plugin_installed_current(&config_dir, &garden, bin));
+        }
+
+        // The current render is, and then the key is rendered.
+        fs::write(&plugin, opencode_plugin(&garden, bin)).unwrap();
+        assert!(plugin_installed_current(&config_dir, &garden, bin));
+        assert_eq!(
+            compaction(&sw, true),
+            Some(json!({"auto": false, "background": false}))
+        );
+        let v: Value = serde_json::from_str(&garden_opencode_json(&sw, true)).unwrap();
+        assert_eq!(v["compaction"], json!({"auto": false, "background": false}));
+    }
+
+    #[test]
+    fn the_garden_file_may_leave_compaction_on_but_never_off_without_a_stop() {
+        // The garden file syncs, so a sibling device without a plugin renders it
+        // with compaction on. That is always safe; compaction off is safe only
+        // where a current plugin enforces the stop.
+        let sw = oc();
+        let on = garden_opencode_json(&sw, false);
+        let off = garden_opencode_json(&sw, true);
+        assert_ne!(on, off);
+        assert!(garden_json_acceptable(on.as_bytes(), &sw, true));
+        assert!(garden_json_acceptable(off.as_bytes(), &sw, true));
+        assert!(garden_json_acceptable(on.as_bytes(), &sw, false));
+        assert!(!garden_json_acceptable(off.as_bytes(), &sw, false));
+        assert!(!garden_json_acceptable(b"{}\n", &sw, true));
+
+        // And the launch check agrees: a guarded device launches under a
+        // sibling's compaction-on render.
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config/opencode");
+        let garden = tmp.path().join("garden");
+        let bin = Path::new("/usr/bin/softfig");
+        fs::create_dir_all(config_dir.join("plugins")).unwrap();
+        fs::create_dir_all(&garden).unwrap();
+        fs::write(
+            config_dir.join("plugins").join(OPENCODE_PLUGIN_FILE),
+            opencode_plugin(&garden, bin),
+        )
+        .unwrap();
+        fs::write(garden.join(GARDEN_OPENCODE_JSON), &on).unwrap();
+        assert!(guard_check_at(&config_dir, &garden, bin, &sw, true).is_empty());
     }
 }

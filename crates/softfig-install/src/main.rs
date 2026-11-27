@@ -416,9 +416,10 @@ fn offer_mcp(consent: &mut dyn Consent, prefix: &Path) {
 /// The consented harness setup (garden `meta/spec-depth.md` §8): the new
 /// `softfig agents scaffold` installs the opencode depth plugin and the Claude
 /// Code depth hook for the harnesses it finds, rendered against `garden`. The
-/// garden's own agent config needs the unlocked daemon, so that half waits for
-/// the scaffold run after onboard (the hand-off says so). Its problems (an
-/// unsupported opencode, say) are printed and never fail the install.
+/// garden's own agent config needs the unlocked daemon, which does not exist
+/// before onboard: the unit-deployed daemon writes that half itself at every
+/// unlock (review 064 D9), and the hand-off names the command for a daemon run
+/// without the unit. A failed scaffold fails the install (review 064 D3).
 fn offer_agents(consent: &mut dyn Consent, prefix: &Path, garden: &Path) -> Result<()> {
     let softfig = prefix.join("softfig");
     let offer = Offer {
@@ -475,7 +476,10 @@ fn handoff(prefix: &Path, garden: &Path) {
     );
     println!("  2. Unlock the session once per boot:");
     println!("       {} daemon unlock", softfig.display());
-    println!("  3. Write the garden's agent config (once the garden is unlocked):");
+    println!(
+        "  3. The garden's agent config is pending unlock: the daemon's systemd unit writes it \
+         at unlock. Without the unit, write it once the garden is unlocked:"
+    );
     println!("       {} agents scaffold", softfig.display());
     println!("See docs/onboard-laptop.md for the full walkthrough.");
 }

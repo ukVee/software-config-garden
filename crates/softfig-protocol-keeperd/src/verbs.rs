@@ -3062,6 +3062,11 @@ pub struct AgentsScaffoldReply {
     /// render then used the compiled defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_warning: Option<String>,
+    /// Set when the `[depth]` switches would turn opencode's automatic
+    /// compaction off but this device has no current depth plugin to enforce
+    /// the stop, so the garden `opencode.json` left it on (review 064 D10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_note: Option<String>,
     /// False under `check` and when nothing differed.
     pub committed: bool,
     /// The new commit, or the current tip when nothing was written.

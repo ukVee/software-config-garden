@@ -49,7 +49,7 @@ pub(crate) mod worktree;
 pub use add_code_review::add_code_review;
 pub use add_note::{add_note, revise_note};
 pub use add_project::add_project;
-pub use agents_scaffold::agents_scaffold;
+pub use agents_scaffold::{agents_scaffold, scaffold_on_unlock};
 pub use archive::archive;
 pub use batch::batch;
 pub use growlight::{

@@ -268,6 +268,10 @@ pub struct OpencodeConfigInputs<'a> {
     /// decide the shared renderer's `compaction`, `codemode` and guard rules
     /// (`softfig_ipc::agents`).
     pub switches: &'a Switches,
+    /// Whether this device's depth plugin is installed and current
+    /// (`softfig_ipc::agents::plugin_installed_current`): without it there is
+    /// no context stop, so `compaction` is left on (review 064 D10).
+    pub guard_current: bool,
 }
 
 /// The protocol §2b overlay, now rendered by the shared renderer
@@ -348,6 +352,7 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         model,
         variant,
         switches,
+        guard_current,
     } = *cfg;
 
     // The system prompt: the protocol by reference (opencode expands `{file:…}`
@@ -410,8 +415,9 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         },
         "agents": Value::Object(agent_blocks),
     });
-    // Under a token budget the session's own stop comes first (spec-depth §7.1).
-    if let Some(c) = agents::compaction(switches) {
+    // Under a token budget the session's own stop comes first (spec-depth §7.1)
+    // — where a current plugin enforces it (review 064 D10).
+    if let Some(c) = agents::compaction(switches, guard_current) {
         v["compaction"] = c;
     }
     Ok(agents::pretty(&v))
@@ -569,6 +575,7 @@ mod tests {
             model,
             variant,
             switches: &SWITCHES,
+            guard_current: true,
         }
     }
 
@@ -697,12 +704,20 @@ mod tests {
                 "read */secrets.toml deny",
             ],
         );
-        // Under the opencode defaults (a token budget) compaction is off, so the
-        // session's own stop comes first (spec-depth §7.1).
+        // Under the opencode defaults (a token budget) with a current plugin,
+        // compaction is off, so the session's own stop comes first (spec-depth
+        // §7.1).
         assert_eq!(
             v["compaction"],
             serde_json::json!({"auto": false, "background": false})
         );
+        // Without one there is no stop, so it stays on (review 064 D10).
+        let unguarded = OpencodeConfigInputs {
+            guard_current: false,
+            ..opencode_inputs(DEEPSEEK_FLASH, None)
+        };
+        let v: Value = serde_json::from_str(&opencode_config(&unguarded).unwrap()).unwrap();
+        assert!(v.get("compaction").is_none(), "{v}");
         // Top level, NOT on the agent, so a subagent or a Tab to `build` cannot
         // step outside it.
         assert!(

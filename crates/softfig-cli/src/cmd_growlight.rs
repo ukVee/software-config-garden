@@ -584,6 +584,18 @@ fn start(args: StartArgs) -> Result<()> {
     let switches = depth
         .resolve(Harness::Opencode, Some(choice.opencode_model()))
         .switches;
+    // review 064 D10: the config turns opencode's automatic compaction off only
+    // where this device's depth plugin — the thing that enforces the stop — is
+    // installed and current; without it compaction is the only net.
+    let guard_current = softfig_ipc::agents::opencode_config_dir().is_some_and(|dir| {
+        softfig_ipc::agents::plugin_installed_current(&dir, &garden_root, &softfig_bin_path())
+    });
+    if backend == Backend::Opencode
+        && !guard_current
+        && softfig_ipc::agents::compaction(&switches, true).is_some()
+    {
+        eprintln!("warning: {}", softfig_ipc::agents::COMPACTION_LEFT_ON);
+    }
     let opencode_cfg = opencode_context(&garden_root, &claude_projects).and_then(|context| {
         opencode_config(&OpencodeConfigInputs {
             agent_name: AGENT_NAME,
@@ -597,6 +609,7 @@ fn start(args: StartArgs) -> Result<()> {
             model: choice.opencode_model(),
             variant: choice.variant.as_deref(),
             switches: &switches,
+            guard_current,
         })
     });
     match backend {

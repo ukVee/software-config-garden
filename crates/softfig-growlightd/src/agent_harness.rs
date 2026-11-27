@@ -1701,12 +1701,13 @@ mod tests {
         let opencode_dir = tmp.path().join("config/opencode");
         let bin = tmp.path().join("bin/softfig");
 
-        // A current garden opencode.json, but no plugin (the D3 tamper) — so the
+        // A current garden opencode.json (with no plugin, the render that leaves
+        // compaction on — review 064 D10), but no plugin (the D3 tamper) — so the
         // guard reports exactly one drifted path and the spawn refuses.
         let sw = softfig_ipc::depth::Switches::defaults_for(softfig_ipc::depth::Harness::Opencode);
         std::fs::write(
             garden.join("opencode.json"),
-            softfig_ipc::agents::garden_opencode_json(&sw),
+            softfig_ipc::agents::garden_opencode_json(&sw, false),
         )
         .unwrap();
 

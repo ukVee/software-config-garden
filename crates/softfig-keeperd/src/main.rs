@@ -57,6 +57,19 @@ fn main() -> anyhow::Result<()> {
     // (incident-20260706, Bug A). See growlight_unit::SUPERVISE_ENV.
     if softfig_keeperd::growlight_unit::supervision_from_env() {
         config = config.with_growlight_supervision(true);
+        // review 064 D9: the deployed instance also writes the garden half of the
+        // agents scaffold on every unlock, so `softfig upgrade` (whose cycle needs
+        // `allow_relock`, off by default) and a fresh install (which runs before
+        // onboard creates the garden) still reach the garden. Same gate, same
+        // reason: a test-spawned keeperd must not commit into its garden.
+        config = config.with_scaffold_on_unlock(true);
+    }
+    // review 064 D10: the garden `opencode.json` turns compaction off only where
+    // this device's depth plugin is current, so the scaffold needs to know where
+    // the plugin lives and which `softfig` it was rendered to call (the sibling
+    // of this binary — the install puts the whole set in one dir).
+    if let Some(opencode_dir) = softfig_ipc::agents::opencode_config_dir() {
+        config = config.with_agents_device(opencode_dir, sibling_softfig());
     }
 
     let daemon = Daemon::new(config);
@@ -90,4 +103,15 @@ fn main() -> anyhow::Result<()> {
 
     handle.join()?;
     Ok(())
+}
+
+/// The `softfig` beside this binary, else a bare `softfig` (a `PATH` lookup):
+/// the same resolution growlightd's launch check uses, so the two agree on which
+/// plugin render is current.
+fn sibling_softfig() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("softfig")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("softfig"))
 }

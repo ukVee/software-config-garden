@@ -118,6 +118,11 @@ pub struct OpencodePreApproval {
     /// opencode's data dir (`softfig_ipc::opencode::opencode_data_dir`); the floor
     /// re-grants its `shell/` + `tool-output/` subdirs read-only.
     opencode_data: PathBuf,
+    /// Where this device's depth plugin lives and the `softfig` it was rendered
+    /// to call ([`with_plugin`](Self::with_plugin)), so the member config turns
+    /// compaction off only where a current plugin enforces the stop (review 064
+    /// D10). `None` verifies no plugin, so compaction stays on.
+    plugin: Option<(PathBuf, PathBuf)>,
 }
 
 impl OpencodePreApproval {
@@ -144,7 +149,28 @@ impl OpencodePreApproval {
             mcp_bin: mcp_bin.into(),
             claude_dir: claude_dir.into(),
             opencode_data: opencode_data.into(),
+            plugin: None,
         }
+    }
+
+    /// Check the depth plugin in `opencode_dir/plugins/`, rendered for this
+    /// garden and `softfig_bin`, before each config: only a current one lets the
+    /// config turn opencode's automatic compaction off (review 064 D10).
+    pub fn with_plugin(
+        mut self,
+        opencode_dir: impl Into<PathBuf>,
+        softfig_bin: impl Into<PathBuf>,
+    ) -> Self {
+        self.plugin = Some((opencode_dir.into(), softfig_bin.into()));
+        self
+    }
+
+    /// Whether this device's depth plugin is installed and current, read per
+    /// spawn like the `[depth]` table.
+    fn guard_current(&self) -> bool {
+        self.plugin
+            .as_ref()
+            .is_some_and(|(dir, bin)| agents::plugin_installed_current(dir, &self.garden_root, bin))
     }
 
     /// The `~/.claude/projects` subtree granted to the member (its claude-memory
@@ -196,6 +222,10 @@ impl OpencodePreApproval {
             })
             .resolve(Harness::Opencode, model)
             .switches;
+        let guard_current = self.guard_current();
+        if !guard_current && agents::compaction(&switches, true).is_some() {
+            eprintln!("growlightd: member {agent}: {}", agents::COMPACTION_LEFT_ON);
+        }
         // Rendered before anything touches the filesystem, so a bad floor leaves
         // no half-written member dir behind.
         let config = opencode_json(&AgentInputs {
@@ -208,6 +238,7 @@ impl OpencodePreApproval {
             opencode_data: &self.opencode_data,
             mcp_bin: &self.mcp_bin,
             switches: &switches,
+            guard_current,
         })?;
         fs::create_dir_all(&paths.dir)
             .map_err(|e| GenError::io("create agent dir", &paths.dir, e))?;
@@ -244,6 +275,9 @@ struct AgentInputs<'a> {
     /// The member's `[depth]` switches (harness opencode, its model): the
     /// shared renderer's `compaction`, `codemode` and guard rules.
     switches: &'a Switches,
+    /// Whether this device's depth plugin is installed and current: without
+    /// it there is no stop, so `compaction` is left on (review 064 D10).
+    guard_current: bool,
 }
 
 /// Render a headless member's `opencode.json`. Pure — builds the string, never
@@ -313,7 +347,7 @@ fn opencode_json(cfg: &AgentInputs<'_>) -> Result<String, GenError> {
         },
         "agents": Value::Object(agent_blocks),
     });
-    if let Some(c) = agents::compaction(cfg.switches) {
+    if let Some(c) = agents::compaction(cfg.switches, cfg.guard_current) {
         v["compaction"] = c;
     }
     Ok(agents::pretty(&v))
@@ -322,6 +356,9 @@ fn opencode_json(cfg: &AgentInputs<'_>) -> Result<String, GenError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `softfig` the fixtures' depth plugin is rendered to call.
+    const SOFTFIG: &str = "/usr/bin/softfig";
 
     fn pre(agents_dir: &Path) -> OpencodePreApproval {
         OpencodePreApproval::new(
@@ -335,10 +372,26 @@ mod tests {
         )
     }
 
+    /// A tempdir opencode config dir holding a current depth plugin for
+    /// `/garden`: the guarded device every pinned config assumes.
+    fn guarded_dir(tmp: &Path) -> PathBuf {
+        let dir = tmp.join("config/opencode");
+        fs::create_dir_all(dir.join("plugins")).unwrap();
+        fs::write(
+            dir.join("plugins").join(agents::OPENCODE_PLUGIN_FILE),
+            agents::opencode_plugin(Path::new("/garden"), Path::new(SOFTFIG)),
+        )
+        .unwrap();
+        dir
+    }
+
     fn generated(agent: &str) -> (Value, AgentPaths, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let agents = tmp.path().join("softfig/growlight/agents");
-        let paths = pre(&agents).generate(agent, None).expect("generates");
+        let paths = pre(&agents)
+            .with_plugin(guarded_dir(tmp.path()), SOFTFIG)
+            .generate(agent, None)
+            .expect("generates");
         let raw = fs::read_to_string(&paths.opencode_config).unwrap();
         (
             serde_json::from_str(&raw).expect("emitted JSON parses"),
@@ -490,10 +543,25 @@ mod tests {
                 )
                 .unwrap();
             }
+            // A guarded device: the depth plugin rendered for this garden.
+            fs::create_dir_all(g.plugin().parent().unwrap()).unwrap();
+            fs::write(
+                g.plugin(),
+                agents::opencode_plugin(&g.root(), Path::new(SOFTFIG)),
+            )
+            .unwrap();
             g
         }
         fn root(&self) -> PathBuf {
             self.tmp.path().join("garden")
+        }
+        fn opencode_dir(&self) -> PathBuf {
+            self.tmp.path().join("config/opencode")
+        }
+        fn plugin(&self) -> PathBuf {
+            self.opencode_dir()
+                .join("plugins")
+                .join(agents::OPENCODE_PLUGIN_FILE)
         }
         fn claude(&self) -> PathBuf {
             self.tmp.path().join(".claude")
@@ -512,6 +580,14 @@ mod tests {
                 self.claude(),
                 "/home/u/.local/share/opencode",
             )
+            .with_plugin(self.opencode_dir(), SOFTFIG)
+        }
+        /// [`pre`](Self::pre) with no plugin to check at all.
+        fn pre_unguarded(&self) -> OpencodePreApproval {
+            OpencodePreApproval {
+                plugin: None,
+                ..self.pre()
+            }
         }
         fn system(&self, agent: &str) -> String {
             let paths = self.pre().generate(agent, None).expect("generates");
@@ -602,6 +678,37 @@ mod tests {
         let v = config(Some("llm-router/qwen3.6-mtp-96k"));
         assert!(reads_denied(&v));
         assert_eq!(v["compaction"]["auto"], false);
+    }
+
+    #[test]
+    fn a_member_keeps_compaction_on_without_a_current_plugin() {
+        // review 064 D10: compaction was turned off on the token budget alone, so
+        // a device with no plugin (an unsupported or managed opencode) ran members
+        // with no stop and no compaction, to the model window.
+        let g = Garden::new(true);
+        let config = |pre: OpencodePreApproval| -> Value {
+            let paths = pre.generate("a", None).unwrap();
+            serde_json::from_str(&fs::read_to_string(&paths.opencode_config).unwrap()).unwrap()
+        };
+        assert_eq!(
+            config(g.pre())["compaction"],
+            serde_json::json!({"auto": false, "background": false}),
+            "a current plugin: the stop comes first"
+        );
+
+        // No plugin configured, a bogus config dir, a drifted plugin, a missing one.
+        let bogus = g
+            .pre()
+            .with_plugin(g.tmp.path().join("no/such/opencode"), SOFTFIG);
+        let other_bin = g.pre().with_plugin(g.opencode_dir(), "/tmp/softfig");
+        for pre in [g.pre_unguarded(), bogus, other_bin] {
+            let v = config(pre);
+            assert!(v.get("compaction").is_none(), "{v}");
+        }
+        fs::write(g.plugin(), "// edited\n").unwrap();
+        assert!(config(g.pre()).get("compaction").is_none());
+        fs::remove_file(g.plugin()).unwrap();
+        assert!(config(g.pre()).get("compaction").is_none());
     }
 
     #[test]

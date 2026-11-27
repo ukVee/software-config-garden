@@ -1359,6 +1359,12 @@ fn build_opencode_backend(
             softfig_mcp_path(),
             claude_dir(),
             opencode_data.clone(),
+        )
+        // review 064 D10: the member config turns compaction off only where the
+        // depth plugin the launch check verifies is current.
+        .with_plugin(
+            ipc::agents::opencode_config_dir().unwrap_or_default(),
+            softfig_bin_path(),
         ),
         Arc::new(OpencodeDb::in_data_dir(&opencode_data)),
         Arc::clone(&daemon.build_caps),

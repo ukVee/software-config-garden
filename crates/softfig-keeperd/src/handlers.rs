@@ -137,6 +137,10 @@ pub fn unlock(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     drop(inner);
     apply_garden_config(daemon);
     start_net_if_enabled(daemon);
+    // review 064 D9: the garden half of the agents scaffold, best-effort. Before
+    // the fleet gate, so a growlightd it starts finds the garden `opencode.json`
+    // its launch check (D3) compares.
+    crate::actions::scaffold_on_unlock(daemon);
     crate::growlight_unit::apply_fleet_gate(daemon);
 
     Ok(serde_json::to_value(UnlockReply {
@@ -444,6 +448,9 @@ pub fn relock_redeem(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
     drop(inner);
     apply_garden_config(daemon);
     start_net_if_enabled(daemon);
+    // review 064 D9: as on `unlock` — `softfig upgrade`'s relock cycle lands here,
+    // and the new build's templates reach the garden now.
+    crate::actions::scaffold_on_unlock(daemon);
     // Resume re-applies the gate: a fleet left running across the cycle is
     // re-confirmed (idempotent start), one not yet up arms now, and one whose gate
     // was flipped off between cycles is stopped (live disable, locked-decision 6).

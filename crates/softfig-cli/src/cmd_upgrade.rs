@@ -24,8 +24,11 @@
 //!    pre-upgrade binary, so `binary_version()` is the old one);
 //! 9. run the new build's `softfig agents scaffold` (garden
 //!    `meta/spec-depth.md` §8): the opencode plugin, the Claude Code depth
-//!    hook and the garden's agent config come from the new templates.
-//!    Best-effort: its problems are printed, never fail the upgrade.
+//!    hook and the garden's agent config come from the new templates. A failed
+//!    scaffold fails the upgrade (review 064 D3). The garden half needs the
+//!    daemon unlocked; when step 7 stopped it, the last line says the garden's
+//!    agent config is pending unlock, and the deployed daemon writes it then
+//!    (review 064 D9).
 //!
 //! Plus the live-loop caveat (`spec-growlight` §12): a running growlight
 //! orchestrator can't restart its own launcher, so `upgrade` detects one and
@@ -294,8 +297,36 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
         agents_scaffold(&prefix, daemon.garden_root.as_deref())?;
     }
 
-    println!("upgrade complete: soft-fig is now {target}.");
+    // review 064 D9: the scaffold's garden half needs the daemon unlocked. On the
+    // default configuration (no `allow_relock`) the daemon was stopped above, so
+    // the half was skipped — the deployed daemon writes it at its next unlock,
+    // and the banner must say so rather than "complete".
+    let pending = garden_pending(args.no_agents_scaffold, &daemon_state(&socket));
+    println!("{}", completion_line(&target, pending));
     Ok(())
+}
+
+/// Whether the scaffold's garden half was skipped for want of an unlocked
+/// daemon, read after the scaffold ran (review 064 D9). `--no-agents-scaffold`
+/// asked for no scaffold, so nothing is pending on its account.
+fn garden_pending(no_agents_scaffold: bool, after: &DaemonState) -> bool {
+    !no_agents_scaffold && (!after.running || after.locked)
+}
+
+/// The upgrade's last line: "complete", or — when the scaffold's garden half
+/// could not run because the daemon was down or locked — that the garden's
+/// agent config is pending the next unlock (review 064 D9).
+fn completion_line(target: &str, garden_pending: bool) -> String {
+    if garden_pending {
+        format!(
+            "garden agent config pending unlock: soft-fig is now {target}, and the daemon \
+             writes the garden's agent config (opencode.json, memory rules) when the garden is \
+             next unlocked (`softfig daemon unlock`; a daemon run without its systemd unit \
+             needs `softfig agents scaffold` after that)."
+        )
+    } else {
+        format!("upgrade complete: soft-fig is now {target}.")
+    }
 }
 
 /// Run the newly-installed `softfig agents scaffold` (garden
@@ -947,6 +978,31 @@ mod tests {
             Supervisor::SystemdUser,
             &state(false, false, true)
         ));
+    }
+
+    #[test]
+    fn a_stopped_or_locked_daemon_leaves_the_garden_agent_config_pending_unlock() {
+        // review 064 D9: on the default configuration (allow_relock unset) the
+        // upgrade stops the daemon, so its scaffold's garden half was skipped —
+        // yet the banner said "upgrade complete".
+        for after in [state(false, false, false), state(true, true, false)] {
+            assert!(garden_pending(false, &after));
+            let line = completion_line("1.2.3", garden_pending(false, &after));
+            assert!(
+                line.starts_with("garden agent config pending unlock"),
+                "{line}"
+            );
+            assert!(!line.contains("upgrade complete"), "{line}");
+            assert!(line.contains("softfig daemon unlock"), "{line}");
+        }
+        // The cycle path resumes unlocked, and the half ran.
+        assert!(!garden_pending(false, &state(true, false, true)));
+        assert_eq!(
+            completion_line("1.2.3", false),
+            "upgrade complete: soft-fig is now 1.2.3."
+        );
+        // `--no-agents-scaffold` asked for none.
+        assert!(!garden_pending(true, &state(false, false, false)));
     }
 
     #[test]

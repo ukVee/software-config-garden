@@ -710,15 +710,23 @@ fn garden_lines(socket: &Path, check: bool) -> Vec<Line> {
             return vec![Line::new(
                 Status::Unverified,
                 "garden",
-                "no daemon running, so the garden files were neither written nor checked (start \
-                 and unlock it, then run `softfig agents scaffold`)",
+                format!(
+                    "{}no daemon running, so the garden files were neither written nor checked \
+                     (start and unlock it, then run `softfig agents scaffold`)",
+                    pending_unlock(check)
+                ),
             )];
         }
         Err(ClientError::Daemon { kind, message }) => {
+            let pending = if kind == softfig_ipc::ErrorKind::VaultLocked {
+                pending_unlock(check)
+            } else {
+                ""
+            };
             return vec![Line::new(
                 Status::Unverified,
                 "garden",
-                format!("the daemon refused ({kind:?}): {message}"),
+                format!("{pending}the daemon refused ({kind:?}): {message}"),
             )];
         }
         Err(e) => return vec![Line::new(Status::Unverified, "garden", e.to_string())],
@@ -730,6 +738,12 @@ fn garden_lines(socket: &Path, check: bool) -> Vec<Line> {
     let mut lines = Vec::new();
     if let Some(w) = reply.config_warning {
         lines.push(Line::new(Status::Problem, "garden [depth]", w));
+    }
+    // review 064 D10: the daemon found no current depth plugin on this device,
+    // so the garden config left opencode's compaction on. Said, never failed:
+    // a device without opencode has nothing to guard.
+    if let Some(note) = reply.compaction_note {
+        lines.push(Line::new(Status::Skipped, "garden", note));
     }
     for f in reply.files {
         let status = match (f.written, f.state) {
@@ -758,6 +772,19 @@ fn garden_lines(socket: &Path, check: bool) -> Vec<Line> {
         ));
     }
     lines
+}
+
+/// What a write run says when the garden half could not run because the
+/// daemon is down or locked (review 064 D9): the deployed daemon writes the
+/// garden's agent config itself at its next unlock, so the half is pending, not
+/// lost. A `--check` verified nothing either way and says only that.
+fn pending_unlock(check: bool) -> &'static str {
+    if check {
+        ""
+    } else {
+        "garden agent config pending unlock (the daemon writes it when the garden is next \
+         unlocked): "
+    }
 }
 
 fn short(hash: &str) -> &str {
@@ -938,7 +965,15 @@ fn render(args: RenderArgs) -> Result<()> {
             match piece {
                 Piece::OpencodePlugin => agents::opencode_plugin(&root, &bin),
                 Piece::GardenOpencodeJson => {
-                    agents::garden_opencode_json(&cfg.resolve(Harness::Opencode, None).switches)
+                    // review 064 D10: compaction off only where this device's
+                    // plugin enforces the stop — the same render keeperd writes.
+                    let sw = cfg.resolve(Harness::Opencode, None).switches;
+                    let guard_current = agents::opencode_config_dir()
+                        .is_some_and(|dir| agents::plugin_installed_current(&dir, &root, &bin));
+                    if !guard_current && agents::compaction(&sw, true).is_some() {
+                        eprintln!("{}", agents::COMPACTION_LEFT_ON);
+                    }
+                    agents::garden_opencode_json(&sw, guard_current)
                 }
                 Piece::ClaudeHook => {
                     let sw = cfg.resolve(Harness::Claude, None).switches;
@@ -1277,6 +1312,15 @@ mod tests {
             assert!(
                 lines[0].detail.contains("softfig agents scaffold"),
                 "the next step is named: {lines:?}"
+            );
+            // review 064 D9: a write run's garden half is pending the next
+            // unlock, which writes it; a check only says what it could not see.
+            assert_eq!(
+                lines[0]
+                    .detail
+                    .starts_with("garden agent config pending unlock"),
+                !check,
+                "{lines:?}"
             );
         }
     }
