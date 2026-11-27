@@ -277,20 +277,30 @@ fn claude_gauge(transcript: &Path) -> Option<(u64, String)> {
 }
 
 /// A garden Claude Code session's budget: its switches (resolved for model
-/// `claude:<id>`) and its gauge. `None` outside the garden (the session's
-/// project dir, else its cwd, is not under `garden`), without a transcript
+/// `claude:<id>`) and its gauge. `None` without a garden, without a transcript
 /// usage yet, or without a token stop.
+///
+/// Which sessions are the garden's depends on `kind`. A **plain** session (the
+/// human's) is one whose project dir, else cwd, is under `garden`. A session
+/// softfig launched (`SOFTFIG_SESSION_KIND` is `semi` or `fleet`) is the
+/// garden's wherever it runs: a Claude fleet member inherits growlightd's cwd
+/// (`$HOME`), since its flavor sets no working dir and the unit no
+/// `WorkingDirectory`, so the location test made the stop and the notices inert
+/// for every member (review 064 D11).
 fn claude_session(
     call: &Value,
     garden: Option<&Path>,
     project_dir: Option<&Path>,
+    kind: SessionKind,
 ) -> Option<(depth::Switches, u64)> {
     let garden = garden?;
-    let dir = project_dir
-        .map(Path::to_path_buf)
-        .or_else(|| str_field(call, &["cwd"]).map(PathBuf::from))?;
-    if !dir.starts_with(garden) {
-        return None;
+    if kind == SessionKind::Plain {
+        let dir = project_dir
+            .map(Path::to_path_buf)
+            .or_else(|| str_field(call, &["cwd"]).map(PathBuf::from))?;
+        if !dir.starts_with(garden) {
+            return None;
+        }
     }
     let (gauge, model) = claude_gauge(Path::new(str_field(call, &["transcript_path"])?))?;
     let key = (!model.is_empty()).then(|| format!("claude:{model}"));
@@ -307,7 +317,7 @@ fn claude_gate(
     project_dir: Option<&Path>,
     kind: SessionKind,
 ) -> Option<Value> {
-    let (sw, gauge) = claude_session(call, garden, project_dir)?;
+    let (sw, gauge) = claude_session(call, garden, project_dir, kind)?;
     if !sw.enabled || gauge < sw.stop()? {
         return None;
     }
@@ -561,9 +571,10 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     };
     let garden = garden_root(args.garden_root.clone());
     let touched = depth::touched_paths(tool, &input, &cwd, garden.as_deref());
+    let kind = SessionKind::from_env();
     // Claude Code's budget notices ride this hook; opencode's plugin sends its own.
     let budget = (args.harness == HarnessArg::Claude)
-        .then(|| claude_session(&call, garden.as_deref(), project_dir_env().as_deref()))
+        .then(|| claude_session(&call, garden.as_deref(), project_dir_env().as_deref(), kind))
         .flatten();
     if touched.is_empty() && budget.is_none() {
         return Ok(None);
@@ -603,8 +614,7 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     }
     if let Some((sw, gauge)) = &budget {
         let mut marks = budget_marks(&ledger);
-        if let Some(notice) = agents::budget_notice(sw, SessionKind::from_env(), *gauge, &mut marks)
-        {
+        if let Some(notice) = agents::budget_notice(sw, kind, *gauge, &mut marks) {
             store_budget_marks(&mut ledger, &marks);
             if !text.is_empty() {
                 text.push('\n');
@@ -737,6 +747,41 @@ mod tests {
         )
         .unwrap();
         assert!(claude_gate(&call("Read", &sonnet), Some(g), None, SessionKind::Plain).is_some());
+    }
+
+    #[test]
+    fn a_fleet_or_semi_session_outside_the_garden_still_gets_the_stop() {
+        // review 064 D11: a Claude fleet member runs in growlightd's cwd ($HOME),
+        // so `CLAUDE_PROJECT_DIR` is not under the garden; the location test made
+        // the gate (and the notices) inert for every member.
+        let g = garden();
+        let g = g.path();
+        let home = tempfile::tempdir().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let over = transcript(
+            t.path(),
+            &[assistant("claude-sonnet-5-5", 1, 120_000, 0, false)],
+        );
+        let call = json!({"tool_name": "Read", "cwd": home.path(), "transcript_path": over});
+
+        for kind in [SessionKind::Fleet, SessionKind::Semi] {
+            let deny = claude_gate(&call, Some(g), Some(home.path()), kind)
+                .unwrap_or_else(|| panic!("{kind:?} past its stop in $HOME is denied"));
+            assert_eq!(deny["hookSpecificOutput"]["permissionDecision"], "deny");
+            // And the budget the notices ride on resolves there too.
+            assert!(claude_session(&call, Some(g), Some(home.path()), kind).is_some());
+        }
+        // The human's own session outside the garden is still left alone.
+        assert_eq!(
+            claude_gate(&call, Some(g), Some(home.path()), SessionKind::Plain),
+            None
+        );
+        assert!(claude_session(&call, Some(g), Some(home.path()), SessionKind::Plain).is_none());
+        // Without a garden there are no switches to resolve, for any kind.
+        assert_eq!(
+            claude_gate(&call, None, Some(home.path()), SessionKind::Fleet),
+            None
+        );
     }
 
     #[test]

@@ -86,6 +86,41 @@ impl Fx {
         child.wait_with_output().expect("guard exits")
     }
 
+    /// `softfig depth <verb> --harness claude --garden-root <garden>` as Claude
+    /// Code runs a hook: the call on stdin, `CLAUDE_PROJECT_DIR` and the session
+    /// kind in the env (`None` = a plain session, the marker removed).
+    fn claude_hook(
+        &self,
+        verb: &str,
+        kind: Option<&str>,
+        project_dir: &Path,
+        stdin: &str,
+    ) -> Output {
+        let garden = self.garden();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_softfig"));
+        cmd.args(["depth", verb, "--harness", "claude", "--garden-root"])
+            .arg(&garden)
+            .env("HOME", self.home())
+            .env("XDG_RUNTIME_DIR", self.root.path().join("run"))
+            .env("CLAUDE_PROJECT_DIR", project_dir)
+            .env_remove("SOFTFIG_MEMBER")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match kind {
+            Some(k) => cmd.env("SOFTFIG_SESSION_KIND", k),
+            None => cmd.env_remove("SOFTFIG_SESSION_KIND"),
+        };
+        let mut child = cmd.spawn().expect("softfig depth spawns");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin is piped")
+            .write_all(stdin.as_bytes())
+            .expect("write stdin");
+        child.wait_with_output().expect("softfig depth exits")
+    }
+
     /// Every file under `dir`, path → bytes, for "nothing was written".
     fn snapshot(&self, dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut out = Vec::new();
@@ -213,6 +248,59 @@ fn a_check_with_no_daemon_is_unverified_and_exits_non_zero() {
     assert!(!fx.home().join(".config/opencode").exists());
     assert!(!fx.home().join(".claude").exists());
     assert!(!garden.join("opencode.json").exists());
+}
+
+#[test]
+fn a_fleet_gate_with_the_project_dir_at_home_denies_past_the_stop() {
+    // review 064 D11: a Claude fleet member runs in growlightd's cwd ($HOME), and
+    // the gate answered nothing for any session whose project dir was not under
+    // the garden, so no member ever got the stop or the notices.
+    let fx = Fx::new();
+    let home = fx.home();
+    let transcript = fx.root.path().join("t.jsonl");
+    let usage = serde_json::json!({
+        "type": "assistant", "isSidechain": false,
+        "message": {"model": "claude-sonnet-5-5", "usage": {
+            "input_tokens": 1, "cache_read_input_tokens": 120_000,
+            "cache_creation_input_tokens": 0, "output_tokens": 50
+        }}
+    });
+    fs::write(&transcript, format!("{usage}\n")).unwrap();
+    let call = serde_json::json!({
+        "session_id": "fleet-a1", "tool_name": "Read", "cwd": home,
+        "tool_input": {"file_path": home.join("notes.txt")},
+        "transcript_path": transcript,
+    })
+    .to_string();
+
+    let gate = fx.claude_hook("gate", Some("fleet"), &home, &call);
+    assert!(gate.status.success(), "{}", stderr(&gate));
+    let v: serde_json::Value = serde_json::from_str(stdout(&gate).trim())
+        .unwrap_or_else(|e| panic!("a deny verdict, not {:?}: {e}", stdout(&gate)));
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{v}");
+    assert!(
+        v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("CONTEXT STOP")),
+        "{v}"
+    );
+
+    // The PostToolUse notices ride the same session test.
+    let hook = fx.claude_hook("hook", Some("fleet"), &home, &call);
+    assert!(hook.status.success(), "{}", stderr(&hook));
+    let v: serde_json::Value = serde_json::from_str(stdout(&hook).trim())
+        .unwrap_or_else(|e| panic!("a notice, not {:?}: {e}", stdout(&hook)));
+    assert!(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty()),
+        "{v}"
+    );
+
+    // The human's own session in $HOME is not the garden's: no verdict.
+    let plain = fx.claude_hook("gate", None, &home, &call);
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    assert_eq!(stdout(&plain).trim(), "");
 }
 
 #[test]
