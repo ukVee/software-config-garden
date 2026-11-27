@@ -3208,7 +3208,7 @@ mod tests {
             ] }))),
         ];
         {
-            let _member = crate::caller::enter(Some("c".into()));
+            let _member = crate::caller::enter(Some("c".into()), false);
             for (field, args) in &declaring {
                 let err = add_entry(&daemon, args.clone()).unwrap_err();
                 assert_eq!(err.0, ErrorKind::BadArgs);
@@ -3253,7 +3253,7 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
         let before = commit_count(&daemon);
         {
-            let _member = crate::caller::enter(Some("c".into()));
+            let _member = crate::caller::enter(Some("c".into()), false);
             for fleet in [false, true] {
                 let fleet = serde_json::json!({ "fleet": fleet });
                 for args in [
@@ -3298,7 +3298,7 @@ mod tests {
         update_entry(&daemon, serde_json::json!({ "id": "a", "fleet": false }))
             .expect("a human verb writes queue.toml");
         assert_eq!(commit_count(&daemon), before + 1);
-        let _member = crate::caller::enter(Some("c".into()));
+        let _member = crate::caller::enter(Some("c".into()), false);
         add_entry(&daemon, milestone_args("b", "softfig", serde_json::json!({})))
             .expect("a member's found work writes queue.toml and a slices.toml");
         assert_eq!(commit_count(&daemon), before + 2);
@@ -3383,7 +3383,7 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
         let before = commit_count(&daemon);
         {
-            let _member = crate::caller::enter(Some("c".into()));
+            let _member = crate::caller::enter(Some("c".into()), false);
             for value in ["2026-11-01 02:00 -04:00", ""] {
                 let nb = serde_json::json!({ "not_before": value });
                 for args in [

@@ -53,10 +53,13 @@
 //! 7. **Interactive only: `edit /* ask`.** Every absolute resource is outside the
 //!    cwd, so this re-opens code-repo edits to the human's prompt without touching
 //!    the garden, whose resources are relative.
-//! 8. **Write floor.** `edit` on the runtime root, then the memory tree under
-//!    the session's [`MemoryPolicy`]: `allow`, or `deny` when read-only. The deny
-//!    is explicit rather than left to rule 6 so read-only also holds under the
-//!    interactive posture, where rule 7 would otherwise put the write to the human.
+//! 8. **Write floor.** `edit` on the loop's own state — the baton and questions
+//!    under the runtime root — with the generated code/config files under that
+//!    root (`inject.sh`, `statusline.sh`, `loop.json`, `opencode.json`) denied
+//!    outright, then the memory tree under the session's [`MemoryPolicy`]:
+//!    `allow`, or `deny` when read-only. The memory deny is explicit rather than
+//!    left to rule 6 so read-only also holds under the interactive posture, where
+//!    rule 7 would otherwise put the write to the human.
 //!
 //! Folder grants (step 2 of `decision-opencode-v2-fleet-safety-order`) append
 //! after rule 8, so they are always the narrowest and win. The shell is not a
@@ -197,7 +200,8 @@ pub const MCP_ACTION: &str = "softfig-mcp*";
 /// match in-cwd resources and open a garden write hole; a metacharacter would widen
 /// the grant past the directory named.
 pub fn floor(posture: Posture, dirs: &Floor<'_>) -> Result<Vec<Rule>, FloorError> {
-    let runtime = tree(checked("runtime_root", dirs.runtime_root)?);
+    let runtime_root = checked("runtime_root", dirs.runtime_root)?;
+    let runtime = tree(runtime_root);
     let memory = tree(checked("claude_projects", dirs.claude_projects)?);
     let data = checked("opencode_data", dirs.opencode_data)?;
     let ungranted = posture.ungranted();
@@ -228,8 +232,30 @@ pub fn floor(posture: Posture, dirs: &Floor<'_>) -> Result<Vec<Rule>, FloorError
     if posture == Posture::Interactive {
         rules.push(Rule::new("edit", "/*", Ask));
     }
-    // 8. the write floor
-    rules.push(Rule::new("edit", runtime, Allow));
+    // 8. the write floor: the loop's own state (baton, questions) is writable,
+    // but the generated code/config files under the runtime root are explicitly
+    // denied (review 064 D44) — inject.sh and statusline.sh run on the host at
+    // every session start, and loop.json / opencode.json are the config that
+    // sets this very floor, so a session that could edit them could disarm
+    // itself or run code at the next start. The deny lands after the interactive
+    // `edit /* ask`, so a loop cannot even ask the human to rewrite them.
+    for denied in ["inject.sh", "statusline.sh", "loop.json", "opencode.json"] {
+        rules.push(Rule::new(
+            "edit",
+            format!("{runtime_root}/**/{denied}"),
+            Deny,
+        ));
+    }
+    rules.push(Rule::new(
+        "edit",
+        format!("{runtime_root}/**/baton.md"),
+        Allow,
+    ));
+    rules.push(Rule::new(
+        "edit",
+        format!("{runtime_root}/**/questions.md"),
+        Allow,
+    ));
     let memory_writes = match dirs.memory {
         MemoryPolicy::ReadWrite => Allow,
         MemoryPolicy::ReadOnly => Deny,
@@ -468,7 +494,12 @@ mod tests {
                 rule("shell", "*", Allow),
                 rule("softfig-mcp*", "*", Allow),
                 rule("edit", "*", Deny),
-                rule("edit", "/home/u/.config/softfig/**", Allow),
+                rule("edit", "/home/u/.config/softfig/**/inject.sh", Deny),
+                rule("edit", "/home/u/.config/softfig/**/statusline.sh", Deny),
+                rule("edit", "/home/u/.config/softfig/**/loop.json", Deny),
+                rule("edit", "/home/u/.config/softfig/**/opencode.json", Deny),
+                rule("edit", "/home/u/.config/softfig/**/baton.md", Allow),
+                rule("edit", "/home/u/.config/softfig/**/questions.md", Allow),
                 rule("edit", "/home/u/.claude/projects/**", Allow),
             ],
         );
@@ -494,7 +525,12 @@ mod tests {
                 rule("softfig-mcp*", "*", Allow),
                 rule("edit", "*", Deny),
                 rule("edit", "/*", Ask),
-                rule("edit", "/home/u/.config/softfig/**", Allow),
+                rule("edit", "/home/u/.config/softfig/**/inject.sh", Deny),
+                rule("edit", "/home/u/.config/softfig/**/statusline.sh", Deny),
+                rule("edit", "/home/u/.config/softfig/**/loop.json", Deny),
+                rule("edit", "/home/u/.config/softfig/**/opencode.json", Deny),
+                rule("edit", "/home/u/.config/softfig/**/baton.md", Allow),
+                rule("edit", "/home/u/.config/softfig/**/questions.md", Allow),
                 rule("edit", "/home/u/.claude/projects/**", Allow),
             ],
         );

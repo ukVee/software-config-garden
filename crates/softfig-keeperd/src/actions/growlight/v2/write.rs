@@ -559,7 +559,7 @@ pub(crate) mod tests {
             softfig_ipc::queue_v2::slices_file("b"),
         ];
         {
-            let _member = crate::caller::enter(Some("c".into()));
+            let _member = crate::caller::enter(Some("c".into()), false);
             for rel in state_files.clone() {
                 let err = write_one(&daemon, rel.clone(), doc).unwrap_err();
                 assert_eq!(err.0, ErrorKind::BadArgs, "{rel}: {err:?}");

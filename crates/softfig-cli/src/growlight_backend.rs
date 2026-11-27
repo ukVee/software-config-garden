@@ -635,7 +635,12 @@ mod tests {
                 "softfig-mcp* * allow",
                 "edit * deny",
                 "edit /* ask",
-                "edit /rt/** allow",
+                "edit /rt/**/inject.sh deny",
+                "edit /rt/**/statusline.sh deny",
+                "edit /rt/**/loop.json deny",
+                "edit /rt/**/opencode.json deny",
+                "edit /rt/**/baton.md allow",
+                "edit /rt/**/questions.md allow",
                 "edit /home/u/.claude/projects/** allow",
                 // The shared renderer's guard rules, after the floor so they are
                 // the last match (spec-depth §6, §9; `softfig_ipc::agents`).
@@ -713,8 +718,9 @@ mod tests {
 
     #[test]
     fn opencode_config_fails_closed_on_an_unsafe_floor() {
-        // A relative runtime root would render `edit rt/** allow`, which matches the
-        // garden's own cwd-relative resources: a hole straight through the guard.
+        // A relative runtime root would render relative `edit` patterns (e.g.
+        // `edit rt/**/baton.md allow`) that match the garden's own cwd-relative
+        // resources: a hole straight through the guard.
         let mut inputs = opencode_inputs(DEEPSEEK_FLASH, None);
         inputs.runtime_root = Path::new("rt");
         let err = opencode_config(&inputs).expect_err("a relative floor root is refused");

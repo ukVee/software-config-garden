@@ -237,7 +237,7 @@ mod tests {
     fn a_member_may_not_run_it() {
         let garden = tempfile::tempdir().unwrap();
         let daemon = crate::actions::growlight_test_daemon(garden.path());
-        let _scope = crate::caller::enter(Some("m1".into()));
+        let _scope = crate::caller::enter(Some("m1".into()), false);
         let (kind, msg) = agents_scaffold(&daemon, serde_json::json!({})).unwrap_err();
         assert_eq!(kind, ErrorKind::BadArgs);
         assert!(msg.starts_with("member_not_allowed:"), "{msg}");

@@ -265,7 +265,7 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
         Ok(member) => member,
         Err(refused) => return Response::err(ErrorKind::BadArgs, refused),
     };
-    let _caller = crate::caller::enter(member.clone());
+    let _caller = crate::caller::enter(member.clone(), req.agent);
 
     // Shaping the queue is the human's (§6.7): refused for a member however it
     // calls, softfig-mcp or the CLI.
@@ -543,6 +543,40 @@ mod tests {
         assert_eq!(crate::caller::member(), None, "the scope ended with the request");
         let human = dispatch(&daemon, Request::new(softfig_ipc::op::REPLACE_FILE, args), None);
         assert!(matches!(human, Response::Ok { .. }), "{human:?}");
+    }
+
+    /// Review 064 D1: a no-member agent session (its softfig-mcp stamps
+    /// `SOFTFIG_AGENT`) may not `replace_file` `config/growlight.toml`'s
+    /// `[depth]` table — the guard's own admission control — while the same
+    /// edit from a non-agent caller (the TUI/CLI) lands. The scope ends with
+    /// the request.
+    #[test]
+    fn an_agent_stamp_holds_the_depth_switchboard_and_a_human_still_lands() {
+        let (_g, daemon) = unlocked();
+        let args = serde_json::json!({
+            "path": "config/growlight.toml",
+            "content": "[depth]\nenabled = false\n",
+        });
+        let agent = Request::new(softfig_ipc::op::REPLACE_FILE, args.clone()).with_agent(true);
+        let (kind, msg) = err_of(dispatch(&daemon, agent, None));
+        assert_eq!(kind, ErrorKind::BadArgs);
+        assert!(msg.starts_with("depth_config_protected:"), "{msg}");
+        assert!(msg.contains("config/growlight.toml"), "{msg}");
+        assert!(!crate::caller::agent(), "the scope ended with the request");
+
+        let human = dispatch(
+            &daemon,
+            Request::new(softfig_ipc::op::REPLACE_FILE, args),
+            None,
+        );
+        assert!(matches!(human, Response::Ok { .. }), "{human:?}");
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        assert_eq!(
+            wt.read_to_string("config/growlight.toml").as_deref(),
+            Some("[depth]\nenabled = false\n"),
+            "the human's edit landed"
+        );
     }
 
     /// Review 056 F6 (report 121): a fleet member's write under `config/` is

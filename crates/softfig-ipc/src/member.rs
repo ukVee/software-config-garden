@@ -24,6 +24,21 @@ use std::fmt;
 /// The env var carrying the member id into softfig-mcp.
 pub const MEMBER_ENV: &str = "SOFTFIG_MEMBER";
 
+/// The env var carrying the **agent** marker into softfig-mcp: every agent
+/// session's generated MCP config sets it (alongside [`MEMBER_ENV`] for a
+/// fleet member), so a softfig-mcp request is an agent request even when it is
+/// a plain or semi session with no member. keeperd reads it to refuse an
+/// agent's change to the guard's own admission control (review 064 D1). The
+/// human's TUI and CLI connect to keeperd directly and send no such stamp.
+pub const AGENT_ENV: &str = "SOFTFIG_AGENT";
+
+/// Whether this process is an agent-stamped softfig-mcp: [`AGENT_ENV`] is set.
+/// Presence is the whole identity — there is no safe value to validate, and a
+/// wrong value (empty included) still names the process an agent.
+pub fn agent_from_env() -> bool {
+    std::env::var_os(AGENT_ENV).is_some()
+}
+
 /// Whether `id` can name a member: a non-empty single path component (it names
 /// the member's runtime dir `agents/<id>/`), so not `.`/`..` and no `/`, `\` or
 /// NUL. growlightd refuses to generate a member config for any other id, and

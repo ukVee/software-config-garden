@@ -31,6 +31,7 @@ use softfig_ipc::member::{cgroup_scope, scope_member};
 
 thread_local! {
     static MEMBER: RefCell<Option<String>> = const { RefCell::new(None) };
+    static AGENT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The member the current request runs for, or `None` for a human-directed,
@@ -39,12 +40,27 @@ pub fn member() -> Option<String> {
     MEMBER.with(|m| m.borrow().clone())
 }
 
+/// Whether the current request came from an agent-stamped softfig-mcp (its
+/// launch env carries `SOFTFIG_AGENT`), as opposed to the human's TUI or CLI,
+/// which send no such stamp. Unlike the member identity, there is no
+/// cgroup-side corroboration: an agent stamp only ever *narrows* a caller's
+/// reach (the `[depth]` guard, review 064 D1), so a human who stamps one
+/// merely opts out of editing the guard's own switches in that session.
+pub fn agent() -> bool {
+    AGENT.with(Cell::get)
+}
+
 /// Run the rest of this request as `member` — `None` for a non-member
-/// request. The previous caller comes back when the guard drops, so a nested
-/// scope (a test calling `dispatch` twice on one thread) can't leak.
-pub fn enter(member: Option<String>) -> Scope {
+/// request — and with the `agent` stamp `agent` (see [`agent`]). The previous
+/// caller comes back when the guard drops, so a nested scope (a test calling
+/// `dispatch` twice on one thread) can't leak.
+pub fn enter(member: Option<String>, agent: bool) -> Scope {
     let previous = MEMBER.with(|m| m.replace(member));
-    Scope { previous }
+    let previous_agent = AGENT.with(|a| a.replace(agent));
+    Scope {
+        previous,
+        previous_agent,
+    }
 }
 
 /// The member a request runs for: its stamp if it carries one, else the
@@ -103,12 +119,14 @@ pub fn connection_member(peer: io::Result<String>, own: io::Result<String>) -> O
 #[must_use = "the caller scope ends when this guard drops"]
 pub struct Scope {
     previous: Option<String>,
+    previous_agent: bool,
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
         let previous = self.previous.take();
         MEMBER.with(|m| *m.borrow_mut() = previous);
+        AGENT.with(|a| a.set(self.previous_agent));
     }
 }
 
@@ -156,23 +174,28 @@ mod tests {
     #[test]
     fn a_scope_sets_the_member_and_restores_the_previous_caller() {
         assert_eq!(member(), None);
+        assert!(!agent());
         {
-            let _outer = enter(Some("a".into()));
+            let _outer = enter(Some("a".into()), true);
             assert_eq!(member().as_deref(), Some("a"));
+            assert!(agent());
             {
-                let _inner = enter(None);
+                let _inner = enter(None, false);
                 assert_eq!(member(), None, "a non-member request inside is a non-member");
+                assert!(!agent(), "a human request inside is not an agent");
             }
             assert_eq!(member().as_deref(), Some("a"));
+            assert!(agent());
         }
         assert_eq!(member(), None);
+        assert!(!agent(), "the scope ended with the request");
     }
 
     #[test]
     fn the_scope_is_per_thread() {
-        let _scope = enter(Some("a".into()));
-        let other = std::thread::spawn(member).join().unwrap();
-        assert_eq!(other, None, "another thread's writes are not this request's");
+        let _scope = enter(Some("a".into()), true);
+        let other = std::thread::spawn(|| (member(), agent())).join().unwrap();
+        assert_eq!(other, (None, false), "another thread's writes are not this request's");
     }
 
     const APP: &str = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";

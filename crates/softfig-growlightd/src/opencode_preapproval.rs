@@ -380,7 +380,12 @@ mod tests {
                 "shell * allow",
                 "softfig-mcp* * allow",
                 "edit * deny",
-                "edit /home/u/.config/softfig/** allow",
+                "edit /home/u/.config/softfig/**/inject.sh deny",
+                "edit /home/u/.config/softfig/**/statusline.sh deny",
+                "edit /home/u/.config/softfig/**/loop.json deny",
+                "edit /home/u/.config/softfig/**/opencode.json deny",
+                "edit /home/u/.config/softfig/**/baton.md allow",
+                "edit /home/u/.config/softfig/**/questions.md allow",
                 "edit /home/u/.claude/projects/** deny",
                 // The shared renderer's guard rules, last (spec-depth §6, §9).
                 "softfig-mcp_add_backlog_item * deny",
@@ -608,7 +613,8 @@ mod tests {
     #[test]
     fn the_mcp_block_carries_exactly_this_members_identity_and_nothing_else_changes() {
         // The whole `mcp` block, pinned: one server, its two existing keys, and
-        // an `environment` holding the member id under the shared key — once.
+        // an `environment` holding the agent marker plus the member id under the
+        // shared keys — once.
         for agent in ["a", "b"] {
             let (v, _paths, _tmp) = generated(agent);
             assert_eq!(
@@ -618,7 +624,7 @@ mod tests {
                         "softfig-mcp": {
                             "type": "local",
                             "command": ["/usr/bin/softfig-mcp"],
-                            "environment": { "SOFTFIG_MEMBER": agent }
+                            "environment": { "SOFTFIG_AGENT": "1", "SOFTFIG_MEMBER": agent }
                         }
                     }
                 }),
@@ -716,8 +722,9 @@ mod tests {
 
     #[test]
     fn generate_fails_closed_on_an_unsafe_floor_and_writes_nothing() {
-        // A relative runtime root would render `edit <rel>/** allow`, which matches
-        // the garden's own (cwd-relative) resources: a write hole through the guard.
+        // A relative runtime root would render relative `edit` patterns (e.g.
+        // `edit <rel>/**/baton.md allow`) that match the garden's own
+        // (cwd-relative) resources: a write hole through the guard.
         let tmp = tempfile::tempdir().unwrap();
         let agents = tmp.path().join("agents");
         let g = OpencodePreApproval::new(

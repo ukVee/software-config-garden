@@ -120,6 +120,7 @@ impl<'a> WorkTree<'a> {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
         prose_budget(rel, self.read(rel).as_deref(), bytes)?;
+        self.guard_agent_depth_change(rel, self.read(rel).as_deref(), Some(bytes))?;
         self.guard_member_write(rel, Some(bytes), Bytes::Caller)
     }
 
@@ -147,6 +148,7 @@ impl<'a> WorkTree<'a> {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
         prose_budget(rel, old, bytes)?;
+        self.guard_agent_depth_change(rel, old, Some(bytes))?;
         self.guard_member_change(rel, old, Some(bytes), Bytes::Caller)
     }
 
@@ -262,6 +264,76 @@ impl<'a> WorkTree<'a> {
         }
         if old.is_none() && new.is_some() && is_item_doc_path(rel) {
             return Err((ErrorKind::BadArgs, member_item_doc_refusal(&member, rel, "write creates")));
+        }
+        Ok(())
+    }
+
+    /// Refuse an agent-stamped caller's write that changes `config/growlight.toml`'s
+    /// `[depth]` table ([`depth_config_refusal`]). `old` is the file as it stands
+    /// (`None` = absent), `new` what the write leaves. The table changed iff
+    /// parsing it differs — a missing table parses as the compiled defaults, so
+    /// an absent file and a file without a `[depth]` table are the same — and a
+    /// side that won't parse is a change, fail-closed: an agent may not hand a
+    /// malformed table either. A no-op for a non-agent caller or any other path.
+    fn guard_agent_depth_change(
+        &self,
+        rel: &str,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> ActionResult {
+        if !crate::caller::agent() || rel != growlight_config_rel() {
+            return Ok(());
+        }
+        let depth = |b: Option<&[u8]>| {
+            let text = b
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
+            softfig_ipc::depth::DepthConfig::parse(&text).ok()
+        };
+        if depth(old) == depth(new) {
+            return Ok(());
+        }
+        Err((
+            ErrorKind::BadArgs,
+            depth_config_refusal(rel, "write changes"),
+        ))
+    }
+
+    /// Refuse an agent-stamped caller's removal that takes `config/growlight.toml`
+    /// (a file, a directory holding it, or the garden root) — the `[depth]` table
+    /// goes with it. A no-op for a non-agent caller or any other path.
+    fn guard_agent_depth_remove(&self, rel: &str) -> ActionResult {
+        if crate::caller::agent() && spans_growlight_config(rel) {
+            return Err((
+                ErrorKind::BadArgs,
+                depth_config_refusal(rel, "removal takes"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse an agent-stamped caller's rename that moves `config/growlight.toml`
+    /// away or lands anything on it. A no-op for a non-agent caller or a rename
+    /// that leaves it alone.
+    fn guard_agent_depth_rename(&self, from: &str, to: &str) -> ActionResult {
+        if !crate::caller::agent() {
+            return Ok(());
+        }
+        if spans_growlight_config(from) {
+            return Err((
+                ErrorKind::BadArgs,
+                depth_config_refusal(from, "rename moves"),
+            ));
+        }
+        if self
+            .landings(from, to)
+            .iter()
+            .any(|l| *l == growlight_config_rel())
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                depth_config_refusal(to, "rename lands on"),
+            ));
         }
         Ok(())
     }
@@ -546,6 +618,7 @@ impl<'a> WorkTree<'a> {
         {
             agent_config_refusal(&landing, "rename lands on")?;
         }
+        self.guard_agent_depth_rename(from, to)?;
         self.guard_member_rename(from, to)?;
         match self {
             WorkTree::Disk { daemon, garden_root } => {
@@ -576,6 +649,7 @@ impl<'a> WorkTree<'a> {
     pub fn remove(&self, rel: &str) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         agent_config_refusal(rel, "removal takes")?;
+        self.guard_agent_depth_remove(rel)?;
         self.guard_member_removal(rel)?;
         match self {
             WorkTree::Disk { daemon, garden_root } => {
@@ -1001,6 +1075,36 @@ fn member_growlight_config_refusal(member: &str, what: &str) -> String {
     )
 }
 
+/// Whether removing `rel` removes `config/growlight.toml` — the file itself, a
+/// directory holding it, or the garden root. [`spans_config`] has the same
+/// shape for the whole `config/` tree.
+fn spans_growlight_config(rel: &str) -> bool {
+    let cfg = growlight_config_rel();
+    rel.is_empty()
+        || rel == cfg
+        || cfg
+            .strip_prefix(rel)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// review 064 D1: the `[depth]` table of `config/growlight.toml` is the
+/// guard's own admission control — `enabled`, `write_guard`, `secret_guard`,
+/// the stop — and it syncs, so one agent session that edits it disarms the
+/// guard on every device. An agent session's softfig-mcp stamps every request
+/// with `SOFTFIG_AGENT` ([`crate::caller::agent`]); a write, rename or remove
+/// of the file (or an ancestor that removes it) is refused here. The human
+/// edits the switches in the TUI, whose requests carry no agent stamp. The
+/// refusal text leads with the wire code, `depth_config_protected`.
+fn depth_config_refusal(rel: &str, what: &str) -> String {
+    format!(
+        "depth_config_protected: this {what} {rel}, and the `[depth]` table of \
+         config/growlight.toml is the guard's own admission control (enabled, \
+         write_guard, secret_guard, the stop). An agent session may not change it \
+         — the depth switches are the guard's own admission control; the human \
+         edits them in the TUI (meta/spec-depth.md §8b)."
+    )
+}
+
 /// queue-v2-parity row 5 (the v2 counterpart of the legacy queue-table
 /// region guard): a member may not write, remove or rename onto a queue v2
 /// state file ([`is_queue_state_path`]). growlightd schedules from them, and
@@ -1190,7 +1294,7 @@ mod tests {
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, b"# a\n\nbody\n").unwrap();
         {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             let err = wt.write(SLICE, DOC.as_bytes()).unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs);
             assert!(err.1.starts_with("field_not_allowed:"), "{err:?}");
@@ -1200,7 +1304,7 @@ mod tests {
         }
         wt.write(SLICE, DOC.as_bytes()).expect("a human may set a model");
         {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             assert!(wt.write(SLICE, DOC.replace("flash", "claude").as_bytes()).is_err(), "change");
             assert!(wt.write(SLICE, b"# a\n").is_err(), "remove");
             assert!(wt.check_write_bytes(SLICE, b"# a\n").is_err(), "the pre-check agrees");
@@ -1305,7 +1409,7 @@ mod tests {
         for (doc, changed) in cases {
             wt.write(SLICE, b"# a\n\nbody\n").expect("reset");
             {
-                let _member = caller::enter(Some("c".into()));
+                let _member = caller::enter(Some("c".into()), false);
                 let err = wt.write(SLICE, doc.as_bytes()).unwrap_err();
                 assert_eq!(err.0, ErrorKind::BadArgs);
                 assert!(err.1.starts_with("field_not_allowed:"), "{err:?}");
@@ -1314,7 +1418,7 @@ mod tests {
             }
             wt.write(SLICE, doc.as_bytes()).expect("a human may set the line");
             {
-                let _member = caller::enter(Some("c".into()));
+                let _member = caller::enter(Some("c".into()), false);
                 assert!(wt.write(SLICE, changed.as_bytes()).is_err(), "change refused");
                 assert!(wt.write(SLICE, b"# a\n").is_err(), "remove refused");
                 assert!(wt.check_write_bytes(SLICE, b"# a\n").is_err(), "pre-check agrees");
@@ -1333,7 +1437,7 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let dir = "growlight/backlog/milestones/m/slices";
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = super::super::numbering::write_numbered(&wt, dir, 1, SLICE, DOC).unwrap_err();
         assert!(err.1.starts_with("field_not_allowed:"), "{err:?}");
         let seq = format!("{dir}/{}", super::super::conventions::SEQ_FILE);
@@ -1361,7 +1465,7 @@ mod tests {
             patch(SLICE, "body", "> Model: flash\n\nbody"),
         ] });
         let err = {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             super::super::batch(&daemon, args.clone()).unwrap_err()
         };
         assert!(err.1.contains("op[1]") && err.1.contains("field_not_allowed:"), "{err:?}");
@@ -1392,7 +1496,7 @@ mod tests {
             patch("> Fleet: no\n\n", ""),
         ] });
         let err = {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             super::super::batch(&daemon, args).unwrap_err()
         };
         assert!(err.1.contains("op[1]") && err.1.contains("loosens or removes"), "{err:?}");
@@ -1552,7 +1656,7 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, FLEET_HELD.as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         assert!(wt.write(SLICE, wrapped.as_bytes()).is_err(), "the wrap is refused");
         assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD), "nothing written");
         wt.write("projects/p/notes/001-x.md", wrapped.as_bytes()).expect("outside the backlog");
@@ -1578,7 +1682,7 @@ Example:
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(task, FLEET_HELD.as_bytes()).unwrap();
         wt.write("projects/p/drafts/tasks/066-0.md", b"# shadow\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         for shadow in [
             "growlight/backlog/tasks/066-0.md",
             "growlight/backlog/milestones/n/CLAUDE.md",
@@ -1620,7 +1724,7 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(host, table("queued").as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.write(host, table("done").as_bytes()).unwrap_err();
         assert!(err.1.starts_with("member_not_allowed:") && err.1.contains("`queue` region"), "{err:?}");
         assert!(wt.write(host, b"# backlog\n\nthe table is gone\n").is_err(), "dropping it");
@@ -1664,7 +1768,7 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(QUEUE, b"schema = 1\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         for path in [QUEUE, "growlight/./backlog//queue.toml"] {
             let err = wt.write(path, b"schema = 1\n# moved\n").unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs);
@@ -1705,7 +1809,7 @@ Example:
         wt.write(ARCHIVE, b"schema = 1\n").unwrap();
         wt.write(SLICES, b"schema = 1\n").unwrap();
         wt.write("growlight/backlog/milestones/m/notes/001-x.md", b"# n\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.write(ARCHIVE, b"schema = 1\n[[entry]]\n").unwrap_err();
         assert!(err.1.starts_with("member_not_allowed: this write changes"), "{err:?}");
         let err = wt.remove(ARCHIVE).unwrap_err();
@@ -1730,7 +1834,7 @@ Example:
         let wt = WorkTree::new(&daemon, &inner);
         wt.write("projects/p/drafts/slices.toml", b"schema = 1\n").unwrap();
         wt.write("projects/p/drafts/n/slices.toml", b"schema = 1\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.rename("projects/p/drafts/slices.toml", SLICES).unwrap_err();
         assert!(
             err.1.starts_with(&format!("member_not_allowed: this rename lands on {SLICES}")),
@@ -1765,7 +1869,7 @@ Example:
         let toml = "config/growlight.toml";
         wt.write(toml, b"[schedule]\nenabled = true\n").unwrap();
         wt.write("projects/p/notes/001-x.md", b"# n\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
 
         let err = wt.write(toml, b"[schedule]\nenabled = false\n").unwrap_err();
         assert!(err.1.starts_with("member_not_allowed:") && err.1.contains(toml), "{err:?}");
@@ -1808,7 +1912,7 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, FLEET_HELD.as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         for alias in [
             "growlight/./backlog/milestones/m/slices/001-a.md",
             "growlight//backlog/milestones/m/slices/001-a.md",
@@ -1844,7 +1948,7 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(rel, declared.as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         assert!(wt.write(rel, hidden.as_bytes()).is_err(), "the fence trick is refused");
         assert_eq!(wt.read_to_string(rel).as_deref(), Some(declared), "nothing written");
     }
@@ -1908,7 +2012,7 @@ Example:
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, b"# a\n\nbody\n").unwrap();
         {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             // Add a hold: allowed (fails closed).
             wt.write(SLICE, FLEET_HELD.as_bytes()).expect("adding a hold");
             assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD));
@@ -1965,7 +2069,7 @@ Example:
             patch(SLICE, "> Fleet: no", "> Fleet: yes"),
         ] });
         let err = {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             super::super::batch(&daemon, args.clone()).unwrap_err()
         };
         assert!(err.1.contains("op[1]") && err.1.contains("loosens or removes"), "{err:?}");
@@ -2002,7 +2106,7 @@ Example:
                 wt.write(&config, raw.as_bytes()).expect("a human sets the switch");
             }
             wt.write(SLICE, FLEET_HELD.as_bytes()).expect("reset");
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             let refused = [
                 wt.check_write_bytes(SLICE, b"# slice\n\nbody\n").is_err(),
                 wt.check_write_bytes_over(SLICE, Some(FLEET_HELD.as_bytes()), loosened.as_bytes()).is_err(),
@@ -2018,7 +2122,7 @@ Example:
             }
         }
 
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.write(&config, b"queue = \"legacy\"\n").unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs);
         assert!(err.1.starts_with("member_not_allowed:") && err.1.contains("config/growlight.toml"), "{err:?}");
@@ -2028,5 +2132,77 @@ Example:
         assert!(wt.read_to_string(&config).is_some_and(|raw| raw.contains("\"v2\"")), "switch untouched");
         drop(_member);
         wt.write(&config, b"queue = \"legacy\"\n").expect("the human's write lands");
+    }
+
+    /// Review 064 D1: an agent-stamped caller may not change `config/growlight.toml`'s
+    /// `[depth]` table — by write, batch pre-check, rename or remove — while a
+    /// write that leaves the table alone and a non-agent caller's edits land.
+    #[test]
+    fn an_agent_may_not_change_the_depth_switchboard() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        let config = growlight_config_rel();
+        wt.write(
+            &config,
+            b"[depth]\nenabled = true\n[schedule]\nwindows = [\"23:00-07:00\"]\n",
+        )
+        .expect("the human seeds the config");
+        let _agent = caller::enter(None, true);
+
+        // The [depth] table changed → refused, file untouched.
+        let err = wt
+            .write(
+                &config,
+                b"[depth]\nenabled = false\n[schedule]\nwindows = [\"23:00-07:00\"]\n",
+            )
+            .unwrap_err();
+        assert_eq!(err.0, ErrorKind::BadArgs);
+        assert!(
+            err.1
+                .starts_with("depth_config_protected: this write changes"),
+            "{err:?}"
+        );
+        assert!(err.1.contains("config/growlight.toml"), "{err:?}");
+        assert!(
+            wt.check_write_bytes(&config, b"[depth]\nenabled = false\n")
+                .is_err(),
+            "pre-check agrees"
+        );
+        assert!(
+            wt.check_write_bytes_over(
+                &config,
+                wt.read(&config).as_deref(),
+                b"[depth]\nenabled = false\n"
+            )
+            .is_err(),
+            "a batch op agrees"
+        );
+
+        // A write that leaves [depth] alone (the schedule) still lands.
+        wt.write(
+            &config,
+            b"[depth]\nenabled = true\n[schedule]\nwindows = [\"00:00-00:00\"]\n",
+        )
+        .expect("the [depth] table is unchanged");
+
+        // Removing the file (or a directory holding it) takes the table too.
+        assert!(wt.remove(&config).is_err(), "removing the file");
+        assert!(wt.remove("config").is_err(), "removing the config tree");
+        assert!(
+            wt.rename(&config, "config/old.toml").is_err(),
+            "renaming it away"
+        );
+        assert!(
+            wt.rename("projects/p/notes/001-g.md", &config).is_err(),
+            "renaming onto it"
+        );
+        drop(_agent);
+
+        // The human (no agent stamp) can still write, and the agent guard never
+        // fires for them.
+        wt.write(&config, b"[depth]\nenabled = false\n")
+            .expect("the human disarms if they must");
     }
 }

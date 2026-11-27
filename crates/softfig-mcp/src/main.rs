@@ -101,6 +101,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let caller = MemberIdentity::from_process_env();
+    let agent = softfig_ipc::member::agent_from_env();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -110,7 +111,7 @@ fn main() -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_line(&caller, &line);
+        let resp = handle_line(&caller, agent, &line);
         let mut bytes = serde_json::to_vec(&resp)?;
         bytes.push(b'\n');
         out.write_all(&bytes)?;
@@ -119,7 +120,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn handle_line(caller: &MemberIdentity, line: &str) -> Value {
+fn handle_line(caller: &MemberIdentity, agent: bool, line: &str) -> Value {
     let rpc: Rpc = match serde_json::from_str(line) {
         Ok(r) => r,
         Err(e) => return err(Value::Null, -32700, format!("parse: {e}")),
@@ -137,7 +138,7 @@ fn handle_line(caller: &MemberIdentity, line: &str) -> Value {
         ),
         "notifications/initialized" => Value::Null, // notification; no reply
         "tools/list" => ok(id, json!({ "tools": tool_defs() })),
-        "tools/call" => match call_tool(caller, &rpc.params) {
+        "tools/call" => match call_tool(caller, agent, &rpc.params) {
             Ok(v) => ok(id, v),
             Err(e) => err(id, -32000, e.to_string()),
         },
@@ -1674,7 +1675,7 @@ fn summarize(name: &str, data: &Value) -> String {
     format!("{name}: commit {hash}")
 }
 
-fn call_tool(caller: &MemberIdentity, params: &Value) -> Result<Value> {
+fn call_tool(caller: &MemberIdentity, agent: bool, params: &Value) -> Result<Value> {
     // Fail closed on a garbled identity: a member whose `SOFTFIG_MEMBER` can't
     // be read must not be served with a human's reach. growlightd never writes
     // one (it validates the id with the same rule before generating), so this
@@ -1713,7 +1714,9 @@ fn call_tool(caller: &MemberIdentity, params: &Value) -> Result<Value> {
     // its writes to §6.7 (the `> Model:` guard) and relays its slice verbs to
     // growlightd; a human's carries none and is served as before.
     let socket = softfig_client::runtime_socket_path()?;
-    let req = Request::new(op_name, ipc_args).with_member(caller.member());
+    let req = Request::new(op_name, ipc_args)
+        .with_member(caller.member())
+        .with_agent(agent);
     let resp = softfig_client::call_reconnecting(&socket, &req, softfig_client::RetryPolicy::default())?;
     match resp {
         Response::Ok { data, .. } => Ok(json!({
@@ -1788,6 +1791,7 @@ mod tests {
     fn tools_list_via_handle_line() {
         let resp = handle_line(
             &MemberIdentity::NotAMember,
+            false,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         );
         let tools = resp["result"]["tools"].as_array().unwrap();
@@ -1799,6 +1803,7 @@ mod tests {
     fn call_unknown_tool(caller: &MemberIdentity) -> String {
         let resp = handle_line(
             caller,
+            false,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"#,
         );
         assert_eq!(resp["error"]["code"], -32000, "{resp}");
@@ -1816,7 +1821,7 @@ mod tests {
                 "params": { "name": verb, "arguments": {} },
             })
             .to_string();
-            let resp = handle_line(&MemberIdentity::NotAMember, &line);
+            let resp = handle_line(&MemberIdentity::NotAMember, false, &line);
             let text = resp["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{resp}"));
             assert!(
                 text.starts_with(&format!("{verb}: REFUSED (not_a_member)")),
@@ -1918,6 +1923,7 @@ mod tests {
         // Through tools/call, the refusal lands before any socket is opened.
         let resp = handle_line(
             &member,
+            false,
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"queue_drop","arguments":{"id":"m","reason":"r"}}}"#,
         );
         assert_eq!(resp["error"]["code"], -32000, "{resp}");
@@ -1980,7 +1986,11 @@ mod tests {
         let msg = call_unknown_tool(&caller);
         assert!(msg.starts_with("softfig-mcp refuses every verb: SOFTFIG_MEMBER="), "{msg}");
         // Listing the tools stays harmless.
-        let resp = handle_line(&caller, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        let resp = handle_line(
+            &caller,
+            false,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        );
         assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 44);
     }
 

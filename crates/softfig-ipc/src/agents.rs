@@ -80,17 +80,21 @@ pub const SECRET_READ_PATTERNS: [&str; 7] = [
 ];
 
 /// The `mcp.servers.softfig-mcp` block of a generated loop config: a local
-/// server running `mcp_bin`, with `SOFTFIG_MEMBER=<member>` for a fleet member
-/// ([`crate::member`]), and `codemode: false` only when the switches list every
-/// verb directly (Code Mode is opencode's default, so `true` emits nothing and
-/// a config generated under the defaults is unchanged).
+/// server running `mcp_bin`, with `SOFTFIG_AGENT=1` always (so keeperd knows a
+/// request came from an agent session — review 064 D1) and `SOFTFIG_MEMBER=<member>`
+/// for a fleet member ([`crate::member`]), and `codemode: false` only when the
+/// switches list every verb directly (Code Mode is opencode's default, so `true`
+/// emits nothing and a config generated under the defaults is unchanged).
 pub fn softfig_mcp_server(mcp_bin: &Path, member: Option<&str>, sw: &Switches) -> Value {
     let mut server = Map::new();
     server.insert("type".into(), json!("local"));
     server.insert("command".into(), json!([mcp_bin.display().to_string()]));
+    let mut environment = Map::new();
+    environment.insert(crate::member::AGENT_ENV.into(), json!("1"));
     if let Some(member) = member {
-        server.insert("environment".into(), json!({ crate::MEMBER_ENV: member }));
+        environment.insert(crate::MEMBER_ENV.into(), json!(member));
     }
+    server.insert("environment".into(), Value::Object(environment));
     if !sw.codemode {
         server.insert("codemode".into(), json!(false));
     }
@@ -767,11 +771,11 @@ mod tests {
     fn the_mcp_block_under_the_defaults_is_the_one_both_builders_emitted_before() {
         assert_eq!(
             softfig_mcp_server(Path::new("/b/softfig-mcp"), None, &oc()),
-            json!({"type": "local", "command": ["/b/softfig-mcp"]})
+            json!({"type": "local", "command": ["/b/softfig-mcp"], "environment": {"SOFTFIG_AGENT": "1"}})
         );
         assert_eq!(
             softfig_mcp_server(Path::new("/b/softfig-mcp"), Some("a"), &oc()),
-            json!({"type": "local", "command": ["/b/softfig-mcp"], "environment": {"SOFTFIG_MEMBER": "a"}})
+            json!({"type": "local", "command": ["/b/softfig-mcp"], "environment": {"SOFTFIG_AGENT": "1", "SOFTFIG_MEMBER": "a"}})
         );
         let mut sw = oc();
         sw.codemode = false;
