@@ -285,6 +285,24 @@ impl Ledger {
         s
     }
 
+    /// Mark an arbitrary `key` seen (callers keep their own once-per-session
+    /// marks here, e.g. the budget notices). Returns whether it was new. Depth
+    /// keys start with an absolute root path, so a key without a leading `/`
+    /// never collides with them.
+    pub fn mark(&mut self, key: &str) -> bool {
+        self.seen.insert(key.to_string())
+    }
+
+    /// Whether `key` is marked.
+    pub fn has(&self, key: &str) -> bool {
+        self.seen.contains(key)
+    }
+
+    /// Every marked key starting with `prefix`, with the prefix removed.
+    pub fn with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.seen.iter().filter_map(move |k| k.strip_prefix(prefix))
+    }
+
     /// Keep only the levels this session hasn't seen under `root`, and mark
     /// them seen.
     pub fn take_fresh(&mut self, root: &Path, levels: Vec<Level>) -> Vec<Level> {

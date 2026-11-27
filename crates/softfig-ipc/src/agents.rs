@@ -211,6 +211,208 @@ pub fn opencode_reads_routers(version: &str) -> bool {
     parse_version(version).is_some_and(|v| v >= OPENCODE_NATIVE_ROUTER)
 }
 
+/// What kind of session a harness runs, from [`SESSION_KIND_ENV`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// A session the human opened.
+    Plain,
+    /// The semi-auto loop (`softfig growlight start`).
+    Semi,
+    /// A growlightd fleet member.
+    Fleet,
+}
+
+impl SessionKind {
+    /// Every kind, in a stable order.
+    pub const ALL: [SessionKind; 3] = [Self::Plain, Self::Semi, Self::Fleet];
+
+    /// The kind an env value names; anything else is a plain session.
+    pub fn from_env_value(v: Option<&str>) -> Self {
+        match v {
+            Some(SESSION_KIND_FLEET) => Self::Fleet,
+            Some(SESSION_KIND_SEMI) => Self::Semi,
+            _ => Self::Plain,
+        }
+    }
+
+    /// This process's kind, from its environment.
+    pub fn from_env() -> Self {
+        Self::from_env_value(std::env::var(SESSION_KIND_ENV).ok().as_deref())
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Semi => "semi",
+            Self::Fleet => "fleet",
+        }
+    }
+
+    /// A loop session hands off through the roll verbs; a plain one in prose.
+    pub fn is_loop(self) -> bool {
+        self != Self::Plain
+    }
+}
+
+/// The context-budget messages one session kind gets (spec §7.2), with
+/// placeholders [`fill`] replaces: `{n}` (the gauge), `{stop}`, `{pct}` (the
+/// gauge's share of the stop), `{left}` (tokens to the stop), `{roll}` (the
+/// early roll point) and `{warn}` (the warn mark). One text for both
+/// harnesses: the opencode plugin gets them in its policy, Claude Code's hooks
+/// render them here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetTemplates {
+    /// The progress line, sent at every [`Switches::notify_percent`] step.
+    pub progress: String,
+    /// At the early roll point (a stop of 200k or more).
+    pub roll: String,
+    /// At the warn mark, 10k before the stop.
+    pub warn: String,
+    /// At the stop; also the refusal of every tool past it.
+    pub stop: String,
+}
+
+/// The first line a plain session's voluntary handoff note starts with, so
+/// the opencode plugin can tell a handoff from an ordinary reply.
+pub const HANDOFF_MARKER: &str = "HANDOFF";
+
+/// The budget messages for `kind` under `sw`.
+pub fn budget_templates(sw: &Switches, kind: SessionKind) -> BudgetTemplates {
+    let handoff = "`growlight_add_follow_up_session` with a NEXT ACTION precise enough to resume from";
+    let roll_how = match (kind.is_loop(), sw.auto_roll) {
+        (true, _) => format!("Hand off at the next natural break: {handoff}."),
+        (false, true) => format!(
+            "At the next natural break, hand off: reply with a note whose first line is \
+             `{HANDOFF_MARKER}` (the task, what is done, where you are, any uncommitted changes, \
+             the next step) and end your turn; softfig starts a new session from it."
+        ),
+        (false, false) => "At the next natural break, write a handoff note (the task, what is \
+             done, where you are, any uncommitted changes, the next step) and ask the human to \
+             start a fresh session from it."
+            .to_string(),
+    };
+    let warn_how = if kind.is_loop() {
+        format!("finish the current atomic step, then hand off: {handoff}. At {{stop}} every tool except the handoff verbs is refused.")
+    } else {
+        "finish the current atomic step and wrap up. At {stop} every tool is refused and you write \
+         a handoff note as your reply."
+            .to_string()
+    };
+    let stop_how = match kind {
+        SessionKind::Plain => format!(
+            "Every tool is refused from here on. Write your handoff as your reply: the task, what \
+             is done, exactly where you stopped, any uncommitted changes (repo and files), and the \
+             next step. Take the tokens you need to write it properly. Then end your turn. {}",
+            if sw.auto_roll {
+                "softfig then opens a new session that starts from your note."
+            } else {
+                "The human then starts a new session from your note."
+            }
+        ),
+        _ => format!(
+            "Your next call is `growlight_add_follow_up_session` with reason `context_limit` and a \
+             baton whose NEXT ACTION says exactly where you stopped, including any uncommitted \
+             changes (repo, branch, files); take the tokens you need to write it properly. If the \
+             item is finished, call `growlight_complete_slice` or `growlight_complete_entry` \
+             instead; if it is blocked, `growlight_block`. Every other tool is refused. {}",
+            match (kind, sw.auto_roll) {
+                (SessionKind::Fleet, _) => "Then end your turn; growlightd starts the next session on your baton.",
+                (_, true) => "Then end your turn; softfig starts the next session on your baton.",
+                (_, false) => "Then end your turn; the human starts the next session on your baton.",
+            }
+        ),
+    };
+    BudgetTemplates {
+        progress: "Context {n} / {stop} tokens: {pct}% of your stop used, {left} left.".into(),
+        roll: format!(
+            "You have reached your roll point ({{roll}} tokens, half your stop). {roll_how} Go past \
+             it only if the current task needs the context; the hard stop is {{stop}}."
+        ),
+        warn: format!("Past the warn mark ({{warn}}): {warn_how}"),
+        stop: format!(
+            "CONTEXT STOP ({{n}} / {{stop}} tokens). Stop in place: do not finish the step and do \
+             not commit. {stop_how}"
+        ),
+    }
+}
+
+/// Fill a [`BudgetTemplates`] text for a gauge of `n` tokens.
+pub fn fill(template: &str, sw: &Switches, n: u64) -> String {
+    let stop = sw.stop().unwrap_or(0);
+    let pct = n.saturating_mul(100).checked_div(stop).unwrap_or(0);
+    let num = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+    template
+        .replace("{n}", &n.to_string())
+        .replace("{stop}", &stop.to_string())
+        .replace("{pct}", &pct.to_string())
+        .replace("{left}", &stop.saturating_sub(n).to_string())
+        .replace("{roll}", &num(sw.roll_point()))
+        .replace("{warn}", &num(sw.warn()))
+}
+
+/// What a session has already been told about its budget.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BudgetMarks {
+    /// The last notification step sent.
+    pub band: Option<u64>,
+    pub roll: bool,
+    pub warn: bool,
+    pub stop: bool,
+}
+
+/// The budget notice for a gauge of `n` tokens, given what was already sent:
+/// the progress line whenever `n` enters a new [`Switches::notify_percent`]
+/// step or crosses a mark, plus the message of the highest mark newly crossed
+/// (stop, else warn, else roll). `None` when there is nothing new. Updates
+/// `marks`. Without a token stop there is never a notice.
+pub fn budget_notice(
+    sw: &Switches,
+    kind: SessionKind,
+    n: u64,
+    marks: &mut BudgetMarks,
+) -> Option<String> {
+    let stop = sw.stop()?;
+    if !sw.enabled {
+        return None;
+    }
+    let t = budget_templates(sw, kind);
+    let band = sw.notify_band(n);
+    let new_band = band.is_some() && band > marks.band;
+    if new_band {
+        marks.band = band;
+    }
+    let mark = if n >= stop && !marks.stop {
+        (marks.stop, marks.warn, marks.roll) = (true, true, true);
+        Some(&t.stop)
+    } else if sw.warn().is_some_and(|w| n >= w) && !marks.warn && !marks.stop {
+        (marks.warn, marks.roll) = (true, true);
+        Some(&t.warn)
+    } else if sw.roll_point().is_some_and(|r| n >= r) && !marks.roll && !marks.warn {
+        marks.roll = true;
+        Some(&t.roll)
+    } else {
+        None
+    };
+    if !new_band && mark.is_none() {
+        return None;
+    }
+    let mut text = fill(&t.progress, sw, n);
+    if let Some(m) = mark {
+        text.push(' ');
+        text.push_str(&fill(m, sw, n));
+    }
+    Some(text)
+}
+
+/// Whether Claude Code tool `tool` may still run past the stop in a `kind`
+/// session: a loop session keeps the handoff verbs, a plain one nothing.
+pub fn claude_allowed_at_stop(tool: &str, kind: SessionKind) -> bool {
+    kind.is_loop()
+        && tool
+            .strip_prefix(&format!("mcp__{MCP_SERVER}__"))
+            .is_some_and(|v| HANDOFF_VERBS.contains(&v))
+}
+
 /// The session policy the opencode plugin acts on, as JSON: the resolved
 /// switches it needs, the stop and warn marks (§7.1), and the verb and tool
 /// sets. `softfig depth policy` prints it per model; the plugin template
@@ -228,7 +430,16 @@ pub fn opencode_policy(sw: &Switches) -> Value {
         "auto_roll": on && sw.auto_roll,
         "stop": if on { sw.stop() } else { None },
         "warn": if on { sw.warn() } else { None },
+        "roll": if on { sw.roll_point() } else { None },
+        "notify_percent": sw.notify_percent,
         "window": sw.window,
+        "handoff_marker": HANDOFF_MARKER,
+        "messages": SessionKind::ALL.iter().map(|k| {
+            let t = budget_templates(sw, *k);
+            (k.as_str().to_string(), json!({
+                "progress": t.progress, "roll": t.roll, "warn": t.warn, "stop": t.stop,
+            }))
+        }).collect::<Map<String, Value>>(),
         "handoff_verbs": HANDOFF_VERBS,
         "roll_verbs": ROLL_VERBS,
         "write_tools": crate::depth::BUILTIN_WRITE_TOOLS,
@@ -262,6 +473,12 @@ pub fn opencode_plugin(garden_root: &Path, softfig_bin: &Path) -> String {
 /// hooks, whatever binary path or garden root it was rendered with.
 pub const CLAUDE_HOOK_MARKER: &str = " depth hook --harness claude ";
 
+/// The same for softfig's `PreToolUse` context gate.
+pub const CLAUDE_GATE_MARKER: &str = " depth gate --harness claude ";
+
+/// The Claude Code hook events softfig installs an entry under.
+pub const CLAUDE_HOOK_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
+
 /// The hook's timeout, in seconds. The hook reads files and exits; a slow FUSE
 /// read is the worst case.
 pub const CLAUDE_HOOK_TIMEOUT_SECS: u64 = 10;
@@ -289,6 +506,44 @@ pub fn claude_hook_entry(softfig_bin: &Path, garden_root: &Path) -> Value {
     })
 }
 
+/// The command Claude Code runs before every tool call: the context gate,
+/// which refuses the call past the session's token stop (spec §7.2).
+pub fn claude_gate_command(softfig_bin: &Path, garden_root: &Path) -> String {
+    format!(
+        "{} depth gate --harness claude --garden-root {}",
+        sh_quote(&softfig_bin.display().to_string()),
+        sh_quote(&garden_root.display().to_string()),
+    )
+}
+
+/// softfig's `hooks.PreToolUse` entry: every tool, the context gate.
+pub fn claude_gate_entry(softfig_bin: &Path, garden_root: &Path) -> Value {
+    json!({
+        "matcher": "*",
+        "hooks": [{
+            "type": "command",
+            "command": claude_gate_command(softfig_bin, garden_root),
+            "timeout": CLAUDE_HOOK_TIMEOUT_SECS,
+        }]
+    })
+}
+
+/// Every hook entry softfig wants in Claude Code's settings under `sw`, as
+/// `(event, entry)`: the depth hook when it injects anything or the session
+/// has a token budget (it carries the budget notices), and the gate under a
+/// token budget.
+pub fn claude_hook_entries(softfig_bin: &Path, garden_root: &Path, sw: &Switches) -> Vec<(&'static str, Value)> {
+    let budget = sw.enabled && sw.context_budget == ContextBudget::Tokens;
+    let mut out = Vec::new();
+    if budget {
+        out.push(("PreToolUse", claude_gate_entry(softfig_bin, garden_root)));
+    }
+    if claude_hook_wanted(sw) || budget {
+        out.push(("PostToolUse", claude_hook_entry(softfig_bin, garden_root)));
+    }
+    out
+}
+
 /// Where softfig's hook stands in a Claude Code settings document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookState {
@@ -303,35 +558,43 @@ pub enum HookState {
 fn is_softfig_entry(entry: &Value) -> bool {
     entry["hooks"].as_array().is_some_and(|hs| {
         hs.iter().any(|h| {
-            h["command"]
-                .as_str()
-                .is_some_and(|c| c.contains(CLAUDE_HOOK_MARKER))
+            h["command"].as_str().is_some_and(|c| {
+                c.contains(CLAUDE_HOOK_MARKER) || c.contains(CLAUDE_GATE_MARKER)
+            })
         })
     })
 }
 
-/// Compare `settings` against `entry` (a [`claude_hook_entry`]).
-pub fn claude_hook_state(settings: &Value, entry: &Value) -> HookState {
-    let ours: Vec<&Value> = settings["hooks"]["PostToolUse"]
-        .as_array()
-        .map(|a| a.iter().filter(|e| is_softfig_entry(e)).collect())
-        .unwrap_or_default();
-    match ours.as_slice() {
-        [] => HookState::Missing,
-        [one] if *one == entry => HookState::Current,
-        _ => HookState::Stale,
+/// Compare `settings` against `wanted` (from [`claude_hook_entries`]):
+/// `Missing` when softfig has no entry under any event, `Current` when every
+/// event holds exactly its wanted entry, else `Stale`.
+pub fn claude_hook_state(settings: &Value, wanted: &[(&str, Value)]) -> HookState {
+    let mut any = false;
+    let mut current = true;
+    for event in CLAUDE_HOOK_EVENTS {
+        let ours: Vec<&Value> = settings["hooks"][event]
+            .as_array()
+            .map(|a| a.iter().filter(|e| is_softfig_entry(e)).collect())
+            .unwrap_or_default();
+        any |= !ours.is_empty();
+        let want: Vec<&Value> = wanted.iter().filter(|(e, _)| *e == event).map(|(_, v)| v).collect();
+        current &= ours == want;
+    }
+    match (any, current) {
+        (false, _) => HookState::Missing,
+        (true, true) => HookState::Current,
+        (true, false) => HookState::Stale,
     }
 }
 
-/// Put `entry` into `settings`: drop every older softfig entry, append this
-/// one, and leave every other key and hook alone. `Err` when the document's
-/// shape can't hold a hook (`settings`, `hooks` or `PostToolUse` of the wrong
-/// type), rather than overwrite what the human wrote.
-pub fn apply_claude_hook(settings: &mut Value, entry: &Value) -> Result<(), String> {
-    if settings.is_null() {
-        *settings = json!({});
-    }
-    let root = settings
+/// Put `wanted` into `settings`: drop every older softfig entry under each
+/// event, append the wanted ones, and leave every other key and hook alone.
+/// `Err` when the document's shape can't hold a hook (`settings`, `hooks` or
+/// an event of the wrong type), rather than overwrite what the human wrote;
+/// nothing is changed then.
+pub fn apply_claude_hook(settings: &mut Value, wanted: &[(&str, Value)]) -> Result<(), String> {
+    let mut next = if settings.is_null() { json!({}) } else { settings.clone() };
+    let root = next
         .as_object_mut()
         .ok_or("the settings file is not a JSON object")?;
     let hooks = root
@@ -339,13 +602,20 @@ pub fn apply_claude_hook(settings: &mut Value, entry: &Value) -> Result<(), Stri
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or("`hooks` is not an object")?;
-    let post = hooks
-        .entry("PostToolUse")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or("`hooks.PostToolUse` is not an array")?;
-    post.retain(|e| !is_softfig_entry(e));
-    post.push(entry.clone());
+    for event in CLAUDE_HOOK_EVENTS {
+        let want: Vec<&Value> = wanted.iter().filter(|(e, _)| *e == event).map(|(_, v)| v).collect();
+        if want.is_empty() && !hooks.contains_key(event) {
+            continue;
+        }
+        let list = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or(format!("`hooks.{event}` is not an array"))?;
+        list.retain(|e| !is_softfig_entry(e));
+        list.extend(want.into_iter().cloned());
+    }
+    *settings = next;
     Ok(())
 }
 
@@ -358,20 +628,23 @@ pub fn claude_hook_wanted(sw: &Switches) -> bool {
         && (sw.inject_router || sw.inject_rules || sw.inject_context)
 }
 
-/// Drop every softfig entry from `settings`' `PostToolUse` hooks, leaving
-/// everything else alone. Returns whether anything was removed. An empty
-/// `PostToolUse` array is kept: it may be the human's.
+/// Drop every softfig entry from `settings`' hooks under every event softfig
+/// uses, leaving everything else alone. Returns whether anything was removed.
+/// An emptied event array is kept: it may be the human's.
 pub fn remove_claude_hook(settings: &mut Value) -> bool {
-    let Some(post) = settings
-        .get_mut("hooks")
-        .and_then(|h| h.get_mut("PostToolUse"))
-        .and_then(Value::as_array_mut)
-    else {
-        return false;
-    };
-    let before = post.len();
-    post.retain(|e| !is_softfig_entry(e));
-    post.len() != before
+    let mut removed = false;
+    for event in CLAUDE_HOOK_EVENTS {
+        if let Some(list) = settings
+            .get_mut("hooks")
+            .and_then(|h| h.get_mut(event))
+            .and_then(Value::as_array_mut)
+        {
+            let before = list.len();
+            list.retain(|e| !is_softfig_entry(e));
+            removed |= list.len() != before;
+        }
+    }
+    removed
 }
 
 // ---- garden-side files (written by keeperd's `agents_scaffold` op) ----------
@@ -514,7 +787,9 @@ mod tests {
             compaction(&oc()),
             Some(json!({"auto": false, "background": false}))
         );
-        assert_eq!(compaction(&Switches::defaults_for(Harness::Claude)), None);
+        let mut pct = Switches::defaults_for(Harness::Claude);
+        pct.context_budget = ContextBudget::Percent;
+        assert_eq!(compaction(&pct), None);
         let mut sw = oc();
         sw.enabled = false;
         assert_eq!(compaction(&sw), None, "the master switch");
@@ -625,7 +900,18 @@ mod tests {
         }
         assert_eq!(v["stop"], Value::Null);
         let v = opencode_policy(&Switches::defaults_for(Harness::Claude));
-        assert_eq!((v["stop"].clone(), v["auto_roll"].clone()), (Value::Null, json!(false)));
+        assert_eq!((v["stop"].clone(), v["auto_roll"].clone()), (json!(100_000), json!(false)));
+        // Under 200k there is no early roll point; the messages cover every kind.
+        let v = opencode_policy(&oc());
+        assert_eq!((v["roll"].clone(), v["notify_percent"].clone()), (Value::Null, json!(5)));
+        for k in ["plain", "semi", "fleet"] {
+            for m in ["progress", "roll", "warn", "stop"] {
+                assert!(v["messages"][k][m].as_str().is_some_and(|t| !t.is_empty()), "{k} {m}");
+            }
+        }
+        let mut big = oc();
+        big.stop_tokens = 400_000;
+        assert_eq!(opencode_policy(&big)["roll"], 200_000);
         // Every roll verb may be called past the stop.
         for r in ROLL_VERBS {
             assert!(HANDOFF_VERBS.contains(&r), "{r}");
@@ -695,44 +981,62 @@ mod tests {
 
     #[test]
     fn applying_the_hook_replaces_ours_and_keeps_everything_else() {
-        let entry = claude_hook_entry(Path::new("/b/softfig"), Path::new("/g"));
+        let claude = Switches::defaults_for(Harness::Claude);
+        let want = claude_hook_entries(Path::new("/b/softfig"), Path::new("/g"), &claude);
+        assert_eq!(
+            want.iter().map(|(e, _)| *e).collect::<Vec<_>>(),
+            ["PreToolUse", "PostToolUse"],
+            "a token budget brings the gate"
+        );
         let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
         let mut s = json!({"model": "opus", "hooks": {"PostToolUse": [theirs.clone()], "Stop": []}});
-        assert_eq!(claude_hook_state(&s, &entry), HookState::Missing);
-        apply_claude_hook(&mut s, &entry).unwrap();
-        assert_eq!(claude_hook_state(&s, &entry), HookState::Current);
+        assert_eq!(claude_hook_state(&s, &want), HookState::Missing);
+        apply_claude_hook(&mut s, &want).unwrap();
+        assert_eq!(claude_hook_state(&s, &want), HookState::Current);
         let again = s.clone();
-        apply_claude_hook(&mut s, &entry).unwrap();
+        apply_claude_hook(&mut s, &want).unwrap();
         assert_eq!(s, again, "idempotent");
         assert_eq!(s["model"], "opus");
         assert_eq!(s["hooks"]["Stop"], json!([]));
         assert_eq!(s["hooks"]["PostToolUse"][0], theirs);
+        assert!(s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains(CLAUDE_GATE_MARKER));
 
-        // A softfig entry rendered for another binary is stale and replaced.
-        let moved = claude_hook_entry(Path::new("/new/softfig"), Path::new("/g"));
+        // Entries rendered for another binary are stale and replaced.
+        let moved = claude_hook_entries(Path::new("/new/softfig"), Path::new("/g"), &claude);
         assert_eq!(claude_hook_state(&s, &moved), HookState::Stale);
         apply_claude_hook(&mut s, &moved).unwrap();
         assert_eq!(s["hooks"]["PostToolUse"].as_array().unwrap().len(), 2);
+        assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
         assert_eq!(claude_hook_state(&s, &moved), HookState::Current);
 
-        // Two of ours is stale too.
-        let mut dup = json!({"hooks": {"PostToolUse": [entry.clone(), entry.clone()]}});
-        assert_eq!(claude_hook_state(&dup, &entry), HookState::Stale);
-        apply_claude_hook(&mut dup, &entry).unwrap();
-        assert_eq!(claude_hook_state(&dup, &entry), HookState::Current);
+        // Two of ours is stale too, and so is a gate left over after the
+        // budget went back to percent.
+        let post = claude_hook_entry(Path::new("/b/softfig"), Path::new("/g"));
+        let mut dup = json!({"hooks": {"PostToolUse": [post.clone(), post.clone()]}});
+        assert_eq!(claude_hook_state(&dup, &want), HookState::Stale);
+        apply_claude_hook(&mut dup, &want).unwrap();
+        assert_eq!(claude_hook_state(&dup, &want), HookState::Current);
+        let mut pct = claude.clone();
+        pct.context_budget = ContextBudget::Percent;
+        let only_post = claude_hook_entries(Path::new("/b/softfig"), Path::new("/g"), &pct);
+        assert_eq!(only_post.len(), 1);
+        assert_eq!(claude_hook_state(&dup, &only_post), HookState::Stale);
+        apply_claude_hook(&mut dup, &only_post).unwrap();
+        assert_eq!(dup["hooks"]["PreToolUse"], json!([]));
 
         let mut empty = Value::Null;
-        apply_claude_hook(&mut empty, &entry).unwrap();
-        assert_eq!(claude_hook_state(&empty, &entry), HookState::Current);
+        apply_claude_hook(&mut empty, &want).unwrap();
+        assert_eq!(claude_hook_state(&empty, &want), HookState::Current);
     }
 
     #[test]
     fn removing_the_hook_takes_only_ours() {
         let entry = claude_hook_entry(Path::new("/b/softfig"), Path::new("/g"));
         let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
-        let mut s = json!({"hooks": {"PostToolUse": [theirs.clone(), entry]}});
+        let gate = claude_gate_entry(Path::new("/b/softfig"), Path::new("/g"));
+        let mut s = json!({"hooks": {"PostToolUse": [theirs.clone(), entry], "PreToolUse": [gate]}});
         assert!(remove_claude_hook(&mut s));
-        assert_eq!(s, json!({"hooks": {"PostToolUse": [theirs]}}));
+        assert_eq!(s, json!({"hooks": {"PostToolUse": [theirs], "PreToolUse": []}}));
         assert!(!remove_claude_hook(&mut s), "nothing left of ours");
         for mut bare in [json!({}), Value::Null, json!({"hooks": {"PostToolUse": {}}})] {
             assert!(!remove_claude_hook(&mut bare));
@@ -818,11 +1122,112 @@ mod tests {
 
     #[test]
     fn a_settings_shape_that_cannot_hold_a_hook_is_refused_not_overwritten() {
-        let entry = claude_hook_entry(Path::new("/b"), Path::new("/g"));
-        for bad in [json!([]), json!({"hooks": []}), json!({"hooks": {"PostToolUse": {}}})] {
+        let want = claude_hook_entries(Path::new("/b"), Path::new("/g"), &Switches::defaults_for(Harness::Claude));
+        for bad in [
+            json!([]),
+            json!({"hooks": []}),
+            json!({"hooks": {"PostToolUse": {}}}),
+            json!({"hooks": {"PreToolUse": "x", "PostToolUse": []}}),
+        ] {
             let mut s = bad.clone();
-            assert!(apply_claude_hook(&mut s, &entry).is_err(), "{bad}");
+            assert!(apply_claude_hook(&mut s, &want).is_err(), "{bad}");
             assert_eq!(s, bad, "untouched");
+        }
+    }
+
+    #[test]
+    fn session_kinds_come_from_the_env_value() {
+        assert_eq!(SessionKind::from_env_value(Some("fleet")), SessionKind::Fleet);
+        assert_eq!(SessionKind::from_env_value(Some("semi")), SessionKind::Semi);
+        assert_eq!(SessionKind::from_env_value(Some("x")), SessionKind::Plain);
+        assert_eq!(SessionKind::from_env_value(None), SessionKind::Plain);
+        assert!(SessionKind::Semi.is_loop() && !SessionKind::Plain.is_loop());
+    }
+
+    #[test]
+    fn budget_messages_fill_and_differ_by_kind_and_harness() {
+        let sw = oc();
+        let semi = budget_templates(&sw, SessionKind::Semi);
+        assert_eq!(fill(&semi.progress, &sw, 47_300), "Context 47300 / 100000 tokens: 47% of your stop used, 52700 left.");
+        assert!(fill(&semi.stop, &sw, 101_000).starts_with("CONTEXT STOP (101000 / 100000 tokens). Stop in place"));
+        assert!(semi.stop.contains("`growlight_add_follow_up_session` with reason `context_limit`"));
+        assert!(semi.stop.contains("softfig starts the next session"));
+        assert!(semi.stop.contains("take the tokens you need"));
+        assert!(budget_templates(&sw, SessionKind::Fleet).stop.contains("growlightd starts the next session"));
+        let plain = budget_templates(&sw, SessionKind::Plain);
+        assert!(plain.stop.contains("Every tool is refused") && !plain.stop.contains("growlight_add_follow_up_session"));
+        assert!(plain.stop.contains("softfig then opens a new session"));
+        assert!(plain.roll.contains("first line is `HANDOFF`"));
+        // Claude Code can't start a session: the human does.
+        let claude = Switches::defaults_for(Harness::Claude);
+        let cp = budget_templates(&claude, SessionKind::Plain);
+        assert!(cp.stop.contains("The human then starts a new session") && !cp.roll.contains("HANDOFF`"));
+        assert!(budget_templates(&claude, SessionKind::Semi).stop.contains("the human starts the next session"));
+        let mut big = oc();
+        big.stop_tokens = 400_000;
+        let t = budget_templates(&big, SessionKind::Semi);
+        assert_eq!(
+            fill(&t.roll, &big, 200_000),
+            "You have reached your roll point (200000 tokens, half your stop). Hand off at the next natural break: `growlight_add_follow_up_session` with a NEXT ACTION precise enough to resume from. Go past it only if the current task needs the context; the hard stop is 400000."
+        );
+        assert!(fill(&t.warn, &big, 390_000).starts_with("Past the warn mark (390000): finish the current atomic step"));
+    }
+
+    #[test]
+    fn notices_come_every_5_percent_and_once_per_mark() {
+        let mut sw = oc();
+        sw.stop_tokens = 400_000;
+        let mut m = BudgetMarks::default();
+        let n = |m: &mut BudgetMarks, x| budget_notice(&sw, SessionKind::Semi, x, m);
+        let first = n(&mut m, 10_500).unwrap();
+        assert!(first.starts_with("Context 10500 / 400000 tokens: 2% of your stop used"), "{first}");
+        assert_eq!(n(&mut m, 12_000), None, "same 0% step");
+        assert!(n(&mut m, 20_000).unwrap().contains(": 5% of your stop used"));
+        assert_eq!(n(&mut m, 21_000), None);
+        // One jump across several steps: one notice for the latest step.
+        assert!(n(&mut m, 95_000).unwrap().contains(": 23% of"));
+        let roll = n(&mut m, 200_100).unwrap();
+        assert!(roll.contains(": 50% of") && roll.contains("roll point"), "{roll}");
+        assert_eq!(n(&mut m, 200_200), None, "the roll point is told once");
+        let warn = n(&mut m, 390_000).unwrap();
+        assert!(warn.contains("Past the warn mark") && !warn.contains("roll point"), "{warn}");
+        let stop = n(&mut m, 400_001).unwrap();
+        assert!(stop.contains(": 100% of") && stop.contains("CONTEXT STOP"), "{stop}");
+        assert_eq!(n(&mut m, 401_000), None);
+
+        // Straight past the stop: the stop message only.
+        let mut m = BudgetMarks::default();
+        let s = budget_notice(&sw, SessionKind::Plain, 450_000, &mut m).unwrap();
+        assert!(s.contains("CONTEXT STOP") && !s.contains("warn mark") && !s.contains("roll point"));
+        assert!(m.roll && m.warn && m.stop);
+
+        // A mark between steps still brings the line: 82,304's warn is 72,304 (87 %).
+        let mut small = oc();
+        small.window = Some(98_304);
+        let mut m = BudgetMarks { band: Some(85), ..Default::default() };
+        let w = budget_notice(&small, SessionKind::Fleet, 72_400, &mut m).unwrap();
+        assert!(w.contains(": 87% of") && w.contains("Past the warn mark (72304)"), "{w}");
+
+        // No notices when off, or under a percentage budget.
+        let mut off = oc();
+        off.notify_percent = 0;
+        let mut m = BudgetMarks::default();
+        assert_eq!(budget_notice(&off, SessionKind::Plain, 50_000, &mut m), None);
+        let mut pct = oc();
+        pct.context_budget = ContextBudget::Percent;
+        assert_eq!(budget_notice(&pct, SessionKind::Plain, 500_000, &mut BudgetMarks::default()), None);
+    }
+
+    #[test]
+    fn claude_keeps_only_the_handoff_verbs_past_the_stop_in_a_loop() {
+        for v in HANDOFF_VERBS {
+            let tool = format!("mcp__softfig-mcp__{v}");
+            assert!(claude_allowed_at_stop(&tool, SessionKind::Semi));
+            assert!(claude_allowed_at_stop(&tool, SessionKind::Fleet));
+            assert!(!claude_allowed_at_stop(&tool, SessionKind::Plain));
+        }
+        for t in ["Read", "Bash", "mcp__softfig-mcp__add_note", "softfig-mcp_growlight_block"] {
+            assert!(!claude_allowed_at_stop(t, SessionKind::Semi), "{t}");
         }
     }
 }

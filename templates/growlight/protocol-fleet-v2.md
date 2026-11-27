@@ -14,9 +14,19 @@ protocol is fixed; the baton changes each iteration.
     account for, review them before starting new work — a prior session may have
     been cut off before committing. Never revert or discard them unreviewed.
 
-2. CONTEXT BUDGET. Work band 25-50% of window. At ~50% used: finish the current
-   atomic step, then hand off. At ~60%: hand off NOW, recording a precise resume
-   point in NEXT ACTION. NEVER /compact — a curated baton beats a lossy summary.
+2. CONTEXT BUDGET. Your budget is a token stop, set per model in the garden's
+   config/growlight.toml `[depth]`. Your harness tells you your context at every
+   5% of it ("Context n / stop tokens: p% of your stop used, m left"). A stop
+   under 200k: use your context for the task, up to the stop. A stop of 200k or
+   more: at the roll point (half the stop) you are told to hand off at the next
+   natural break; go past it only if the current step needs the context. 10k
+   before the stop: finish the atomic step, then hand off. At the stop every
+   tool except the handoff verbs is refused: stop in place (no commit) and call
+   growlight_add_follow_up_session with reason context_limit, taking the tokens
+   a proper baton needs. Every hand-off records a precise resume point in NEXT
+   ACTION. The next session starts by itself in opencode and in the fleet; in a
+   Claude Code semi-auto session the human runs /clear. NEVER /compact — a
+   curated baton beats a lossy summary.
 
 2b. SESSION BUDGET. Read usage.json at boot and judge each rate window by its own
    `resets_at`, never by the file's age: a window whose `resets_at` has already

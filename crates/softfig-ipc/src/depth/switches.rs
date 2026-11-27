@@ -100,7 +100,8 @@ pub struct Switches {
     pub codemode: bool,
     /// Deny the legacy queue verbs under queue v2 (§6).
     pub hide_legacy_verbs: bool,
-    /// Percent of the window (Claude Code) or a token stop (opencode).
+    /// A token stop (both harnesses by default, owner 2026-11-26) or a share of
+    /// the window read from Claude Code's statusline (the older policy).
     pub context_budget: ContextBudget,
     /// The flat token stop, before the window cap (§7.1).
     pub stop_tokens: u64,
@@ -110,10 +111,22 @@ pub struct Switches {
     /// for every device, never a device's own preset list). Set per model under
     /// `[depth.model."…"]`; `None` leaves the flat `stop_tokens`.
     pub window: Option<u64>,
-    /// After a roll (a successful roll verb, or a plain session's handoff at the
-    /// context stop), start the next session automatically (§7.2). opencode
-    /// only; a fleet member's next session is always growlightd's to start.
+    /// After a roll (a successful roll verb, or a plain session's handoff note),
+    /// start the next session automatically (§7.2). opencode only: Claude Code
+    /// has no way for a hook to start a session, and a fleet member's next
+    /// session is always growlightd's to start.
     pub auto_roll: bool,
+    /// A stop at or above this many tokens also gets an early roll point
+    /// (owner, 2026-11-26): a session allowed that much context is encouraged
+    /// to hand off at [`Self::early_roll_percent`] of its stop and to use the
+    /// rest only if the task needs it. Below it, a session works up to its stop.
+    pub early_roll_from: u64,
+    /// Where the early roll point sits, as a percentage of the stop.
+    pub early_roll_percent: u64,
+    /// Tell the session its context every time it crosses another step of
+    /// this many percent of its stop (owner, 2026-11-26: 5), so it always
+    /// knows how much it has used and how much is left. 0 turns it off.
+    pub notify_percent: u64,
     /// Inject the memory rules: the read half, and the write half where memory
     /// is writable (§8c).
     pub memory_rules: bool,
@@ -122,7 +135,7 @@ pub struct Switches {
 }
 
 /// Every switch name, in display order. [`set`] and [`get`] cover exactly these.
-pub const SWITCH_NAMES: [&str; 18] = [
+pub const SWITCH_NAMES: [&str; 21] = [
     "enabled",
     "inject_router",
     "inject_rules",
@@ -139,6 +152,9 @@ pub const SWITCH_NAMES: [&str; 18] = [
     "handoff_reserve",
     "window",
     "auto_roll",
+    "early_roll_from",
+    "early_roll_percent",
+    "notify_percent",
     "memory_rules",
     "memory_howto",
 ];
@@ -149,6 +165,12 @@ pub const DEFAULT_STOP_TOKENS: u64 = 100_000;
 pub const DEFAULT_HANDOFF_RESERVE: u64 = 16_000;
 /// How far below the stop the one-time warning fires (§7.1: `warn = stop − 10,000`).
 pub const WARN_BEFORE_STOP: u64 = 10_000;
+/// The default [`Switches::early_roll_from`] (owner, 2026-11-26).
+pub const DEFAULT_EARLY_ROLL_FROM: u64 = 200_000;
+/// The default [`Switches::early_roll_percent`]: half the stop.
+pub const DEFAULT_EARLY_ROLL_PERCENT: u64 = 50;
+/// The default [`Switches::notify_percent`] (owner, 2026-11-26).
+pub const DEFAULT_NOTIFY_PERCENT: u64 = 5;
 
 impl Switches {
     /// The compiled defaults for `harness`. Claude Code and opencode differ on
@@ -173,11 +195,14 @@ impl Switches {
                 repeat_nudge: false,
                 codemode: true,
                 hide_legacy_verbs: false,
-                context_budget: ContextBudget::Percent,
+                context_budget: ContextBudget::Tokens,
                 stop_tokens: DEFAULT_STOP_TOKENS,
                 handoff_reserve: DEFAULT_HANDOFF_RESERVE,
                 window: None,
                 auto_roll: false,
+                early_roll_from: DEFAULT_EARLY_ROLL_FROM,
+                early_roll_percent: DEFAULT_EARLY_ROLL_PERCENT,
+                notify_percent: DEFAULT_NOTIFY_PERCENT,
                 memory_rules: false,
                 memory_howto: false,
             },
@@ -198,6 +223,9 @@ impl Switches {
                 handoff_reserve: DEFAULT_HANDOFF_RESERVE,
                 window: None,
                 auto_roll: true,
+                early_roll_from: DEFAULT_EARLY_ROLL_FROM,
+                early_roll_percent: DEFAULT_EARLY_ROLL_PERCENT,
+                notify_percent: DEFAULT_NOTIFY_PERCENT,
                 memory_rules: true,
                 memory_howto: true,
             },
@@ -214,6 +242,27 @@ impl Switches {
     /// below zero.
     pub fn warn(&self) -> Option<u64> {
         self.stop().map(|s| s.saturating_sub(WARN_BEFORE_STOP))
+    }
+
+    /// Which notification step `n` tokens fall in: the largest multiple of
+    /// [`Self::notify_percent`] at or below `n`'s share of the stop, e.g. 45
+    /// for 47 % at a 5 % step. `None` without a stop or with notices off.
+    pub fn notify_band(&self, n: u64) -> Option<u64> {
+        let stop = self.stop().filter(|s| *s > 0)?;
+        let step = self.notify_percent;
+        if step == 0 {
+            return None;
+        }
+        let pct = n.saturating_mul(100) / stop;
+        Some(pct / step * step)
+    }
+
+    /// The early roll point: [`Self::early_roll_percent`] of a stop at or above
+    /// [`Self::early_roll_from`], else `None` (the session works to its stop).
+    pub fn roll_point(&self) -> Option<u64> {
+        self.stop()
+            .filter(|s| *s >= self.early_roll_from)
+            .map(|s| s * self.early_roll_percent / 100)
     }
 
     /// The token stop for a model with `window` tokens of context:
@@ -274,6 +323,21 @@ fn set(sw: &mut Switches, key: &str, v: &Value) -> Result<(), String> {
             sw.window = Some(n);
         }
         "auto_roll" => sw.auto_roll = boolean(v)?,
+        "early_roll_from" => sw.early_roll_from = count(v)?,
+        "early_roll_percent" => {
+            let n = count(v)?;
+            if !(1..=100).contains(&n) {
+                return Err(format!("expects a percentage from 1 to 100, got {n}"));
+            }
+            sw.early_roll_percent = n;
+        }
+        "notify_percent" => {
+            let n = count(v)?;
+            if n > 100 {
+                return Err(format!("expects a percentage from 0 (off) to 100, got {n}"));
+            }
+            sw.notify_percent = n;
+        }
         "memory_rules" => sw.memory_rules = boolean(v)?,
         "memory_howto" => sw.memory_howto = boolean(v)?,
         _ => {
@@ -305,6 +369,9 @@ pub fn get(sw: &Switches, key: &str) -> Option<String> {
         "handoff_reserve" => sw.handoff_reserve.to_string(),
         "window" => sw.window.map_or_else(|| "-".to_string(), |w| w.to_string()),
         "auto_roll" => sw.auto_roll.to_string(),
+        "early_roll_from" => sw.early_roll_from.to_string(),
+        "early_roll_percent" => sw.early_roll_percent.to_string(),
+        "notify_percent" => sw.notify_percent.to_string(),
         "memory_rules" => sw.memory_rules.to_string(),
         "memory_howto" => sw.memory_howto.to_string(),
         _ => return None,
@@ -739,7 +806,9 @@ repeat_nudge = false
         assert_eq!(sw.token_stop(Some(98_304)), Some(82_304));
         assert_eq!(sw.token_stop(Some(65_536)), Some(49_536));
         assert_eq!(sw.token_stop(Some(1_000)), Some(0));
-        assert_eq!(Switches::defaults_for(Harness::Claude).token_stop(Some(200_000)), None);
+        let mut pct = Switches::defaults_for(Harness::Claude);
+        pct.context_budget = ContextBudget::Percent;
+        assert_eq!(pct.token_stop(Some(200_000)), None);
     }
 
     #[test]
@@ -761,13 +830,66 @@ repeat_nudge = false
         assert_eq!((flash.window, flash.stop(), flash.warn()), (None, Some(100_000), Some(90_000)));
         assert_eq!(get(&flash, "window").as_deref(), Some("-"));
 
-        // Claude Code budgets by percent: no stop, and its sessions never auto-roll here.
+        // Claude Code budgets by tokens too (owner, 2026-11-26), but a hook can't
+        // start a session, so it never auto-rolls.
         let claude = Switches::defaults_for(Harness::Claude);
-        assert_eq!((claude.stop(), claude.warn(), claude.auto_roll), (None, None, false));
+        assert_eq!((claude.stop(), claude.warn(), claude.auto_roll), (Some(100_000), Some(90_000), false));
         assert!(Switches::defaults_for(Harness::Opencode).auto_roll);
 
         let err = DepthConfig::parse("[depth.model.\"x/*\"]\nwindow = 0\n").unwrap_err();
         assert!(err.to_string().contains("window expects a positive token count"), "{err}");
+    }
+
+    #[test]
+    fn stops_of_200k_and_up_get_a_roll_point_at_half_and_every_stop_notifies_by_5_percent() {
+        let cfg = DepthConfig::parse(
+            r#"
+[depth.model."llm-router/qwen3.6-128k-ub2048"]
+window = 131072
+stop_tokens = 100000
+
+[depth.model."llm-router/qwen3.6-mtp-96k-ub1024"]
+window = 98304
+
+[depth.model."deepseek/deepseek-v4-pro"]
+stop_tokens = 200000
+
+[depth.model."claude:*sonnet*"]
+stop_tokens = 400000
+"#,
+        )
+        .unwrap();
+        let at = |h, m| cfg.resolve(h, Some(m)).switches;
+        let qwen = at(Harness::Opencode, "llm-router/qwen3.6-128k-ub2048");
+        assert_eq!((qwen.stop(), qwen.roll_point()), (Some(100_000), None), "under 200k: work to the stop");
+        let small = at(Harness::Opencode, "llm-router/qwen3.6-mtp-96k-ub1024");
+        assert_eq!((small.stop(), small.roll_point()), (Some(82_304), None), "window − 16k");
+        let pro = at(Harness::Opencode, "deepseek/deepseek-v4-pro");
+        assert_eq!((pro.stop(), pro.roll_point()), (Some(200_000), Some(100_000)), "exactly 200k counts");
+        let sonnet = at(Harness::Claude, "claude:claude-sonnet-5-5");
+        assert_eq!((sonnet.stop(), sonnet.roll_point(), sonnet.warn()), (Some(400_000), Some(200_000), Some(390_000)));
+
+        assert_eq!(qwen.notify_band(0), Some(0));
+        assert_eq!(qwen.notify_band(4_999), Some(0));
+        assert_eq!(qwen.notify_band(5_000), Some(5));
+        assert_eq!(qwen.notify_band(47_300), Some(45));
+        assert_eq!(qwen.notify_band(100_000), Some(100));
+        assert_eq!(qwen.notify_band(123_000), Some(120), "past the stop keeps counting");
+        let mut off = qwen.clone();
+        off.notify_percent = 0;
+        assert_eq!(off.notify_band(50_000), None);
+        let mut ten = qwen.clone();
+        ten.early_roll_from = 50_000;
+        ten.early_roll_percent = 70;
+        assert_eq!(ten.roll_point(), Some(70_000));
+
+        for (doc, needle) in [
+            ("[depth]\nearly_roll_percent = 0\n", "early_roll_percent expects a percentage from 1 to 100"),
+            ("[depth]\nnotify_percent = 101\n", "notify_percent expects a percentage from 0 (off) to 100"),
+        ] {
+            let err = DepthConfig::parse(doc).unwrap_err().to_string();
+            assert!(err.contains(needle), "{err}");
+        }
     }
 
     #[test]

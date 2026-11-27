@@ -832,20 +832,12 @@ impl BackendFlavor for OpencodeFlavor {
         _agent: &str,
         paths: &AgentPaths,
     ) -> Result<Vec<EnvChange>, SpawnKind> {
-        // The depth plugin reads the session kind from this process's env
-        // (`--standalone` runs it in-process): a fleet member hands off at its
-        // context stop, and its next session is ours to start, never the
-        // plugin's (spec-depth §7.2).
-        Ok(vec![
-            (
-                OPENCODE_CONFIG_ENV.into(),
-                Some(paths.opencode_config.clone().into_os_string()),
-            ),
-            (
-                softfig_ipc::agents::SESSION_KIND_ENV.into(),
-                Some(softfig_ipc::agents::SESSION_KIND_FLEET.into()),
-            ),
-        ])
+        // The session kind (`SOFTFIG_SESSION_KIND=fleet`) is set by the
+        // harness for every backend's member spawn.
+        Ok(vec![(
+            OPENCODE_CONFIG_ENV.into(),
+            Some(paths.opencode_config.clone().into_os_string()),
+        )])
     }
 
     fn working_dir(&self) -> Option<PathBuf> {
@@ -1922,14 +1914,9 @@ mod tests {
         // claude's `--settings`, and an env var rather than a flag, which is why
         // the harness seam carries an env at all.
         let env = f.child_env("a1", &paths).expect("opencode child_env never fails");
-        assert_eq!(env.len(), 2, "the config and the session kind, nothing incidental: {env:?}");
+        assert_eq!(env.len(), 1, "one variable, nothing incidental: {env:?}");
         assert_eq!(env[0].0, OsString::from("OPENCODE_CONFIG"));
         assert_eq!(env[0].1, Some(paths.opencode_config.clone().into_os_string()));
-        // The depth plugin must know growlightd owns this member's next session.
-        assert_eq!(
-            env[1],
-            (OsString::from("SOFTFIG_SESSION_KIND"), Some(OsString::from("fleet")))
-        );
         assert!(
             paths.opencode_config.ends_with("agents/a1/opencode.json"),
             "the per-member config, not a shared one: {}",

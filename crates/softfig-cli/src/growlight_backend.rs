@@ -151,7 +151,10 @@ pub fn interactive_command(
                 .arg("--mcp-config")
                 .arg(launch.mcp_config)
                 .args(claude_argv)
-                .current_dir(launch.garden_root);
+                .current_dir(launch.garden_root)
+                // The depth gate (spec-depth §7.2) keeps the handoff verbs past
+                // the context stop for a loop session.
+                .env(agents::SESSION_KIND_ENV, agents::SESSION_KIND_SEMI);
             // The slot rides the env, never argv, so the argv above stays the
             // hardwired seam contract whatever account the session is on.
             match launch.claude_slot.map(|s| &s.dir) {
@@ -495,16 +498,17 @@ mod tests {
                 })
                 .collect()
         };
-        assert!(env(&base).is_empty(), "no slot ⇒ no env change at all");
+        let semi = ("SOFTFIG_SESSION_KIND".to_string(), Some("semi".to_string()));
+        assert_eq!(env(&base), std::slice::from_ref(&semi), "no slot ⇒ only the session kind");
 
         let store = LaunchSlot { name: "slot2".into(), dir: SlotDir::Store("/s/slot2".into()) };
         let on_store = InteractiveLaunch { claude_slot: Some(&store), ..base };
-        assert_eq!(env(&on_store), [("CLAUDE_CONFIG_DIR".into(), Some("/s/slot2".into()))]);
+        assert_eq!(env(&on_store), [("CLAUDE_CONFIG_DIR".into(), Some("/s/slot2".into())), semi.clone()]);
         assert_eq!(args(&on_store), args(&base));
 
         let home = LaunchSlot { name: "home".into(), dir: SlotDir::Home };
         let on_home = InteractiveLaunch { claude_slot: Some(&home), ..base };
-        assert_eq!(env(&on_home), [("CLAUDE_CONFIG_DIR".into(), None)]);
+        assert_eq!(env(&on_home), [("CLAUDE_CONFIG_DIR".into(), None), semi.clone()]);
         assert_eq!(args(&on_home), args(&base));
         assert!(
             interactive_command(Backend::Claude, &on_home, &[])

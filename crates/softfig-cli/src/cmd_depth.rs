@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
+use softfig_ipc::agents::{self, SessionKind};
 use softfig_ipc::depth::{self, DepthConfig, Detail, Harness, Ledger, Level, Resolved};
 use softfig_ipc::runtime_socket_path;
 
@@ -46,6 +47,20 @@ pub enum DepthCmd {
     /// `{"refuse": "<message>"}` when it is a built-in write into the garden,
     /// else `{}`. Always exits 0.
     Guard(GuardArgs),
+    /// Claude Code's context gate (`PreToolUse`): read one tool call as JSON
+    /// on stdin and deny it when a garden session is past its token stop,
+    /// unless it is a handoff verb of a loop session. Always exits 0.
+    Gate(GateArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct GateArgs {
+    /// The harness calling the gate (Claude Code; opencode gates in its plugin).
+    #[arg(long, value_enum, default_value_t = HarnessArg::Claude)]
+    pub harness: HarnessArg,
+    /// The garden root. Generated hook configs always pass it.
+    #[arg(long)]
+    pub garden_root: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -173,6 +188,32 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
             println!("{}", softfig_ipc::agents::opencode_policy(&sw));
             Ok(())
         }
+        DepthCmd::Gate(args) => {
+            let mut stdin = String::new();
+            let out = std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| {
+                    if args.harness != HarnessArg::Claude {
+                        return Ok(None);
+                    }
+                    let garden = garden_root(args.garden_root);
+                    let call: Value =
+                        serde_json::from_str(&stdin).context("parsing the gate's stdin JSON")?;
+                    Ok(claude_gate(
+                        &call,
+                        garden.as_deref(),
+                        project_dir_env().as_deref(),
+                        SessionKind::from_env(),
+                    ))
+                });
+            match out {
+                Ok(Some(v)) => println!("{v}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("softfig depth gate: {e:#}"),
+            }
+            Ok(())
+        }
         DepthCmd::Guard(args) => {
             let mut stdin = String::new();
             let out = std::io::stdin()
@@ -187,6 +228,111 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
                 }
             }
             Ok(())
+        }
+    }
+}
+
+/// Claude Code's project dir, which its hooks get as `CLAUDE_PROJECT_DIR`.
+fn project_dir_env() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from)
+}
+
+/// How much of a transcript's tail is read for the last usage: plenty for
+/// several turns, small enough to read on every tool call.
+const TRANSCRIPT_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The context gauge and model of a Claude Code session: the last main-chain
+/// assistant message's `input + cache_read + cache_creation` tokens (the size
+/// of the prompt that produced it), read from the transcript's tail.
+fn claude_gauge(transcript: &Path) -> Option<(u64, String)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = fs::File::open(transcript).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL_BYTES))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().rev().find_map(|line| {
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v["type"] != "assistant" || v["isSidechain"] == true {
+            return None;
+        }
+        let u = v["message"].get("usage")?;
+        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let gauge = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+        let model = v["message"]["model"].as_str().unwrap_or_default().to_string();
+        (gauge > 0).then_some((gauge, model))
+    })
+}
+
+/// A garden Claude Code session's budget: its switches (resolved for model
+/// `claude:<id>`) and its gauge. `None` outside the garden (the session's
+/// project dir, else its cwd, is not under `garden`), without a transcript
+/// usage yet, or without a token stop.
+fn claude_session(
+    call: &Value,
+    garden: Option<&Path>,
+    project_dir: Option<&Path>,
+) -> Option<(depth::Switches, u64)> {
+    let garden = garden?;
+    let dir = project_dir
+        .map(Path::to_path_buf)
+        .or_else(|| str_field(call, &["cwd"]).map(PathBuf::from))?;
+    if !dir.starts_with(garden) {
+        return None;
+    }
+    let (gauge, model) = claude_gauge(Path::new(str_field(call, &["transcript_path"])?))?;
+    let key = (!model.is_empty()).then(|| format!("claude:{model}"));
+    let sw = switches(Some(garden), HarnessArg::Claude, key.as_deref(), None).switches;
+    sw.stop()?;
+    Some((sw, gauge))
+}
+
+/// One gate call: Claude Code's `PreToolUse` deny JSON when the session is past
+/// its stop and the tool is not one it may still call, else `None`.
+fn claude_gate(
+    call: &Value,
+    garden: Option<&Path>,
+    project_dir: Option<&Path>,
+    kind: SessionKind,
+) -> Option<Value> {
+    let (sw, gauge) = claude_session(call, garden, project_dir)?;
+    if !sw.enabled || gauge < sw.stop()? {
+        return None;
+    }
+    let tool = str_field(call, &["tool_name", "tool"]).unwrap_or_default();
+    if agents::claude_allowed_at_stop(tool, kind) {
+        return None;
+    }
+    let reason = agents::fill(&agents::budget_templates(&sw, kind).stop, &sw, gauge);
+    Some(json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }))
+}
+
+const BUDGET_BAND: &str = "budget::band::";
+
+/// The budget marks a session's ledger holds.
+fn budget_marks(ledger: &Ledger) -> agents::BudgetMarks {
+    agents::BudgetMarks {
+        band: ledger.with_prefix(BUDGET_BAND).filter_map(|b| b.parse().ok()).max(),
+        roll: ledger.has("budget::roll"),
+        warn: ledger.has("budget::warn"),
+        stop: ledger.has("budget::stop"),
+    }
+}
+
+fn store_budget_marks(ledger: &mut Ledger, m: &agents::BudgetMarks) {
+    if let Some(b) = m.band {
+        ledger.mark(&format!("{BUDGET_BAND}{b}"));
+    }
+    for (on, key) in [(m.roll, "budget::roll"), (m.warn, "budget::warn"), (m.stop, "budget::stop")] {
+        if on {
+            ledger.mark(key);
         }
     }
 }
@@ -352,7 +498,11 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     };
     let garden = garden_root(args.garden_root.clone());
     let touched = depth::touched_paths(tool, &input, &cwd, garden.as_deref());
-    if touched.is_empty() {
+    // Claude Code's budget notices ride this hook; opencode's plugin sends its own.
+    let budget = (args.harness == HarnessArg::Claude)
+        .then(|| claude_session(&call, garden.as_deref(), project_dir_env().as_deref()))
+        .flatten();
+    if touched.is_empty() && budget.is_none() {
         return Ok(None);
     }
 
@@ -388,6 +538,17 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
             &sw,
         ));
     }
+    if let Some((sw, gauge)) = &budget {
+        let mut marks = budget_marks(&ledger);
+        if let Some(notice) = agents::budget_notice(sw, SessionKind::from_env(), *gauge, &mut marks) {
+            store_budget_marks(&mut ledger, &marks);
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&notice);
+            text.push('\n');
+        }
+    }
     fs::write(&file, ledger.serialize()).with_context(|| format!("writing {}", file.display()))?;
     if text.is_empty() {
         return Ok(None);
@@ -407,6 +568,88 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn transcript(dir: &Path, lines: &[Value]) -> PathBuf {
+        let p = dir.join("t.jsonl");
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    fn assistant(model: &str, input: u64, read: u64, write: u64, sidechain: bool) -> Value {
+        json!({
+            "type": "assistant", "isSidechain": sidechain,
+            "message": {"model": model, "usage": {
+                "input_tokens": input, "cache_read_input_tokens": read,
+                "cache_creation_input_tokens": write, "output_tokens": 50
+            }}
+        })
+    }
+
+    #[test]
+    fn the_claude_gauge_is_the_last_main_chain_usage() {
+        let t = tempfile::tempdir().unwrap();
+        let p = transcript(
+            t.path(),
+            &[
+                assistant("claude-opus-5-5", 10, 1000, 200, false),
+                json!({"type": "user", "message": {"content": "x"}}),
+                assistant("claude-opus-5-5", 3, 120_000, 500, false),
+                assistant("claude-haiku-5-5", 1, 9, 0, true),
+                json!({"type": "user"}),
+            ],
+        );
+        assert_eq!(claude_gauge(&p), Some((120_503, "claude-opus-5-5".into())));
+        assert_eq!(claude_gauge(&t.path().join("missing.jsonl")), None);
+    }
+
+    #[test]
+    fn the_claude_gate_denies_past_the_stop_and_keeps_the_loop_handoff_verbs() {
+        let g = garden();
+        let g = g.path();
+        fs::create_dir_all(g.join("config")).unwrap();
+        fs::write(
+            g.join("config/growlight.toml"),
+            "[depth.model.\"claude:*opus*\"]\nstop_tokens = 150000\n",
+        )
+        .unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let under = transcript(t.path(), &[assistant("claude-opus-5-5", 1, 149_000, 0, false)]);
+        let over = t.path().join("over.jsonl");
+        fs::write(&over, format!("{}\n", assistant("claude-opus-5-5", 1, 150_500, 0, false))).unwrap();
+        let call = |tool: &str, tp: &Path| json!({"tool_name": tool, "cwd": g, "transcript_path": tp});
+
+        assert_eq!(claude_gate(&call("Read", &under), Some(g), None, SessionKind::Plain), None);
+        let deny = claude_gate(&call("Read", &over), Some(g), None, SessionKind::Plain).unwrap();
+        assert_eq!(deny["hookSpecificOutput"]["permissionDecision"], "deny");
+        let why = deny["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(why.starts_with("CONTEXT STOP (150501 / 150000 tokens)"), "{why}");
+        assert!(why.contains("Write your handoff as your reply"), "{why}");
+        // A loop keeps its handoff verbs, a plain session nothing.
+        let verb = "mcp__softfig-mcp__growlight_add_follow_up_session";
+        assert_eq!(claude_gate(&call(verb, &over), Some(g), None, SessionKind::Semi), None);
+        assert!(claude_gate(&call(verb, &over), Some(g), None, SessionKind::Plain).is_some());
+        assert!(claude_gate(&call("Bash", &over), Some(g), None, SessionKind::Fleet).is_some());
+        // Outside the garden, nothing; the project dir wins over the cwd.
+        let elsewhere = json!({"tool_name": "Read", "cwd": "/tmp", "transcript_path": over});
+        assert_eq!(claude_gate(&elsewhere, Some(g), None, SessionKind::Plain), None);
+        assert!(claude_gate(&elsewhere, Some(g), Some(g), SessionKind::Plain).is_some());
+        assert_eq!(claude_gate(&call("Read", &over), Some(g), Some(Path::new("/tmp")), SessionKind::Plain), None);
+        // A model with no entry gets the compiled 100k stop.
+        let sonnet = t.path().join("s.jsonl");
+        fs::write(&sonnet, format!("{}\n", assistant("claude-sonnet-5-5", 1, 120_000, 0, false))).unwrap();
+        assert!(claude_gate(&call("Read", &sonnet), Some(g), None, SessionKind::Plain).is_some());
+    }
+
+    #[test]
+    fn budget_marks_round_trip_through_the_ledger() {
+        let mut l = Ledger::default();
+        assert_eq!(budget_marks(&l), agents::BudgetMarks::default());
+        let m = agents::BudgetMarks { band: Some(45), roll: true, warn: false, stop: false };
+        store_budget_marks(&mut l, &m);
+        store_budget_marks(&mut l, &agents::BudgetMarks { band: Some(10), ..m.clone() });
+        assert_eq!(budget_marks(&Ledger::parse(&l.serialize())), m);
+    }
 
     #[test]
     fn guard_refuses_a_garden_edit_and_passes_everything_else() {

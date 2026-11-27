@@ -15,6 +15,7 @@ if (!path) throw new Error("set SOFTFIG_DEPTH_PLUGIN to a rendered plugin file")
 const mod = await import(pathToFileURL(path).href);
 const t = mod.__test;
 const P = t.DEFAULT_POLICY;
+const __fill = t.fill;
 
 test("the default export is the plugin shape opencode 2.x loads", () => {
   assert.equal(mod.default.id, "softfig-depth");
@@ -60,6 +61,8 @@ test("the compiled-default policy is the spec's stop", () => {
   assert.equal(P.warn, 90000);
   assert.ok(P.write_guard && P.secret_guard && P.repeat_nudge && P.auto_roll && P.inject);
   assert.ok(P.write_tools.includes("edit") && P.write_tools.includes("patch"));
+  assert.equal(P.roll, null, "a 100k stop works to the stop");
+  assert.equal(P.notify_percent, 5);
 });
 
 test("past the stop, loop sessions keep only the handoff set; plain sessions keep nothing", () => {
@@ -73,24 +76,6 @@ test("past the stop, loop sessions keep only the handoff set; plain sessions kee
   for (const tool of ["execute", "softfig-mcp_growlight_add_follow_up_session", "read"]) {
     assert.ok(!t.allowedAtStop(tool, "plain", P), tool);
   }
-});
-
-test("the stop message is the hand-off instruction for each kind", () => {
-  const loop = t.stopMessage(100123, P, "semi");
-  assert.match(loop, /^CONTEXT STOP \(100123 \/ 100000 tokens\)\. Stop in place/);
-  assert.match(loop, /`growlight_add_follow_up_session` with reason `context_limit`/);
-  assert.match(loop, /softfig starts the next session/);
-  assert.match(t.stopMessage(1, P, "fleet"), /growlightd starts the next session/);
-  assert.match(t.stopMessage(1, { ...P, auto_roll: false }, "semi"), /the human starts the next session/);
-  const plain = t.stopMessage(1, P, "plain");
-  assert.match(plain, /Every tool is refused/);
-  assert.match(plain, /Write your handoff as your reply/);
-  assert.doesNotMatch(plain, /growlight_add_follow_up_session/);
-  assert.match(plain, /softfig then opens a new session/);
-  assert.match(t.stopMessage(1, { ...P, auto_roll: false }, "plain"), /The human then starts a new session/);
-  assert.match(t.warnMessage(90001, P, "fleet"), /past the warn mark \(90000\)/);
-  assert.match(t.warnMessage(90001, P, "plain"), /write a handoff note/);
-  assert.equal(t.contextLine(12345, 100000), "Context 12345 / 100000");
 });
 
 test("signatures ignore key order; a failure streak counts identical calls only", () => {
@@ -159,7 +144,51 @@ test("the handoff note is the last assistant text", () => {
   assert.equal(t.lastAssistantText(null), "");
 });
 
-test("roll plans: semi after a roll verb, plain after a stop with a note, fleet never", () => {
+test("the budget templates come from softfig's policy and fill every placeholder", () => {
+  const p = { ...P, stop: 400000, warn: 390000, roll: 200000 };
+  const t = P.messages.semi;
+  assert.equal(t.progress, "Context {n} / {stop} tokens: {pct}% of your stop used, {left} left.");
+  assert.equal(__fill(t.progress, p, 47300), "Context 47300 / 400000 tokens: 11% of your stop used, 352700 left.");
+  assert.match(__fill(t.roll, p, 200000), /roll point \(200000 tokens, half your stop\)/);
+  assert.match(__fill(P.messages.plain.stop, P, 100500), /^CONTEXT STOP \(100500 \/ 100000 tokens\)/);
+  assert.match(P.messages.plain.stop, /softfig then opens a new session/);
+  assert.match(P.messages.fleet.stop, /growlightd starts the next session/);
+  assert.match(P.messages.plain.roll, /first line is `HANDOFF`/);
+});
+
+test("notices come at every 5% step and once per mark, like softfig's own", () => {
+  const p = { ...P, stop: 400000, warn: 390000, roll: 200000 };
+  const m = { band: null, roll: false, warn: false, stop: false };
+  assert.match(t.budgetNotice(p, "semi", 10500, m), /^Context 10500 \/ 400000 tokens: 2% of your stop used/);
+  assert.equal(t.budgetNotice(p, "semi", 12000, m), null);
+  assert.match(t.budgetNotice(p, "semi", 20000, m), /: 5% of/);
+  assert.match(t.budgetNotice(p, "semi", 95000, m), /: 23% of/);
+  const roll = t.budgetNotice(p, "semi", 200100, m);
+  assert.match(roll, /: 50% of/);
+  assert.match(roll, /roll point/);
+  assert.equal(t.budgetNotice(p, "semi", 200200, m), null);
+  assert.match(t.budgetNotice(p, "semi", 390000, m), /Past the warn mark/);
+  const stop = t.budgetNotice(p, "semi", 400001, m);
+  assert.match(stop, /CONTEXT STOP/);
+  assert.ok(m.stop);
+  // Straight past the stop: the stop only. Notices off: nothing.
+  const m2 = { band: null, roll: false, warn: false, stop: false };
+  const s2 = t.budgetNotice(P, "plain", 150000, m2);
+  assert.ok(/CONTEXT STOP/.test(s2) && !/warn mark|roll point/.test(s2));
+  assert.equal(t.budgetNotice({ ...P, notify_percent: 0 }, "plain", 50000, { band: null, roll: false, warn: false, stop: false }), null);
+  assert.equal(t.notifyBand(P, 47300), 45);
+  assert.equal(t.notifyBand({ ...P, stop: null }, 47300), null);
+});
+
+test("a voluntary handoff is a reply whose first line starts with the marker", () => {
+  assert.ok(t.isHandoffNote("HANDOFF\nthe task...", "HANDOFF"));
+  assert.ok(t.isHandoffNote("\n## Handoff: parser fix\n...", "HANDOFF"));
+  assert.ok(t.isHandoffNote("**HANDOFF** note", "HANDOFF"));
+  assert.ok(!t.isHandoffNote("Here is the answer. HANDOFF later.", "HANDOFF"));
+  assert.ok(!t.isHandoffNote("", "HANDOFF"));
+});
+
+test("roll plans: semi after a roll verb, plain after a stop or a handoff past the roll point, fleet never", () => {
   const env = { SOFTFIG_ROLL_PROMPT: "Begin your growlight iteration." };
   const s = t.newSessionState("ses_1");
   assert.equal(t.rollPlan("semi", P, s, env, "", "t"), null, "nothing rolled yet");
@@ -172,15 +201,23 @@ test("roll plans: semi after a roll verb, plain after a stop with a note, fleet 
   const p = t.newSessionState("ses_2");
   p.gauge = 100500;
   assert.equal(t.rollPlan("plain", P, p, env, "note", "t"), null, "no stop, no roll");
-  p.stopped = true;
+  p.marks.stop = true;
   assert.equal(t.rollPlan("plain", P, p, env, "", "t"), null, "no note, no roll");
-  const plan = t.rollPlan("plain", P, p, env, "HANDOFF: at step 3", "Fix the parser");
+  const plan = t.rollPlan("plain", P, p, env, "the note", "Fix the parser");
   assert.equal(plan.title, "Fix the parser (continued)");
-  assert.match(plan.prompt, /continues session ses_2 \("Fix the parser"\), which reached its context stop \(100500 \/ 100000 tokens\)/);
+  assert.match(plan.prompt, /continues session ses_2 \("Fix the parser"\), which handed off at 100500 of its 100000-token stop/);
   assert.match(plan.prompt, /git status/);
-  assert.ok(plan.prompt.endsWith("HANDOFF: at step 3"));
+  assert.ok(plan.prompt.endsWith("the note"));
   p.rolledTo = "ses_3";
   assert.equal(t.rollPlan("plain", P, p, env, "note", "t"), null, "once per session");
+
+  // Past the roll point, only a reply that is a handoff note rolls.
+  const big = { ...P, stop: 400000, roll: 200000 };
+  const q = t.newSessionState("ses_4");
+  q.gauge = 210000;
+  q.marks.roll = true;
+  assert.equal(t.rollPlan("plain", big, q, env, "Here is the answer.", "t"), null);
+  assert.match(t.rollPlan("plain", big, q, env, "HANDOFF\nnext: tests", "t").prompt, /HANDOFF\nnext: tests$/);
 });
 
 test("a handed-off session's title says where the work went", () => {

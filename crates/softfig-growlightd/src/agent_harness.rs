@@ -1000,6 +1000,13 @@ impl Harness {
                 None => cmd.env_remove(key),
             };
         }
+        // Every member, on every backend, is a fleet session: the depth guards
+        // (opencode's plugin, Claude Code's gate) read this to keep the handoff
+        // verbs past the context stop and to leave the next session to us.
+        cmd.env(
+            softfig_ipc::agents::SESSION_KIND_ENV,
+            softfig_ipc::agents::SESSION_KIND_FLEET,
+        );
         if let Some(dir) = self.flavor.working_dir() {
             cmd.current_dir(dir);
         }

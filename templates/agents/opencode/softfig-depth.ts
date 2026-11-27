@@ -17,9 +17,11 @@
 // - write guard: a built-in write into the garden is refused, naming the verb
 //   to use (`softfig depth guard`).
 // - token stop: the gauge is the last step's `input + cache.read +
-//   cache.write`. Each tool result ends with `Context n / stop`; past the warn
-//   mark the model is told once; at the stop every tool is refused except the
-//   handoff set, and the session stops in place (spec §7.2).
+//   cache.write`. The session is told its context at every 5 % of its stop,
+//   at its roll point (half a stop of 200k or more), and at the warn mark; at
+//   the stop every tool is refused except the handoff set, and the session
+//   stops in place (spec §7.2). The texts come from softfig's policy, the same
+//   ones Claude Code's hooks send.
 // - roll: a semi-auto session that rolled, or a plain session that handed off
 //   at its stop, is followed by a new session the plugin starts itself. A
 //   fleet member's next session is growlightd's to start.
@@ -86,33 +88,64 @@ function allowedAtStop(tool, kind, policy) {
   return verb !== null && (policy.handoff_verbs ?? []).includes(verb);
 }
 
-function contextLine(n, stop) {
-  return `Context ${n} / ${stop}`;
+/** The policy's message templates for `kind` (one text with Claude Code's, rendered by softfig). */
+function messagesFor(policy, kind) {
+  return policy.messages?.[kind] ?? DEFAULT_POLICY.messages[kind];
 }
 
-function warnMessage(n, policy, kind) {
-  const head = `Context ${n} / ${policy.stop} tokens: past the warn mark (${policy.warn}). Finish the current atomic step, then hand off.`;
-  if (kind === "plain") {
-    return `${head} At ${policy.stop} every tool is refused and you write a handoff note as your reply, so wrap up and start nothing large.`;
-  }
-  return `${head} Use \`growlight_add_follow_up_session\` with a NEXT ACTION precise enough to resume from. At ${policy.stop} every tool except the handoff verbs is refused.`;
+/** Fill a budget template: `{n}`, `{stop}`, `{pct}`, `{left}`, `{roll}`, `{warn}`. */
+function fill(template, policy, n) {
+  const stop = policy.stop ?? 0;
+  const pct = stop > 0 ? Math.floor((n * 100) / stop) : 0;
+  const num = (v) => (v == null ? "-" : String(v));
+  return template
+    .replaceAll("{n}", String(n))
+    .replaceAll("{stop}", String(stop))
+    .replaceAll("{pct}", String(pct))
+    .replaceAll("{left}", String(Math.max(0, stop - n)))
+    .replaceAll("{roll}", num(policy.roll))
+    .replaceAll("{warn}", num(policy.warn));
 }
 
-function stopMessage(n, policy, kind) {
-  const head = `CONTEXT STOP (${n} / ${policy.stop} tokens). Stop in place: do not finish the step and do not commit.`;
-  if (kind === "plain") {
-    const next = policy.auto_roll
-      ? "softfig then opens a new session that starts from your note."
-      : "The human then starts a new session from your note.";
-    return `${head} Every tool is refused from here on. Write your handoff as your reply: the task, what is done, exactly where you stopped, any uncommitted changes (repo and files), and the next step. Then end your turn. ${next}`;
+/** Which notification step `n` falls in (e.g. 45 for 47 % at 5 %), or null. */
+function notifyBand(policy, n) {
+  const step = policy.notify_percent ?? 0;
+  if (!policy.stop || step <= 0) return null;
+  return Math.floor(Math.floor((n * 100) / policy.stop) / step) * step;
+}
+
+/**
+ * The budget notice for a gauge of `n`: the progress line whenever `n` enters
+ * a new step or crosses a mark, plus the highest mark newly crossed (stop,
+ * else warn, else roll). Null when nothing is new. Updates `marks`. The same
+ * rule as softfig's `agents::budget_notice` for Claude Code.
+ */
+function budgetNotice(policy, kind, n, marks) {
+  if (policy.stop == null || !policy.enabled) return null;
+  const t = messagesFor(policy, kind);
+  const band = notifyBand(policy, n);
+  const newBand = band !== null && (marks.band === null || band > marks.band);
+  if (newBand) marks.band = band;
+  let mark = null;
+  if (n >= policy.stop && !marks.stop) {
+    marks.stop = marks.warn = marks.roll = true;
+    mark = t.stop;
+  } else if (policy.warn != null && n >= policy.warn && !marks.warn && !marks.stop) {
+    marks.warn = marks.roll = true;
+    mark = t.warn;
+  } else if (policy.roll != null && n >= policy.roll && !marks.roll && !marks.warn) {
+    marks.roll = true;
+    mark = t.roll;
   }
-  const next =
-    kind === "fleet"
-      ? "Then end your turn; growlightd starts the next session on your baton."
-      : policy.auto_roll
-        ? "Then end your turn; softfig starts the next session on your baton."
-        : "Then end your turn; the human starts the next session.";
-  return `${head} Your next call is \`growlight_add_follow_up_session\` with reason \`context_limit\` and a baton whose NEXT ACTION says exactly where you stopped, including any uncommitted changes (repo, branch, files). If the item is finished, call \`growlight_complete_slice\` or \`growlight_complete_entry\` instead; if it is blocked, \`growlight_block\`. Every other tool is refused. ${next}`;
+  if (!newBand && mark === null) return null;
+  const line = fill(t.progress, policy, n);
+  return mark === null ? line : `${line} ${fill(mark, policy, n)}`;
+}
+
+/** Whether a plain session's reply is a voluntary handoff: its first line starts with the marker. */
+function isHandoffNote(note, marker) {
+  const first = (note ?? "").split("\n").find((l) => l.trim() !== "") ?? "";
+  return first.replace(/^[\s#*>_`-]+/, "").toUpperCase().startsWith(marker ?? "HANDOFF");
 }
 
 function nudgeMessage(tool, count) {
@@ -250,20 +283,22 @@ function lastAssistantText(messages) {
 
 function continuationPrompt(from, title, n, stop, note) {
   const name = title ? ` ("${title}")` : "";
-  return `This session continues session ${from}${name}, which reached its context stop (${n} / ${stop} tokens) and handed off. Before you change anything, run \`git status\` in each repo the note names and review any uncommitted work: it may be half done. Never revert it unreviewed. The handoff note:\n\n${note}`;
+  return `This session continues session ${from}${name}, which handed off at ${n} of its ${stop}-token stop. Before you change anything, run \`git status\` in each repo the note names and review any uncommitted work: it may be half done. Never revert it unreviewed. The handoff note:\n\n${note}`;
 }
 
 /**
  * What to start when a session's turn ends: `{ prompt, title }`, or null.
  * Fleet sessions never roll here (growlightd does). Semi-auto rolls after a
- * roll verb succeeded; a plain session rolls after it handed off at its stop.
+ * roll verb succeeded. A plain session rolls after it handed off at its stop,
+ * or, past its roll point, after a reply that is a handoff note.
  */
 function rollPlan(kind, policy, s, env, note, title) {
   if (kind === "fleet" || !policy.auto_roll || s.rolledTo) return null;
   if (kind === "semi" && s.rolled) {
     return { prompt: env?.[ROLL_PROMPT_ENV] || FALLBACK_KICK, title: undefined };
   }
-  if (kind === "plain" && s.stopped && note) {
+  const handedOff = s.marks.stop || (s.marks.roll && isHandoffNote(note, policy.handoff_marker));
+  if (kind === "plain" && handedOff && note) {
     return {
       prompt: continuationPrompt(s.id, title, s.gauge, policy.stop, note),
       title: title ? `${title} (continued)` : undefined,
@@ -295,8 +330,7 @@ function newSessionState(id) {
     policy: null,
     policyKey: undefined,
     gauge: null,
-    warned: false,
-    stopped: false,
+    marks: { band: null, roll: false, warn: false, stop: false },
     rolled: false,
     rolledTo: null,
     gen: 0,
@@ -313,9 +347,10 @@ export const __test = {
   verbOf,
   gaugeOf,
   allowedAtStop,
-  contextLine,
-  warnMessage,
-  stopMessage,
+  fill,
+  notifyBand,
+  budgetNotice,
+  isHandoffNote,
   nudgeMessage,
   stableStringify,
   callSignature,
@@ -456,8 +491,8 @@ export default {
       try {
         const s = state(ev.sessionID);
         const p = policyOf(s);
-        if (p.stop != null && s.stopped && !allowedAtStop(ev.tool, kind, p)) {
-          refusal = new Error(stopMessage(s.gauge, p, kind));
+        if (p.stop != null && s.marks.stop && !allowedAtStop(ev.tool, kind, p)) {
+          refusal = new Error(fill(messagesFor(p, kind).stop, p, s.gauge ?? p.stop));
         } else if (p.write_guard && (p.write_tools ?? []).includes(String(ev.tool).toLowerCase())) {
           const call = JSON.stringify({ tool: ev.tool, input: ev.input ?? null, cwd: directory });
           const r = await runSoftfig(["depth", "guard", "--garden-root", GARDEN_ROOT], call);
@@ -506,9 +541,6 @@ export default {
         const verb = verbOf(ev.tool);
         if (verb && (p.roll_verbs ?? []).includes(verb) && !failed) s.rolled = true;
         await inject(s, ev);
-        if (p.stop != null && s.gauge != null && ev.status === "completed" && !ev.codemode && Array.isArray(ev.result?.content)) {
-          ev.result.content.push({ type: "text", text: contextLine(s.gauge, p.stop) });
-        }
       } catch {
         // Never fail a tool call over the guard's own trouble.
       }
@@ -520,21 +552,15 @@ export default {
       if (n === null) return;
       s.gauge = n;
       const p = policyOf(s);
-      if (p.stop == null) return;
-      if (!s.stopped && n >= p.stop) {
-        s.stopped = true;
-        await putEntry(data.sessionID, entryKey("context"), stopMessage(n, p, kind));
-      } else if (!s.warned && p.warn != null && n >= p.warn) {
-        s.warned = true;
-        await putEntry(data.sessionID, entryKey("context"), warnMessage(n, p, kind));
-      }
+      const notice = budgetNotice(p, kind, n, s.marks);
+      if (notice) await putEntry(data.sessionID, entryKey("context"), notice);
     };
 
     const onTurnEnd = async (sessionID) => {
       const s = state(sessionID);
       const p = policyOf(s);
       if (kind === "fleet" || !p.auto_roll || s.rolledTo) return;
-      if (!(kind === "semi" && s.rolled) && !(kind === "plain" && s.stopped)) return;
+      if (!(kind === "semi" && s.rolled) && !(kind === "plain" && (s.marks.stop || s.marks.roll))) return;
       let title;
       let note = "";
       try {

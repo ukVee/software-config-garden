@@ -91,7 +91,8 @@ pub enum Piece {
     OpencodePlugin,
     /// The garden-root `opencode.json`.
     GardenOpencodeJson,
-    /// softfig's entry for Claude Code's `hooks.PostToolUse` array.
+    /// softfig's Claude Code hook entries, as `{"PreToolUse": [...],
+    /// "PostToolUse": [...]}`: the context gate and the depth hook.
     ClaudeHook,
     /// `growlight/memory-read.md`.
     MemoryRead,
@@ -351,7 +352,8 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         )];
     }
     let sw = inp.cfg.resolve(Harness::Claude, None).switches;
-    let wanted = agents::claude_hook_wanted(&sw);
+    let entries = agents::claude_hook_entries(inp.softfig_bin, inp.garden_root, &sw);
+    let wanted = !entries.is_empty();
     let path = dev.claude_home.join("settings.json");
     let shown = path.display().to_string();
     let mut settings: Value = match fs::read_to_string(&path) {
@@ -369,14 +371,17 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
         Err(e) => return vec![Line::new(Status::Problem, PIECE, format!("{shown}: {e}"))],
     };
-    let entry = agents::claude_hook_entry(inp.softfig_bin, inp.garden_root);
-    let state = agents::claude_hook_state(&settings, &entry);
+    let state = agents::claude_hook_state(&settings, &entries);
     let ok = if wanted {
         state == HookState::Current
     } else {
         state == HookState::Missing
     };
-    let why = if wanted { "" } else { " (the claude switches inject nothing, so no hook)" };
+    let why = if wanted {
+        ""
+    } else {
+        " (the claude switches inject nothing and set no token budget, so no hook)"
+    };
     if ok {
         return vec![Line::new(Status::Current, PIECE, format!("{shown}{why}"))];
     }
@@ -387,7 +392,7 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
             PIECE,
             format!(
                 "{shown} is owned by {owner}: add `softfig agents render claude-hook` to its \
-                 hooks.PostToolUse through it"
+                 hooks (PreToolUse and PostToolUse) through it"
             ),
         )];
     }
@@ -400,7 +405,7 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         return vec![Line::new(status, PIECE, detail)];
     }
     if wanted {
-        if let Err(e) = agents::apply_claude_hook(&mut settings, &entry) {
+        if let Err(e) = agents::apply_claude_hook(&mut settings, &entries) {
             return vec![Line::new(Status::Problem, PIECE, format!("{shown}: {e}; fix it by hand"))];
         }
     } else {
@@ -690,7 +695,14 @@ fn render(args: RenderArgs) -> Result<()> {
                 Piece::GardenOpencodeJson => {
                     agents::garden_opencode_json(&cfg.resolve(Harness::Opencode, None).switches)
                 }
-                Piece::ClaudeHook => agents::pretty(&agents::claude_hook_entry(&bin, &root)),
+                Piece::ClaudeHook => {
+                    let sw = cfg.resolve(Harness::Claude, None).switches;
+                    let mut by_event = serde_json::Map::new();
+                    for (event, entry) in agents::claude_hook_entries(&bin, &root, &sw) {
+                        by_event.insert(event.to_string(), serde_json::json!([entry]));
+                    }
+                    agents::pretty(&Value::Object(by_event))
+                }
                 Piece::MemoryRead | Piece::MemoryWrite => unreachable!(),
             }
         }
@@ -802,10 +814,15 @@ mod tests {
         let settings: Value =
             serde_json::from_str(&fs::read_to_string(fx.dev.claude_home.join("settings.json")).unwrap())
                 .unwrap();
+        let claude = fx.cfg.resolve(Harness::Claude, None).switches;
         assert_eq!(
-            agents::claude_hook_state(&settings, &agents::claude_hook_entry(&fx.bin, &fx.garden)),
+            agents::claude_hook_state(
+                &settings,
+                &agents::claude_hook_entries(&fx.bin, &fx.garden, &claude)
+            ),
             HookState::Current
         );
+        assert_eq!(settings["hooks"]["PreToolUse"].as_array().unwrap().len(), 1, "the gate");
     }
 
     #[test]
@@ -843,7 +860,10 @@ mod tests {
     fn switches_that_inject_nothing_remove_the_hook() {
         let mut fx = fx(None);
         run(&fx, false);
-        fx.cfg = DepthConfig::parse("[depth.harness.claude]\ndetail = \"off\"\n").unwrap();
+        fx.cfg = DepthConfig::parse(
+            "[depth.harness.claude]\ndetail = \"off\"\ncontext_budget = \"percent\"\n",
+        )
+        .unwrap();
         let check = run(&fx, true);
         assert!(statuses(&check).contains(&("claude hook".into(), Status::Drifted)), "{check:?}");
         run(&fx, false);
@@ -852,6 +872,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after["hooks"]["PostToolUse"], serde_json::json!([]));
+        assert_eq!(after["hooks"]["PreToolUse"], serde_json::json!([]));
         assert!(run(&fx, true).iter().all(|l| !l.status.fails(true)));
     }
 
