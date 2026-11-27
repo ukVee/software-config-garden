@@ -51,10 +51,9 @@ const PROTOCOL_FLEET_V2_MD: &str = include_str!(concat!(
 /// The claude-memory rules opencode sessions get by `{file:}` reference: the read
 /// half always, the write half only where memory is writable (opencode-v2-repin
 /// slice 005).
-const MEMORY_READ_MD: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/growlight/memory-read.md"));
-const MEMORY_WRITE_MD: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/growlight/memory-write.md"));
+/// Embedded once, in `softfig_ipc::agents`, which `softfig agents scaffold`
+/// also rewrites them from on every install and upgrade (spec-depth §8c).
+use softfig_ipc::agents::{MEMORY_READ_MD, MEMORY_WRITE_MD};
 /// The editable two-budget policy (spec §8).
 const SESSION_POLICY_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

@@ -1,6 +1,7 @@
 //! `softfig uninstall` — clean removal (release-pipeline slice 007,
 //! `meta/spec-install.md` workstream D). Removes the installed-set binaries,
-//! the systemd units, and the MCP registration — and **refuses** to touch the
+//! the systemd units, the MCP registration and the coding-harness pieces
+//! `softfig agents scaffold` installed — and **refuses** to touch the
 //! encrypted store or the garden content without a separate, explicit
 //! confirmation that names exactly what would be removed.
 //!
@@ -89,8 +90,9 @@ pub fn run(args: UninstallArgs) -> Result<()> {
         id: "remove-program",
         summary: format!(
             "Remove the soft-fig program: {} binary/ies and the install state \
-             from {}, the systemd user units, and the MCP registration? (your \
-             store and garden will NOT be touched)",
+             from {}, the systemd user units, the MCP registration, and the \
+             opencode plugin + Claude Code depth hook? (your store and garden \
+             will NOT be touched)",
             plan.binaries.len(),
             prefix.display()
         ),
@@ -107,6 +109,13 @@ pub fn run(args: UninstallArgs) -> Result<()> {
     remove_install_state(&plan)?;
     remove_units()?;
     remove_mcp()?;
+    // spec-depth §8: a Claude Code hook left behind would call a `softfig`
+    // that no longer exists after every tool call. Best-effort: a piece that
+    // needs a human is printed, and the program removal goes on.
+    println!("removing softfig's coding-harness pieces (`softfig agents remove`)…");
+    if let Err(e) = crate::cmd_agents::remove_device() {
+        println!("note: {e:#}");
+    }
 
     // The install records its `--source` checkout in the prefix; remove that
     // record with the program (best-effort — the program is already gone).
@@ -223,6 +232,7 @@ fn print_plan(plan: &RemovalPlan, store: Option<&StorePaths>, recorded: Option<&
         "  MCP           {}",
         if plan.has_mcp { "softfig-mcp registration (deregister)" } else { "(claude CLI not found)" }
     );
+    println!("  agents        the opencode depth plugin and the Claude Code depth hook (the garden's agent config stays)");
     match recorded {
         Some(src) => println!("  source        {} (recorded at install; removed with the program)", src.display()),
         None => println!("  source        (none recorded)"),

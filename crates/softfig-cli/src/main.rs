@@ -1,5 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 
+mod cmd_agents;
 mod cmd_claude_login;
 mod cmd_daemon;
 mod cmd_deploy;
@@ -115,6 +116,13 @@ enum Cmd {
     /// `hook` is the harness glue Claude Code and the opencode plugin call.
     #[command(subcommand)]
     Depth(cmd_depth::DepthCmd),
+
+    /// Coding-harness setup (garden `meta/spec-depth.md` §8): `scaffold`
+    /// installs the opencode plugin, the Claude Code depth hook and the
+    /// garden's agent config identically on every device; `--check` reports
+    /// drift. Install and upgrade run it.
+    #[command(subcommand)]
+    Agents(cmd_agents::AgentsCmd),
 }
 
 #[derive(Args, Debug)]
@@ -150,5 +158,6 @@ fn main() -> anyhow::Result<()> {
         Cmd::ClaudeLogin(cmd) => cmd_claude_login::run(cmd),
         Cmd::Telemetry(cmd) => cmd_telemetry::run(cmd),
         Cmd::Depth(cmd) => cmd_depth::run(cmd),
+        Cmd::Agents(cmd) => cmd_agents::run(cmd),
     }
 }

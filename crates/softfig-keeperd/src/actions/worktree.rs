@@ -104,6 +104,7 @@ impl<'a> WorkTree<'a> {
     /// before the first write, so a refusal can't land half their writes.
     pub fn check_write(&self, rel: &str) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
+        agent_config_refusal(rel, "write reaches")?;
         self.refuse_unkeyed_shared(rel)
     }
 
@@ -497,6 +498,23 @@ impl<'a> WorkTree<'a> {
         self.stage(rel, bytes)
     }
 
+    /// The scaffold's write of a file [`agent_config_refusal`] refuses to every
+    /// verb (spec-depth §8a): only `agents_scaffold` calls it, with bytes it
+    /// rendered itself, never a caller's. Every other check `write` makes still
+    /// applies.
+    pub fn write_agent_config(&self, rel: &str, bytes: &[u8]) -> ActionResult {
+        let rel = &Self::canonical_or_refuse(rel)?;
+        if !softfig_ipc::agents::is_agent_config_rel(rel) {
+            return Err((
+                ErrorKind::Internal,
+                format!("write_agent_config called for {rel}, which is not agent config"),
+            ));
+        }
+        self.refuse_unkeyed_shared(rel)?;
+        self.guard_member_write(rel, Some(bytes), Bytes::Derived)?;
+        self.stage(rel, bytes)
+    }
+
     /// The backend half of a write, every check already made.
     fn stage(&self, rel: &str, bytes: &[u8]) -> ActionResult {
         match self {
@@ -520,6 +538,14 @@ impl<'a> WorkTree<'a> {
     pub fn rename(&self, from: &str, to: &str) -> ActionResult {
         let (from, to) = (&Self::canonical_or_refuse(from)?, &Self::canonical_or_refuse(to)?);
         self.check_write(to)?;
+        agent_config_refusal(from, "rename moves")?;
+        if let Some(landing) = self
+            .landings(from, to)
+            .into_iter()
+            .find(|l| softfig_ipc::agents::is_agent_config_rel(l))
+        {
+            agent_config_refusal(&landing, "rename lands on")?;
+        }
         self.guard_member_rename(from, to)?;
         match self {
             WorkTree::Disk { daemon, garden_root } => {
@@ -549,6 +575,7 @@ impl<'a> WorkTree<'a> {
     /// a blob, never adds one), so no `refuse_unkeyed_shared` guard is needed.
     pub fn remove(&self, rel: &str) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
+        agent_config_refusal(rel, "removal takes")?;
         self.guard_member_removal(rel)?;
         match self {
             WorkTree::Disk { daemon, garden_root } => {
@@ -680,6 +707,31 @@ fn claude_md_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
              {CLAUDE_MD_PROSE_LIMIT}-byte limit for a CLAUDE.md, and this write grows it. \
              A CLAUDE.md routes: put the content in notes/ or state.md and leave a pointer \
              (meta/conventions.md)."
+        ),
+    ))
+}
+
+/// spec-depth §8a: no verb writes, moves or removes a file a coding harness
+/// reads as configuration that can start code or grant permissions
+/// (`opencode.json(c)`, `.opencode/`, `.claude/`, `.mcp.json`, at any depth;
+/// [`softfig_ipc::agents::is_agent_config_rel`]), for any caller, human or
+/// member. The garden syncs, so such a write would become code execution on
+/// every device. `softfig agents scaffold` writes the garden's own
+/// `opencode.json` through [`WorkTree::write_agent_config`]. The refusal text
+/// leads with the wire code, `agent_config_protected`.
+fn agent_config_refusal(rel: &str, what: &str) -> ActionResult {
+    if !softfig_ipc::agents::is_agent_config_rel(rel) {
+        return Ok(());
+    }
+    Err((
+        ErrorKind::BadArgs,
+        format!(
+            "agent_config_protected: this {what} {rel}, which a coding harness reads as \
+             configuration that can start code or grant permissions (garden \
+             meta/spec-depth.md §8a). No softfig verb writes, moves or removes it, for any \
+             caller. The garden's own opencode.json comes from `softfig agents scaffold`; to \
+             change what it says, change the [depth] switches in config/growlight.toml and \
+             rerun the scaffold."
         ),
     ))
 }

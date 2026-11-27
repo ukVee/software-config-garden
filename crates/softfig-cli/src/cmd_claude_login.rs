@@ -226,7 +226,7 @@ fn lstat(p: &Path) -> Result<Option<fs::Metadata>> {
 
 /// The store's slot directories, sorted. `home`, dot-entries, `*.lock` and
 /// anything that is not a real directory are not slots.
-fn store_slots(store: &Path) -> Result<Vec<String>> {
+pub(crate) fn store_slots(store: &Path) -> Result<Vec<String>> {
     let rd = match fs::read_dir(store) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

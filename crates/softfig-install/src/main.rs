@@ -128,6 +128,7 @@ fn run(cli: Cli, consent: &mut dyn Consent) -> Result<()> {
     // 9. Consented, reversible integration steps.
     offer_unit(consent, source.path(), &supervisor, &prefix, &garden);
     offer_mcp(consent, &prefix);
+    offer_agents(consent, &prefix, &garden);
 
     // 10. Hand off to `softfig onboard`.
     handoff(&prefix, &garden);
@@ -165,6 +166,7 @@ fn print_plan(cli: &Cli, prefix: &Path, garden: &Path) {
     println!("  install       the installed set into {}", prefix.display());
     println!("  offer         the softfig-keeperd systemd user unit (--garden {})", garden.display());
     println!("  offer         the softfig-mcp registration with Claude Code");
+    println!("  offer         softfig agents scaffold (the opencode depth plugin, the Claude Code depth hook)");
     println!("  then          softfig onboard (garden at {})", garden.display());
     println!("nothing cloned, built or installed.");
 }
@@ -381,6 +383,40 @@ fn offer_mcp(consent: &mut dyn Consent, prefix: &Path) {
     }
 }
 
+/// The consented harness setup (garden `meta/spec-depth.md` §8): the new
+/// `softfig agents scaffold` installs the opencode depth plugin and the Claude
+/// Code depth hook for the harnesses it finds, rendered against `garden`. The
+/// garden's own agent config needs the unlocked daemon, so that half waits for
+/// the scaffold run after onboard (the hand-off says so). Its problems (an
+/// unsupported opencode, say) are printed and never fail the install.
+fn offer_agents(consent: &mut dyn Consent, prefix: &Path, garden: &Path) {
+    let softfig = prefix.join("softfig");
+    let offer = Offer {
+        id: "agents-scaffold",
+        summary: "Install softfig's agent guard for the coding harnesses found here (an opencode \
+                  plugin in ~/.config/opencode/plugins/, a depth hook in \
+                  ~/.claude/settings.json)?"
+            .to_string(),
+        undo: format!("{} agents remove", softfig.display()),
+    };
+    if consent.ask(&offer) != Answer::Yes {
+        println!(
+            "skipped the agent guard — install it later with: {} agents scaffold",
+            softfig.display()
+        );
+        return;
+    }
+    let status = std::process::Command::new(&softfig)
+        .args(["agents", "scaffold", "--garden-root"])
+        .arg(garden)
+        .status();
+    match status {
+        Ok(s) if s.success() => println!("agent guard installed (reversible: {})", offer.undo),
+        Ok(s) => println!("agents scaffold exited {s}; the lines above say what needs a human"),
+        Err(e) => println!("agents scaffold failed to run: {e}"),
+    }
+}
+
 /// The hand-off: print the exact `softfig onboard` / unlock steps. (`softfig
 /// onboard` is interactive — it needs a passphrase at a TTY — so the helper
 /// prints it rather than exec-ing it and stealing the passphrase prompt.)
@@ -392,6 +428,8 @@ fn handoff(prefix: &Path, garden: &Path) {
     println!("       {} onboard --garden-root {}", softfig.display(), garden.display());
     println!("  2. Unlock the session once per boot:");
     println!("       {} daemon unlock", softfig.display());
+    println!("  3. Write the garden's agent config (once the garden is unlocked):");
+    println!("       {} agents scaffold", softfig.display());
     println!("See docs/onboard-laptop.md for the full walkthrough.");
 }
 

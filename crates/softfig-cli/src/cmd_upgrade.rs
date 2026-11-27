@@ -21,7 +21,11 @@
 //!    it where no cycle is possible;
 //! 8. confirm the running daemon now reports the new version (slice 002's
 //!    handshake, checked against the *built* version — this process is the
-//!    pre-upgrade binary, so `binary_version()` is the old one).
+//!    pre-upgrade binary, so `binary_version()` is the old one);
+//! 9. run the new build's `softfig agents scaffold` (garden
+//!    `meta/spec-depth.md` §8): the opencode plugin, the Claude Code depth
+//!    hook and the garden's agent config come from the new templates.
+//!    Best-effort: its problems are printed, never fail the upgrade.
 //!
 //! Plus the live-loop caveat (`spec-growlight` §12): a running growlight
 //! orchestrator can't restart its own launcher, so `upgrade` detects one and
@@ -70,6 +74,9 @@ pub struct UpgradeArgs {
     /// Skip the migration step (build + swap + cycle only).
     #[arg(long)]
     pub no_migrate: bool,
+    /// Skip rerunning `softfig agents scaffold` with the new build.
+    #[arg(long)]
+    pub no_agents_scaffold: bool,
     /// Print what the upgrade would do — source, checks, prefix, daemon
     /// handling — and stop before any clone, pull or build.
     #[arg(long)]
@@ -265,8 +272,43 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
         println!("daemon not running — start it with `softfig daemon start`.");
     }
 
+    // 8. Re-scaffold the harnesses from the new build's templates.
+    if !args.no_agents_scaffold {
+        agents_scaffold(&prefix, daemon.garden_root.as_deref());
+    }
+
     println!("upgrade complete: soft-fig is now {target}.");
     Ok(())
+}
+
+/// Run the newly-installed `softfig agents scaffold` (garden
+/// `meta/spec-depth.md` §8). It prints its own report; a non-zero exit (an
+/// unsupported opencode, a forked login slot) is the human's to resolve and
+/// never fails the upgrade. Without a known garden root there is nothing to
+/// render the plugin and hook against, so it is skipped with the command.
+fn agents_scaffold(prefix: &Path, garden_root: Option<&str>) {
+    let softfig = prefix.join("softfig");
+    let Some(garden) = garden_root else {
+        println!(
+            "agents scaffold skipped: no daemon reported a garden. Once it is unlocked, run \
+             `{} agents scaffold`.",
+            softfig.display()
+        );
+        return;
+    };
+    println!("setting up the coding harnesses (`softfig agents scaffold`)…");
+    match Command::new(&softfig)
+        .args(["agents", "scaffold", "--garden-root", garden])
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        Ok(s) => println!(
+            "agents scaffold exited {s}: the lines above say what needs a human; rerun \
+             `{} agents scaffold` after.",
+            softfig.display()
+        ),
+        Err(e) => println!("agents scaffold could not run ({e}); run `{} agents scaffold` by hand.", softfig.display()),
+    }
 }
 
 /// The default install directory: the directory this `softfig` was started
@@ -519,6 +561,14 @@ fn print_plan(args: &UpgradeArgs, prefix: &Path, recorded: Option<&Path>, socket
         format!("stop it ({})", no_cycle_reason(supervisor, &daemon))
     };
     println!("  daemon        {daemon_plan}");
+    println!(
+        "  agents        {}",
+        if args.no_agents_scaffold {
+            "skipped (--no-agents-scaffold)"
+        } else {
+            "softfig agents scaffold with the new build (plugin, hook, garden agent config)"
+        }
+    );
     println!("nothing cloned, pulled, built or installed.");
 }
 

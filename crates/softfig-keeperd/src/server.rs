@@ -349,6 +349,7 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
         op::QUEUE_V2_RE_RECORD_BASES => crate::actions::queue_v2_re_record_bases(daemon, req.args),
         op::QUEUE_V2_MIGRATE_APPLY => crate::actions::queue_v2_migrate_apply(daemon, req.args),
         op::GROWLIGHT_INIT => crate::actions::growlight_init(daemon, req.args),
+        op::AGENTS_SCAFFOLD => crate::actions::agents_scaffold(daemon, req.args),
         op::GROWLIGHT_SET_RESOURCES => crate::actions::growlight_set_resources(daemon, req.args),
         op::POST_MESSAGE => crate::actions::post_message(daemon, req.args),
         op::READ_INBOX => crate::actions::read_inbox(daemon, req.args),

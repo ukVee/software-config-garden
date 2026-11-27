@@ -263,6 +263,116 @@ pub fn apply_claude_hook(settings: &mut Value, entry: &Value) -> Result<(), Stri
     Ok(())
 }
 
+/// Whether the switches give Claude Code anything to inject, so the scaffold
+/// installs the hook (and removes it when they don't).
+pub fn claude_hook_wanted(sw: &Switches) -> bool {
+    use crate::depth::Detail;
+    sw.enabled
+        && sw.detail != Detail::Off
+        && (sw.inject_router || sw.inject_rules || sw.inject_context)
+}
+
+/// Drop every softfig entry from `settings`' `PostToolUse` hooks, leaving
+/// everything else alone. Returns whether anything was removed. An empty
+/// `PostToolUse` array is kept: it may be the human's.
+pub fn remove_claude_hook(settings: &mut Value) -> bool {
+    let Some(post) = settings
+        .get_mut("hooks")
+        .and_then(|h| h.get_mut("PostToolUse"))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let before = post.len();
+    post.retain(|e| !is_softfig_entry(e));
+    post.len() != before
+}
+
+// ---- garden-side files (written by keeperd's `agents_scaffold` op) ----------
+
+/// The garden-root opencode project config's path.
+pub const GARDEN_OPENCODE_JSON: &str = "opencode.json";
+
+/// The claude-memory rules' read half, embedded so every install and upgrade
+/// rewrites the garden copy from the binary (spec-depth §8c), not only the
+/// first `growlight init`.
+pub const MEMORY_READ_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../templates/growlight/memory-read.md"
+));
+
+/// The write half, injected only where memory is writable.
+pub const MEMORY_WRITE_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../templates/growlight/memory-write.md"
+));
+
+/// Every garden file the scaffold owns, garden-relative, with its fresh
+/// render. `opencode` is the switches resolved for harness opencode with no
+/// model: the garden config is the project config of every model's session.
+pub fn garden_files(opencode: &Switches) -> Vec<(&'static str, String)> {
+    vec![
+        (GARDEN_OPENCODE_JSON, garden_opencode_json(opencode)),
+        (crate::opencode::MEMORY_READ_RULES, MEMORY_READ_MD.to_string()),
+        (crate::opencode::MEMORY_WRITE_RULES, MEMORY_WRITE_MD.to_string()),
+    ]
+}
+
+/// Whether canonical garden-relative `rel` is, or is inside, a file a coding
+/// harness reads as configuration that can start code or grant permissions
+/// (spec-depth §8a). keeperd refuses every verb's write, rename and removal
+/// there, for every caller; only the scaffold's own op writes them.
+///
+/// Matched at any depth, because both harnesses look for project config in
+/// the directory a session starts in, and a session can start in any garden
+/// folder:
+///
+/// - `opencode.json`, `opencode.jsonc`, `.opencode/`: opencode project config
+///   and its plugins dir.
+/// - `.claude/`, `.mcp.json`: Claude Code project settings (hooks run
+///   commands) and project MCP servers.
+pub fn is_agent_config_rel(rel: &str) -> bool {
+    let mut parts = rel.split('/').filter(|p| !p.is_empty()).peekable();
+    while let Some(part) = parts.next() {
+        if part == ".opencode" || part == ".claude" {
+            return true;
+        }
+        if parts.peek().is_none()
+            && matches!(part, "opencode.json" | "opencode.jsonc" | ".mcp.json")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// ---- harness version pins (spec-depth §8) ----------------------------------
+
+/// The opencode versions the plugin and config shapes were probed on
+/// (spec-depth §13: 2.4.1 on the tablet, 2.3.0 on the laptop), as
+/// `[min, max)`. The 1.x plugin API is gone in 2.x; a version outside the
+/// range is refused rather than half-guarded.
+pub const OPENCODE_SUPPORTED: ((u64, u64, u64), (u64, u64, u64)) = ((2, 3, 0), (2, 5, 0));
+
+/// `major.minor.patch` out of `opencode --version` output (`opencode v2.4.1`,
+/// `2.3.0`, `v2.4.1-beta.2`). `None` when there is no such triple.
+pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    text.split(|c: char| c.is_whitespace())
+        .map(|w| w.trim_start_matches('v'))
+        .find_map(|w| {
+            let core = w.split(['-', '+']).next()?;
+            let mut it = core.split('.').map(|n| n.parse::<u64>().ok());
+            let v = (it.next()??, it.next()??, it.next()??);
+            it.next().is_none().then_some(v)
+        })
+}
+
+/// Whether `v` falls inside [`OPENCODE_SUPPORTED`].
+pub fn opencode_supported(v: (u64, u64, u64)) -> bool {
+    let (min, max) = OPENCODE_SUPPORTED;
+    v >= min && v < max
+}
+
 /// A rendered file's digest, as `--check` records and compares it.
 pub fn digest(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
@@ -437,6 +547,96 @@ mod tests {
         let mut empty = Value::Null;
         apply_claude_hook(&mut empty, &entry).unwrap();
         assert_eq!(claude_hook_state(&empty, &entry), HookState::Current);
+    }
+
+    #[test]
+    fn removing_the_hook_takes_only_ours() {
+        let entry = claude_hook_entry(Path::new("/b/softfig"), Path::new("/g"));
+        let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
+        let mut s = json!({"hooks": {"PostToolUse": [theirs.clone(), entry]}});
+        assert!(remove_claude_hook(&mut s));
+        assert_eq!(s, json!({"hooks": {"PostToolUse": [theirs]}}));
+        assert!(!remove_claude_hook(&mut s), "nothing left of ours");
+        for mut bare in [json!({}), Value::Null, json!({"hooks": {"PostToolUse": {}}})] {
+            assert!(!remove_claude_hook(&mut bare));
+        }
+    }
+
+    #[test]
+    fn the_claude_hook_is_wanted_only_when_something_would_be_injected() {
+        let claude = Switches::defaults_for(Harness::Claude);
+        assert!(claude_hook_wanted(&claude));
+        let mut sw = claude.clone();
+        sw.enabled = false;
+        assert!(!claude_hook_wanted(&sw));
+        let mut sw = claude.clone();
+        sw.detail = crate::depth::Detail::Off;
+        assert!(!claude_hook_wanted(&sw));
+        let mut sw = claude;
+        (sw.inject_router, sw.inject_rules, sw.inject_context) = (false, false, false);
+        assert!(!claude_hook_wanted(&sw));
+    }
+
+    #[test]
+    fn the_garden_files_are_the_config_and_both_memory_halves() {
+        let files = garden_files(&oc());
+        let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
+        assert_eq!(
+            paths,
+            ["opencode.json", "growlight/memory-read.md", "growlight/memory-write.md"]
+        );
+        assert_eq!(files[0].1, garden_opencode_json(&oc()));
+        assert!(!files[1].1.is_empty() && !files[2].1.is_empty());
+        for (p, _) in &files[1..] {
+            assert!(!is_agent_config_rel(p), "{p} is ordinary garden prose");
+        }
+        assert!(is_agent_config_rel(files[0].0));
+    }
+
+    #[test]
+    fn agent_config_paths_match_at_any_depth_and_nothing_else() {
+        for yes in [
+            "opencode.json",
+            "opencode.jsonc",
+            ".opencode",
+            ".opencode/plugins/x.ts",
+            "projects/a/opencode.json",
+            "projects/a/.opencode/agents/b.md",
+            ".claude",
+            ".claude/settings.json",
+            "inbox/.claude/settings.local.json",
+            ".mcp.json",
+            "notes/.mcp.json",
+        ] {
+            assert!(is_agent_config_rel(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "AGENTS.md",
+            "opencode.json.md",
+            "opencode.json/notes.md",
+            "projects/opencode/CLAUDE.md",
+            "notes/claude.md",
+            "growlight/memory-read.md",
+            "x.mcp.json",
+        ] {
+            assert!(!is_agent_config_rel(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn versions_parse_and_the_pin_is_half_open() {
+        assert_eq!(parse_version("opencode v2.4.1\n"), Some((2, 4, 1)));
+        assert_eq!(parse_version("2.3.0"), Some((2, 3, 0)));
+        assert_eq!(parse_version("opencode v2.5.0-beta.2"), Some((2, 5, 0)));
+        assert_eq!(parse_version("opencode"), None);
+        assert_eq!(parse_version("v2.4"), None);
+        assert_eq!(parse_version("1.2.3.4"), None);
+        assert!(opencode_supported((2, 3, 0)));
+        assert!(opencode_supported((2, 4, 99)));
+        assert!(!opencode_supported((2, 2, 9)));
+        assert!(!opencode_supported((2, 5, 0)));
+        assert!(!opencode_supported((1, 14, 0)));
     }
 
     #[test]
