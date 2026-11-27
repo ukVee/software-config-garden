@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,16 @@ pub const ROUTER: &str = "CLAUDE.md";
 pub const RULES_DIR: &str = "rules";
 /// Default cap on one injection, in bytes (spec §2).
 pub const DEFAULT_CAP_BYTES: usize = 12 * 1024;
+
+/// The per-file read cap for routers and rules (64 KiB). The injection cap
+/// ([`DEFAULT_CAP_BYTES`]) bounds the whole injection; this bounds one file,
+/// because a single rule or router this large is a planted resource, not a
+/// rule, so its tail is dropped rather than loaded (review 064 D6).
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+
+/// Appended past [`MAX_FILE_BYTES`] so a truncated router or rule is never
+/// read as complete content.
+pub const TRUNCATION_MARKER: &str = "\n\n… [truncated at 64 KiB by softfig depth]\n";
 
 /// How much explanation an injection carries (spec §8b `detail`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -115,11 +126,10 @@ impl Level {
 /// `None`. `path` must be absolute.
 pub fn resolve_root(path: &Path, garden_root: Option<&Path>) -> Option<PathBuf> {
     let path = normalize(path);
-    if let Some(g) = garden_root {
-        let g = normalize(g);
-        if path.starts_with(&g) {
-            return Some(g);
-        }
+    if let Some(g) = garden_root
+        && canon_under(g, &path)
+    {
+        return fs::canonicalize(g).ok();
     }
     let start = if path.is_dir() {
         path.as_path()
@@ -132,8 +142,54 @@ pub fn resolve_root(path: &Path, garden_root: Option<&Path>) -> Option<PathBuf> 
         .map(Path::to_path_buf)
 }
 
-/// Lexically clean `.` and `..` (no symlink resolution: the garden is a FUSE
-/// mount and must not be stat-walked more than needed).
+/// Whether `path` is within `root` once both are canonicalised, so a symlink
+/// into the garden is treated as inside it (a write through `/tmp/link/x`
+/// where `link -> garden` is refused) and a symlink out of it is not (review
+/// 064 D5). `path` may name a file that does not exist yet: the nearest
+/// existing ancestor is canonicalised and the remaining components are
+/// re-attached. A `root` that cannot be canonicalised, or a `path` whose
+/// ancestor walk fails, returns `false`.
+pub fn canon_under(root: &Path, path: &Path) -> bool {
+    let Ok(root) = fs::canonicalize(root) else {
+        return false;
+    };
+    let Ok(canon) = canonicalize_new(&normalize(path)) else {
+        return false;
+    };
+    canon.starts_with(&root)
+}
+
+/// [`fs::canonicalize`] for a path that may not exist: canonicalise the nearest
+/// existing ancestor (resolving its symlinks), then re-attach the missing tail
+/// lexically.
+fn canonicalize_new(path: &Path) -> std::io::Result<PathBuf> {
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cur = path;
+    loop {
+        match fs::canonicalize(cur) {
+            Ok(canon) => {
+                let mut out = canon;
+                for name in missing.iter().rev() {
+                    out.push(name);
+                }
+                return Ok(out);
+            }
+            Err(_) => {
+                let name = cur.file_name().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no file name")
+                })?;
+                missing.push(name);
+                cur = cur.parent().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no parent")
+                })?;
+            }
+        }
+    }
+}
+
+/// Lexically clean `.` and `..` (no symlink resolution: [`normalize`] itself
+/// never stat-walks). Containment checks that must resolve symlinks use
+/// [`canon_under`]; the read path uses [`read_bounded`].
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -174,7 +230,7 @@ pub fn stack(root: &Path, path: &Path) -> Vec<Level> {
         }
         cur.push(&name);
         parts.push(name);
-        let level = read_level(&cur, parts.len(), parts.join("/"));
+        let level = read_level(&root, &cur, parts.len(), parts.join("/"));
         if !level.is_empty() {
             levels.push(level);
         }
@@ -182,15 +238,18 @@ pub fn stack(root: &Path, path: &Path) -> Vec<Level> {
     levels
 }
 
-fn read_level(dir: &Path, depth: usize, rel: String) -> Level {
-    let router = fs::read_to_string(dir.join(ROUTER)).ok();
+/// Read one level's router and rules through [`read_bounded`], so a symlinked,
+/// FIFO'd or oversized file is skipped or truncated rather than followed,
+/// blocked on or loaded whole (review 064 D6).
+fn read_level(root: &Path, dir: &Path, depth: usize, rel: String) -> Level {
+    let router = read_bounded(root, &dir.join(ROUTER));
     let mut rules: Vec<Rule> = fs::read_dir(dir.join(RULES_DIR))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let content = fs::read_to_string(e.path()).ok()?;
+            let content = read_bounded(root, &e.path())?;
             parse_rule(&name, &content)
         })
         .collect();
@@ -201,6 +260,34 @@ fn read_level(dir: &Path, depth: usize, rel: String) -> Level {
         router,
         rules,
     }
+}
+
+/// Read `path` (a router or a rule file) for the depth engine, safely: only a
+/// regular file (no symlink leaf, no FIFO), whose canonical target stays under
+/// the canonical `root`, read to [`MAX_FILE_BYTES`] via [`Read::take`], with
+/// [`TRUNCATION_MARKER`] appended past the cap. `None` skips the file.
+fn read_bounded(root: &Path, path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let canon_root = fs::canonicalize(root).ok()?;
+    let canon = fs::canonicalize(path).ok()?;
+    if !canon.starts_with(&canon_root) {
+        return None;
+    }
+    let file = fs::File::open(&canon).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    let truncated = bytes.len() as u64 > MAX_FILE_BYTES;
+    if truncated {
+        bytes.truncate(MAX_FILE_BYTES as usize);
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated {
+        text.push_str(TRUNCATION_MARKER);
+    }
+    Some(text)
 }
 
 /// Parse `NNN-slug.md`. `None` for any other name (`.seq`, a stray file).
@@ -449,8 +536,8 @@ pub fn write_refusal(tool: &str, input: &Value, cwd: &Path, garden_root: &Path) 
     let garden = normalize(garden_root);
     let targets: Vec<PathBuf> = touched_paths(tool, input, cwd, Some(garden_root))
         .into_iter()
+        .filter(|p| canon_under(garden_root, p))
         .map(|p| normalize(&p))
-        .filter(|p| p.starts_with(&garden))
         .collect();
     let first = targets.first()?;
 
@@ -907,5 +994,127 @@ mod tests {
         assert!(out.contains("## Rules: growlight/ (depth 1)"));
         assert!(out.contains("- growlight/backlog/ (depth 2): over the injection cap"));
         assert!(!out.contains("First rule"));
+    }
+
+    #[test]
+    fn canon_under_matches_a_trailing_slash_root() {
+        let t = garden();
+        let g = t.path();
+        // A trailing-separator spelling canonicalises away, so both the root
+        // itself and a path under it match (review 064 D5).
+        let root = PathBuf::from(format!("{}/", g.display()));
+        assert!(canon_under(&root, g));
+        assert!(canon_under(&root, &g.join("growlight/queue.toml")));
+        // A sibling whose name merely starts with the root's is not the root.
+        let sibling = PathBuf::from(format!("{}-other/x.md", g.display()));
+        assert!(!canon_under(&root, &sibling));
+    }
+
+    #[test]
+    fn a_write_through_a_symlink_into_the_garden_is_refused() {
+        let t = garden();
+        let g = t.path();
+        let link_dir = tempfile::tempdir().unwrap();
+        let link = link_dir.path().join("link");
+        std::os::unix::fs::symlink(g, &link).unwrap();
+        // `/tmp/…/link/growlight/queue.toml` resolves into the garden, so a
+        // built-in write naming it is refused even though the literal string
+        // starts outside the garden (review 064 D5).
+        let target = link.join("growlight/queue.toml");
+        assert!(
+            write_refusal(
+                "edit",
+                &json!({"path": target.display().to_string()}),
+                Path::new("/elsewhere"),
+                g,
+            )
+            .is_some()
+        );
+        // A symlink out of the garden is not the garden: the write lands
+        // outside and is allowed.
+        let out = g.join("escape");
+        std::os::unix::fs::symlink(link_dir.path(), &out).unwrap();
+        assert!(
+            write_refusal(
+                "edit",
+                &json!({"path": out.join("x.md").display().to_string()}),
+                Path::new("/elsewhere"),
+                g,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_symlinked_router_is_skipped() {
+        let t = garden();
+        let g = t.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let secret = elsewhere.path().join("id_rsa");
+        fs::write(&secret, "ssh secret\n").unwrap();
+        // growlight/CLAUDE.md -> a file outside the garden: read_bounded must
+        // not follow the leaf symlink, so the secret never reaches the stack.
+        let router = g.join("growlight/CLAUDE.md");
+        fs::remove_file(&router).unwrap();
+        std::os::unix::fs::symlink(&secret, &router).unwrap();
+        let s = stack(g, &g.join("growlight/backlog/queue.toml"));
+        assert_eq!(s[0].rel, "growlight");
+        assert!(s[0].router.is_none(), "a symlinked router is skipped");
+        assert_eq!(s[0].rules.len(), 1, "the real rule still loads");
+        assert!(!s.iter().any(|l| {
+            l.router
+                .as_deref()
+                .is_some_and(|r| r.contains("ssh secret"))
+        }));
+    }
+
+    #[test]
+    fn a_fifo_rule_does_not_hang() {
+        let t = garden();
+        let g = t.path();
+        let fifo = g.join("growlight/rules/999-fifo.md");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("mkfifo unavailable: skipping the FIFO hang test");
+            return;
+        }
+        // A FIFO where a rule file would be: read_bounded must lstat it (not
+        // open it), so `stack` returns instead of wedging. The thread proves it
+        // terminates (review 064 D6).
+        let g2 = g.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = stack(&g2, &g2.join("growlight/x.md"));
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(),
+            "a FIFO named 999-fifo.md wedged stack"
+        );
+    }
+
+    #[test]
+    fn an_oversized_rule_is_truncated_at_the_cap() {
+        let t = garden();
+        let g = t.path();
+        let big = "x".repeat(10 * 1024 * 1024); // 10 MiB, planted, not a rule
+        fs::write(
+            g.join("growlight/rules/900-huge.md"),
+            format!("# Huge\n\n{big}\n"),
+        )
+        .unwrap();
+        let s = stack(g, &g.join("growlight/x.md"));
+        let rule = s[0].rules.iter().find(|r| r.number == 900).unwrap();
+        assert!(
+            rule.body.len() < MAX_FILE_BYTES as usize + 128,
+            "the 10 MiB rule must be bounded to {} bytes, got {}",
+            MAX_FILE_BYTES,
+            rule.body.len()
+        );
+        assert!(
+            rule.body.contains("[truncated at 64 KiB by softfig depth]"),
+            "the truncation marker is appended: {}",
+            &rule.body[rule.body.len().saturating_sub(64)..]
+        );
     }
 }

@@ -1186,11 +1186,27 @@ fn declared_model(garden_root: &Path, baton_path: &Path) -> ModelChoice {
     }
 }
 
+/// The garden root, canonicalised once: a relative spelling is refused (it
+/// would disable the guard by string comparison) and the symlinks + trailing
+/// separators are resolved, so the opencode plugin, the Claude hooks and every
+/// inject path name the same root (review 064 D5).
+fn canonicalize_garden_root(root: PathBuf) -> Result<PathBuf> {
+    if !root.is_absolute() {
+        bail!(
+            "--garden-root must be absolute (got {}): a relative root disables the depth guard",
+            root.display()
+        );
+    }
+    fs::canonicalize(&root)
+        .with_context(|| format!("canonicalise the garden root {}", root.display()))
+}
+
 /// Ask the daemon where the garden is mounted (so injection paths are derived,
-/// never literal — spec §3/§12). `--garden-root` bypasses the query.
+/// never literal — spec §3/§12). `--garden-root` bypasses the query. Either
+/// way the result is canonicalised ([`canonicalize_garden_root`]).
 pub(crate) fn resolve_garden_root(socket: &Path, override_: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = override_ {
-        return Ok(p);
+        return canonicalize_garden_root(p);
     }
     match try_daemon_call(socket, op::STATUS, serde_json::Value::Null) {
         Ok(Some(value)) => {
@@ -1202,7 +1218,7 @@ pub(crate) fn resolve_garden_root(socket: &Path, override_: Option<PathBuf>) -> 
                     reply.state
                 ));
             }
-            Ok(PathBuf::from(reply.garden_root))
+            canonicalize_garden_root(PathBuf::from(reply.garden_root))
         }
         Ok(None) => Err(anyhow!(
             "no daemon at {} — the garden must be unlocked and mounted to launch the loop \
@@ -4189,6 +4205,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_garden_root_must_be_absolute_and_is_canonicalised() {
+        let t = tempfile::tempdir().unwrap();
+        let g = t.path();
+        // A relative root is refused: it would disable the guard by string
+        // comparison (review 064 D5).
+        assert!(canonicalize_garden_root(PathBuf::from("garden")).is_err());
+        assert!(canonicalize_garden_root(PathBuf::from("./garden")).is_err());
+        // A trailing-separator spelling canonicalises the separator away.
+        let with_slash = PathBuf::from(format!("{}/", g.display()));
+        assert_eq!(
+            canonicalize_garden_root(with_slash).unwrap(),
+            fs::canonicalize(g).unwrap()
+        );
+    }
 
     fn unique_tmp(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

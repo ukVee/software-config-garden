@@ -29,7 +29,7 @@
 //   three identical failing calls.
 
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -49,8 +49,36 @@ const FALLBACK_KICK =
 
 // ---- pure logic (unit-tested by softfig-depth.test.mjs) ---------------------
 
+/** Strip trailing path separators, leaving a bare `/` root intact. */
+function normalizeRoot(root) {
+  let r = String(root);
+  while (r.length > 1 && (r.endsWith("/") || r.endsWith("\\"))) r = r.slice(0, -1);
+  return r;
+}
+
+// The root softfig canonicalises before rendering; this strips any trailing
+// separator the same way so a `/g/` render still scopes the guard (review 064
+// D5).
+const NORMALIZED_ROOT = normalizeRoot(GARDEN_ROOT);
+
+/**
+ * Whether a session directory is under the garden root. `dir` is resolved with
+ * `realpath`, so a session opened through a symlink into the garden is still
+ * guarded; the result is compared to the canonicalised root, keeping the
+ * separator so a sibling whose name merely starts with the root's (`/g-other`)
+ * is not the garden (review 064 D5).
+ */
 function inGarden(dir) {
-  return typeof dir === "string" && (dir === GARDEN_ROOT || dir.startsWith(GARDEN_ROOT + "/"));
+  if (typeof dir !== "string") return false;
+  let resolved;
+  try {
+    resolved = realpathSync(dir);
+  } catch {
+    // A directory that cannot be resolved (a not-yet-created path) falls back
+    // to its lexical spelling.
+    resolved = dir;
+  }
+  return resolved === NORMALIZED_ROOT || resolved.startsWith(NORMALIZED_ROOT + "/");
 }
 
 /** `fleet`, `semi` or `plain`, from the env a softfig launcher set. */
@@ -342,6 +370,7 @@ function newSessionState(id) {
 
 export const __test = {
   inGarden,
+  normalizeRoot,
   sessionKind,
   modelKey,
   verbOf,

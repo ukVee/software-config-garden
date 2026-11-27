@@ -35,6 +35,18 @@ test("the plugin acts only under the garden root", async () => {
   assert.ok(!touched);
 });
 
+test("a trailing-slash root still scopes the guard", () => {
+  // The root is canonicalised before render; a trailing separator must still
+  // normalise to the same root so `/g` and `/g/x` both match (review 064 D5).
+  assert.equal(t.normalizeRoot("/g/"), "/g");
+  assert.equal(t.normalizeRoot("/g"), "/g");
+  assert.equal(t.normalizeRoot("/g//"), "/g");
+  assert.equal(t.normalizeRoot("/"), "/", "a bare root is never stripped to empty");
+  assert.ok(t.inGarden("/g"));
+  assert.ok(t.inGarden("/g/x"));
+  assert.ok(!t.inGarden("/g-other/x"));
+});
+
 test("session kind comes from the launcher's env, plain by default", () => {
   assert.equal(t.sessionKind({ SOFTFIG_SESSION_KIND: "fleet" }), "fleet");
   assert.equal(t.sessionKind({ SOFTFIG_SESSION_KIND: "semi" }), "semi");
