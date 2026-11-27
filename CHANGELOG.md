@@ -129,6 +129,16 @@ decision record or crate that owns it, rather than at every internal change.
   are now redacted as well, and the redaction floor drops from 12 characters to 8,
   so an eight-character key is covered while ordinary short values stay readable.
   (spec-depth §9, `templates/agents/opencode/softfig-depth.ts`)
+- **A harness config a manager or a dotfiles link owns is rendered, not written**
+  (review 064 D29): `softfig agents scaffold` used to write through a symlinked
+  target and replace the link with a plain file, and it only recognised a link
+  into `/nix/store` as somebody else's. Any symlink at the target is now reported
+  as owned, and the message prints the actual `xdg.configFile` / `home.file`
+  snippet that ships `softfig agents render <piece>` instead of naming a command a
+  manager's config cannot run. Every write lands through a uniquely named,
+  exclusively created temp file renamed into place (a crashed run's leftover is
+  never reused), and a symlinked target is resolved before the rename, so the link
+  survives. (`softfig-cli` `cmd_agents`)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 

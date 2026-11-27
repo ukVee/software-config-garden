@@ -19,9 +19,13 @@
 //! - **garden**: keeperd's `agents_scaffold` op renders and writes the
 //!   garden-root `opencode.json` and the claude-memory rule files.
 //!
-//! A target a system manager owns (a symlink into `/nix/store`, a read-only
-//! dir) is never written: the scaffold says so, and `softfig agents render`
-//! prints the file for that manager to ship. `--check` still compares it.
+//! A target softfig did not create (any symlink at the path — a home-manager
+//! `xdg.configFile` link, a dotfiles link — a link into `/nix/store` on the way,
+//! or a read-only dir) is never written: the scaffold says so and prints the
+//! `xdg.configFile` / `home.file` snippet that ships the render instead.
+//! `--check` still compares it. The bytes of any write land through a unique
+//! temp file renamed into place, and a symlinked target is resolved first, so a
+//! link is never replaced by a plain file (review 064 D29).
 //!
 //! Every file is a pure render of the binary's templates, the garden root,
 //! the `softfig` path and the garden's `[depth]` switches, so two runs write
@@ -33,7 +37,7 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -373,8 +377,9 @@ fn file_line(piece: &str, path: &Path, text: &str, check: bool, render_name: &st
             status,
             piece,
             format!(
-                "{shown} {what} the render and is owned by {owner}: ship \
-                 `softfig agents render {render_name}` through it"
+                "{shown} {what} the render and is owned by {owner}: ship it from your config, \
+                 e.g. {}",
+                ship_snippet(path, render_name)
             ),
         );
     }
@@ -392,16 +397,30 @@ fn file_line(piece: &str, path: &Path, text: &str, check: bool, render_name: &st
     }
 }
 
-/// Who owns `path` when softfig must not write it: a symlink on the way into
-/// the Nix store (home-manager renders read-only store links), or a parent
-/// dir this user can't write.
+/// Who owns `path` when softfig must not write it: a symlink softfig did not
+/// make (the scaffold writes plain files, so a link is a person's or a system
+/// manager's — a home-manager `xdg.configFile` link into the Nix store, a
+/// dotfiles link), a link on the way into the Nix store, or a parent dir this
+/// user can't write. Renaming onto a link replaces the link itself, and writing
+/// through it lands bytes in a tree softfig doesn't own, so either way the piece
+/// is reported and `softfig agents render` is offered instead (review 064 D29).
 fn managed_by(path: &Path) -> Option<String> {
     let mut p = Some(path);
     while let Some(cur) = p {
-        if fs::symlink_metadata(cur).is_ok_and(|m| m.file_type().is_symlink())
-            && fs::canonicalize(cur).is_ok_and(|t| t.starts_with("/nix/store"))
-        {
-            return Some(format!("the Nix store (via {})", cur.display()));
+        if fs::symlink_metadata(cur).is_ok_and(|m| m.file_type().is_symlink()) {
+            // The target itself is always somebody else's link. An ancestor
+            // directory is only manager-owned when it leads into the read-only
+            // Nix store: a `~/.config` that this user linked to a dotfiles repo
+            // is still theirs, and a new file beside it is fine.
+            if cur == path {
+                let target = fs::read_link(cur)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default();
+                return Some(format!("a symlink ({} -> {target})", cur.display()));
+            }
+            if fs::canonicalize(cur).is_ok_and(|t| t.starts_with("/nix/store")) {
+                return Some(format!("the Nix store (via {})", cur.display()));
+            }
         }
         p = cur.parent();
     }
@@ -411,9 +430,33 @@ fn managed_by(path: &Path) -> Option<String> {
         .then(|| format!("a read-only dir ({})", dir.display()))
 }
 
+/// How many unique temp names one write tries before it gives up.
+const TEMP_ATTEMPTS: u32 = 32;
+
+/// The file a write to `path` lands in: `path` itself, or — when `path` is a
+/// symlink — what it points at, so the rename replaces the bytes the link names
+/// rather than the link. [`managed_by`] refuses a link before a write is
+/// attempted; this closes the window between that check and the rename, and
+/// keeps any other caller from clobbering a link (review 064 D29).
+fn resolve_write_target(path: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path)
+            .with_context(|| format!("resolve the symlink at {}", path.display())),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 /// Write `bytes` to `path` through a sibling temp file and a rename, creating
 /// the parent dirs, with `mode`.
+///
+/// The temp name is unique and created with `O_EXCL`: two scaffolds racing (an
+/// install and a manual run) must not write each other's bytes into the file
+/// that gets renamed into place, and a leftover from a crashed run must not be
+/// reused. The bytes are flushed before the rename, so a reader sees either the
+/// old file or the new one, never a half-written one.
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    let resolved = resolve_write_target(path)?;
+    let path = resolved.as_path();
     let dir = path
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
@@ -421,14 +464,69 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| anyhow!("{} has no file name", path.display()))?;
-    let tmp = dir.join(format!(".{}.softfig-tmp", name.to_string_lossy()));
-    {
-        let mut f = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-        f.write_all(bytes)?;
-        f.set_permissions(fs::Permissions::from_mode(mode))?;
-        f.sync_all()?;
+    let mut last: Option<std::io::Error> = None;
+    for attempt in 0..TEMP_ATTEMPTS {
+        let tmp = dir.join(format!(
+            ".{}.{}.{attempt}.softfig-tmp",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let opened = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp);
+        let mut f = match opened {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("create {}", tmp.display())),
+        };
+        let written = (|| -> Result<()> {
+            f.write_all(bytes)?;
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        drop(f);
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("write {}", tmp.display()));
+        }
+        return match fs::rename(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e).with_context(|| format!("rename onto {}", path.display()))
+            }
+        };
     }
-    fs::rename(&tmp, path).with_context(|| format!("rename onto {}", path.display()))
+    Err(anyhow!(
+        "no free temp name beside {} after {TEMP_ATTEMPTS} tries: {}",
+        path.display(),
+        last.map_or_else(|| "no error recorded".to_string(), |e| e.to_string())
+    ))
+}
+
+/// The home-manager snippet that ships one rendered piece to `path`, for a
+/// device whose harness config a manager owns: `pkgs.runCommand` renders the
+/// piece into the store, and `xdg.configFile` (a path under opencode's config
+/// dir) or `home.file` links it into place. A command name is no help to
+/// someone writing their NixOS config, so the scaffold prints the actual lines
+/// (review 064 D29).
+fn ship_snippet(path: &Path, render_name: &str) -> String {
+    let build = format!(
+        "pkgs.runCommand \"softfig-{render_name}\" {{}} \"softfig agents render {render_name} > $out\""
+    );
+    if let Some(config) = agents::opencode_config_dir()
+        && let Ok(rel) = path.strip_prefix(&config)
+        && !rel.as_os_str().is_empty()
+    {
+        return format!("xdg.configFile.\"{}\".source = {build};", rel.display());
+    }
+    format!("home.file.\"{}\".source = {build};", path.display())
 }
 
 fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
@@ -492,8 +590,8 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
             status,
             PIECE,
             format!(
-                "{shown} is owned by {owner}: add `softfig agents render claude-hook` to its \
-                 hooks (PreToolUse and PostToolUse) through it"
+                "{shown} is owned by {owner}: merge softfig's hook into the file it points at \
+                 (the entries `softfig agents render claude-hook` prints), so the link stays"
             ),
         )];
     }
@@ -1389,10 +1487,16 @@ mod tests {
         let lines = run(&fx, false);
         let plugin = lines.iter().find(|l| l.piece == "opencode plugin").unwrap();
         assert_eq!(plugin.status, Status::Managed, "{plugin:?}");
+        // review 064 D29: the message carries the home-manager snippet, not a
+        // command name a manager's config cannot run.
         assert!(
-            plugin
-                .detail
-                .contains("softfig agents render opencode-plugin")
+            plugin.detail.contains("home.file.\"")
+                && plugin.detail.contains("pkgs.runCommand")
+                && plugin
+                    .detail
+                    .contains("agents render opencode-plugin > $out"),
+            "{}",
+            plugin.detail
         );
         assert!(!plugins.join("softfig-depth.ts").exists());
         let check = run(&fx, true);
@@ -1402,6 +1506,140 @@ mod tests {
                 .any(|l| l.piece == "opencode plugin" && l.status == Status::Drifted)
         );
         fs::set_permissions(&plugins, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn the_managed_snippet_is_a_home_manager_file_entry() {
+        // Under opencode's config dir home-manager tracks the piece as XDG
+        // config; anywhere else the snippet names the whole path.
+        if let Some(dir) = agents::opencode_config_dir() {
+            assert_eq!(
+                ship_snippet(&dir.join("plugins/softfig-depth.ts"), "opencode-plugin"),
+                "xdg.configFile.\"plugins/softfig-depth.ts\".source = pkgs.runCommand \
+                 \"softfig-opencode-plugin\" {} \"softfig agents render opencode-plugin > \
+                 $out\";"
+            );
+        }
+        let s = ship_snippet(Path::new("/home/x/.claude/settings.json"), "claude-hook");
+        assert!(
+            s.starts_with("home.file.\"/home/x/.claude/settings.json\".source = pkgs.runCommand "),
+            "{s}"
+        );
+        assert!(
+            s.contains("softfig agents render claude-hook > $out"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn a_link_softfig_did_not_make_is_managed_and_never_replaced() {
+        // review 064 D29: the scaffold writes plain files, so a link at the
+        // target is somebody else's. Renaming onto it would replace the link.
+        let fx = fx(Some("2.4.1"));
+        let dotfiles = tempfile::tempdir().unwrap();
+        let real = dotfiles.path().join("settings.json");
+        let theirs = serde_json::json!({"model": "opus"});
+        fs::write(&real, theirs.to_string()).unwrap();
+        let link = fx.dev.claude_home.join("settings.json");
+        fs::remove_file(&link).ok();
+        symlink(&real, &link).unwrap();
+
+        let lines = run(&fx, false);
+        let hook = lines.iter().find(|l| l.piece == "claude hook").unwrap();
+        assert_eq!(hook.status, Status::Managed, "{hook:?}");
+        assert!(hook.detail.contains("a symlink"), "{}", hook.detail);
+        assert!(hook.detail.contains("settings.json"), "{}", hook.detail);
+        assert!(
+            hook.detail.contains("softfig agents render claude-hook"),
+            "{}",
+            hook.detail
+        );
+        // The link is still a link, and its target is byte-identical.
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), real);
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            theirs.to_string(),
+            "no hook was merged into the dotfiles copy"
+        );
+        // A check reports the same drift, and writes nothing either.
+        let check = run(&fx, true);
+        assert!(
+            check
+                .iter()
+                .any(|l| l.piece == "claude hook" && l.status == Status::Drifted),
+            "{check:?}"
+        );
+        assert_eq!(fs::read_to_string(&real).unwrap(), theirs.to_string());
+    }
+
+    #[test]
+    fn write_atomic_is_unique_and_never_replaces_a_link() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let path = dir.join("settings.json");
+        // A leftover temp from the old fixed name is neither reused nor
+        // truncated.
+        let stale = dir.join(".settings.json.softfig-tmp");
+        fs::write(&stale, "stale").unwrap();
+        write_atomic(&path, b"one", 0o600).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_to_string(&stale).unwrap(), "stale");
+        // Its own temp is cleaned up by the rename, not left beside the file.
+        let leftovers: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".softfig-tmp") && n != ".settings.json.softfig-tmp")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A second write replaces the bytes and the mode.
+        write_atomic(&path, b"two", 0o644).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+
+        // A symlinked target: the bytes land where the link points and the link
+        // survives its own write.
+        let real = dir.join("dotfiles-settings.json");
+        fs::write(&real, "{}").unwrap();
+        let link = dir.join("linked.json");
+        symlink(&real, &link).unwrap();
+        write_atomic(&link, b"{\"a\":1}", 0o644).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&real).unwrap(), "{\"a\":1}");
+    }
+
+    #[test]
+    fn any_symlink_at_the_target_is_managed() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real.json");
+        fs::write(&real, "{}").unwrap();
+        let link = t.path().join("link.json");
+        symlink(&real, &link).unwrap();
+        let owner = managed_by(&link).unwrap();
+        assert!(owner.starts_with("a symlink"), "{owner}");
+        assert!(owner.contains("real.json"), "{owner}");
+        assert!(managed_by(&real).is_none(), "a plain file is not owned");
+        assert!(
+            managed_by(&t.path().join("new.json")).is_none(),
+            "a file that does not exist yet is not owned"
+        );
     }
 
     #[test]
