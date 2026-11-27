@@ -782,14 +782,27 @@ pub fn garden_files(opencode: &Switches, guard_current: bool) -> Vec<(&'static s
 ///   and its plugins dir.
 /// - `.claude/`, `.mcp.json`: Claude Code project settings (hooks run
 ///   commands) and project MCP servers.
+///
+/// A component is compared case-insensitively and with its trailing dots
+/// ignored, because the garden syncs to filesystems that fold both: on APFS
+/// `OpenCode.json` *is* `opencode.json`, and `opencode.json.` opens it too, so
+/// a case-sensitive match would let one device's write bypass the refusal for
+/// every other (review 064 D30).
 pub fn is_agent_config_rel(rel: &str) -> bool {
     let mut parts = rel.split('/').filter(|p| !p.is_empty()).peekable();
     while let Some(part) = parts.next() {
-        if part == ".opencode" || part == ".claude" {
+        // What this filesystem folds away: `x.` is `x` on APFS and Windows.
+        let name = part.trim_end_matches('.');
+        if name.is_empty() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case(".opencode") || name.eq_ignore_ascii_case(".claude") {
             return true;
         }
         if parts.peek().is_none()
-            && matches!(part, "opencode.json" | "opencode.jsonc" | ".mcp.json")
+            && (name.eq_ignore_ascii_case("opencode.json")
+                || name.eq_ignore_ascii_case("opencode.jsonc")
+                || name.eq_ignore_ascii_case(".mcp.json"))
         {
             return true;
         }
@@ -1371,6 +1384,20 @@ mod tests {
             "inbox/.claude/settings.local.json",
             ".mcp.json",
             "notes/.mcp.json",
+            // Case and trailing-dot spellings: APFS and Windows fold both, so
+            // `OpenCode.json` *is* `opencode.json` there (review 064 D30).
+            "OpenCode.json",
+            "OPENCODE.JSON",
+            ".Opencode/plugins/x.ts",
+            ".CLAUDE/settings.json",
+            "projects/a/Opencode.jsonc",
+            ".MCP.json",
+            "opencode.json.",
+            "opencode.jsonc.",
+            ".opencode./plugins/x.ts",
+            ".claude.",
+            ".mcp.json.",
+            "projects/a/.claude./settings.json",
         ] {
             assert!(is_agent_config_rel(yes), "{yes}");
         }
@@ -1383,6 +1410,12 @@ mod tests {
             "notes/claude.md",
             "growlight/memory-read.md",
             "x.mcp.json",
+            // Only the trailing dots a filesystem folds are stripped; a name
+            // that still differs is not config.
+            "notes.",
+            "opencode.jsonc.md",
+            ".opencodex/plugins/x.ts",
+            "opencode.json.bak",
         ] {
             assert!(!is_agent_config_rel(no), "{no}");
         }
