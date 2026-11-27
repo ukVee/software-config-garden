@@ -37,7 +37,7 @@ use serde_json::Value;
 use softfig_ipc::ClientError;
 use softfig_ipc::agents::{self, HookState};
 use softfig_ipc::depth::{DepthConfig, Harness};
-use softfig_ipc::verbs::{AgentsScaffoldArgs, AgentsScaffoldReply, ScaffoldFileState};
+use softfig_ipc::verbs::{AgentsScaffoldArgs, AgentsScaffoldReply, ScaffoldFileState, StatusReply};
 use softfig_ipc::{op, runtime_socket_path};
 
 use crate::cmd_claude_login::store_slots;
@@ -72,6 +72,10 @@ pub struct ScaffoldArgs {
     /// The `softfig` the plugin and hook call (default: this binary).
     #[arg(long)]
     pub softfig_bin: Option<PathBuf>,
+    /// Allow `--softfig-bin` to name a binary other than this one, and
+    /// `--garden-root` to name a garden other than the daemon's.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -102,10 +106,40 @@ pub enum Piece {
 
 pub fn run(cmd: AgentsCmd) -> Result<()> {
     match cmd {
-        AgentsCmd::Scaffold(args) => scaffold(args),
+        AgentsCmd::Scaffold(args) => {
+            // review 064 D4: the command that installs, redirects and removes the
+            // guard is human-only — a fleet member (whose shell the floor allows)
+            // must not be able to point it at another binary or take it out.
+            refuse_loop_session("scaffold")?;
+            scaffold(args)
+        }
         AgentsCmd::Render(args) => render(args),
-        AgentsCmd::Remove => remove_device(),
+        AgentsCmd::Remove => {
+            refuse_loop_session("remove")?;
+            remove_device()
+        }
     }
+}
+
+/// Refuse a non-plain session running `softfig agents <action>` (review 064 D4):
+/// the guard-installing/removing command must never be reachable from the loop it
+/// guards. The keeperd half already refuses members; this is the device half.
+fn refuse_loop_session(action: &str) -> Result<()> {
+    refuse_loop_session_kind(agents::SessionKind::from_env(), action)
+}
+
+/// [`refuse_loop_session`] with the session kind given, so a test can drive a
+/// fleet/semi kind without touching the process env.
+fn refuse_loop_session_kind(kind: agents::SessionKind, action: &str) -> Result<()> {
+    if kind != agents::SessionKind::Plain {
+        bail!(
+            "member_not_allowed: a {kind} session may not `softfig agents {action}` — it installs \
+             or removes the harness guard that runs the session. Run it from a plain session \
+             instead.",
+            kind = kind.as_str()
+        );
+    }
+    Ok(())
 }
 
 // ---- report lines -----------------------------------------------------------
@@ -717,7 +751,94 @@ fn softfig_bin(override_: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("softfig")))
 }
 
+/// The running `softfig` executable, canonicalised (review 064 D4's baseline).
+fn running_softfig_bin() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| fs::canonicalize(p).ok())
+}
+
+/// Refuse a `--softfig-bin` that is not this binary (review 064 D4): a member who
+/// could name the binary the plugin and hook call would redirect every later
+/// Claude tool call to `/tmp/evil`. `--force` overrides. Both paths are
+/// canonicalised first, so an alternate spelling (a symlink) of the same binary
+/// passes.
+fn check_softfig_bin(softfig_bin: Option<&Path>, force: bool) -> Result<()> {
+    let Some(wanted) = softfig_bin else {
+        return Ok(());
+    };
+    if force {
+        return Ok(());
+    }
+    let Some(running) = running_softfig_bin() else {
+        bail!(
+            "cannot resolve the running softfig binary to check --softfig-bin; pass --force to \
+             override"
+        );
+    };
+    let wanted = fs::canonicalize(wanted)
+        .with_context(|| format!("canonicalise --softfig-bin {}", wanted.display()))?;
+    if wanted != running {
+        bail!(
+            "--softfig-bin {} is not this binary ({}); the plugin and hook would call a binary \
+             softfig did not install them with. Pass --force to override",
+            wanted.display(),
+            running.display()
+        );
+    }
+    Ok(())
+}
+
+/// The daemon's reported garden root, if a daemon is reachable (review 064 D4's
+/// other half: `--garden-root` must not silently scope the guard to a different
+/// tree than the one the daemon serves).
+fn daemon_garden_root(socket: &Path) -> Option<PathBuf> {
+    let value = try_daemon_call(socket, op::STATUS, serde_json::Value::Null).ok()??;
+    let reply: StatusReply = serde_json::from_value(value).ok()?;
+    let root = PathBuf::from(reply.garden_root);
+    root.is_absolute().then_some(root)
+}
+
+/// Refuse a `--garden-root` that disagrees with the daemon's garden (review 064
+/// D4), unless `--force`. With no daemon root there is nothing to disagree with,
+/// so the override stands (it was already canonicalised by `resolve_garden_root`).
+fn check_garden_root(given: Option<&Path>, daemon_root: Option<&Path>, force: bool) -> Result<()> {
+    let Some(given) = given else {
+        return Ok(());
+    };
+    if force {
+        return Ok(());
+    }
+    let Some(daemon_root) = daemon_root else {
+        return Ok(());
+    };
+    let given = fs::canonicalize(given)
+        .with_context(|| format!("canonicalise --garden-root {}", given.display()))?;
+    let daemon_root = fs::canonicalize(daemon_root).unwrap_or_else(|_| daemon_root.to_path_buf());
+    if given != daemon_root {
+        bail!(
+            "--garden-root {} disagrees with the daemon's garden {}; the plugin and hook would \
+             guard a different tree than the garden the daemon serves. Pass --force to override",
+            given.display(),
+            daemon_root.display()
+        );
+    }
+    Ok(())
+}
+
 fn scaffold(args: ScaffoldArgs) -> Result<()> {
+    // review 064 D4: the command that installs, redirects and removes the guard
+    // takes no privilege from its own half — a loop session's override of the
+    // binary or the garden root is refused unless the human says --force.
+    check_softfig_bin(args.softfig_bin.as_deref(), args.force)?;
+    let socket = runtime_socket_path().map_err(|e| anyhow!("{e}"))?;
+    let daemon_root = daemon_garden_root(&socket);
+    check_garden_root(
+        args.garden_root.as_deref(),
+        daemon_root.as_deref(),
+        args.force,
+    )?;
+
     let (garden_root, cfg, warning) = garden_and_config(args.garden_root)?;
     if let Some(w) = &warning {
         eprintln!("softfig agents: {w}");
@@ -731,7 +852,6 @@ fn scaffold(args: ScaffoldArgs) -> Result<()> {
         check: args.check,
     };
     let mut lines = device_lines(&dev, &inp);
-    let socket = runtime_socket_path().map_err(|e| anyhow!("{e}"))?;
     lines.extend(garden_lines(&socket, args.check));
 
     println!(
@@ -1095,5 +1215,56 @@ mod tests {
                 .any(|l| l.piece == "opencode plugin" && l.status == Status::Drifted)
         );
         fs::set_permissions(&plugins, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_loop_session_cannot_scaffold_or_remove() {
+        // review 064 D4: a fleet/semi session's shell is allowed by the floor, so
+        // the guard-installing/removing command must refuse it in its own half.
+        for kind in [agents::SessionKind::Fleet, agents::SessionKind::Semi] {
+            for action in ["scaffold", "remove"] {
+                let err = refuse_loop_session_kind(kind, action).unwrap_err();
+                assert!(
+                    err.to_string().starts_with("member_not_allowed:"),
+                    "{kind:?} {action}: {err}"
+                );
+            }
+        }
+        for action in ["scaffold", "remove"] {
+            assert!(refuse_loop_session_kind(agents::SessionKind::Plain, action).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_mismatched_bin_is_refused_unless_forced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let evil = tmp.path().join("evil");
+        fs::write(&evil, "").unwrap();
+
+        let err = check_softfig_bin(Some(&evil), false).unwrap_err();
+        assert!(err.to_string().contains("is not this binary"), "{err}");
+        // --force overrides, and no override means "this binary" (nothing to check).
+        assert!(check_softfig_bin(Some(&evil), true).is_ok());
+        assert!(check_softfig_bin(None, false).is_ok());
+        // The running binary itself passes even when named explicitly (canonicalised).
+        let me = std::env::current_exe().unwrap();
+        assert!(check_softfig_bin(Some(&me), false).is_ok());
+    }
+
+    #[test]
+    fn a_garden_root_that_disagrees_with_the_daemon_is_refused_unless_forced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daemon_garden = tmp.path().join("daemon-garden");
+        let other = tmp.path().join("other");
+        fs::create_dir_all(&daemon_garden).unwrap();
+        fs::create_dir_all(&other).unwrap();
+
+        let err = check_garden_root(Some(&other), Some(&daemon_garden), false).unwrap_err();
+        assert!(err.to_string().contains("disagrees"), "{err}");
+        assert!(check_garden_root(Some(&other), Some(&daemon_garden), true).is_ok());
+        assert!(check_garden_root(Some(&daemon_garden), Some(&daemon_garden), false).is_ok());
+        // No override, and no daemon root: nothing to refuse.
+        assert!(check_garden_root(None, None, false).is_ok());
+        assert!(check_garden_root(Some(&other), None, false).is_ok());
     }
 }

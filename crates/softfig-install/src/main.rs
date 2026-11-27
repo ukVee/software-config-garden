@@ -132,7 +132,7 @@ fn run(cli: Cli, consent: &mut dyn Consent) -> Result<()> {
     // 9. Consented, reversible integration steps.
     offer_unit(consent, source.path(), &supervisor, &prefix, &garden);
     offer_mcp(consent, &prefix);
-    offer_agents(consent, &prefix, &garden);
+    offer_agents(consent, &prefix, &garden)?;
 
     // 10. Hand off to `softfig onboard`.
     handoff(&prefix, &garden);
@@ -419,7 +419,7 @@ fn offer_mcp(consent: &mut dyn Consent, prefix: &Path) {
 /// garden's own agent config needs the unlocked daemon, so that half waits for
 /// the scaffold run after onboard (the hand-off says so). Its problems (an
 /// unsupported opencode, say) are printed and never fail the install.
-fn offer_agents(consent: &mut dyn Consent, prefix: &Path, garden: &Path) {
+fn offer_agents(consent: &mut dyn Consent, prefix: &Path, garden: &Path) -> Result<()> {
     let softfig = prefix.join("softfig");
     let offer = Offer {
         id: "agents-scaffold",
@@ -434,16 +434,29 @@ fn offer_agents(consent: &mut dyn Consent, prefix: &Path, garden: &Path) {
             "skipped the agent guard — install it later with: {} agents scaffold",
             softfig.display()
         );
-        return;
+        return Ok(());
     }
     let status = std::process::Command::new(&softfig)
         .args(["agents", "scaffold", "--garden-root"])
         .arg(garden)
         .status();
     match status {
-        Ok(s) if s.success() => println!("agent guard installed (reversible: {})", offer.undo),
-        Ok(s) => println!("agents scaffold exited {s}; the lines above say what needs a human"),
-        Err(e) => println!("agents scaffold failed to run: {e}"),
+        Ok(s) if s.success() => {
+            println!("agent guard installed (reversible: {})", offer.undo);
+            Ok(())
+        }
+        // review 064 D3: a failed scaffold now fails the install rather than
+        // leaving the guard uninstalled under a success path.
+        Ok(s) => anyhow::bail!(
+            "agents scaffold exited {s}: the guard is not installed. Resolve the lines above, \
+             then run `{} agents scaffold`.",
+            softfig.display()
+        ),
+        Err(e) => anyhow::bail!(
+            "agents scaffold failed to run ({e}): the guard is not installed. Run `{} agents \
+             scaffold` by hand.",
+            softfig.display()
+        ),
     }
 }
 

@@ -793,6 +793,26 @@ impl AgentChild for ScopedChild {
     }
 }
 
+/// The launch-time guard verification (review 064 D3) a [`Harness`] runs before
+/// every member spawn: the installed opencode plugin and the garden-root
+/// `opencode.json`, byte-compared against a fresh render. Any drifted path
+/// refuses the spawn (naming `softfig agents scaffold`), because a shell-capable
+/// session that wrote the mount directly is answered by the next launch, not the
+/// next tool call (spec-depth §8a).
+#[derive(Debug, Clone)]
+pub struct GuardCheck {
+    /// The garden root — where `opencode.json` lives and what the plugin scopes to.
+    pub garden_root: PathBuf,
+    /// The `softfig` binary the scaffold rendered the plugin with.
+    pub softfig_bin: PathBuf,
+    /// opencode's global config dir (`$XDG_CONFIG_HOME/opencode`), whose
+    /// `plugins/softfig-depth.ts` the scaffold wrote.
+    pub opencode_dir: PathBuf,
+    /// Whether the plugin is expected here (opencode installed + supported).
+    /// `false` on a claude-only device, which has no plugin and must still launch.
+    pub expect_plugin: bool,
+}
+
 /// The backend-agnostic supervision harness: spawns a [`BackendFlavor`]'s child
 /// inside its own transient systemd user scope, tracks the per-agent health /
 /// stderr / rate cells the drive loop reads, and owns the live scope + kill
@@ -806,6 +826,12 @@ pub struct Harness {
     /// The backend-specific half of every spawn, shared by `Arc` with each
     /// spawn's reader thread.
     flavor: Arc<dyn BackendFlavor>,
+    /// The launch-time guard verification (review 064 D3): what [`spawn`]
+    /// byte-checks before it generates a member's pre-approval, so a tampered or
+    /// absent depth guard refuses to spawn rather than run the member unguarded.
+    /// `None` (the default for every construction that does not opt in) runs no
+    /// check; the fleet assembly installs it via [`Harness::with_guard`].
+    guard: Option<GuardCheck>,
     /// The GENTLE per-agent build-resource caps (peer-isolation slice 002) spliced
     /// into every spawn's transient scope: a low `CARGO_BUILD_JOBS` + a SOFT
     /// `MemoryHigh` + a deprioritizing `CPUWeight`. They THROTTLE a building agent,
@@ -867,6 +893,7 @@ impl Harness {
         Self {
             flavor,
             build_caps,
+            guard: None,
             agents: Mutex::new(BTreeMap::new()),
             rates: Mutex::new(BTreeMap::new()),
             stderrs: Mutex::new(BTreeMap::new()),
@@ -874,6 +901,13 @@ impl Harness {
             live_scopes,
             kill_handles,
         }
+    }
+
+    /// Install the launch-time guard verification (review 064 D3): `spawn` then
+    /// refuses to launch a member whose depth guard is missing or drifted.
+    pub fn with_guard(mut self, guard: GuardCheck) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     /// `agent`'s current health (heartbeat-or-exit), or `None` if this harness
@@ -942,6 +976,45 @@ impl Harness {
         // rewriting `inject.sh`/`loop.json`/`mcp.json` this tick. Default is
         // `Ok(())`; ClaudeFlavor runs its pool-slot picker here.
         self.flavor.preflight(&spec.agent)?;
+        // Launch-time guard verification (review 064 D3), BEFORE the pre-approval:
+        // a member whose depth guard is missing or drifted must not be spawned —
+        // deleting the installed plugin is how a shell-capable session disarms the
+        // guard for every later session, and this is the only mitigation spec-depth
+        // §8a offers. The `Err` is a SpawnError the drive loop surfaces as an
+        // operator alert naming `softfig agents scaffold`.
+        if let Some(guard) = &self.guard {
+            let switches = softfig_ipc::depth::DepthConfig::load(&guard.garden_root)
+                .unwrap_or_else(|e| {
+                    eprintln!(
+                        "growlightd: {e}; the guard check for agent {} uses the compiled [depth] \
+                         defaults",
+                        spec.agent
+                    );
+                    softfig_ipc::depth::DepthConfig::default()
+                })
+                .resolve(softfig_ipc::depth::Harness::Opencode, None)
+                .switches;
+            let drifted = softfig_ipc::agents::guard_check_at(
+                &guard.opencode_dir,
+                &guard.garden_root,
+                &guard.softfig_bin,
+                &switches,
+                guard.expect_plugin,
+            );
+            if !drifted.is_empty() {
+                let list = drifted
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(SpawnError(format!(
+                    "the depth guard is missing or drifted ({list}); run `softfig agents \
+                     scaffold`, then retry — refusing to launch agent {} unguarded",
+                    spec.agent
+                ))
+                .into());
+            }
+        }
         // §15 fail-closed pre-approval: generate THIS agent's config BEFORE exec.
         // A headless agent errors out on the first un-approved tool, so an agent
         // whose pre-approval can't be generated must NOT be spawned — the Err
@@ -1565,6 +1638,110 @@ mod tests {
         assert!(
             live.lock().unwrap().is_empty(),
             "no live scope recorded either"
+        );
+    }
+
+    /// review 064 D3: `spawn` runs the launch-time guard check BEFORE
+    /// `generate_preapproval`, so a tampered or absent depth guard refuses the
+    /// member and never regenerates its pre-approval.
+    #[test]
+    fn spawn_refuses_before_preapproval_when_the_guard_is_missing_or_drifted() {
+        use std::sync::atomic::{AtomicUsize, Ordering as MemOrder};
+
+        #[derive(Debug)]
+        struct Guarded {
+            agents: PathBuf,
+            preapprovals: AtomicUsize,
+        }
+        struct Quiet;
+        impl LineObserver for Quiet {
+            fn observe(&self, _line: &str, _at: i64) {}
+            fn finish(&self, _at: i64) {}
+        }
+        impl BackendFlavor for Guarded {
+            fn generate_preapproval(
+                &self,
+                agent: &str,
+                _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+            ) -> Result<AgentPaths, SpawnError> {
+                self.preapprovals.fetch_add(1, MemOrder::Relaxed);
+                Ok(crate::preapproval::agent_paths(&self.agents, agent))
+            }
+            fn command_argv(
+                &self,
+                _agent: &str,
+                _paths: &AgentPaths,
+                _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+            ) -> Vec<OsString> {
+                vec!["true".into()]
+            }
+            fn child_env(
+                &self,
+                _agent: &str,
+                _paths: &AgentPaths,
+            ) -> Result<Vec<EnvChange>, SpawnKind> {
+                Ok(Vec::new())
+            }
+            fn working_dir(&self) -> Option<PathBuf> {
+                None
+            }
+            fn spawned(&self, _agent: &str) {}
+            fn new_observer(
+                &self,
+                _spec: &AgentSpec,
+                _rate: Arc<AgentRateState>,
+            ) -> Box<dyn LineObserver> {
+                Box::new(Quiet)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let garden = tmp.path().join("garden");
+        std::fs::create_dir_all(&garden).unwrap();
+        let opencode_dir = tmp.path().join("config/opencode");
+        let bin = tmp.path().join("bin/softfig");
+
+        // A current garden opencode.json, but no plugin (the D3 tamper) — so the
+        // guard reports exactly one drifted path and the spawn refuses.
+        let sw = softfig_ipc::depth::Switches::defaults_for(softfig_ipc::depth::Harness::Opencode);
+        std::fs::write(
+            garden.join("opencode.json"),
+            softfig_ipc::agents::garden_opencode_json(&sw),
+        )
+        .unwrap();
+
+        let flavor = Arc::new(Guarded {
+            agents: tmp.path().join("agents"),
+            preapprovals: AtomicUsize::new(0),
+        });
+        let live = Arc::new(Mutex::new(BTreeMap::new()));
+        let harness = Harness::new(
+            Arc::clone(&flavor) as Arc<dyn BackendFlavor>,
+            Arc::new(Mutex::new(BuildCaps::default())),
+            Arc::clone(&live),
+            Arc::new(Mutex::new(BTreeMap::new())),
+        )
+        .with_guard(GuardCheck {
+            garden_root: garden.clone(),
+            softfig_bin: bin,
+            opencode_dir,
+            expect_plugin: true,
+        });
+
+        let spec = AgentSpec::new("a1", tmp.path().join("l.json"), tmp.path().join("m.json"));
+        let err = harness
+            .spawn(&spec)
+            .expect_err("a missing plugin refuses the spawn")
+            .into_failed();
+        assert!(err.0.contains("softfig agents scaffold"), "{err}");
+        assert_eq!(
+            flavor.preapprovals.load(MemOrder::Relaxed),
+            0,
+            "the guard check runs BEFORE generate_preapproval"
+        );
+        assert!(
+            live.lock().unwrap().is_empty(),
+            "no member is registered either"
         );
     }
 }

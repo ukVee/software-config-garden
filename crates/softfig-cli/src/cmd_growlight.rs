@@ -26,7 +26,7 @@ use softfig_ipc::{
     backlog_doc::BACKLOG_DOC,
     baton::parse_baton,
     claude_profiles,
-    depth::{DepthConfig, Harness},
+    depth::{DepthConfig, Harness, Switches},
     growlightd::{
         self, AgentDeltaKind, BuildCapsSummary, Event, FleetStatusReply, ForceStopArgs,
         PausedReply, QueueShowEntry, QueueShowReply, ResumeItemArgs, ResumeItemReply,
@@ -661,6 +661,18 @@ fn start(args: StartArgs) -> Result<()> {
         println!("\n{}", no_launch_hint(&choice, &launch));
         return Ok(());
     }
+    // Launch-time guard verification (review 064 D3): the installed opencode
+    // plugin and the garden `opencode.json`, byte-compared against a fresh render.
+    // A tampered or absent guard refuses to launch (naming `softfig agents
+    // scaffold`) — spec-depth §8a's mitigation for a shell-capable session that
+    // wrote the mount directly. The garden `opencode.json` is model-independent,
+    // so the guard compares the no-model opencode switches (what the scaffold
+    // wrote), not this launch's `[depth.model."…"]` layer.
+    verify_guard(
+        &garden_root,
+        &softfig_bin_path(),
+        &depth.resolve(Harness::Opencode, None).switches,
+    )?;
     launch_agent(&choice, &launch)
 }
 
@@ -1243,6 +1255,33 @@ fn banner_model_tail(choice: &ModelChoice) -> String {
     } else {
         format!(" {}", argv.join(" "))
     }
+}
+
+/// Verify the installed depth guard before a launch (review 064 D3): the opencode
+/// plugin and the garden-root `opencode.json`, byte-compared against a fresh
+/// render. Refuses — naming `softfig agents scaffold` — when either is missing or
+/// drifted, so a tampered or absent guard never launches an unguarded session.
+fn verify_guard(garden_root: &Path, softfig_bin: &Path, switches: &Switches) -> Result<()> {
+    let drifted = softfig_ipc::agents::guard_check(garden_root, softfig_bin, switches);
+    refuse_guard(&drifted)
+}
+
+/// The refusal for a non-empty drifted-path list (review 064 D3); `Ok` when
+/// empty. Factored pure so the launch path's refusal can be asserted without a
+/// daemon or a real opencode.
+fn refuse_guard(drifted: &[PathBuf]) -> Result<()> {
+    if drifted.is_empty() {
+        return Ok(());
+    }
+    let list = drifted
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    bail!(
+        "the depth guard is missing or drifted ({list}); run `softfig agents scaffold`, then \
+         start again — refusing to launch an unguarded session"
+    )
 }
 
 fn launch_agent(choice: &ModelChoice, launch: &InteractiveLaunch) -> Result<()> {
@@ -8063,5 +8102,19 @@ models = [
             parsed.call.is_empty(),
             "an open call writes no live line: {text}"
         );
+    }
+
+    #[test]
+    fn the_launch_refuses_a_drifted_guard_and_names_the_scaffold() {
+        // review 064 D3: an empty drifted list launches; anything else refuses with
+        // the `softfig agents scaffold` remedy the operator needs.
+        assert!(refuse_guard(&[]).is_ok());
+        let drifted = [PathBuf::from(
+            "/home/u/.config/opencode/plugins/softfig-depth.ts",
+        )];
+        let err = refuse_guard(&drifted).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("softfig agents scaffold"), "{msg}");
+        assert!(msg.contains("softfig-depth.ts"), "{msg}");
     }
 }

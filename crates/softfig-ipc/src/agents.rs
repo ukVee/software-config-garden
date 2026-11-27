@@ -21,7 +21,8 @@
 //!   here and installed into opencode's global plugins dir; the garden-root
 //!   `opencode.json` carries inert keys only ([`garden_opencode_json`]).
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -793,6 +794,88 @@ pub fn pretty(v: &Value) -> String {
     format!("{}\n", serde_json::to_string_pretty(v).unwrap())
 }
 
+// ---- launch-time guard verification (review 064 D3) -------------------------
+
+/// opencode's global config dir (`$XDG_CONFIG_HOME/opencode`, else
+/// `~/.config/opencode`), where the scaffold installs the plugin. `None` without
+/// a `$HOME` to derive `~/.config` from.
+pub fn opencode_config_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    Some(config.join("opencode"))
+}
+
+/// Whether this device has an opencode the scaffold would have installed the
+/// plugin for: `opencode` on `PATH` and its version inside [`OPENCODE_SUPPORTED`].
+/// Mirrors `cmd_agents::opencode_lines`, so the launch check and the scaffold
+/// agree on when a missing plugin is drift (tampered) rather than "opencode isn't
+/// installed here" (nothing to guard).
+pub fn opencode_plugin_expected() -> bool {
+    let version = std::process::Command::new("opencode")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    version
+        .as_deref()
+        .and_then(parse_version)
+        .is_some_and(opencode_supported)
+}
+
+/// The installed guard's drifted paths (review 064 D3): the opencode plugin in
+/// `$XDG_CONFIG_HOME/opencode/plugins/` and the garden-root `opencode.json`,
+/// each byte-compared against a fresh render. Empty when both are current, so a
+/// launch path can refuse on non-empty (spec-depth §8a: a tampered or absent
+/// guard is answered by deleting the plugin, not by the next spawn).
+///
+/// No daemon, no writes — it reads the two installed files and compares them to
+/// [`opencode_plugin`] / [`garden_opencode_json`], which is exactly what
+/// `softfig agents scaffold` wrote.
+pub fn guard_check(garden_root: &Path, softfig_bin: &Path, switches: &Switches) -> Vec<PathBuf> {
+    let dir = opencode_config_dir().unwrap_or_default();
+    let expect_plugin = !dir.as_os_str().is_empty() && opencode_plugin_expected();
+    guard_check_at(&dir, garden_root, softfig_bin, switches, expect_plugin)
+}
+
+/// [`guard_check`] with the opencode config dir and the plugin expectation given
+/// explicitly, so a test (and growlightd, which knows its own device) can point
+/// the comparison at a tempdir rather than the process env. `expect_plugin = true`
+/// means a missing or differing plugin is drift; `false` skips the plugin (a
+/// claude-only device has none and must still launch).
+pub fn guard_check_at(
+    opencode_dir: &Path,
+    garden_root: &Path,
+    softfig_bin: &Path,
+    switches: &Switches,
+    expect_plugin: bool,
+) -> Vec<PathBuf> {
+    let mut drifted = Vec::new();
+    if expect_plugin {
+        let plugin = opencode_dir.join("plugins").join(OPENCODE_PLUGIN_FILE);
+        let want = opencode_plugin(garden_root, softfig_bin);
+        if !fs::read(&plugin)
+            .map(|b| b == want.as_bytes())
+            .unwrap_or(false)
+        {
+            drifted.push(plugin);
+        }
+    }
+    let garden_json = garden_root.join(GARDEN_OPENCODE_JSON);
+    let want = garden_opencode_json(switches);
+    if !fs::read(&garden_json)
+        .map(|b| b == want.as_bytes())
+        .unwrap_or(false)
+    {
+        drifted.push(garden_json);
+    }
+    drifted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1417,5 +1500,46 @@ mod tests {
         ] {
             assert!(!claude_allowed_at_stop(t, SessionKind::Semi), "{t}");
         }
+    }
+
+    #[test]
+    fn the_guard_check_reports_a_missing_or_drifted_plugin_and_garden_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opencode_dir = tmp.path().join("config/opencode");
+        let garden = tmp.path().join("garden");
+        fs::create_dir_all(&garden).unwrap();
+        let bin = Path::new("/usr/bin/softfig");
+        let sw = oc();
+
+        // Nothing installed yet: the plugin and the garden file are both drift.
+        let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, true);
+        assert_eq!(drifted.len(), 2, "{drifted:?}");
+        assert!(drifted.contains(&opencode_dir.join("plugins/softfig-depth.ts")));
+        assert!(drifted.contains(&garden.join("opencode.json")));
+
+        // Writing both fresh renders clears the check.
+        fs::create_dir_all(opencode_dir.join("plugins")).unwrap();
+        fs::write(
+            opencode_dir.join("plugins/softfig-depth.ts"),
+            opencode_plugin(&garden, bin),
+        )
+        .unwrap();
+        fs::write(garden.join("opencode.json"), garden_opencode_json(&sw)).unwrap();
+        assert!(guard_check_at(&opencode_dir, &garden, bin, &sw, true).is_empty());
+
+        // Removing the plugin (review 064 D3's tamper) reports just that path.
+        fs::remove_file(opencode_dir.join("plugins/softfig-depth.ts")).unwrap();
+        let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, true);
+        assert_eq!(drifted, vec![opencode_dir.join("plugins/softfig-depth.ts")]);
+
+        // A claude-only device (no plugin expected) ignores the missing plugin but
+        // still checks the garden file.
+        let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, false);
+        assert!(drifted.is_empty(), "{drifted:?}");
+
+        // A drifted garden file is reported on its own.
+        fs::write(garden.join("opencode.json"), "{}\n").unwrap();
+        let drifted = guard_check_at(&opencode_dir, &garden, bin, &sw, false);
+        assert_eq!(drifted, vec![garden.join("opencode.json")]);
     }
 }

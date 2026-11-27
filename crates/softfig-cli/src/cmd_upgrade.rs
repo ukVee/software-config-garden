@@ -291,7 +291,7 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
 
     // 8. Re-scaffold the harnesses from the new build's templates.
     if !args.no_agents_scaffold {
-        agents_scaffold(&prefix, daemon.garden_root.as_deref());
+        agents_scaffold(&prefix, daemon.garden_root.as_deref())?;
     }
 
     println!("upgrade complete: soft-fig is now {target}.");
@@ -300,10 +300,11 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
 
 /// Run the newly-installed `softfig agents scaffold` (garden
 /// `meta/spec-depth.md` §8). It prints its own report; a non-zero exit (an
-/// unsupported opencode, a forked login slot) is the human's to resolve and
-/// never fails the upgrade. Without a known garden root there is nothing to
+/// unsupported opencode, a forked login slot) or a failed spawn now FAILS the
+/// upgrade (review 064 D3) rather than leaving the guard uninstalled under an
+/// "upgrade complete" banner. Without a known garden root there is nothing to
 /// render the plugin and hook against, so it is skipped with the command.
-fn agents_scaffold(prefix: &Path, garden_root: Option<&str>) {
+fn agents_scaffold(prefix: &Path, garden_root: Option<&str>) -> Result<()> {
     let softfig = prefix.join("softfig");
     let Some(garden) = garden_root else {
         println!(
@@ -311,21 +312,22 @@ fn agents_scaffold(prefix: &Path, garden_root: Option<&str>) {
              `{} agents scaffold`.",
             softfig.display()
         );
-        return;
+        return Ok(());
     };
     println!("setting up the coding harnesses (`softfig agents scaffold`)…");
     match Command::new(&softfig)
         .args(["agents", "scaffold", "--garden-root", garden])
         .status()
     {
-        Ok(s) if s.success() => {}
-        Ok(s) => println!(
-            "agents scaffold exited {s}: the lines above say what needs a human; rerun \
-             `{} agents scaffold` after.",
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => bail!(
+            "agents scaffold exited {s}: the guard is not installed. Resolve the lines above, \
+             then run `{} agents scaffold`.",
             softfig.display()
         ),
-        Err(e) => println!(
-            "agents scaffold could not run ({e}); run `{} agents scaffold` by hand.",
+        Err(e) => bail!(
+            "agents scaffold could not run ({e}): the guard is not installed. Run `{} agents \
+             scaffold` by hand.",
             softfig.display()
         ),
     }

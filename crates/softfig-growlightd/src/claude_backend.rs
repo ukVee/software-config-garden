@@ -55,8 +55,8 @@ use softfig_ipc::usage::RateWindow;
 
 use crate::admission::BudgetUsage;
 use crate::agent_harness::{
-    AgentRateState, AgentStreamErrState, BackendFlavor, EnvChange, Harness, LineObserver,
-    StreamError, StreamErrorKind, TOOL_RENDER_MAX_CHARS, truncate_chars,
+    AgentRateState, AgentStreamErrState, BackendFlavor, EnvChange, GuardCheck, Harness,
+    LineObserver, StreamError, StreamErrorKind, TOOL_RENDER_MAX_CHARS, truncate_chars,
 };
 use crate::config::BuildCaps;
 use crate::control::{AgentChild, LiveKill};
@@ -1704,6 +1704,13 @@ impl ClaudeBackend {
     /// One-shot like [`Self::with_usage_capture`]; without it rows are dropped.
     pub fn with_telemetry(self, sink: TelemetrySink) -> Self {
         let _ = self.flavor.telemetry.set(sink);
+        self
+    }
+
+    /// Install the launch-time guard verification (review 064 D3): every spawn
+    /// then refuses a member whose depth guard is missing or drifted.
+    pub fn with_guard(mut self, guard: GuardCheck) -> Self {
+        self.harness = self.harness.with_guard(guard);
         self
     }
 

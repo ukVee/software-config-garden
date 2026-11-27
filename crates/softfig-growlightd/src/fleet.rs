@@ -53,6 +53,7 @@ use softfig_ipc as ipc;
 use softfig_ipc::claude_profiles::{self, SlotDir};
 
 use crate::admission::AdmissionGovernor;
+use crate::agent_harness::GuardCheck;
 use crate::backend_router::{BackendHandle, BackendRouter};
 use crate::baton_store::{FsBatonStore, FsEntryBatonStore, runtime_entries_dir};
 use crate::claim::{
@@ -1188,6 +1189,9 @@ fn build_claude_backend(
     // Token telemetry (token-telemetry-p1 slice 004): one row per API request
     // into the daemon's recorder; the default sink when `main` installed none.
     .with_telemetry(daemon.telemetry())
+    // Launch-time guard verification (review 064 D3): a tampered or absent depth
+    // guard refuses to spawn the member, never runs it unguarded.
+    .with_guard(guard_check_for(garden_root))
 }
 
 /// Collect the claude members' `profile_pool` roster into a
@@ -1363,6 +1367,9 @@ fn build_opencode_backend(
     )
     // Token telemetry (token-telemetry-p1 slice 004), the claude backend's sink.
     .with_telemetry(daemon.telemetry())
+    // Launch-time guard verification (review 064 D3): a tampered or absent depth
+    // guard refuses to spawn the member, never runs it unguarded.
+    .with_guard(guard_check_for(garden_root))
 }
 
 /// The runtime growlight namespace root `$XDG_CONFIG_HOME/softfig/growlight`
@@ -1416,6 +1423,35 @@ fn home_dir() -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Resolve the `softfig` CLI binary the scaffold rendered the installed depth
+/// plugin with: prefer the sibling of the running exe (a dev build points at its
+/// own `softfig`, not a stale PATH copy), falling back to a bare `softfig` (PATH
+/// lookup). Mirrors [`softfig_mcp_path`], and the single-agent launcher's resolver.
+fn softfig_bin_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("softfig");
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("softfig")
+}
+
+/// The launch-time guard verification (review 064 D3) every member spawn runs:
+/// the installed opencode plugin and the garden `opencode.json`, byte-compared
+/// against a fresh render. `expect_plugin` is false on a claude-only device (no
+/// plugin to guard), so a claude fleet there still launches.
+fn guard_check_for(garden_root: &Path) -> GuardCheck {
+    GuardCheck {
+        garden_root: garden_root.to_path_buf(),
+        softfig_bin: softfig_bin_path(),
+        opencode_dir: ipc::agents::opencode_config_dir().unwrap_or_default(),
+        expect_plugin: ipc::agents::opencode_plugin_expected(),
+    }
 }
 
 /// Resolve the `softfig-mcp` bridge binary `mcp.json` attaches: prefer the sibling
