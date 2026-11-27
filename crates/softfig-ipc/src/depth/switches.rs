@@ -23,12 +23,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use toml::Value;
 
-use super::{DEFAULT_CAP_BYTES, Detail, Harness};
+use super::{DEFAULT_CAP_BYTES, Detail, Harness, MAX_FILE_BYTES};
 
 /// How a session's context is budgeted (spec §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,16 +556,36 @@ impl DepthConfig {
     }
 
     /// Read `<garden_root>/config/growlight.toml`. A missing file is the
-    /// compiled defaults; an unreadable or malformed one is an error.
+    /// compiled defaults; an unreadable or malformed one is an error. Bounded
+    /// to [`MAX_FILE_BYTES`] like every other depth read: a file past the cap
+    /// is refused by name rather than parsed, because the switchboard is the
+    /// one thing a planted write could use to loosen every guard at once
+    /// (review 064 D23).
     pub fn load(garden_root: &Path) -> Result<Self, DepthConfigError> {
         let path = garden_root
             .join(crate::GARDEN_CONFIG_DIR)
             .join(crate::GROWLIGHT_CONFIG_FILE);
-        match fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(DepthConfigError(format!("reading {}: {e}", path.display()))),
+        let file = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => {
+                return Err(DepthConfigError(format!("reading {}: {e}", path.display())));
+            }
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| DepthConfigError(format!("reading {}: {e}", path.display())))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(DepthConfigError(format!(
+                "{} is larger than the {MAX_FILE_BYTES}-byte cap on a config read; the \
+                 switchboard is not read past it",
+                path.display()
+            )));
         }
+        let text = String::from_utf8(bytes)
+            .map_err(|e| DepthConfigError(format!("{} is not UTF-8: {e}", path.display())))?;
+        Self::parse(&text)
     }
 
     /// The effective switches for a session on `harness`, running `model`
@@ -814,6 +834,37 @@ repeat_nudge = false
         assert_eq!(
             cfg.resolve(Harness::Claude, None).switches.detail,
             Detail::Full
+        );
+    }
+
+    #[test]
+    fn a_config_past_the_read_cap_is_refused_not_parsed() {
+        // review 064 D23: every depth read is bounded, and the switchboard is
+        // the last one a planted file could use to loosen every guard at once.
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir_all(t.path().join("config")).unwrap();
+        let pad = "x".repeat(MAX_FILE_BYTES as usize);
+        fs::write(
+            t.path().join("config/growlight.toml"),
+            format!("# {pad}\n[depth]\nenabled = false\n"),
+        )
+        .unwrap();
+        let err = DepthConfig::load(t.path()).unwrap_err().to_string();
+        assert!(err.contains("larger than the 65536-byte cap"), "{err}");
+        // A config at the cap still loads, so the cap is the file's size, not
+        // the [depth] table's.
+        let room = "x".repeat(MAX_FILE_BYTES as usize - 40);
+        fs::write(
+            t.path().join("config/growlight.toml"),
+            format!("# {room}\n[depth]\nenabled = false\n"),
+        )
+        .unwrap();
+        assert!(
+            !DepthConfig::load(t.path())
+                .unwrap()
+                .resolve(Harness::Opencode, None)
+                .switches
+                .enabled
         );
     }
 

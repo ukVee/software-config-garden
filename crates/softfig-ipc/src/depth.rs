@@ -204,11 +204,11 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// The stack for `path` under `root`, depth 1 first. A path naming a file (or
-/// a file not yet created) contributes its parent directory. Descent stops at
-/// the first dot-directory (`.git`, `.softfig`, …), which carries no rules.
-/// Directories with neither a router nor rules are left out.
-pub fn stack(root: &Path, path: &Path) -> Vec<Level> {
+/// Every directory the stack for `path` covers, as `(depth, dir, rel)`: depth 1
+/// first, down to `path`'s directory. A path naming a file (or a file not yet
+/// created) contributes its parent directory. Descent stops at the first
+/// dot-directory (`.git`, `.softfig`, …), which carries no rules.
+fn walk(root: &Path, path: &Path) -> Vec<(usize, PathBuf, String)> {
     let root = normalize(root);
     let path = normalize(path);
     let dir = if path.is_dir() {
@@ -219,7 +219,7 @@ pub fn stack(root: &Path, path: &Path) -> Vec<Level> {
     let Ok(rel) = dir.strip_prefix(&root) else {
         return Vec::new();
     };
-    let mut levels = Vec::new();
+    let mut dirs = Vec::new();
     let mut cur = root.clone();
     let mut parts: Vec<String> = Vec::new();
     for comp in rel.components() {
@@ -230,7 +230,40 @@ pub fn stack(root: &Path, path: &Path) -> Vec<Level> {
         }
         cur.push(&name);
         parts.push(name);
-        let level = read_level(&root, &cur, parts.len(), parts.join("/"));
+        dirs.push((parts.len(), cur.clone(), parts.join("/")));
+    }
+    dirs
+}
+
+/// The stack for `path` under `root`, depth 1 first, read whole. Directories
+/// with neither a router nor rules are left out.
+pub fn stack(root: &Path, path: &Path) -> Vec<Level> {
+    walk(root, path)
+        .into_iter()
+        .map(|(depth, dir, rel)| read_level(root, &dir, depth, rel))
+        .filter(|level| !level.is_empty())
+        .collect()
+}
+
+/// The stack for `path` under `root`, keeping only the directories this
+/// session has not been given yet. Each directory is marked in `ledger`
+/// **before** its files are read, so a directory the session already entered
+/// costs no file read at all (review 064 D23): the hot path is one hook call
+/// per tool call, which used to read every router and rule file of the whole
+/// stack and let [`Ledger::take_fresh`] throw the result away.
+///
+/// A directory with neither a router nor rules stays marked, so it is not
+/// re-scanned either: the once-per-session rule already fixes what a directory
+/// holds for the session.
+pub fn stack_fresh(root: &Path, path: &Path, ledger: &mut Ledger) -> Vec<Level> {
+    let root = normalize(root);
+    let root_key = root.to_string_lossy().into_owned();
+    let mut levels = Vec::new();
+    for (depth, dir, rel) in walk(&root, path) {
+        if !ledger.mark(&format!("{root_key}::{rel}")) {
+            continue;
+        }
+        let level = read_level(&root, &dir, depth, rel);
         if !level.is_empty() {
             levels.push(level);
         }
@@ -393,7 +426,9 @@ impl Ledger {
     }
 
     /// Keep only the levels this session hasn't seen under `root`, and mark
-    /// them seen.
+    /// them seen. The levels are already read, so this is the filter for a
+    /// caller that wanted the whole stack anyway; the hot path uses
+    /// [`super::stack_fresh`], which marks before it reads.
     pub fn take_fresh(&mut self, root: &Path, levels: Vec<Level>) -> Vec<Level> {
         let root = root.to_string_lossy();
         levels
@@ -430,7 +465,9 @@ pub fn ledger_file(dir: &Path, session_id: &str) -> Option<PathBuf> {
 /// file a patch names ([`patch_paths`]). softfig-mcp verbs take garden-relative
 /// `path` / `dir` / `folder`, so for a tool whose name contains `softfig-mcp`
 /// a relative value is joined to `garden_root`; any other relative value is
-/// joined to `cwd`. A shell tool with no path of its own touches `cwd`.
+/// joined to `cwd`. A softfig verb's `project` is a bare project name and
+/// touches `garden/projects/<name>` (spec §2). A shell tool with no path of its
+/// own touches `cwd`.
 pub fn touched_paths(
     tool: &str,
     input: &Value,
@@ -470,6 +507,18 @@ pub fn touched_paths(
             }
         })
         .collect();
+    // A softfig verb names a project by its bare name, so its `project` argument
+    // is a touch of `projects/<name>/` — the folder whose router and rules
+    // govern the work — not a path to join onto the garden. Kept out of the
+    // generic key join above for exactly that reason: `/g/softfig` is not a
+    // folder, `projects/softfig` is (review 064 D24, spec §2).
+    if softfig
+        && let (Some(garden), Some(name)) =
+            (garden_root, input.get("project").and_then(Value::as_str))
+        && let Some(dir) = project_dir(garden, name)
+    {
+        out.push(dir);
+    }
     let lower = tool.to_ascii_lowercase();
     if out.is_empty() && (lower == "bash" || lower == "shell") {
         out.push(cwd.to_path_buf());
@@ -477,6 +526,20 @@ pub fn touched_paths(
     out.sort();
     out.dedup();
     out
+}
+
+/// `<garden_root>/projects/<name>` for a bare project `name`, or `None` when
+/// `name` is not one (empty, or carrying a separator, `.` or `..`), so a
+/// malformed argument names nothing rather than escaping the folder.
+fn project_dir(garden: &Path, name: &str) -> Option<PathBuf> {
+    let mut comps = Path::new(name).components();
+    let Component::Normal(only) = comps.next()? else {
+        return None;
+    };
+    if comps.next().is_some() {
+        return None;
+    }
+    Some(garden.join("projects").join(only))
 }
 
 /// The files a patch in the `*** Begin Patch` format names: every `*** Add
@@ -784,6 +847,45 @@ mod tests {
     }
 
     #[test]
+    fn stack_fresh_marks_each_directory_before_reading_it() {
+        // review 064 D23: the hot path is one hook call per tool call, so a
+        // directory the session already entered must cost no read at all — the
+        // mark goes in before the router and rules are read, not after.
+        let t = garden();
+        let g = t.path();
+        let mut ledger = Ledger::default();
+        // A directory with nothing to inject is marked all the same, so the
+        // session does not re-list it on every call.
+        assert!(stack_fresh(g, &g.join("audio/x.md"), &mut ledger).is_empty());
+        assert!(ledger.has(&format!("{}::audio", g.display())));
+
+        let fresh = stack_fresh(g, &g.join("growlight/backlog/q.toml"), &mut ledger);
+        assert_eq!(
+            fresh.iter().map(|l| l.rel.as_str()).collect::<Vec<_>>(),
+            ["growlight", "growlight/backlog"]
+        );
+        assert_eq!(
+            fresh[1].rules.iter().map(|r| r.number).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        // Nothing new the second time.
+        assert!(stack_fresh(g, &g.join("growlight/backlog/q.toml"), &mut ledger).is_empty());
+        // The marks survive the ledger's on-disk round trip, which is what the
+        // next hook process reads back.
+        let mut round = Ledger::parse(&ledger.serialize());
+        assert!(stack_fresh(g, &g.join("growlight/x.md"), &mut round).is_empty());
+        // A trailing-slash root names the same directories, so it shares the
+        // marks rather than walking the stack again.
+        let mut slashed = Ledger::default();
+        let root = PathBuf::from(format!("{}/", g.display()));
+        assert_eq!(
+            stack_fresh(&root, &g.join("growlight/x.md"), &mut slashed).len(),
+            1
+        );
+        assert!(slashed.has(&format!("{}::growlight", g.display())));
+    }
+
+    #[test]
     fn ledger_file_sanitizes_the_session_id() {
         let d = Path::new("/run/x");
         assert_eq!(ledger_file(d, "ses_ab-1"), Some(d.join("ses_ab-1.seen")));
@@ -855,6 +957,51 @@ mod tests {
             ["/g/b.md", "/w/c.md", "/w/d.md", "/w/e.md", "/w/notes/a.md"]
                 .map(PathBuf::from)
                 .to_vec()
+        );
+    }
+
+    #[test]
+    fn a_softfig_project_argument_touches_its_project_folder() {
+        // review 064 D24: a queue verb names a project, not a path, so its
+        // `project` argument touches `projects/<name>/` and injects that
+        // folder's router and rules. Joined generically it would name `/g/p`.
+        let cwd = Path::new("/w");
+        let g = Path::new("/g");
+        assert_eq!(
+            touched_paths(
+                "mcp__softfig-mcp__growlight_queue_add_entry",
+                &json!({"kind": "task", "project": "softfig"}),
+                cwd,
+                Some(g)
+            ),
+            vec![PathBuf::from("/g/projects/softfig")]
+        );
+        // Alongside a real path argument, both are touched.
+        assert_eq!(
+            touched_paths(
+                "softfig-mcp_patch_file",
+                &json!({"path": "meta/x.md", "project": "audio"}),
+                cwd,
+                Some(g)
+            ),
+            vec![
+                PathBuf::from("/g/meta/x.md"),
+                PathBuf::from("/g/projects/audio")
+            ]
+        );
+        // A name that is not bare names nothing: no separators, no `.`/`..`.
+        for bad in ["a/b", "..", ".", "", "/abs", "a/../b"] {
+            assert!(
+                touched_paths("softfig-mcp_x", &json!({"project": bad}), cwd, Some(g)).is_empty(),
+                "{bad:?} is not a project name"
+            );
+        }
+        // A non-softfig tool's `project` is not a path either: it stays out of
+        // the generic key join.
+        assert!(touched_paths("Read", &json!({"project": "softfig"}), cwd, Some(g)).is_empty());
+        // Without a garden there is no `projects/` convention to touch.
+        assert!(
+            touched_paths("softfig-mcp_x", &json!({"project": "softfig"}), cwd, None).is_empty()
         );
     }
 

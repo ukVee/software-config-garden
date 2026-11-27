@@ -243,37 +243,53 @@ fn project_dir_env() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from)
 }
 
-/// How much of a transcript's tail is read for the last usage: plenty for
-/// several turns, small enough to read on every tool call.
-const TRANSCRIPT_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+/// How much of a transcript's tail one gauge read starts with, and the steps it
+/// widens through. The last assistant message is nearly always inside the final
+/// 64 KiB, so the common case reads a thirty-second of the old fixed 2 MiB —
+/// which mattered because a Claude tool call reads the transcript twice, once in
+/// the `PreToolUse` gate and once in the `PostToolUse` hook (review 064 D23).
+const TRANSCRIPT_TAIL_STEPS: [u64; 3] = [64 * 1024, 512 * 1024, 2 * 1024 * 1024];
+
+/// The gauge and model a transcript line carries, when it is a main-chain
+/// assistant message with a non-zero usage.
+fn gauge_line(line: &str) -> Option<(u64, String)> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v["type"] != "assistant" || v["isSidechain"] == true {
+        return None;
+    }
+    let u = v["message"].get("usage")?;
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let gauge = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+    let model = v["message"]["model"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    (gauge > 0).then_some((gauge, model))
+}
 
 /// The context gauge and model of a Claude Code session: the last main-chain
 /// assistant message's `input + cache_read + cache_creation` tokens (the size
-/// of the prompt that produced it), read from the transcript's tail.
+/// of the prompt that produced it), read from the transcript's tail in
+/// widening steps so a hook reads as little as answers the question. A tail
+/// whose first line is cut is harmless: a truncated line is not JSON, so the
+/// scan skips it.
 fn claude_gauge(transcript: &Path) -> Option<(u64, String)> {
     use std::io::{Seek, SeekFrom};
     let mut f = fs::File::open(transcript).ok()?;
     let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL_BYTES)))
-        .ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    text.lines().rev().find_map(|line| {
-        let v: Value = serde_json::from_str(line).ok()?;
-        if v["type"] != "assistant" || v["isSidechain"] == true {
-            return None;
+    for step in TRANSCRIPT_TAIL_STEPS {
+        f.seek(SeekFrom::Start(len.saturating_sub(step))).ok()?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(found) = text.lines().rev().find_map(gauge_line) {
+            return Some(found);
         }
-        let u = v["message"].get("usage")?;
-        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let gauge =
-            n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
-        let model = v["message"]["model"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        (gauge > 0).then_some((gauge, model))
-    })
+        if step >= len {
+            break; // the whole file fits: nothing wider to read
+        }
+    }
+    None
 }
 
 /// A garden Claude Code session's budget: its switches (resolved for model
@@ -605,7 +621,7 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
         let Some(root) = depth::resolve_root(&path, garden.as_deref()) else {
             continue;
         };
-        let fresh = ledger.take_fresh(&root, depth::stack(&root, &path));
+        let fresh = depth::stack_fresh(&root, &path, &mut ledger);
         text.push_str(&depth::render(
             &root_label(&root, garden.as_deref()),
             &fresh,
@@ -675,6 +691,58 @@ mod tests {
         );
         assert_eq!(claude_gauge(&p), Some((120_503, "claude-opus-5-5".into())));
         assert_eq!(claude_gauge(&t.path().join("missing.jsonl")), None);
+    }
+
+    #[test]
+    fn the_transcript_tail_widens_in_steps_and_stops_at_two_mib() {
+        // review 064 D23: the gauge read used to take a flat 2 MiB tail, twice
+        // per Claude tool call (the gate and the hook). It now starts at 64 KiB
+        // and widens only when the last assistant message is further back.
+        let t = tempfile::tempdir().unwrap();
+        let filler = |n: usize| {
+            let line = json!({"type": "user", "message": {"content": "x".repeat(1000)}});
+            let mut s = String::new();
+            for _ in 0..n {
+                s.push_str(&format!("{line}\n"));
+            }
+            s
+        };
+
+        // The assistant line at the top, ~80 KiB of filler after it: beyond the
+        // first step, inside the second.
+        let wide = t.path().join("wide.jsonl");
+        let mut text = format!("{}\n", assistant("claude-opus-5-5", 1, 70_000, 0, false));
+        text.push_str(&filler(80));
+        fs::write(&wide, &text).unwrap();
+        let len = fs::metadata(&wide).unwrap().len();
+        assert!(
+            len > TRANSCRIPT_TAIL_STEPS[0] && len < TRANSCRIPT_TAIL_STEPS[1],
+            "the fixture must need the second step, not the first: {len} B"
+        );
+        assert_eq!(
+            claude_gauge(&wide),
+            Some((70_001, "claude-opus-5-5".into()))
+        );
+
+        // Past the widest step it is not found at all: 2 MiB is the bound, not a
+        // hint, so the read stays bounded however long a transcript grows.
+        let huge = t.path().join("huge.jsonl");
+        let mut text = format!("{}\n", assistant("claude-opus-5-5", 1, 70_000, 0, false));
+        text.push_str(&filler(2 * 1024 + 64));
+        fs::write(&huge, &text).unwrap();
+        assert!(fs::metadata(&huge).unwrap().len() > TRANSCRIPT_TAIL_STEPS[2]);
+        assert_eq!(claude_gauge(&huge), None);
+
+        // A cut first line in the tail is skipped, not misread.
+        let small = t.path().join("small.jsonl");
+        let mut text = String::from("{\"type\":\"assistant\",\"message\":{\"usage\":{}}");
+        text.push('\n');
+        text.push_str(&format!(
+            "{}\n",
+            assistant("claude-sonnet-5-5", 1, 42, 0, false)
+        ));
+        fs::write(&small, text).unwrap();
+        assert_eq!(claude_gauge(&small), Some((43, "claude-sonnet-5-5".into())));
     }
 
     #[test]
@@ -938,6 +1006,28 @@ mod tests {
             .unwrap();
         assert!(text.starts_with("<depth-context root=\"garden\">"));
         assert!(text.contains("## Router: growlight/CLAUDE.md"));
+
+        // A queue verb names its project by bare name, so the touch is
+        // `projects/<name>/` and that folder's rules are injected (D24).
+        fs::create_dir_all(g.join("projects/softfig/rules")).unwrap();
+        fs::write(
+            g.join("projects/softfig/rules/001-ship-the-slice.md"),
+            "# Ship the slice with its tests\n",
+        )
+        .unwrap();
+        let queue_call = json!({
+            "sessionID": "s5", "tool": "softfig-mcp_growlight_queue_add_entry",
+            "cwd": "/nowhere", "input": {"kind": "task", "project": "softfig"}
+        })
+        .to_string();
+        let text = hook(
+            &args(g, HarnessArg::Opencode, HookFormat::Text),
+            &queue_call,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(text.contains("1. Ship the slice with its tests"), "{text}");
+        assert!(text.contains("projects/softfig"), "{text}");
 
         // opencode 2.4's own `read` already loaded the router: rules only.
         let read_call = json!({
