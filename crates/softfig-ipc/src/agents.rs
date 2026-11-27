@@ -157,19 +157,105 @@ pub fn garden_opencode_json(sw: &Switches) -> String {
 /// The installed plugin's file name in opencode's global `plugins/` dir.
 pub const OPENCODE_PLUGIN_FILE: &str = "softfig-depth.ts";
 
+// ---- the opencode plugin's session policy (spec-depth §7, §8) --------------
+
+/// The env var a softfig launcher sets on the opencode process to say what
+/// kind of session it starts. The plugin runs in that process under
+/// `--standalone` (both loop launchers use it), so it reads the value there.
+/// Absent means a plain session the human opened.
+pub const SESSION_KIND_ENV: &str = "SOFTFIG_SESSION_KIND";
+/// [`SESSION_KIND_ENV`] for a growlightd fleet member (`opencode run`).
+pub const SESSION_KIND_FLEET: &str = "fleet";
+/// [`SESSION_KIND_ENV`] for the semi-auto loop (`softfig growlight start`).
+pub const SESSION_KIND_SEMI: &str = "semi";
+/// The env var holding the first prompt of the session the plugin starts after
+/// a semi-auto roll: the launcher's own boot kick, so a rolled session boots
+/// exactly like the first one.
+pub const ROLL_PROMPT_ENV: &str = "SOFTFIG_ROLL_PROMPT";
+
+/// The verbs a loop session may still call past its context stop (§7.2): the
+/// roll verbs and `file_report`. Bare names; the plugin matches them as
+/// `softfig-mcp_<verb>`, the tool id both listed and Code Mode calls carry.
+pub const HANDOFF_VERBS: [&str; 5] = [
+    "growlight_add_follow_up_session",
+    "growlight_complete_slice",
+    "growlight_complete_entry",
+    "growlight_block",
+    "file_report",
+];
+
+/// The verbs whose success hands a loop session on to a next one. In
+/// semi-auto, the plugin starts that next session itself when the turn ends
+/// (`auto_roll`). `growlight_block` is not one: a blocked item waits for the
+/// human.
+pub const ROLL_VERBS: [&str; 3] = [
+    "growlight_add_follow_up_session",
+    "growlight_complete_slice",
+    "growlight_complete_entry",
+];
+
+/// The most sessions one chain may roll into automatically before the plugin
+/// stops and leaves the next start to the human: a guard against a session
+/// that hits its stop on arrival and rolls forever.
+pub const MAX_AUTO_ROLLS: u32 = 12;
+
+/// The opencode version from which the built-in `read` tool loads the
+/// `CLAUDE.md` of each folder it reads under (probed on 2.4.1, 2026-11-26:
+/// "Instructions from: …/notes/CLAUDE.md"). From there on, a `read`'s
+/// injection carries the rules only, never the router a second time.
+pub const OPENCODE_NATIVE_ROUTER: (u64, u64, u64) = (2, 4, 0);
+
+/// Whether opencode `version` (its `--version` text or `app.version`) already
+/// loads the router for a `read` (see [`OPENCODE_NATIVE_ROUTER`]).
+pub fn opencode_reads_routers(version: &str) -> bool {
+    parse_version(version).is_some_and(|v| v >= OPENCODE_NATIVE_ROUTER)
+}
+
+/// The session policy the opencode plugin acts on, as JSON: the resolved
+/// switches it needs, the stop and warn marks (§7.1), and the verb and tool
+/// sets. `softfig depth policy` prints it per model; the plugin template
+/// embeds the compiled defaults' render as its fallback when that call fails.
+pub fn opencode_policy(sw: &Switches) -> Value {
+    use crate::depth::Detail;
+    let on = sw.enabled;
+    json!({
+        "enabled": on,
+        "inject": on && sw.detail != Detail::Off
+            && (sw.inject_router || sw.inject_rules || sw.inject_context),
+        "write_guard": on && sw.write_guard,
+        "secret_guard": on && sw.secret_guard,
+        "repeat_nudge": on && sw.repeat_nudge,
+        "auto_roll": on && sw.auto_roll,
+        "stop": if on { sw.stop() } else { None },
+        "warn": if on { sw.warn() } else { None },
+        "window": sw.window,
+        "handoff_verbs": HANDOFF_VERBS,
+        "roll_verbs": ROLL_VERBS,
+        "write_tools": crate::depth::BUILTIN_WRITE_TOOLS,
+        "max_auto_rolls": MAX_AUTO_ROLLS,
+    })
+}
+
 const OPENCODE_PLUGIN_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../templates/agents/opencode/softfig-depth.ts"
 ));
 
 /// The opencode plugin, rendered from the embedded template with the garden
-/// root it scopes itself to and the `softfig` binary it calls. Both are
-/// substituted as JSON string literals, so no path can break out of its quote.
+/// root it scopes itself to, the `softfig` binary it calls, and the compiled
+/// defaults' [`opencode_policy`] as its fallback. Paths are substituted as JSON
+/// string literals, so no path can break out of its quote. The fallback is the
+/// compiled defaults, never the garden's `[depth]` table: a config edit must
+/// not change the installed file's hash (the live policy is asked per model).
 pub fn opencode_plugin(garden_root: &Path, softfig_bin: &Path) -> String {
     let lit = |p: &Path| serde_json::to_string(&p.display().to_string()).unwrap();
+    let policy = opencode_policy(&Switches::defaults_for(crate::depth::Harness::Opencode));
     OPENCODE_PLUGIN_TEMPLATE
         .replace("@@GARDEN_ROOT@@", &lit(garden_root))
         .replace("@@SOFTFIG_BIN@@", &lit(softfig_bin))
+        .replace("@@DEFAULT_POLICY@@", &serde_json::to_string(&policy).unwrap())
+        .replace("@@SESSION_KIND_ENV@@", &serde_json::to_string(SESSION_KIND_ENV).unwrap())
+        .replace("@@ROLL_PROMPT_ENV@@", &serde_json::to_string(ROLL_PROMPT_ENV).unwrap())
 }
 
 /// What identifies softfig's own entry among a settings file's `PostToolUse`
@@ -501,6 +587,97 @@ mod tests {
         assert!(b.contains(r#"const GARDEN_ROOT = "/g\"; evil(); \"";"#), "{b}");
         assert_eq!(a, opencode_plugin(Path::new("/g"), Path::new("/usr/bin/softfig")));
         assert_eq!(digest(&a).len(), 64);
+        // The fallback policy is the compiled defaults, embedded as one JSON value.
+        let line = a.lines().find(|l| l.starts_with("const DEFAULT_POLICY = ")).unwrap();
+        let v: Value = serde_json::from_str(
+            line.trim_start_matches("const DEFAULT_POLICY = ").trim_end_matches(';'),
+        )
+        .unwrap();
+        assert_eq!(v, opencode_policy(&oc()));
+        assert!(a.contains(r#"const SESSION_KIND_ENV = "SOFTFIG_SESSION_KIND";"#));
+        assert!(a.contains(r#"const ROLL_PROMPT_ENV = "SOFTFIG_ROLL_PROMPT";"#));
+    }
+
+    #[test]
+    fn the_policy_carries_the_stop_the_switches_and_the_verb_sets() {
+        let v = opencode_policy(&oc());
+        assert_eq!(v["stop"], 100_000);
+        assert_eq!(v["warn"], 90_000);
+        assert_eq!(v["window"], Value::Null);
+        for k in ["inject", "write_guard", "secret_guard", "repeat_nudge", "auto_roll"] {
+            assert_eq!(v[k], true, "{k}");
+        }
+        assert_eq!(v["handoff_verbs"].as_array().unwrap().len(), 5);
+        assert_eq!(v["roll_verbs"], json!(ROLL_VERBS));
+        assert!(v["write_tools"].as_array().unwrap().contains(&json!("patch")));
+
+        let mut sw = oc();
+        sw.window = Some(65_536);
+        assert_eq!(opencode_policy(&sw)["stop"], 49_536);
+        assert_eq!(opencode_policy(&sw)["warn"], 39_536);
+
+        // The master switch turns every gate off, and the percentage budget has no stop.
+        let mut off = oc();
+        off.enabled = false;
+        let v = opencode_policy(&off);
+        for k in ["inject", "write_guard", "secret_guard", "repeat_nudge", "auto_roll"] {
+            assert_eq!(v[k], false, "{k}");
+        }
+        assert_eq!(v["stop"], Value::Null);
+        let v = opencode_policy(&Switches::defaults_for(Harness::Claude));
+        assert_eq!((v["stop"].clone(), v["auto_roll"].clone()), (Value::Null, json!(false)));
+        // Every roll verb may be called past the stop.
+        for r in ROLL_VERBS {
+            assert!(HANDOFF_VERBS.contains(&r), "{r}");
+        }
+    }
+
+    /// The plugin's pure logic is JavaScript, so its unit tests are too
+    /// (`templates/agents/opencode/softfig-depth.test.mjs`, node's built-in
+    /// runner). This renders the plugin exactly as the scaffold does and runs
+    /// them against it. Without `node` on PATH the test says so and passes:
+    /// the Rust side of the contract is covered above either way.
+    #[test]
+    fn the_plugin_logic_passes_its_node_tests() {
+        let Ok(node) = which_node() else {
+            eprintln!("node not on PATH: skipping the plugin's JS unit tests");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("softfig-depth.mjs");
+        std::fs::write(&plugin, opencode_plugin(Path::new("/g"), Path::new("/nonexistent/softfig"))).unwrap();
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../templates/agents/opencode/softfig-depth.test.mjs");
+        let out = std::process::Command::new(node)
+            .arg("--test")
+            .arg(&tests)
+            .env("SOFTFIG_DEPTH_PLUGIN", &plugin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "node --test failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn which_node() -> Result<std::path::PathBuf, ()> {
+        std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|d| d.join("node"))
+                    .find(|p| p.is_file())
+            })
+            .ok_or(())
+    }
+
+    #[test]
+    fn opencode_loads_routers_on_read_from_2_4() {
+        assert!(opencode_reads_routers("2.4.1"));
+        assert!(opencode_reads_routers("opencode v2.4.0"));
+        assert!(!opencode_reads_routers("2.3.0"));
+        assert!(!opencode_reads_routers("dev"));
     }
 
     #[test]

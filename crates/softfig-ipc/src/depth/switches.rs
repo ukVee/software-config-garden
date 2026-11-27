@@ -106,6 +106,14 @@ pub struct Switches {
     pub stop_tokens: u64,
     /// Tokens kept free below the window for the handoff (§7.1).
     pub handoff_reserve: u64,
+    /// The model's context window in tokens, from the garden (§7.1: one source
+    /// for every device, never a device's own preset list). Set per model under
+    /// `[depth.model."…"]`; `None` leaves the flat `stop_tokens`.
+    pub window: Option<u64>,
+    /// After a roll (a successful roll verb, or a plain session's handoff at the
+    /// context stop), start the next session automatically (§7.2). opencode
+    /// only; a fleet member's next session is always growlightd's to start.
+    pub auto_roll: bool,
     /// Inject the memory rules: the read half, and the write half where memory
     /// is writable (§8c).
     pub memory_rules: bool,
@@ -114,7 +122,7 @@ pub struct Switches {
 }
 
 /// Every switch name, in display order. [`set`] and [`get`] cover exactly these.
-pub const SWITCH_NAMES: [&str; 16] = [
+pub const SWITCH_NAMES: [&str; 18] = [
     "enabled",
     "inject_router",
     "inject_rules",
@@ -129,6 +137,8 @@ pub const SWITCH_NAMES: [&str; 16] = [
     "context_budget",
     "stop_tokens",
     "handoff_reserve",
+    "window",
+    "auto_roll",
     "memory_rules",
     "memory_howto",
 ];
@@ -137,6 +147,8 @@ pub const SWITCH_NAMES: [&str; 16] = [
 pub const DEFAULT_STOP_TOKENS: u64 = 100_000;
 /// The default handoff reserve (§7.1).
 pub const DEFAULT_HANDOFF_RESERVE: u64 = 16_000;
+/// How far below the stop the one-time warning fires (§7.1: `warn = stop − 10,000`).
+pub const WARN_BEFORE_STOP: u64 = 10_000;
 
 impl Switches {
     /// The compiled defaults for `harness`. Claude Code and opencode differ on
@@ -164,6 +176,8 @@ impl Switches {
                 context_budget: ContextBudget::Percent,
                 stop_tokens: DEFAULT_STOP_TOKENS,
                 handoff_reserve: DEFAULT_HANDOFF_RESERVE,
+                window: None,
+                auto_roll: false,
                 memory_rules: false,
                 memory_howto: false,
             },
@@ -182,10 +196,24 @@ impl Switches {
                 context_budget: ContextBudget::Tokens,
                 stop_tokens: DEFAULT_STOP_TOKENS,
                 handoff_reserve: DEFAULT_HANDOFF_RESERVE,
+                window: None,
+                auto_roll: true,
                 memory_rules: true,
                 memory_howto: true,
             },
         }
+    }
+
+    /// The token stop for this session: [`Self::token_stop`] over the garden's
+    /// [`Self::window`].
+    pub fn stop(&self) -> Option<u64> {
+        self.token_stop(self.window)
+    }
+
+    /// The warn mark, [`WARN_BEFORE_STOP`] tokens below the stop (§7.1), never
+    /// below zero.
+    pub fn warn(&self) -> Option<u64> {
+        self.stop().map(|s| s.saturating_sub(WARN_BEFORE_STOP))
     }
 
     /// The token stop for a model with `window` tokens of context:
@@ -238,6 +266,14 @@ fn set(sw: &mut Switches, key: &str, v: &Value) -> Result<(), String> {
         }
         "stop_tokens" => sw.stop_tokens = count(v)?,
         "handoff_reserve" => sw.handoff_reserve = count(v)?,
+        "window" => {
+            let n = count(v)?;
+            if n == 0 {
+                return Err("expects a positive token count, got 0".into());
+            }
+            sw.window = Some(n);
+        }
+        "auto_roll" => sw.auto_roll = boolean(v)?,
         "memory_rules" => sw.memory_rules = boolean(v)?,
         "memory_howto" => sw.memory_howto = boolean(v)?,
         _ => {
@@ -267,6 +303,8 @@ pub fn get(sw: &Switches, key: &str) -> Option<String> {
         "context_budget" => format!("{:?}", sw.context_budget.as_str()),
         "stop_tokens" => sw.stop_tokens.to_string(),
         "handoff_reserve" => sw.handoff_reserve.to_string(),
+        "window" => sw.window.map_or_else(|| "-".to_string(), |w| w.to_string()),
+        "auto_roll" => sw.auto_roll.to_string(),
         "memory_rules" => sw.memory_rules.to_string(),
         "memory_howto" => sw.memory_howto.to_string(),
         _ => return None,
@@ -702,6 +740,34 @@ repeat_nudge = false
         assert_eq!(sw.token_stop(Some(65_536)), Some(49_536));
         assert_eq!(sw.token_stop(Some(1_000)), Some(0));
         assert_eq!(Switches::defaults_for(Harness::Claude).token_stop(Some(200_000)), None);
+    }
+
+    #[test]
+    fn the_window_comes_from_the_garden_per_model_and_sets_stop_and_warn() {
+        let cfg = DepthConfig::parse(
+            "[depth.model.\"llm-router/qwen3.6-*\"]\nwindow = 98304\n\n[depth.harness.opencode]\nauto_roll = false\n",
+        )
+        .unwrap();
+        let qwen = cfg.resolve(Harness::Opencode, Some("llm-router/qwen3.6-35b"));
+        assert_eq!(qwen.switches.window, Some(98_304));
+        assert_eq!(qwen.switches.stop(), Some(82_304));
+        assert_eq!(qwen.switches.warn(), Some(72_304));
+        assert!(!qwen.switches.auto_roll);
+        assert_eq!(qwen.origin["window"], Layer::Model("llm-router/qwen3.6-*".into()));
+        assert!(qwen.rows().contains(&("window", "98304".into(), &Layer::Model("llm-router/qwen3.6-*".into()))));
+
+        // Another model keeps the flat stop; the row says there is no window.
+        let flash = cfg.resolve(Harness::Opencode, Some("deepseek/deepseek-flash")).switches;
+        assert_eq!((flash.window, flash.stop(), flash.warn()), (None, Some(100_000), Some(90_000)));
+        assert_eq!(get(&flash, "window").as_deref(), Some("-"));
+
+        // Claude Code budgets by percent: no stop, and its sessions never auto-roll here.
+        let claude = Switches::defaults_for(Harness::Claude);
+        assert_eq!((claude.stop(), claude.warn(), claude.auto_roll), (None, None, false));
+        assert!(Switches::defaults_for(Harness::Opencode).auto_roll);
+
+        let err = DepthConfig::parse("[depth.model.\"x/*\"]\nwindow = 0\n").unwrap_err();
+        assert!(err.to_string().contains("window expects a positive token count"), "{err}");
     }
 
     #[test]

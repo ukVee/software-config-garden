@@ -7,6 +7,11 @@
 //! (`--format text`). Both harnesses' shapes are accepted: `session_id` /
 //! `sessionID`, `tool_name` / `tool`, `tool_input` / `input`, and `cwd`.
 //!
+//! `policy` and `guard` serve the opencode plugin (spec §7, §6): `policy`
+//! prints a model's session policy as JSON (the resolved switches, the stop and
+//! warn marks, the verb sets), and `guard` reads one tool call and prints the
+//! write guard's refusal, if any.
+//!
 //! A hook never fails a session: it always exits 0 and reports problems on
 //! stderr. The once-per-session ledger lives in the private runtime dir
 //! (`$XDG_RUNTIME_DIR/softfig/depth/<session>.seen`, tmpfs). Two parallel tool
@@ -34,6 +39,33 @@ pub enum DepthCmd {
     /// Harness hook: read one tool call as JSON on stdin and print what its
     /// first touch of each directory injects. Always exits 0.
     Hook(HookArgs),
+    /// Print a session's policy for the opencode plugin, as JSON: the resolved
+    /// switches, the context stop and warn marks, and the verb sets.
+    Policy(PolicyArgs),
+    /// The write guard: read one tool call as JSON on stdin and print
+    /// `{"refuse": "<message>"}` when it is a built-in write into the garden,
+    /// else `{}`. Always exits 0.
+    Guard(GuardArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct PolicyArgs {
+    /// The harness whose switches to resolve.
+    #[arg(long, value_enum, default_value_t = HarnessArg::Opencode)]
+    pub harness: HarnessArg,
+    /// The session's model (`provider/model`), for `[depth.model."…"]`.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// The garden root (default: asked of the running daemon).
+    #[arg(long)]
+    pub garden_root: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct GuardArgs {
+    /// The garden root. Generated plugins always pass it.
+    #[arg(long)]
+    pub garden_root: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -74,9 +106,14 @@ pub struct HookArgs {
     /// never waits on the daemon.
     #[arg(long)]
     pub garden_root: Option<PathBuf>,
+    /// The harness's own version. opencode 2.4+ loads a folder's `CLAUDE.md`
+    /// itself when its `read` tool reads there, so a `read`'s injection then
+    /// leaves the router out.
+    #[arg(long)]
+    pub harness_version: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 pub enum HarnessArg {
     Claude,
     Opencode,
@@ -130,7 +167,47 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
             }
             Ok(())
         }
+        DepthCmd::Policy(args) => {
+            let garden = garden_root(args.garden_root);
+            let sw = switches(garden.as_deref(), args.harness, args.model.as_deref(), None).switches;
+            println!("{}", softfig_ipc::agents::opencode_policy(&sw));
+            Ok(())
+        }
+        DepthCmd::Guard(args) => {
+            let mut stdin = String::new();
+            let out = std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| guard(garden_root(args.garden_root).as_deref(), &stdin));
+            match out {
+                Ok(v) => println!("{v}"),
+                Err(e) => {
+                    eprintln!("softfig depth guard: {e:#}");
+                    println!("{{}}");
+                }
+            }
+            Ok(())
+        }
     }
+}
+
+/// One guard call: `{"refuse": msg}` for a built-in write into the garden,
+/// `{}` for anything else (or when no garden root is known).
+fn guard(garden: Option<&Path>, stdin: &str) -> Result<Value> {
+    let call: Value = serde_json::from_str(stdin).context("parsing the guard's stdin JSON")?;
+    let Some(garden) = garden else {
+        return Ok(json!({}));
+    };
+    let tool = str_field(&call, &["tool_name", "tool"]).unwrap_or_default();
+    let input = call.get("tool_input").or_else(|| call.get("input")).unwrap_or(&Value::Null);
+    let cwd = match str_field(&call, &["cwd"]) {
+        Some(c) => PathBuf::from(c),
+        None => std::env::current_dir().context("reading the current directory")?,
+    };
+    Ok(match depth::write_refusal(tool, input, &cwd, garden) {
+        Some(msg) => json!({ "refuse": msg }),
+        None => json!({}),
+    })
 }
 
 /// The session's switches: the garden's `[depth]` table layered over the
@@ -247,6 +324,17 @@ fn str_field<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str))
 }
 
+/// Whether the harness already loaded the routers this call touches: opencode
+/// 2.4+'s `read` tool does (see `agents::OPENCODE_NATIVE_ROUTER`).
+fn native_router(args: &HookArgs, tool: &str) -> bool {
+    args.harness == HarnessArg::Opencode
+        && tool == "read"
+        && args
+            .harness_version
+            .as_deref()
+            .is_some_and(softfig_ipc::agents::opencode_reads_routers)
+}
+
 /// One hook call: the text to print, or `None` when nothing is new.
 fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     let call: Value = serde_json::from_str(stdin).context("parsing the hook's stdin JSON")?;
@@ -277,13 +365,16 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     let file = depth::ledger_file(&dir, session)
         .ok_or_else(|| anyhow!("session id {session:?} has no usable characters"))?;
     let mut ledger = Ledger::parse(&fs::read_to_string(&file).unwrap_or_default());
-    let sw = switches(
+    let mut sw = switches(
         garden.as_deref(),
         args.harness,
         args.model.as_deref(),
         args.detail,
     )
     .switches;
+    if native_router(args, tool) {
+        sw.inject_router = false;
+    }
 
     let mut text = String::new();
     for path in touched {
@@ -317,6 +408,20 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn guard_refuses_a_garden_edit_and_passes_everything_else() {
+        let t = garden();
+        let g = t.path();
+        let call = json!({"tool": "edit", "cwd": g, "input": {"path": "growlight/queue.toml"}}).to_string();
+        let v = guard(Some(g), &call).unwrap();
+        let msg = v["refuse"].as_str().unwrap();
+        assert!(msg.contains("Use `queue_update_entry`"), "{msg}");
+        let read = json!({"tool": "read", "cwd": g, "input": {"path": "growlight/queue.toml"}}).to_string();
+        assert_eq!(guard(Some(g), &read).unwrap(), json!({}));
+        assert_eq!(guard(None, &call).unwrap(), json!({}), "no garden, nothing to guard");
+        assert!(guard(Some(g), "not json").is_err());
+    }
+
     fn garden() -> tempfile::TempDir {
         let t = tempfile::tempdir().unwrap();
         let g = t.path();
@@ -337,6 +442,7 @@ mod tests {
             model: None,
             detail: None,
             garden_root: Some(g.to_path_buf()),
+            harness_version: None,
         }
     }
 
@@ -390,6 +496,22 @@ mod tests {
             .unwrap();
         assert!(text.starts_with("<depth-context root=\"garden\">"));
         assert!(text.contains("## Router: growlight/CLAUDE.md"));
+
+        // opencode 2.4's own `read` already loaded the router: rules only.
+        let read_call = json!({
+            "sessionID": "s3", "tool": "read", "cwd": g,
+            "input": {"path": "growlight/x.md"}
+        })
+        .to_string();
+        let mut a = args(g, HarnessArg::Opencode, HookFormat::Text);
+        a.harness_version = Some("2.4.1".into());
+        let text = hook(&a, &read_call).unwrap().unwrap();
+        assert!(text.contains("1. Never hand-edit queue.toml"), "{text}");
+        assert!(!text.contains("## Router"), "{text}");
+        // On 2.3 the same read gets the router too.
+        a.harness_version = Some("2.3.0".into());
+        let text = hook(&a, &read_call.replace("s3", "s4")).unwrap().unwrap();
+        assert!(text.contains("## Router: growlight/CLAUDE.md"), "{text}");
 
         // No session id: refused, so the CLI prints to stderr and exits 0.
         let no_session = json!({"tool_name": "Read", "tool_input": {}}).to_string();

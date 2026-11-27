@@ -319,7 +319,8 @@ pub fn ledger_file(dir: &Path, session_id: &str) -> Option<PathBuf> {
 
 /// The paths a tool call touches (spec §2), absolute. Works on both harnesses'
 /// argument shapes: Claude Code (`file_path`, `notebook_path`, `path`) and
-/// opencode (`path`, `workdir`). softfig-mcp verbs take garden-relative
+/// opencode (`path` on 2.4, `filePath` on older builds, `workdir`), plus every
+/// file a patch names ([`patch_paths`]). softfig-mcp verbs take garden-relative
 /// `path` / `dir` / `folder`, so for a tool whose name contains `softfig-mcp`
 /// a relative value is joined to `garden_root`; any other relative value is
 /// joined to `cwd`. A shell tool with no path of its own touches `cwd`.
@@ -329,8 +330,9 @@ pub fn touched_paths(
     cwd: &Path,
     garden_root: Option<&Path>,
 ) -> Vec<PathBuf> {
-    const KEYS: [&str; 6] = [
+    const KEYS: [&str; 7] = [
         "file_path",
+        "filePath",
         "notebook_path",
         "path",
         "dir",
@@ -346,6 +348,11 @@ pub fn touched_paths(
         .iter()
         .filter_map(|k| input.get(*k).and_then(Value::as_str))
         .filter(|s| !s.is_empty())
+        .chain(input.as_object().into_iter().flat_map(|o| {
+            o.values()
+                .filter_map(Value::as_str)
+                .flat_map(patch_paths)
+        }))
         .map(|s| {
             let p = Path::new(s);
             if p.is_absolute() {
@@ -362,6 +369,111 @@ pub fn touched_paths(
     out.sort();
     out.dedup();
     out
+}
+
+/// The files a patch in the `*** Begin Patch` format names: every `*** Add
+/// File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` line.
+/// opencode's patch tool takes its whole edit as one such string, so its
+/// targets live only inside it. Text that isn't a patch names nothing.
+pub fn patch_paths(text: &str) -> Vec<&str> {
+    const HEADS: [&str; 4] = [
+        "*** Add File:",
+        "*** Update File:",
+        "*** Delete File:",
+        "*** Move to:",
+    ];
+    if !text.contains("*** ") {
+        return Vec::new();
+    }
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            HEADS
+                .iter()
+                .find_map(|h| l.strip_prefix(h))
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+        })
+        .collect()
+}
+
+/// Built-in tools that write files directly, across harnesses (compared
+/// case-insensitively): opencode's `edit`, `write`, `patch` (`apply_patch` and
+/// `multiedit` on older builds), and Claude Code's `Edit`, `Write`,
+/// `MultiEdit`, `NotebookEdit`. In the garden every one of them bypasses the
+/// daemon (house rule 5), so the write guard refuses them there (spec §6).
+pub const BUILTIN_WRITE_TOOLS: [&str; 6] = [
+    "edit",
+    "write",
+    "patch",
+    "apply_patch",
+    "multiedit",
+    "notebookedit",
+];
+
+/// The accretive folders whose files only the numbered-note verbs write
+/// (keeperd's `NOTE_FOLDERS` plus `code-reviews/`).
+const NOTE_FOLDERS: [&str; 4] = ["notes", "troubleshooting", "rules", "code-reviews"];
+
+/// The write guard (spec §6): the refusal for a built-in write tool `tool`
+/// whose target is under `garden_root`, or `None` when the call is not one.
+/// The message names the verbs to use instead: the `> Verbs:` lines of the
+/// target's stack, deepest first, then what the folder kind implies (the note
+/// verbs in an accretive folder, the section verbs elsewhere).
+pub fn write_refusal(
+    tool: &str,
+    input: &Value,
+    cwd: &Path,
+    garden_root: &Path,
+) -> Option<String> {
+    let lower = tool.to_ascii_lowercase();
+    if !BUILTIN_WRITE_TOOLS.contains(&lower.as_str()) {
+        return None;
+    }
+    let garden = normalize(garden_root);
+    let targets: Vec<PathBuf> = touched_paths(tool, input, cwd, Some(garden_root))
+        .into_iter()
+        .map(|p| normalize(&p))
+        .filter(|p| p.starts_with(&garden))
+        .collect();
+    let first = targets.first()?;
+
+    let mut verbs: Vec<String> = Vec::new();
+    for p in &targets {
+        for level in stack(&garden, p).iter().rev() {
+            for rule in &level.rules {
+                for v in &rule.verbs {
+                    if !verbs.contains(v) {
+                        verbs.push(v.clone());
+                    }
+                }
+            }
+        }
+    }
+    let in_note_folder = targets.iter().any(|p| {
+        p.parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| NOTE_FOLDERS.contains(&n))
+    });
+    let defaults: &[&str] = if in_note_folder {
+        &["add_note", "revise_note"]
+    } else {
+        &["patch_file", "edit_section", "append_to_section", "add_section"]
+    };
+    for v in defaults {
+        if !verbs.iter().any(|x| x == v) {
+            verbs.push((*v).to_string());
+        }
+    }
+    let rel = first.strip_prefix(&garden).unwrap_or(first);
+    Some(format!(
+        "REFUSED: `{tool}` cannot write garden files ({}). Garden files change only through \
+         softfig-mcp verbs, so the daemon stamps, indexes and commits the change (house rule 5). \
+         Use `{}` instead. Do not retry this call, and do not work around it with the shell.",
+        rel.display(),
+        verbs.join("`, `"),
+    ))
 }
 
 /// Render `levels` (already filtered by the ledger) as one injection.
@@ -618,6 +730,70 @@ mod tests {
             vec![PathBuf::from("/g/audio")]
         );
         assert!(touched_paths("WebFetch", &json!({"url": "https://x"}), cwd, Some(g)).is_empty());
+        // opencode before 2.4 spelled it `filePath`.
+        assert_eq!(
+            touched_paths("edit", &json!({"filePath": "a.md", "oldString": "x"}), cwd, Some(g)),
+            vec![PathBuf::from("/w/a.md")]
+        );
+        // A patch's targets live inside its text, whatever the key is called.
+        let patch = "*** Begin Patch\n*** Update File: notes/a.md\n@@\n-x\n+y\n*** Add File: /g/b.md\n+z\n*** Delete File: c.md\n*** Update File: d.md\n*** Move to: e.md\n*** End Patch\n";
+        assert_eq!(
+            touched_paths("patch", &json!({"patchText": patch}), cwd, Some(g)),
+            ["/g/b.md", "/w/c.md", "/w/d.md", "/w/e.md", "/w/notes/a.md"]
+                .map(PathBuf::from)
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn patch_paths_reads_only_patch_headers() {
+        assert_eq!(patch_paths("plain text with no headers"), Vec::<&str>::new());
+        assert_eq!(patch_paths("*** Update File:   \n"), Vec::<&str>::new());
+        assert_eq!(
+            patch_paths("  *** Update File: x/y.md\n+*** Add File: not-a-header? no, it is\n"),
+            vec!["x/y.md"]
+        );
+    }
+
+    #[test]
+    fn the_write_guard_refuses_garden_writes_and_names_the_stack_verbs() {
+        let t = garden();
+        let g = t.path();
+        // A rule's `> Verbs:` line comes first.
+        let msg = write_refusal(
+            "edit",
+            &json!({"path": "growlight/queue.toml", "oldString": "a", "newString": "b"}),
+            g,
+            g,
+        )
+        .unwrap();
+        assert!(msg.contains("(growlight/queue.toml)"), "{msg}");
+        assert!(
+            msg.contains("Use `queue_update_entry`, `queue_add_entry`, `patch_file`"),
+            "{msg}"
+        );
+        // An accretive folder implies the note verbs.
+        let msg = write_refusal("write", &json!({"path": g.join("audio/notes/001-x.md")}), Path::new("/elsewhere"), g)
+            .unwrap();
+        assert!(msg.contains("Use `add_note`, `revise_note` instead"), "{msg}");
+        // Claude Code's spelling, and a patch that touches the garden among other files.
+        assert!(write_refusal("Write", &json!({"file_path": g.join("meta/x.md")}), g, g).is_some());
+        let patch = format!("*** Begin Patch\n*** Update File: /tmp/x.rs\n*** Update File: {}\n*** End Patch\n", g.join("audio/CLAUDE.md").display());
+        let msg = write_refusal("patch", &json!({"patchText": patch}), Path::new("/tmp"), g).unwrap();
+        assert!(msg.contains("(audio/CLAUDE.md)"), "{msg}");
+
+        // Not a write tool, or not the garden: no refusal.
+        assert!(write_refusal("read", &json!({"path": "growlight/x.md"}), g, g).is_none());
+        assert!(write_refusal("softfig-mcp_add_note", &json!({"dir": "audio/notes"}), g, g).is_none());
+        assert!(write_refusal("edit", &json!({"path": "/tmp/x.rs"}), g, g).is_none());
+        // A sibling whose name merely starts with the garden's is not the garden.
+        let sibling = format!("{}-other/x.md", g.display());
+        assert!(write_refusal("edit", &json!({"path": sibling}), g, g).is_none());
+        // `..` can't climb out of the check.
+        let escaped = format!("{}/../x.md", g.display());
+        assert!(write_refusal("edit", &json!({"path": escaped}), g, g).is_none());
+        let back_in = format!("/tmp/../{}/meta/x.md", g.display().to_string().trim_start_matches('/'));
+        assert!(write_refusal("edit", &json!({"path": back_in}), g, g).is_some());
     }
 
     #[test]

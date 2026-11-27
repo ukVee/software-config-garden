@@ -165,10 +165,15 @@ pub fn interactive_command(
             }
         }
         Backend::Opencode => {
+            // The depth plugin (spec-depth §7.2) reads the session kind and
+            // the boot kick from its own process env under `--standalone`: a
+            // semi-auto roll starts the next session on the same kick.
             cmd.args(opencode_interactive_args())
                 .arg("--prompt")
                 .arg(launch.boot_prompt)
                 .env("OPENCODE_CONFIG", launch.opencode_config)
+                .env(agents::SESSION_KIND_ENV, agents::SESSION_KIND_SEMI)
+                .env(agents::ROLL_PROMPT_ENV, launch.boot_prompt)
                 .current_dir(launch.garden_root);
         }
     }
@@ -766,6 +771,20 @@ mod tests {
             .map(|v| v.to_string_lossy().into_owned());
         assert_eq!(opencode_env.as_deref(), Some("/rt/opencode.json"));
         assert!(!args.iter().any(|a| a == "--settings" || a == "--mcp-config"));
+
+        // The depth plugin learns it runs a semi-auto session, and the kick a
+        // rolled session boots on is this same first-turn kick.
+        let env_of = |name: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == OsStr::new(name))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env_of("SOFTFIG_SESSION_KIND").as_deref(), Some("semi"));
+        assert_eq!(
+            env_of("SOFTFIG_ROLL_PROMPT").as_deref(),
+            Some("Begin your growlight iteration.")
+        );
 
         // cwd = the GARDEN (slice 006), so garden docs are ordinary in-project
         // reads. Both backends root here now; the baton is reached the other way,
