@@ -16,6 +16,17 @@
 //   system message, so the prompt prefix (and its cache) never changes.
 // - write guard: a built-in write into the garden is refused, naming the verb
 //   to use (`softfig depth guard`).
+// - secret guard: a read/grep/glob/list/bash call that names a secret path
+//   (`~/.ssh`, `~/.gnupg`, `~/.credentials.json`, `opencode/auth.json`,
+//   `.softfig`, `softfig/peers`, `secrets.toml`) is refused through the same
+//   `softfig depth guard`, and known secret values are redacted from tool
+//   output as the second layer.
+// - shell gate: a bash/shell command that names a garden path with a write
+//   operator/mutator, or a git write command in a garden cwd, is refused. This
+//   is a static string check — a speed bump, not a boundary: it catches the
+//   obvious `>`-into-the-garden and `git commit` shapes, but a determined
+//   shell can still write the mount, which is why the launch-time check (§8a)
+//   and the daemon are the real boundary.
 // - token stop: the gauge is the last step's `input + cache.read +
 //   cache.write`. The session is told its context at every 5 % of its stop,
 //   at its roll point (half a stop of 200k or more), and at the warn mark; at
@@ -42,8 +53,18 @@ const ROLL_PROMPT_ENV = @@ROLL_PROMPT_ENV@@;
 const CALL_TIMEOUT_MS = 10_000;
 const MCP_PREFIX = "softfig-mcp_";
 const REPEAT_LIMIT = 3;
-const MIN_SECRET_LEN = 12;
+// 8, not 12: a short token (a 32-hex session key, a 6+2 GitLab access token)
+// still leaks in full when it surfaces in an error, so the floor is a
+// best-effort balance between catching short secrets and false-positiving on
+// words like `password` (review 064 D31).
+const MIN_SECRET_LEN = 8;
 const SECRET_NAME = /(API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL)/i;
+
+// The read-shaped tools whose path arguments the secret guard checks, and the
+// two bash/shell tool names opencode has used (2.4.1 names it `shell`, older
+// builds `bash`). The guard itself does the matching; this only routes the call.
+const SECRET_READ_TOOLS = ["read", "grep", "glob", "list"];
+const SHELL_TOOLS = ["bash", "shell"];
 const FALLBACK_KICK =
   "Begin your next iteration: read your baton and follow the operating protocol in your instructions.";
 
@@ -67,6 +88,23 @@ function modelKey(model) {
 /** The softfig-mcp verb a tool id names (listed or Code Mode), else null. */
 function verbOf(tool) {
   return typeof tool === "string" && tool.startsWith(MCP_PREFIX) ? tool.slice(MCP_PREFIX.length) : null;
+}
+
+/**
+ * Whether `tool` must be routed to `softfig depth guard` under `policy`: a
+ * built-in write tool or a shell when the write guard is on, and a read-shaped
+ * tool or a shell when the secret guard is on. The guard decides what to
+ * refuse; this only routes the call (review 064 D2/D22).
+ */
+function guardRoute(policy, tool) {
+  const t = String(tool).toLowerCase();
+  const isWrite = (policy.write_tools ?? []).includes(t);
+  const isShell = SHELL_TOOLS.includes(t);
+  const isSecretRead = SECRET_READ_TOOLS.includes(t);
+  return (
+    (policy.write_guard && (isWrite || isShell)) ||
+    (policy.secret_guard && (isSecretRead || isShell))
+  );
 }
 
 /** The context gauge from one step's tokens: everything the prompt held. */
@@ -345,6 +383,7 @@ export const __test = {
   sessionKind,
   modelKey,
   verbOf,
+  guardRoute,
   gaugeOf,
   allowedAtStop,
   fill,
@@ -493,7 +532,7 @@ export default {
         const p = policyOf(s);
         if (p.stop != null && s.marks.stop && !allowedAtStop(ev.tool, kind, p)) {
           refusal = new Error(fill(messagesFor(p, kind).stop, p, s.gauge ?? p.stop));
-        } else if (p.write_guard && (p.write_tools ?? []).includes(String(ev.tool).toLowerCase())) {
+        } else if (guardRoute(p, ev.tool)) {
           const call = JSON.stringify({ tool: ev.tool, input: ev.input ?? null, cwd: directory });
           const r = await runSoftfig(["depth", "guard", "--garden-root", GARDEN_ROOT], call);
           let verdict = null;
@@ -506,15 +545,15 @@ export default {
             await inject(s, ev);
             refusal = refuse(s, ev, verdict.refuse);
           } else if (verdict === null) {
-            // Fail closed for anything that may land in the garden: a relative
-            // path resolves under this garden-rooted session.
+            // Fail closed for anything that may land in the garden or name a
+            // secret: a relative path resolves under this garden-rooted session.
             const text = JSON.stringify(ev.input ?? {});
             const path = ev.input?.path ?? ev.input?.filePath ?? "";
             if (text.includes(GARDEN_ROOT) || (typeof path === "string" && path && !path.startsWith("/"))) {
               refusal = refuse(
                 s,
                 ev,
-                `REFUSED: the softfig write guard could not run (${(r.err || "no verdict").trim().slice(0, 200)}), so built-in writes that may reach the garden are refused. Use the softfig-mcp verbs for garden files.`,
+                `REFUSED: the softfig guard could not run (${(r.err || "no verdict").trim().slice(0, 200)}), so calls that may reach the garden are refused. Use the softfig-mcp verbs for garden files.`,
               );
             }
           }
@@ -529,7 +568,15 @@ export default {
       try {
         const s = state(ev.sessionID);
         const p = policyOf(s);
-        if (p.secret_guard && ev.status === "completed") redactResult(ev.result, secrets);
+        if (p.secret_guard) {
+          // Redact on every outcome, failed calls included: an error is exactly
+          // where a token tends to surface (review 064 D31).
+          if (ev.result) redactResult(ev.result, secrets);
+          if (ev.error != null) {
+            const r = redactValue(ev.error, secrets);
+            if (r.hits) ev.error = r.text;
+          }
+        }
         const failed = isFailure(ev);
         if (p.repeat_nudge) {
           const n = recordCall(s.repeat, callSignature(ev.tool, ev.input), failed);

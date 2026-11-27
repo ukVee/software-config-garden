@@ -452,6 +452,7 @@ pub fn opencode_policy(sw: &Switches) -> Value {
         "handoff_verbs": HANDOFF_VERBS,
         "roll_verbs": ROLL_VERBS,
         "write_tools": crate::depth::BUILTIN_WRITE_TOOLS,
+        "secret_read_patterns": SECRET_READ_PATTERNS,
         "max_auto_rolls": MAX_AUTO_ROLLS,
     })
 }
@@ -957,6 +958,11 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("patch"))
+        );
+        assert_eq!(
+            v["secret_read_patterns"],
+            json!(SECRET_READ_PATTERNS),
+            "the policy carries the secret read patterns the plugin routes to the guard on (D2)"
         );
 
         let mut sw = oc();

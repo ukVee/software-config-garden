@@ -61,8 +61,32 @@ test("the compiled-default policy is the spec's stop", () => {
   assert.equal(P.warn, 90000);
   assert.ok(P.write_guard && P.secret_guard && P.repeat_nudge && P.auto_roll && P.inject);
   assert.ok(P.write_tools.includes("edit") && P.write_tools.includes("patch"));
+  assert.ok(P.secret_read_patterns.includes("*/.ssh/*") && P.secret_read_patterns.includes("*/secrets.toml"));
   assert.equal(P.roll, null, "a 100k stop works to the stop");
   assert.equal(P.notify_percent, 5);
+});
+
+test("the guard routes read and shell tools on the secret guard, and write/shell on the write guard", () => {
+  assert.ok(t.guardRoute(P, "read"), "read routes on the secret guard");
+  assert.ok(t.guardRoute(P, "grep"));
+  assert.ok(t.guardRoute(P, "glob"));
+  assert.ok(t.guardRoute(P, "list"));
+  assert.ok(t.guardRoute(P, "bash"), "bash routes on both guards");
+  assert.ok(t.guardRoute(P, "shell"));
+  assert.ok(t.guardRoute(P, "edit"), "a built-in write routes on the write guard");
+  assert.ok(!t.guardRoute(P, "WebFetch"));
+  // Secret guard off: reads no longer route, writes still do.
+  const noSecret = { ...P, secret_guard: false };
+  assert.ok(!t.guardRoute(noSecret, "read"));
+  assert.ok(t.guardRoute(noSecret, "edit"));
+  assert.ok(t.guardRoute(noSecret, "shell"), "shell still routes on the write guard");
+  // Write guard off: writes no longer route, reads still do.
+  const noWrite = { ...P, write_guard: false };
+  assert.ok(t.guardRoute(noWrite, "read"));
+  assert.ok(!t.guardRoute(noWrite, "edit"));
+  assert.ok(t.guardRoute(noWrite, "shell"), "shell still routes on the secret guard");
+  // Both off: nothing routes.
+  assert.ok(!t.guardRoute({ ...P, secret_guard: false, write_guard: false }, "shell"));
 });
 
 test("past the stop, loop sessions keep only the handoff set; plain sessions keep nothing", () => {
