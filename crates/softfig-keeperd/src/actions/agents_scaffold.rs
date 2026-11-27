@@ -67,9 +67,25 @@ pub fn agents_scaffold(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
                 config_warning = None;
                 cfg
             }
-            Err(e) => {
-                config_warning = Some(format!("{toml_rel}: {e}; rendered the compiled defaults"));
+            // A check compares and writes nothing, so it can still say what
+            // the drift would be — but it must never be the silent fallback a
+            // write run acts on (review 064 D12).
+            Err(e) if args.check => {
+                config_warning = Some(format!("{toml_rel}: {e}; compared the compiled defaults"));
                 DepthConfig::default()
+            }
+            // A malformed `[depth]` table must not be "fixed" by writing, and
+            // committing, a render of switches nobody set: a typo such as
+            // `write_gaurd = false` would otherwise land the wrong guard under
+            // a warning. Refused before any write, and before the commit.
+            Err(e) => {
+                return Err((
+                    ErrorKind::BadArgs,
+                    format!(
+                        "{toml_rel}: {e}. Refusing to render the compiled defaults: fix the \
+                         [depth] table and rerun (`--check` compares without writing)"
+                    ),
+                ));
             }
         };
         let sw = cfg.resolve(Harness::Opencode, None).switches;
@@ -189,6 +205,59 @@ mod tests {
                     .all(|f| f.state == ScaffoldFileState::Current && !f.written)
             );
         }
+    }
+
+    #[test]
+    fn a_malformed_depth_table_writes_nothing_and_commits_nothing() {
+        // review 064 D12: the compiled defaults were rendered, written and
+        // committed under a warning, so a typo installed a guard nobody set.
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = crate::actions::growlight_test_daemon(garden.path());
+        std::fs::create_dir_all(garden.path().join("config")).unwrap();
+        std::fs::write(
+            garden.path().join("config/growlight.toml"),
+            "[depth]\nwrite_gaurd = false\n",
+        )
+        .unwrap();
+        let tip_before = {
+            let inner = daemon.inner.lock().unwrap();
+            inner.repo.as_ref().unwrap().tip().unwrap()
+        };
+
+        let (kind, msg) =
+            agents_scaffold(&daemon, serde_json::json!({ "check": false })).unwrap_err();
+        assert_eq!(kind, ErrorKind::BadArgs, "{msg}");
+        assert!(msg.contains("write_gaurd"), "{msg}");
+        assert!(
+            msg.contains("Refusing to render the compiled defaults"),
+            "{msg}"
+        );
+        assert!(
+            !garden.path().join("opencode.json").exists(),
+            "no garden config was written"
+        );
+        assert!(
+            !garden.path().join(MEMORY_READ_RULES).exists(),
+            "no memory rules were written"
+        );
+        let inner = daemon.inner.lock().unwrap();
+        assert_eq!(
+            inner.repo.as_ref().unwrap().tip().unwrap(),
+            tip_before,
+            "nothing was committed"
+        );
+
+        // A check still compares, and says what it compared against.
+        drop(inner);
+        let r = reply(&daemon, true);
+        assert!(
+            r.config_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("compared the compiled defaults")),
+            "{r:?}"
+        );
+        assert!(!r.committed && r.files.iter().all(|f| !f.written));
+        assert!(!garden.path().join("opencode.json").exists());
     }
 
     #[test]

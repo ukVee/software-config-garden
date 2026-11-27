@@ -12,8 +12,11 @@
 //! warn marks, the verb sets), and `guard` reads one tool call and prints the
 //! write guard's refusal, if any.
 //!
-//! A hook never fails a session: it always exits 0 and reports problems on
-//! stderr. The once-per-session ledger lives in the private runtime dir
+//! A hook never fails a session: `hook` and `gate` always exit 0 and report
+//! problems on stderr. The guard is the exception, because it *is* a decision
+//! (spec §6): a call it cannot judge is printed as a refusal and exits
+//! non-zero, so it can never read as permission. The once-per-session ledger
+//! lives in the private runtime dir
 //! (`$XDG_RUNTIME_DIR/softfig/depth/<session>.seen`, tmpfs). Two parallel tool
 //! calls can both inject a directory; a duplicate is harmless, a lock is not
 //! worth a stalled hook.
@@ -23,7 +26,7 @@ use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use softfig_ipc::agents::{self, SessionKind};
@@ -45,7 +48,8 @@ pub enum DepthCmd {
     Policy(PolicyArgs),
     /// The write guard: read one tool call as JSON on stdin and print
     /// `{"refuse": "<message>"}` when it is a built-in write into the garden,
-    /// else `{}`. Always exits 0.
+    /// else `{}`. A call it cannot judge is answered with a refusal and a
+    /// non-zero exit, never with `{}`.
     Guard(GuardArgs),
     /// Claude Code's context gate (`PreToolUse`): read one tool call as JSON
     /// on stdin and deny it when a garden session is past its token stop,
@@ -216,17 +220,18 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
             Ok(())
         }
         DepthCmd::Guard(args) => {
+            let garden = garden_root(args.garden_root);
             let mut stdin = String::new();
-            let out = std::io::stdin()
-                .read_to_string(&mut stdin)
-                .map_err(anyhow::Error::from)
-                .and_then(|_| guard(garden_root(args.garden_root).as_deref(), &stdin));
-            match out {
-                Ok(v) => println!("{v}"),
-                Err(e) => {
-                    eprintln!("softfig depth guard: {e:#}");
-                    println!("{{}}");
-                }
+            let answer = match std::io::stdin().read_to_string(&mut stdin) {
+                Ok(_) => guard_answer(garden.as_deref(), &stdin),
+                Err(e) => guard_could_not_run(anyhow!("reading stdin: {e}")),
+            };
+            println!("{}", answer.line);
+            if let Some(why) = answer.problem {
+                // review 064 D7: `{}` means "no refusal", so a guard that could
+                // not run says so in the body its caller parses and exits
+                // non-zero — the plugin's fail-closed path fires on either.
+                bail!("the write guard could not run ({why}), so it refused");
             }
             Ok(())
         }
@@ -370,6 +375,48 @@ fn guard(garden: Option<&Path>, stdin: &str) -> Result<Value> {
         Some(msg) => json!({ "refuse": msg }),
         None => json!({}),
     })
+}
+
+/// What one guard call prints, and why, when it could not run at all (review
+/// 064 D7).
+struct GuardAnswer {
+    /// The JSON line for stdout: the verdict, or the refusal that stands in for
+    /// the verdict the guard could not reach.
+    line: String,
+    /// The failure, when the guard could not run; the command then exits
+    /// non-zero.
+    problem: Option<String>,
+}
+
+/// [`guard`]'s answer, fail-closed: a call the guard cannot judge is answered
+/// with a refusal, never with `{}`. `{}` means "no refusal" and stays reserved
+/// for a call that was actually read and judged — otherwise every internal
+/// error would be indistinguishable from permission (review 064 D7).
+fn guard_answer(garden: Option<&Path>, stdin: &str) -> GuardAnswer {
+    match guard(garden, stdin) {
+        Ok(v) => GuardAnswer {
+            line: v.to_string(),
+            problem: None,
+        },
+        Err(e) => guard_could_not_run(e),
+    }
+}
+
+/// The answer for a guard that could not run: one refusal naming the failure,
+/// which the caller prints and then exits non-zero on (review 064 D7). The
+/// opencode plugin passes this body through as the message it refuses with.
+fn guard_could_not_run(e: anyhow::Error) -> GuardAnswer {
+    let why = format!("{e:#}");
+    GuardAnswer {
+        line: json!({
+            "refuse": format!(
+                "REFUSED: the softfig write guard could not run ({why}), so a write that may \
+                 reach the garden is refused. Use the softfig-mcp verbs for garden files."
+            )
+        })
+        .to_string(),
+        problem: Some(why),
+    }
 }
 
 /// The session's switches: the garden's `[depth]` table layered over the
@@ -731,6 +778,45 @@ mod tests {
             "no garden, nothing to guard"
         );
         assert!(guard(Some(g), "not json").is_err());
+    }
+
+    #[test]
+    fn a_guard_that_cannot_read_its_call_refuses_instead_of_allowing() {
+        // review 064 D7: `{}` means "no refusal", so a guard that could not run
+        // must answer with a refusal (and the command exits non-zero).
+        let t = garden();
+        let g = t.path();
+        let answer = guard_answer(Some(g), "not json");
+        let v: Value = serde_json::from_str(&answer.line).unwrap();
+        let msg = v["refuse"].as_str().unwrap_or_default();
+        assert!(
+            msg.starts_with("REFUSED: the softfig write guard could not run"),
+            "{msg}"
+        );
+        assert!(msg.contains("parsing the guard's stdin JSON"), "{msg}");
+        assert!(
+            answer
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.contains("parsing the guard's stdin JSON")),
+            "{:?}",
+            answer.problem
+        );
+
+        // A call the guard did read keeps the two real verdicts apart: a
+        // clean one prints `{}` and exits 0, a garden write the refusal.
+        let read = json!({"tool": "read", "cwd": g, "input": {"path": "growlight/CLAUDE.md"}});
+        let ok = guard_answer(Some(g), &read.to_string());
+        assert_eq!(ok.line, "{}");
+        assert!(ok.problem.is_none());
+        let write = json!({"tool": "edit", "cwd": g, "input": {"path": "growlight/queue.toml"}});
+        let refused = guard_answer(Some(g), &write.to_string());
+        let v: Value = serde_json::from_str(&refused.line).unwrap();
+        assert!(v["refuse"].as_str().is_some_and(|m| !m.is_empty()));
+        assert!(
+            refused.problem.is_none(),
+            "a refusal is a verdict, not a failure"
+        );
     }
 
     fn garden() -> tempfile::TempDir {

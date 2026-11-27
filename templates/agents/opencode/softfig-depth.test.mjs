@@ -5,6 +5,11 @@
 // `/g`, the compiled-default policy) and points SOFTFIG_DEPTH_PLUGIN at it:
 //
 //   SOFTFIG_DEPTH_PLUGIN=/tmp/x/softfig-depth.mjs node --test softfig-depth.test.mjs
+//
+// That test also renders a second copy whose `softfig` binary exits 0 and prints
+// nothing, and passes it as SOFTFIG_DEPTH_PLUGIN_EMPTY_GUARD: the one case of
+// review 064 D7 that needs a real child process (a guard that ran and said
+// nothing must still refuse a garden write).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -16,6 +21,7 @@ const mod = await import(pathToFileURL(path).href);
 const t = mod.__test;
 const P = t.DEFAULT_POLICY;
 const __fill = t.fill;
+const emptyGuardPath = process.env.SOFTFIG_DEPTH_PLUGIN_EMPTY_GUARD;
 
 test("the default export is the plugin shape opencode 2.x loads", () => {
   assert.equal(mod.default.id, "softfig-depth");
@@ -241,4 +247,92 @@ test("instruction keys match opencode's key pattern", () => {
   const ok = /^[a-z0-9][a-z0-9._-]*$/;
   for (const k of [t.entryKey("context"), t.entryKey("depth", 1), t.entryKey("nudge", 12)]) assert.match(k, ok);
   assert.equal(t.entryKey("depth", 3), "softfig-depth-3");
+});
+
+// ---- the write guard's fail-closed seam (review 064 D7) ---------------------
+
+test("an unavailable guard is a refusal, never 'no refusal'", () => {
+  // The two real verdicts stay apart: no refusal, and softfig's refusal message.
+  assert.equal(t.guardVerdict({ ok: true, out: "{}\n", err: "" }), null);
+  assert.deepEqual(t.guardVerdict({ ok: true, out: '{"refuse":"Use `queue_update_entry`"}\n', err: "" }), {
+    refuse: "Use `queue_update_entry`",
+  });
+  // A non-zero exit whose body is a refusal keeps softfig's own message, so the
+  // command's "the guard could not run (...)" text reaches the model verbatim.
+  const couldNotRun = { refuse: "REFUSED: the softfig write guard could not run (bad stdin)" };
+  assert.deepEqual(t.guardVerdict({ ok: false, out: JSON.stringify(couldNotRun), err: "boom" }), couldNotRun);
+
+  // Everything else is "the guard could not run": a write must never be allowed
+  // because the guard itself broke.
+  const cases = [
+    [{ ok: true, out: "", err: "" }, "no verdict"], // exit 0, empty output
+    [{ ok: true, out: "  \n", err: "" }, "no verdict"],
+    [{ ok: true, out: "not json", err: "" }, "the guard printed no verdict"],
+    [{ ok: true, out: "[]", err: "" }, "the guard printed no verdict"], // not a verdict object
+    [{ ok: false, out: "", err: "ENOENT" }, "ENOENT"], // binary missing
+    [{ ok: false, out: "{}", err: "boom" }, "boom"], // a clean body cannot outvote the exit
+  ];
+  for (const [r, why] of cases) {
+    const v = t.guardVerdict(r);
+    assert.ok(v && !v.refuse && v.unavailable === why, `${JSON.stringify(r)} → ${JSON.stringify(v)}`);
+  }
+  assert.equal(t.guardVerdict(undefined).unavailable, "no verdict");
+
+  // The fail-closed message names the trouble and the way out.
+  assert.match(t.guardUnavailable("ENOENT"), /^REFUSED: the softfig write guard could not run \(ENOENT\), so a write/);
+  assert.match(t.guardUnavailable(""), /could not run \(no verdict\)/);
+  assert.match(t.guardUnavailable(null), /could not run \(no verdict\)/);
+
+  // Which tools that refusal covers: the policy's write set, lowercased, plus
+  // the shells a fail-closed guard must not let through either.
+  assert.deepEqual(t.guardTools({ write_tools: ["Edit", "write"] }), ["edit", "write"]);
+  assert.deepEqual(t.guardTools(P).sort(), ["apply_patch", "edit", "multiedit", "notebookedit", "patch", "write"]);
+  for (const tool of ["bash", "shell"]) assert.ok(t.SHELL_TOOLS.includes(tool), tool);
+});
+
+/** Register a plugin's hooks on a fake opencode 2.x context and hand them back. */
+async function mount(plugin) {
+  const hooks = {};
+  const noop = async () => {};
+  await plugin.setup({
+    location: { directory: "/g" },
+    app: { version: "2.4.1" },
+    tool: {
+      hook: async (name, fn) => {
+        hooks[name] = fn;
+      },
+    },
+    session: {
+      hook: async (name, fn) => {
+        hooks[name] = fn;
+      },
+      instructions: { entry: { put: noop } },
+      create: async () => null,
+      update: noop,
+      prompt: noop,
+      get: async () => ({}),
+      context: async () => [],
+    },
+    event: { subscribe: async () => ({ async *[Symbol.asyncIterator]() {} }) },
+  });
+  return hooks;
+}
+
+test("a guard binary that exits 0 with empty output still refuses a garden write", async () => {
+  if (!emptyGuardPath) {
+    // The Rust test always passes this; a bare `node --test` may not.
+    console.error("SOFTFIG_DEPTH_PLUGIN_EMPTY_GUARD unset: skipping the spawned-guard case");
+    return;
+  }
+  const plugin = await import(pathToFileURL(emptyGuardPath).href);
+  const hooks = await mount(plugin.default);
+  const before = hooks["execute.before"];
+  assert.equal(typeof before, "function", "setup registered execute.before");
+  await assert.rejects(
+    before({ sessionID: "ses_guard", tool: "edit", input: { path: "/g/x" } }),
+    (e) => /^REFUSED: the softfig write guard could not run/.test(e.message),
+    "a silent guard refuses the write",
+  );
+  // A read is not the write guard's business, so it still runs.
+  assert.equal(await before({ sessionID: "ses_guard", tool: "read", input: { path: "/g/x" } }), undefined);
 });

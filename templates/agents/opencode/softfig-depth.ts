@@ -15,7 +15,8 @@
 //   the model as a session instruction entry, which opencode appends as one
 //   system message, so the prompt prefix (and its cache) never changes.
 // - write guard: a built-in write into the garden is refused, naming the verb
-//   to use (`softfig depth guard`).
+//   to use (`softfig depth guard`). A guard that cannot run refuses as well:
+//   "no verdict" is never read as permission.
 // - token stop: the gauge is the last step's `input + cache.read +
 //   cache.write`. The session is told its context at every 5 % of its stop,
 //   at its roll point (half a stop of 200k or more), and at the warn mark; at
@@ -41,6 +42,11 @@ const ROLL_PROMPT_ENV = @@ROLL_PROMPT_ENV@@;
 
 const CALL_TIMEOUT_MS = 10_000;
 const MCP_PREFIX = "softfig-mcp_";
+// Tools that write through a shell rather than an edit verb. The write guard is
+// asked about the policy's write set; these are added to the *fail-closed* set
+// only, so a guard that cannot answer never lets a shell through either
+// (review 064 D7).
+const SHELL_TOOLS = ["bash", "shell"];
 const REPEAT_LIMIT = 3;
 const MIN_SECRET_LEN = 12;
 const SECRET_NAME = /(API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL)/i;
@@ -178,6 +184,54 @@ function isHandoffNote(note, marker) {
 
 function nudgeMessage(tool, count) {
   return `The same call (\`${tool}\` with the same arguments) has failed ${count} times in a row. Do not send it again. Read the error, then change the arguments or the approach; if you are stuck, file a report with \`file_report\` or ask the human.`;
+}
+
+/**
+ * The tools the write guard judges: the policy's write set, lowercased so
+ * `Edit` and `edit` are the same tool (opencode lowercases its tool ids too).
+ */
+function guardTools(policy) {
+  return (policy?.write_tools ?? []).map((t) => String(t).toLowerCase());
+}
+
+/**
+ * A guard that could not run and `detail`, as the refusal the model sees. The
+ * write guard's verdict is a permission, so "the guard did not answer" must
+ * never read as "no refusal" (review 064 D7).
+ */
+function guardUnavailable(detail) {
+  const why = String(detail ?? "").trim() || "no verdict";
+  return `REFUSED: the softfig write guard could not run (${why.slice(0, 200)}), so a write that may reach the garden is refused. Use the softfig-mcp verbs for garden files.`;
+}
+
+/**
+ * What the write guard said about one call: `{ refuse }` when the call must be
+ * refused (with softfig's own message, or the fail-closed one), `{ unavailable }`
+ * when the guard could not run at all, `null` when it judged the call and found
+ * nothing (review 064 D7).
+ *
+ * A body carrying `refuse` is a refusal whatever the exit code, so the command's
+ * own "the guard could not run" text reaches the model verbatim. `null` needs a
+ * zero exit *and* a clean JSON object: a non-zero exit, no output, output that
+ * is not a JSON object, or `{}` alongside a failure are all `unavailable`. The
+ * old `{}`-on-error arm made a broken guard indistinguishable from permission,
+ * which is the one case the guard exists to decide.
+ */
+function guardVerdict(r) {
+  const out = typeof r?.out === "string" ? r.out.trim() : "";
+  let body = null;
+  if (out) {
+    try {
+      body = JSON.parse(out);
+    } catch {
+      body = null;
+    }
+  }
+  const object = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (object && typeof object.refuse === "string" && object.refuse) return { refuse: object.refuse };
+  if (r?.ok && object && object.refuse == null) return null;
+  const detail = r?.err || (object ? "the guard exited non-zero" : out ? "the guard printed no verdict" : "no verdict");
+  return { unavailable: String(detail).trim() };
 }
 
 /** JSON with object keys sorted, so equal inputs give equal signatures. */
@@ -381,6 +435,10 @@ export const __test = {
   budgetNotice,
   isHandoffNote,
   nudgeMessage,
+  guardTools,
+  guardUnavailable,
+  guardVerdict,
+  SHELL_TOOLS,
   stableStringify,
   callSignature,
   isFailure,
@@ -516,40 +574,36 @@ export default {
     });
 
     await ctx.tool.hook("execute.before", async (ev) => {
+      const s = state(ev.sessionID);
+      const p = policyOf(s);
+      const tool = String(ev.tool ?? "").toLowerCase();
+      // The guard is asked about the policy's write set. A shell can write
+      // anything too, so the fail-closed answer covers it as well
+      // (review 064 D7).
+      const guarded = p.write_guard && guardTools(p).includes(tool);
+      const mayWrite = guarded || SHELL_TOOLS.includes(tool);
       let refusal = null;
       try {
-        const s = state(ev.sessionID);
-        const p = policyOf(s);
         if (p.stop != null && s.marks.stop && !allowedAtStop(ev.tool, kind, p)) {
           refusal = new Error(fill(messagesFor(p, kind).stop, p, s.gauge ?? p.stop));
-        } else if (p.write_guard && (p.write_tools ?? []).includes(String(ev.tool).toLowerCase())) {
+        } else if (guarded) {
           const call = JSON.stringify({ tool: ev.tool, input: ev.input ?? null, cwd: directory });
           const r = await runSoftfig(["depth", "guard", "--garden-root", GARDEN_ROOT], call);
-          let verdict = null;
-          try {
-            verdict = r.ok ? JSON.parse(r.out) : null;
-          } catch {
-            verdict = null;
-          }
+          const verdict = guardVerdict(r);
           if (verdict?.refuse) {
             await inject(s, ev);
             refusal = refuse(s, ev, verdict.refuse);
-          } else if (verdict === null) {
-            // Fail closed for anything that may land in the garden: a relative
-            // path resolves under this garden-rooted session.
-            const text = JSON.stringify(ev.input ?? {});
-            const path = ev.input?.path ?? ev.input?.filePath ?? "";
-            if (text.includes(GARDEN_ROOT) || (typeof path === "string" && path && !path.startsWith("/"))) {
-              refusal = refuse(
-                s,
-                ev,
-                `REFUSED: the softfig write guard could not run (${(r.err || "no verdict").trim().slice(0, 200)}), so built-in writes that may reach the garden are refused. Use the softfig-mcp verbs for garden files.`,
-              );
-            }
+          } else if (verdict?.unavailable) {
+            // A guard that could not run is never permission: every built-in
+            // write is refused until it answers again (review 064 D7).
+            refusal = refuse(s, ev, guardUnavailable(verdict.unavailable));
           }
         }
-      } catch {
-        refusal = null;
+      } catch (e) {
+        // Not even the guard's own trouble may allow a write (review 064 D7).
+        refusal = mayWrite
+          ? refuse(s, ev, guardUnavailable(String(e?.message ?? e)))
+          : null;
       }
       if (refusal) throw refusal;
     });

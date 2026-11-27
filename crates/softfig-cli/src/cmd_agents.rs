@@ -3,7 +3,9 @@
 //!
 //! `scaffold` applies the shared renderer ([`softfig_ipc::agents`]) to the
 //! device, and `scaffold --check` compares instead, exiting non-zero on any
-//! difference. Install and upgrade run it. Its pieces:
+//! difference *and* on any piece it could not verify at all (`UNVERIFIED`: no
+//! daemon, a locked one, an absent harness). Install and upgrade run it. Its
+//! pieces:
 //!
 //! - **opencode**: the version pin, then the depth plugin in opencode's global
 //!   `plugins/` dir (never in the garden, §8a). opencode 2.4.1 loads a file
@@ -24,6 +26,10 @@
 //! Every file is a pure render of the binary's templates, the garden root,
 //! the `softfig` path and the garden's `[depth]` switches, so two runs write
 //! the same bytes and `--check` compares against a fresh render.
+//!
+//! A `[depth]` table that doesn't parse is refused before anything is written
+//! or committed (review 064 D12): rendering the compiled defaults instead would
+//! install the wrong guard under a warning and then commit it.
 
 use std::fs;
 use std::io::Write as _;
@@ -159,8 +165,11 @@ enum Status {
     Drifted,
     /// Owned by a system manager; left alone.
     Managed,
-    /// Nothing to do here: the harness isn't installed, the daemon isn't up.
+    /// Nothing to do here: the harness isn't installed, and this run writes.
     Skipped,
+    /// Nothing could be compared: no daemon, a locked one, an absent harness.
+    /// A `--check` that verified nothing must not exit 0 (review 064 D8).
+    Unverified,
     /// A harness version outside the tested range: nothing installed for it.
     Unsupported,
     /// Something only a human can resolve: a forked slot, a settings file of
@@ -178,6 +187,7 @@ impl Status {
             Status::Drifted => "drifted",
             Status::Managed => "managed",
             Status::Skipped => "skipped",
+            Status::Unverified => "UNVERIFIED",
             Status::Unsupported => "UNSUPPORTED",
             Status::Problem => "PROBLEM",
         }
@@ -186,9 +196,20 @@ impl Status {
     /// Whether this status makes the command exit non-zero.
     fn fails(self, check: bool) -> bool {
         match self {
-            Status::Missing | Status::Drifted => check,
+            Status::Missing | Status::Drifted | Status::Unverified => check,
             Status::Unsupported | Status::Problem => true,
             _ => false,
+        }
+    }
+
+    /// The status of a piece a check could not see. A write run has nothing to
+    /// compare and says `skipped`; a `--check` that verified nothing must not
+    /// read as success (review 064 D8).
+    fn unseen(check: bool) -> Self {
+        if check {
+            Status::Unverified
+        } else {
+            Status::Skipped
         }
     }
 }
@@ -269,9 +290,13 @@ fn device_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
 fn opencode_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
     let Some(version_text) = dev.opencode_version.as_deref() else {
         return vec![Line::new(
-            Status::Skipped,
+            Status::unseen(inp.check),
             "opencode",
-            "not on PATH; nothing to guard",
+            if inp.check {
+                "not on PATH, so the plugin could not be verified"
+            } else {
+                "not on PATH; nothing to guard"
+            },
         )];
     };
     let ((a, b, c), (x, y, z)) = agents::OPENCODE_SUPPORTED;
@@ -410,11 +435,16 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
     const PIECE: &str = "claude hook";
     if !dev.claude_home.is_dir() {
         return vec![Line::new(
-            Status::Skipped,
+            Status::unseen(inp.check),
             PIECE,
             format!(
-                "{} doesn't exist; Claude Code isn't set up here",
-                dev.claude_home.display()
+                "{} doesn't exist, so Claude Code isn't set up here{}",
+                dev.claude_home.display(),
+                if inp.check {
+                    " and the hook could not be verified"
+                } else {
+                    ""
+                }
             ),
         )];
     }
@@ -672,21 +702,26 @@ fn garden_lines(socket: &Path, check: bool) -> Vec<Line> {
     let args = serde_json::to_value(AgentsScaffoldArgs { check }).unwrap();
     let value = match try_daemon_call(socket, op::AGENTS_SCAFFOLD, args) {
         Ok(Some(v)) => v,
+        // review 064 D8: the garden half was neither written nor compared, and a
+        // `--check` that verified nothing must not exit 0. `Unverified` fails a
+        // check run only, so a write run still reports it without failing on a
+        // daemon that is simply down.
         Ok(None) => {
             return vec![Line::new(
-                Status::Skipped,
+                Status::Unverified,
                 "garden",
-                "no daemon running: garden files not checked (start and unlock it, then rerun)",
+                "no daemon running, so the garden files were neither written nor checked (start \
+                 and unlock it, then run `softfig agents scaffold`)",
             )];
         }
         Err(ClientError::Daemon { kind, message }) => {
             return vec![Line::new(
-                Status::Skipped,
+                Status::Unverified,
                 "garden",
                 format!("the daemon refused ({kind:?}): {message}"),
             )];
         }
-        Err(e) => return vec![Line::new(Status::Skipped, "garden", e.to_string())],
+        Err(e) => return vec![Line::new(Status::Unverified, "garden", e.to_string())],
     };
     let reply: AgentsScaffoldReply = match serde_json::from_value(value) {
         Ok(r) => r,
@@ -732,18 +767,25 @@ fn short(hash: &str) -> &str {
 // ---- commands ---------------------------------------------------------------
 
 /// The garden root and the switches, as both subcommands need them.
-fn garden_and_config(override_: Option<PathBuf>) -> Result<(PathBuf, DepthConfig, Option<String>)> {
+///
+/// A `[depth]` table that doesn't parse is an error, never a silent fallback to
+/// the compiled defaults (review 064 D12): every device half (the plugin, the
+/// Claude hook) is rendered from these switches, so a typo such as
+/// `write_gaurd = false` would install — and the daemon would commit — a guard
+/// nobody set. Refusing here is before anything is written.
+fn garden_and_config(override_: Option<PathBuf>) -> Result<(PathBuf, DepthConfig)> {
     let socket = runtime_socket_path().map_err(|e| anyhow!("{e}"))?;
     let root = resolve_garden_root(&socket, override_)
         .context("the plugin and the hook name the garden root")?;
-    let (cfg, warning) = match DepthConfig::load(&root) {
-        Ok(cfg) => (cfg, None),
-        Err(e) => (
-            DepthConfig::default(),
-            Some(format!("{e}; rendered the compiled defaults")),
-        ),
-    };
-    Ok((root, cfg, warning))
+    let cfg = DepthConfig::load(&root).map_err(|e| {
+        anyhow!(
+            "{e}\nfix {}/{} and rerun: nothing is rendered or written from a [depth] table that \
+             does not parse",
+            softfig_ipc::GARDEN_CONFIG_DIR,
+            softfig_ipc::GROWLIGHT_CONFIG_FILE
+        )
+    })?;
+    Ok((root, cfg))
 }
 
 fn softfig_bin(override_: Option<PathBuf>) -> PathBuf {
@@ -839,10 +881,7 @@ fn scaffold(args: ScaffoldArgs) -> Result<()> {
         args.force,
     )?;
 
-    let (garden_root, cfg, warning) = garden_and_config(args.garden_root)?;
-    if let Some(w) = &warning {
-        eprintln!("softfig agents: {w}");
-    }
+    let (garden_root, cfg) = garden_and_config(args.garden_root)?;
     let bin = softfig_bin(args.softfig_bin);
     let dev = Device::from_process()?;
     let inp = Inputs {
@@ -861,16 +900,30 @@ fn scaffold(args: ScaffoldArgs) -> Result<()> {
         bin.display()
     );
     print_lines(&lines);
+    // One next-step line for anything this run could not see (review 064 D8):
+    // `UNVERIFIED` without a way out is just a mystery.
+    let unverified = lines
+        .iter()
+        .filter(|l| l.status == Status::Unverified)
+        .count();
+    if unverified > 0 {
+        println!(
+            "\n  {unverified} piece(s) could not be verified: run `softfig agents scaffold` where \
+             it can see them — a plain session, with the daemon running and unlocked for the \
+             garden half"
+        );
+    }
     let failing = lines.iter().filter(|l| l.status.fails(args.check)).count();
     if failing > 0 {
-        bail!(
-            "{failing} piece(s) {}",
-            if args.check {
-                "differ from this build's render"
-            } else {
-                "need a human"
-            }
-        );
+        let mut why = String::from(if args.check {
+            "differ from this build's render"
+        } else {
+            "need a human"
+        });
+        if unverified > 0 {
+            why.push_str(&format!("; {unverified} could not be verified"));
+        }
+        bail!("{failing} piece(s) {why}");
     }
     Ok(())
 }
@@ -880,10 +933,7 @@ fn render(args: RenderArgs) -> Result<()> {
         Piece::MemoryRead => agents::MEMORY_READ_MD.to_string(),
         Piece::MemoryWrite => agents::MEMORY_WRITE_MD.to_string(),
         piece => {
-            let (root, cfg, warning) = garden_and_config(args.garden_root)?;
-            if let Some(w) = warning {
-                eprintln!("softfig agents: {w}");
-            }
+            let (root, cfg) = garden_and_config(args.garden_root)?;
             let bin = softfig_bin(args.softfig_bin);
             match piece {
                 Piece::OpencodePlugin => agents::opencode_plugin(&root, &bin),
@@ -1084,7 +1134,10 @@ mod tests {
 
     #[test]
     fn switches_that_inject_nothing_remove_the_hook() {
-        let mut fx = fx(None);
+        // review 064 D8: a check with no harness to look at now reports
+        // UNVERIFIED, so this fixture keeps opencode present and asks only
+        // about the hook.
+        let mut fx = fx(Some("2.4.1"));
         run(&fx, false);
         fx.cfg = DepthConfig::parse(
             "[depth.harness.claude]\ndetail = \"off\"\ncontext_budget = \"percent\"\n",
@@ -1166,6 +1219,96 @@ mod tests {
             assert!(!fx.dev.opencode_dir.join("plugins").exists());
             assert_eq!(want.fails(false), want == Status::Unsupported);
         }
+    }
+
+    #[test]
+    fn a_harness_the_check_could_not_see_is_unverified_and_fails_the_check() {
+        // review 064 D8: with no opencode and no ~/.claude there was nothing to
+        // compare, and `--check` still exited 0.
+        let bare = fx(None);
+        fs::remove_dir_all(&bare.dev.claude_home).unwrap();
+        let check = run(&bare, true);
+        assert_eq!(
+            statuses(&check),
+            [
+                ("opencode".to_string(), Status::Unverified),
+                ("claude hook".to_string(), Status::Unverified),
+            ],
+            "{check:?}"
+        );
+        assert!(check.iter().all(|l| l.status.fails(true)), "{check:?}");
+        assert!(
+            check
+                .iter()
+                .any(|l| l.detail.contains("could not be verified"))
+        );
+
+        // A write run has nothing to verify, so it skips them (and writes nothing).
+        let write = run(&bare, false);
+        assert!(
+            write.iter().all(|l| l.status == Status::Skipped),
+            "{write:?}"
+        );
+        assert!(!write.iter().any(|l| l.status.fails(false)), "{write:?}");
+        assert!(!bare.dev.opencode_dir.join("plugins").exists());
+
+        // With the harnesses present, the same check verifies again.
+        let clean = fx(Some("2.4.1"));
+        let check = run(&clean, true);
+        assert!(
+            !check.iter().any(|l| l.status == Status::Unverified),
+            "{check:?}"
+        );
+    }
+
+    #[test]
+    fn a_check_that_could_not_reach_the_daemon_is_unverified() {
+        // review 064 D8: `garden_lines` reported `skipped` for "no daemon", a
+        // locked daemon and every daemon error, so `--check` exited 0 having
+        // verified nothing.
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("softfig-keeperd.sock");
+        for check in [true, false] {
+            let lines = garden_lines(&socket, check);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0].status, Status::Unverified, "{lines:?}");
+            assert_eq!(lines[0].status.fails(check), check, "{lines:?}");
+            assert!(lines[0].detail.contains("no daemon running"), "{lines:?}");
+            assert!(
+                lines[0].detail.contains("softfig agents scaffold"),
+                "the next step is named: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_locked_or_failing_daemon_is_unverified_too() {
+        // review 064 D8 names the locked daemon and "any daemon error" as well:
+        // a check a locked garden answered was still an exit 0.
+        use std::io::{BufRead, BufReader, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("softfig-keeperd.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let answer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert!(line.contains(op::AGENTS_SCAFFOLD), "{line}");
+            let resp =
+                softfig_ipc::Response::err(softfig_ipc::ErrorKind::VaultLocked, "vault is locked");
+            writeln!(stream, "{}", serde_json::to_string(&resp).unwrap()).unwrap();
+        });
+        let lines = garden_lines(&socket, true);
+        answer.join().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].status, Status::Unverified, "{lines:?}");
+        assert!(lines[0].status.fails(true), "{lines:?}");
+        assert!(!lines[0].status.fails(false), "a write run is not a check");
+        assert!(lines[0].detail.contains("vault is locked"), "{lines:?}");
     }
 
     #[test]

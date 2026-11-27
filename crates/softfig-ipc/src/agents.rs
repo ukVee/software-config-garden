@@ -1092,8 +1092,11 @@ mod tests {
     /// The plugin's pure logic is JavaScript, so its unit tests are too
     /// (`templates/agents/opencode/softfig-depth.test.mjs`, node's built-in
     /// runner). This renders the plugin exactly as the scaffold does and runs
-    /// them against it. Without `node` on PATH the test says so and passes:
-    /// the Rust side of the contract is covered above either way.
+    /// them against it. A second render points the plugin at a `softfig` that
+    /// exits 0 and prints nothing, so the suite can prove review 064 D7's
+    /// fail-closed write guard through a real child process. Without `node` on
+    /// PATH the test says so and passes: the Rust side of the contract is
+    /// covered above either way.
     #[test]
     fn the_plugin_logic_passes_its_node_tests() {
         let Ok(node) = which_node() else {
@@ -1107,18 +1110,45 @@ mod tests {
             opencode_plugin(Path::new("/g"), Path::new("/nonexistent/softfig")),
         )
         .unwrap();
+
+        // A guard binary that exits 0 with empty output (review 064 D7): the
+        // plugin must refuse the write, not read the silence as permission.
+        let silent_bin = dir.path().join("softfig-silent");
+        std::fs::write(&silent_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&silent_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let silent_plugin = dir.path().join("softfig-depth-silent.mjs");
+        std::fs::write(
+            &silent_plugin,
+            opencode_plugin(Path::new("/g"), &silent_bin),
+        )
+        .unwrap();
+
         let tests = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../templates/agents/opencode/softfig-depth.test.mjs");
         let out = std::process::Command::new(node)
             .arg("--test")
             .arg(&tests)
             .env("SOFTFIG_DEPTH_PLUGIN", &plugin)
+            .env("SOFTFIG_DEPTH_PLUGIN_EMPTY_GUARD", &silent_plugin)
+            // The plugin's readAuth() looks under XDG_DATA_HOME; point it at
+            // nothing so the test never opens the real home.
+            .env("XDG_DATA_HOME", dir.path().join("data"))
             .output()
             .unwrap();
         assert!(
             out.status.success(),
             "node --test failed:\n{}\n{}",
             String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // The spawned-guard case must have run, not taken its "no second
+        // render" skip branch.
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("EMPTY_GUARD unset"),
+            "the spawned-guard case was skipped:\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
