@@ -465,14 +465,29 @@ mod tests {
         let (_, msg) = wt.rename("opencode.json", "x.json").unwrap_err();
         assert!(msg.starts_with("agent_config_protected:"), "{msg}");
 
-        // A directory whose move would land a nested config somewhere.
+        // A directory whose move would carry a nested config: refused on the
+        // source side (review 064 D20), and the landing side would refuse it
+        // too, so no spelling of the move lands one.
         std::fs::create_dir_all(garden.path().join("inbox/.opencode")).unwrap();
         std::fs::write(garden.path().join("inbox/.opencode/p.ts"), "x").unwrap();
         let (_, msg) = wt.rename("inbox", "journal/archive/inbox").unwrap_err();
+        assert!(msg.starts_with("agent_config_protected:"), "{msg}");
         assert!(
-            msg.contains("journal/archive/inbox/.opencode/p.ts"),
-            "{msg}"
+            msg.contains("inbox/.opencode"),
+            "names the nested config: {msg}"
         );
+        assert!(
+            garden.path().join("inbox/.opencode/p.ts").exists(),
+            "not moved"
+        );
+        assert!(!garden.path().join("journal/archive/inbox").exists());
+        let (_, msg) = wt.remove("inbox").unwrap_err();
+        assert!(msg.starts_with("agent_config_protected:"), "{msg}");
+        assert!(
+            garden.path().join("inbox/.opencode/p.ts").exists(),
+            "not deleted"
+        );
+        std::fs::remove_dir_all(garden.path().join("inbox")).unwrap();
 
         // Ordinary neighbours are untouched by the refusal.
         wt.write("notes/opencode-json.md", b"x\n").unwrap();

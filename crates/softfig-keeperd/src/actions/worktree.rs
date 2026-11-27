@@ -435,6 +435,71 @@ impl<'a> WorkTree<'a> {
         out
     }
 
+    /// Every path at or under `rel`: `rel` itself, then each descendant,
+    /// folders included. [`landings`](Self::landings) lists only files, which
+    /// is what a landing needs; this walk is what a guard that must see a whole
+    /// subtree needs — an empty `inbox/.claude/` is agent config exactly as
+    /// `inbox/.claude/settings.json` is.
+    fn subtree(&self, rel: &str) -> Vec<(String, bool)> {
+        let is_dir = self.is_dir(rel);
+        let mut out = vec![(rel.to_string(), is_dir)];
+        if !is_dir {
+            return out;
+        }
+        let mut stack = vec![rel.to_string()];
+        while let Some(dir) = stack.pop() {
+            for entry in self.read_dir(&dir) {
+                let child = format!("{dir}/{}", entry.name);
+                out.push((child.clone(), entry.is_dir));
+                if entry.is_dir {
+                    stack.push(child);
+                }
+            }
+        }
+        out
+    }
+
+    /// spec-depth §8a for a path that takes its descendants with it: refuse
+    /// when `rel` itself, or anything at or under it, is agent config. The
+    /// named-path check alone ([`agent_config_refusal`]) misses what a
+    /// directory removal or rename actually reaches — `remove("inbox")` would
+    /// otherwise `remove_dir_all` `inbox/.claude/settings.json`, and a folder
+    /// move would carry a nested `.opencode/` to a new home (review 064 D20).
+    fn agent_config_under(&self, rel: &str, what: &str) -> ActionResult {
+        for (path, _) in self.subtree(rel) {
+            agent_config_refusal(&path, what)?;
+        }
+        Ok(())
+    }
+
+    /// Every landing a rename of `from` → `to` writes, held to the guards a
+    /// write there would meet: agent config is refused (spec-depth §8a), and
+    /// each file is measured against the prose budget of the path it *lands*
+    /// on, on the source's own bytes. The landing's budget is not the
+    /// source's — `journal/archive/rules/x.md` is a rule file the depth engine
+    /// injects, so archiving a 4 KB doc into a `rules`-named chapter would land
+    /// an oversized rule past the 1 KB budget that a write there refuses
+    /// (review 064 D20). A landing that already exists is compared against its
+    /// bytes, exactly as [`check_write_bytes`](Self::check_write_bytes) does.
+    fn guard_rename_landings(&self, from: &str, to: &str) -> ActionResult {
+        for (path, is_dir) in self.subtree(from) {
+            let Some(rest) = path.strip_prefix(from) else {
+                continue;
+            };
+            let landing = format!("{to}{rest}");
+            agent_config_refusal(&landing, "rename lands on")?;
+            if is_dir {
+                continue;
+            }
+            let Some(bytes) = self.read(&path) else {
+                continue;
+            };
+            let old = self.read(&landing);
+            prose_budget(&landing, old.as_deref(), &bytes)?;
+        }
+        Ok(())
+    }
+
     /// The first file at or under `rel` (a file or a directory) whose text
     /// satisfies `pred`, with its text.
     fn first_doc_with(
@@ -681,14 +746,8 @@ impl<'a> WorkTree<'a> {
             &Self::canonical_or_refuse(to)?,
         );
         self.check_write(to)?;
-        agent_config_refusal(from, "rename moves")?;
-        if let Some(landing) = self
-            .landings(from, to)
-            .into_iter()
-            .find(|l| softfig_ipc::agents::is_agent_config_rel(l))
-        {
-            agent_config_refusal(&landing, "rename lands on")?;
-        }
+        self.agent_config_under(from, "rename moves")?;
+        self.guard_rename_landings(from, to)?;
         self.guard_agent_depth_rename(from, to)?;
         self.guard_member_rename(from, to)?;
         match self {
@@ -722,7 +781,7 @@ impl<'a> WorkTree<'a> {
     /// a blob, never adds one), so no `refuse_unkeyed_shared` guard is needed.
     pub fn remove(&self, rel: &str) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
-        agent_config_refusal(rel, "removal takes")?;
+        self.agent_config_under(rel, "removal takes")?;
         self.guard_agent_depth_remove(rel)?;
         self.guard_member_removal(rel)?;
         match self {
@@ -1550,6 +1609,120 @@ mod tests {
             .expect("only files directly in rules/");
         wt.write("g/rules.md", over.as_bytes())
             .expect("a rules.md monolith is not a rule file");
+    }
+
+    /// A rename is held to the budget of the path it *lands* on, measured on
+    /// the source's bytes (review 064 D20). `journal/archive/rules/x.md` is a
+    /// rule file the depth engine injects, so archiving a 4 KB doc into a
+    /// `rules`-named chapter would otherwise land an oversized rule past the
+    /// limit a write there refuses; a landing under a budgeted `CLAUDE.md` is
+    /// refused the same way, and a directory move is measured per descendant.
+    #[test]
+    fn a_rename_landing_is_held_to_the_prose_budget_of_where_it_lands() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        let big_rule = format!("# rule\n\n{}", "x".repeat(RULE_FILE_LIMIT));
+        let big_claude = "x".repeat(CLAUDE_MD_PROSE_LIMIT + 1);
+
+        // Unbudgeted where it is, a budgeted rule where it would land.
+        wt.write("notes/001-big.md", big_rule.as_bytes())
+            .expect("notes are not budgeted");
+        let err = wt
+            .rename("notes/001-big.md", "journal/archive/rules/001-big.md")
+            .unwrap_err();
+        assert_eq!(err.0, ErrorKind::BadArgs);
+        assert!(err.1.contains("A rule file holds one rule"), "{}", err.1);
+        assert!(wt.exists("notes/001-big.md"), "nothing moved");
+
+        // A directory move is measured per descendant: the same doc archived
+        // as a chapter lands in a rules folder.
+        std::fs::create_dir_all(garden.path().join("inbox")).unwrap();
+        std::fs::write(garden.path().join("inbox/002-big.md"), &big_rule).unwrap();
+        let err = wt.rename("inbox", "journal/archive/rules").unwrap_err();
+        assert!(
+            err.1.contains("journal/archive/rules/002-big.md"),
+            "{}",
+            err.1
+        );
+        assert!(wt.exists("inbox/002-big.md"), "nothing moved");
+
+        // A budgeted `CLAUDE.md` landing is held to its limit too.
+        wt.write("notes/big.md", big_claude.as_bytes())
+            .expect("not a CLAUDE.md here");
+        let err = wt
+            .rename("notes/big.md", "journal/archive/CLAUDE.md")
+            .unwrap_err();
+        assert!(err.1.contains("A CLAUDE.md routes"), "{}", err.1);
+        assert!(wt.exists("notes/big.md"), "nothing moved");
+
+        // Under both budgets, the same moves land.
+        wt.write("notes/002-small.md", b"# small\n").unwrap();
+        wt.rename("notes/002-small.md", "journal/archive/rules/002-small.md")
+            .expect("a short rule lands");
+        std::fs::create_dir_all(garden.path().join("box")).unwrap();
+        std::fs::write(garden.path().join("box/003-a.md"), b"# a\n").unwrap();
+        wt.rename("box", "journal/archive/box")
+            .expect("an ordinary folder moves");
+        assert!(wt.exists("journal/archive/rules/002-small.md"));
+        assert!(wt.exists("journal/archive/box/003-a.md"));
+        assert!(!wt.exists("box"));
+    }
+
+    /// A path that takes its descendants with it may not take agent config
+    /// (spec-depth §8a, review 064 D20): `remove("inbox")` used to
+    /// `remove_dir_all` an `inbox/.claude/settings.json`, and a folder move
+    /// carried a nested `.opencode/` — or an empty `.claude/` — to a new home.
+    /// The named path alone never names either. An ordinary folder still
+    /// removes and moves.
+    #[test]
+    fn a_removal_or_rename_may_not_take_agent_config_with_it() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+
+        for (nested, label) in [
+            ("inbox/.claude/settings.json", ".claude"),
+            ("inbox/.opencode/plugins/p.ts", ".opencode"),
+            ("inbox/.mcp.json", ".mcp.json"),
+        ] {
+            let path = garden.path().join(nested);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{}").unwrap();
+
+            let err = wt.remove("inbox").unwrap_err();
+            assert!(
+                err.1.starts_with("agent_config_protected:"),
+                "{nested}: {err:?}"
+            );
+            assert!(err.1.contains(label), "{nested}: {err:?}");
+            assert!(path.exists(), "{nested}: nothing deleted");
+
+            let err = wt.rename("inbox", "journal/archive/inbox").unwrap_err();
+            assert!(
+                err.1.starts_with("agent_config_protected:"),
+                "{nested}: {err:?}"
+            );
+            assert!(path.exists(), "{nested}: nothing moved");
+            assert!(!wt.exists("journal/archive/inbox"));
+
+            std::fs::remove_dir_all(garden.path().join("inbox")).unwrap();
+        }
+
+        // An empty agent-config folder is agent config too: the walk is over
+        // paths, not only over files.
+        std::fs::create_dir_all(garden.path().join("inbox/.claude")).unwrap();
+        let err = wt.remove("inbox").unwrap_err();
+        assert!(err.1.contains("inbox/.claude"), "{err:?}");
+        assert!(garden.path().join("inbox/.claude").exists());
+
+        // An ordinary folder still removes and moves.
+        wt.write("notes/001-a.md", b"# a\n").unwrap();
+        wt.rename("notes", "archive/notes")
+            .expect("no agent config inside");
+        wt.remove("archive/notes").expect("no agent config inside");
     }
 
     /// The same worktree-level guard refuses a member's add, change and remove

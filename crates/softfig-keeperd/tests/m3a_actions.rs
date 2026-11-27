@@ -296,6 +296,41 @@ fn archive_rejects_existing_destination() {
     assert_eq!(err_kind(resp), ErrorKind::PathAlreadyExists);
 }
 
+/// Review 064 D20: a rename is held to the budget of the path it lands on. A
+/// `rules`-named archive chapter makes the archived doc a *rule file* the depth
+/// engine injects, so a doc over the 1 KB rule budget is refused there even
+/// though its old home was not budgeted.
+#[test]
+fn archive_rejects_an_oversized_rule_landing() {
+    let fx = Fixture::start();
+    std::fs::create_dir_all(fx.garden.join("inbox")).unwrap();
+    std::fs::write(fx.garden.join("inbox/big.md"), "x".repeat(4096)).unwrap();
+
+    let resp = fx.call(
+        op::ARCHIVE,
+        serde_json::json!({ "src": "inbox/big.md", "archive_name": "rules" }),
+    );
+    let Response::Err { kind, error, .. } = resp else {
+        panic!("expected the rule-budget refusal, got {resp:?}");
+    };
+    assert_eq!(kind, ErrorKind::BadArgs);
+    assert!(error.contains("A rule file holds one rule"), "{error}");
+    assert!(fx.garden.join("inbox/big.md").exists(), "nothing moved");
+    assert!(!fx.garden.join("journal/archive/rules/big.md").exists());
+
+    // A short doc archives into the same chapter.
+    std::fs::write(fx.garden.join("inbox/small.md"), "# one rule\n").unwrap();
+    let resp = fx.call(
+        op::ARCHIVE,
+        serde_json::json!({ "src": "inbox/small.md", "archive_name": "rules" }),
+    );
+    assert_eq!(
+        ok_data(resp)["to"],
+        "journal/archive/rules/small.md",
+        "a short rule lands"
+    );
+}
+
 // ---- add_project ------------------------------------------------------
 
 #[test]
