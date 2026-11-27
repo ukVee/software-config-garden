@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::json;
 use softfig_ipc::{
     ErrorKind, Request, Response, connect,
-    queue_v2::{QueueToml, QUEUE_ARCHIVE_FILE, QUEUE_FILE},
+    queue_v2::{QUEUE_ARCHIVE_FILE, QUEUE_FILE, QueueToml},
     verbs::{ReadFileReply, op},
 };
 use softfig_keeperd::{Daemon, KeeperConfig};
@@ -57,7 +57,10 @@ fn boot(socket: &Path, garden: &Path) -> softfig_keeperd::DaemonHandle {
     let handle = Daemon::new(config).start().expect("keeperd boots");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !socket.exists() {
-        assert!(std::time::Instant::now() < deadline, "socket never appeared");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "socket never appeared"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -76,7 +79,8 @@ fn old_growlightd_socket(keeperd_socket: &Path) -> PathBuf {
 /// the way the real one answers an op (or a protocol version) it does not
 /// know — a `BadArgs` refusal.
 fn old_growlightd(keeperd_socket: &Path) {
-    let listener = UnixListener::bind(old_growlightd_socket(keeperd_socket)).expect("bind old growlightd");
+    let listener =
+        UnixListener::bind(old_growlightd_socket(keeperd_socket)).expect("bind old growlightd");
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
@@ -107,7 +111,10 @@ fn cli(socket: &Path, group: &str, args: &[&str]) -> Output {
     // rather than the live growlightd.
     let old_gl = old_growlightd_socket(socket);
     if group == "queue" {
-        argv.extend_from_slice(&["--growlightd-socket", old_gl.to_str().expect("utf8 socket path")]);
+        argv.extend_from_slice(&[
+            "--growlightd-socket",
+            old_gl.to_str().expect("utf8 socket path"),
+        ]);
     }
     let rest = if args.first() == Some(&group) {
         &args[1..]
@@ -170,9 +177,17 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
     assert!(out.contains("no growlight/backlog/queue.toml"), "{out}");
 
     // project add → the projects table; the duplicate is refused, code first.
-    let out = ok(&cli(&socket, "queue", &["queue", "project", "add", "softfig", "~/p"]));
+    let out = ok(&cli(
+        &socket,
+        "queue",
+        &["queue", "project", "add", "softfig", "~/p"],
+    ));
     assert!(out.contains("softfig"), "{out}");
-    let err = refused(&cli(&socket, "queue", &["queue", "project", "add", "softfig", "~/p"]));
+    let err = refused(&cli(
+        &socket,
+        "queue",
+        &["queue", "project", "add", "softfig", "~/p"],
+    ));
     assert!(err.contains("exists"), "{err}");
     assert_eq!(queue(&socket).projects.len(), 1);
 
@@ -191,8 +206,18 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
         &socket,
         "queue",
         &[
-            "queue", "add", "milestone", "m1", "--project", "softfig", "--title", "M1",
-            "--mission", "do the thing", "--criteria", "done when done",
+            "queue",
+            "add",
+            "milestone",
+            "m1",
+            "--project",
+            "softfig",
+            "--title",
+            "M1",
+            "--mission",
+            "do the thing",
+            "--criteria",
+            "done when done",
         ],
     ));
     assert!(out.contains("feat/m1"), "{out}");
@@ -204,8 +229,18 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
         &socket,
         "queue",
         &[
-            "queue", "add", "task", "t1", "--project", "softfig", "--title", "T1",
-            "--mission", &format!("@{}", mission.display()), "--criteria", "c",
+            "queue",
+            "add",
+            "task",
+            "t1",
+            "--project",
+            "softfig",
+            "--title",
+            "T1",
+            "--mission",
+            &format!("@{}", mission.display()),
+            "--criteria",
+            "c",
         ],
     ));
     assert!(out.contains("T1"), "{out}");
@@ -224,8 +259,19 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
         &socket,
         "queue",
         &[
-            "queue", "add", "milestone", "ghost", "--project", "softfig", "--title", "G",
-            "--mission", "m", "--criteria", "c", "--dry-run",
+            "queue",
+            "add",
+            "milestone",
+            "ghost",
+            "--project",
+            "softfig",
+            "--title",
+            "G",
+            "--mission",
+            "m",
+            "--criteria",
+            "c",
+            "--dry-run",
         ],
     ));
     assert!(out.contains("dry run — nothing written"), "{out}");
@@ -237,7 +283,12 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
     // lane → urgent; the two-lane show renders it in the urgent section.
     ok(&cli(&socket, "queue", &["queue", "lane", "m1", "urgent"]));
     assert_eq!(
-        queue(&socket).entries.iter().find(|e| e.id == "m1").unwrap().lane,
+        queue(&socket)
+            .entries
+            .iter()
+            .find(|e| e.id == "m1")
+            .unwrap()
+            .lane,
         softfig_ipc::queue_v2::Lane::Urgent
     );
     let out = ok(&cli(&socket, "queue", &["queue", "show"]));
@@ -249,7 +300,12 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
     // after links (replaces the list) and a within-lane move.
     ok(&cli(&socket, "queue", &["queue", "after", "m1", &task_id]));
     assert_eq!(
-        queue(&socket).entries.iter().find(|e| e.id == "m1").unwrap().after,
+        queue(&socket)
+            .entries
+            .iter()
+            .find(|e| e.id == "m1")
+            .unwrap()
+            .after,
         vec![task_id.clone()]
     );
     ok(&cli(&socket, "queue", &["queue", "move", "m1", "back"]));
@@ -269,14 +325,22 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
     ))
     .expect("slices.toml parses");
     assert_eq!(s.items.len(), 2);
-    ok(&cli(&socket, "slice", &["slice", "move", "m1", "002", "front"]));
+    ok(&cli(
+        &socket,
+        "slice",
+        &["slice", "move", "m1", "002", "front"],
+    ));
     let s = softfig_ipc::queue_v2::SlicesToml::parse(&read(
         &socket,
         &softfig_ipc::queue_v2::slices_file("m1"),
     ))
     .expect("slices.toml parses");
     assert_eq!(s.items[0].id, "002", "front move reorders");
-    ok(&cli(&socket, "slice", &["slice", "status", "m1", "002", "done"]));
+    ok(&cli(
+        &socket,
+        "slice",
+        &["slice", "status", "m1", "002", "done"],
+    ));
     let s = softfig_ipc::queue_v2::SlicesToml::parse(&read(
         &socket,
         &softfig_ipc::queue_v2::slices_file("m1"),
@@ -286,17 +350,33 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
 
     // status done archives; drop archives with a reason; the archive file
     // reflects both.
-    ok(&cli(&socket, "queue", &["queue", "status", &task_id, "done"]));
-    ok(&cli(&socket, "queue", &["queue", "drop", "m1", "--reason", "superseded"]));
-    assert!(queue(&socket).entries.is_empty(), "both entries left the list");
-    let arch = softfig_ipc::queue_v2::QueueArchiveToml::parse(&read(
+    ok(&cli(
         &socket,
-        QUEUE_ARCHIVE_FILE,
-    ))
-    .expect("queue-archive.toml parses");
-    let t1 = arch.entries.iter().find(|e| e.row.id == task_id).expect("task archived");
+        "queue",
+        &["queue", "status", &task_id, "done"],
+    ));
+    ok(&cli(
+        &socket,
+        "queue",
+        &["queue", "drop", "m1", "--reason", "superseded"],
+    ));
+    assert!(
+        queue(&socket).entries.is_empty(),
+        "both entries left the list"
+    );
+    let arch = softfig_ipc::queue_v2::QueueArchiveToml::parse(&read(&socket, QUEUE_ARCHIVE_FILE))
+        .expect("queue-archive.toml parses");
+    let t1 = arch
+        .entries
+        .iter()
+        .find(|e| e.row.id == task_id)
+        .expect("task archived");
     assert_eq!(t1.final_status, softfig_ipc::queue_v2::FinalStatus::Done);
-    let m1 = arch.entries.iter().find(|e| e.row.id == "m1").expect("m1 archived");
+    let m1 = arch
+        .entries
+        .iter()
+        .find(|e| e.row.id == "m1")
+        .expect("m1 archived");
     assert_eq!(m1.final_status, softfig_ipc::queue_v2::FinalStatus::Dropped);
     assert_eq!(m1.reason.as_deref(), Some("superseded"));
 
@@ -305,21 +385,43 @@ fn the_six_nine_forms_round_trip_through_the_binary() {
         &socket,
         "queue",
         &[
-            "queue", "add", "milestone", "Bad_Name!", "--project", "softfig", "--title", "B",
-            "--mission", "m", "--criteria", "c",
+            "queue",
+            "add",
+            "milestone",
+            "Bad_Name!",
+            "--project",
+            "softfig",
+            "--title",
+            "B",
+            "--mission",
+            "m",
+            "--criteria",
+            "c",
         ],
     ));
     assert!(err.contains("bad_name"), "{err}");
 
     // The restack form: project only, lands in the urgent lane with no branch.
-    ok(&cli(&socket, "queue", &["queue", "add", "restack", "--project", "softfig"]));
+    ok(&cli(
+        &socket,
+        "queue",
+        &["queue", "add", "restack", "--project", "softfig"],
+    ));
     let q = queue(&socket);
-    let restack = q.entries.iter().find(|e| e.kind == softfig_ipc::queue_v2::EntryKind::Restack).expect("restack row");
+    let restack = q
+        .entries
+        .iter()
+        .find(|e| e.kind == softfig_ipc::queue_v2::EntryKind::Restack)
+        .expect("restack row");
     assert_eq!(restack.lane, softfig_ipc::queue_v2::Lane::Urgent);
     assert!(restack.branch.is_empty());
 
     // The CLI grammar itself refuses the daemon-owned words (clap exit 2).
-    let err = refused(&cli(&socket, "queue", &["queue", "status", "001", "active"]));
+    let err = refused(&cli(
+        &socket,
+        "queue",
+        &["queue", "status", "001", "active"],
+    ));
     assert!(err.contains("error") || err.contains("invalid"), "{err}");
 
     handle.shutdown();

@@ -14,18 +14,17 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};
 use softfig_ipc::{
-    runtime_socket_path,
+    Request, runtime_socket_path,
     verbs::{
-        human_age_secs, op, ChainDivergenceInfo, MigrateIntoShareArgs, MigrateIntoShareReply,
-        PendingShareOfferInfo, SharedSubtreeAcceptArgs, SharedSubtreeAcceptReply,
-        SharedSubtreeAddArgs, SharedSubtreeAddReply, SharedSubtreeInfo, SharedSubtreeListReply,
-        SharedSubtreeRemoveArgs, SharedSubtreeRemoveReply, SharedSubtreeToggleArgs,
-        SharedSubtreeToggleReply,
+        ChainDivergenceInfo, MigrateIntoShareArgs, MigrateIntoShareReply, PendingShareOfferInfo,
+        SharedSubtreeAcceptArgs, SharedSubtreeAcceptReply, SharedSubtreeAddArgs,
+        SharedSubtreeAddReply, SharedSubtreeInfo, SharedSubtreeListReply, SharedSubtreeRemoveArgs,
+        SharedSubtreeRemoveReply, SharedSubtreeToggleArgs, SharedSubtreeToggleReply,
+        human_age_secs, op,
     },
-    Request,
 };
 
 #[derive(Subcommand, Debug)]
@@ -155,7 +154,8 @@ fn toggle(args: IdArgs, enable: bool) -> Result<()> {
         op::SHARED_SUBTREE_DISABLE
     };
     let call = serde_json::to_value(SharedSubtreeToggleArgs { id: args.id })?;
-    let reply: SharedSubtreeToggleReply = serde_json::from_value(daemon_call(&socket, op_name, call)?)?;
+    let reply: SharedSubtreeToggleReply =
+        serde_json::from_value(daemon_call(&socket, op_name, call)?)?;
     let state = if reply.enabled { "enabled" } else { "disabled" };
     if reply.changed {
         println!("{state} shared subtree {} on this device", reply.id);
@@ -257,9 +257,10 @@ fn print_subtree(s: &SharedSubtreeInfo) {
     // it solely when this device chose a different path (the divergent-placement
     // case the milestone makes first-class).
     if let Some(rec) = s.recommended_path.as_deref()
-        && rec != s.mount_path {
-            println!("      (sharer recommended {rec})");
-        }
+        && rec != s.mount_path
+    {
+        println!("      (sharer recommended {rec})");
+    }
 }
 
 /// Render a pending share-offer row (M5f slice 006). Read-only surface — accept
@@ -325,12 +326,10 @@ fn divergence_hint(d: &ChainDivergenceInfo) -> String {
              device, or stop sharing it here (softfig shared-subtree remove)"
                 .to_string()
         }
-        ("inbound", _) => {
-            "we hold no membership for this chain, so their pushes are refused: \
+        ("inbound", _) => "we hold no membership for this chain, so their pushes are refused: \
              accept the offer if this share is wanted here, else they should run \
              softfig shared-subtree remove"
-                .to_string()
-        }
+            .to_string(),
         ("outbound", "not-ready") => {
             "their daemon was locked or mid-write; this one retries on its own".to_string()
         }
@@ -352,7 +351,9 @@ fn daemon_call(socket: &Path, op: &str, args: serde_json::Value) -> Result<serde
     let resp = softfig_ipc::call(&mut stream, &req)?;
     match resp.into_result() {
         Ok(v) => Ok(v),
-        Err((kind, message)) => Err(anyhow!("{message}").context(format!("daemon error ({kind:?})"))),
+        Err((kind, message)) => {
+            Err(anyhow!("{message}").context(format!("daemon error ({kind:?})")))
+        }
     }
 }
 
@@ -363,8 +364,7 @@ mod tests {
     fn div(role: &str, reason: &str, terminal: bool) -> ChainDivergenceInfo {
         ChainDivergenceInfo {
             chain: "chain/personal".to_string(),
-            peer: "ecdde932aabb0011223344556677889900aabbccddeeff00112233445566778899"
-                .to_string(),
+            peer: "ecdde932aabb0011223344556677889900aabbccddeeff00112233445566778899".to_string(),
             peer_name: None,
             role: role.to_string(),
             verb: "being rejected by".to_string(),
@@ -381,9 +381,15 @@ mod tests {
         // The live case this task exists for, in one line.
         let line = divergence_line(&div("outbound", "unknown-chain", true), "sillyguy76");
         assert!(line.starts_with("⚠ chain/personal"), "line was: {line}");
-        assert!(line.contains("being rejected by sillyguy76"), "line was: {line}");
+        assert!(
+            line.contains("being rejected by sillyguy76"),
+            "line was: {line}"
+        );
         assert!(line.contains("for 3w"), "line was: {line}");
-        assert!(line.contains("(unknown-chain, 12854 pushes)"), "line was: {line}");
+        assert!(
+            line.contains("(unknown-chain, 12854 pushes)"),
+            "line was: {line}"
+        );
     }
 
     #[test]
@@ -397,8 +403,10 @@ mod tests {
     #[test]
     fn the_hint_names_the_device_that_holds_the_fix() {
         // Outbound: they refuse us, so the fix is a re-share or a local remove.
-        assert!(divergence_hint(&div("outbound", "unknown-chain", true))
-            .contains("shared-subtree remove"));
+        assert!(
+            divergence_hint(&div("outbound", "unknown-chain", true))
+                .contains("shared-subtree remove")
+        );
         // Inbound: we refuse them, so accepting is on this device.
         assert!(divergence_hint(&div("inbound", "unknown-chain", true)).contains("accept"));
     }
@@ -407,6 +415,10 @@ mod tests {
     fn one_push_is_singular() {
         let mut d = div("outbound", "unknown-chain", true);
         d.count = 1;
-        assert!(divergence_line(&d, "p").contains("1 push)"), "{}", divergence_line(&d, "p"));
+        assert!(
+            divergence_line(&d, "p").contains("1 push)"),
+            "{}",
+            divergence_line(&d, "p")
+        );
     }
 }

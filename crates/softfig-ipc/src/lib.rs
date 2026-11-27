@@ -48,30 +48,32 @@ pub mod testing;
 pub mod tz;
 pub mod usage;
 
-pub use baton::{classify_status, parse_baton, BatonDisposition, BatonView};
+pub use baton::{BatonDisposition, BatonView, classify_status, parse_baton};
 pub use fleet::fleet_marker;
-pub use member::{is_safe_member_id, MemberIdentity, MEMBER_ENV, AGENT_ENV, agent_from_env};
+pub use member::{AGENT_ENV, MEMBER_ENV, MemberIdentity, agent_from_env, is_safe_member_id};
 pub use model_choice::{
     Backend, Declaration, DeclaredModels, ModelChoice, ModelList, ModelRuleError, ModelSpec,
     item_doc_candidates, item_doc_candidates_listed, item_model_field, member_default,
     parse_declaration, parse_model_spec, resolve_item_models, validate_declared_subset,
     validate_model_change,
 };
-pub use slot_name::{validate_slot_name, SlotNameError};
 pub use queue_v2::{
-    sub_depth, ArchivedEntry, Entry, EntryKind, EntryStatus, FinalStatus, Lane, Project,
-    QueueArchiveToml, QueueRefusal, QueueToml, QueueV2Error, SliceItem, SliceKind, SliceStatus,
-    SlicesToml,
+    ArchivedEntry, Entry, EntryKind, EntryStatus, FinalStatus, Lane, Project, QueueArchiveToml,
+    QueueRefusal, QueueToml, QueueV2Error, SliceItem, SliceKind, SliceStatus, SlicesToml,
+    sub_depth,
+};
+pub use slot_name::{SlotNameError, validate_slot_name};
+pub use softfig_client::{
+    ClientError, ReconnectError, RetryPolicy, call, call_reconnecting, connect, connect_stream,
+};
+pub use softfig_client::{
+    NoRuntimeDir, growlightd_runtime_socket_path, runtime_dir, runtime_socket_path,
 };
 pub use softfig_client::{client, compat, socket};
-pub use softfig_client::{
-    call, call_reconnecting, connect, connect_stream, ClientError, ReconnectError, RetryPolicy,
-};
-pub use softfig_client::{growlightd_runtime_socket_path, runtime_dir, runtime_socket_path, NoRuntimeDir};
 pub use softfig_protocol_growlightd::growlightd;
-pub use softfig_protocol_keeperd::{proto, verbs, PROTOCOL_VERSION};
 pub use softfig_protocol_keeperd::proto::{ErrorKind, Request, Response};
 pub use softfig_protocol_keeperd::verbs::*;
+pub use softfig_protocol_keeperd::{PROTOCOL_VERSION, proto, verbs};
 
 /// The in-garden config directory (`<garden_root>/config/`) holding the
 /// encrypted, versioned, M5b-backed daemon config files.

@@ -10,8 +10,8 @@ use std::thread;
 use ed25519_dalek::{Signer, SigningKey};
 use softfig_net::proto::frame;
 use softfig_net::{
-    ik_initiator, ik_responder, pair_initiator, pair_responder, ring_path,
-    static_attestation_message, Frame, LocalDevice, Ring,
+    Frame, LocalDevice, Ring, ik_initiator, ik_responder, pair_initiator, pair_responder,
+    ring_path, static_attestation_message,
 };
 
 fn tcp_pair() -> (TcpStream, TcpStream) {

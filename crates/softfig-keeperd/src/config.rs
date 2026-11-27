@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::keeper_toml::{GardenConfig, GrowlightToml, KeeperToml, NetToml, RelayToml, ReplicaToml};
+use crate::keeper_toml::{
+    GardenConfig, GrowlightToml, KeeperToml, NetToml, RelayToml, ReplicaToml,
+};
 
 #[derive(Debug, Clone)]
 pub struct KeeperConfig {
@@ -353,9 +355,11 @@ impl KeeperConfig {
     /// deploy-cache and replica roots share one XDG-resolution policy (absolute
     /// `$XDG_DATA_HOME`, else `$HOME/.local/share`, else a relative `.`).
     pub fn replica_root(&self) -> PathBuf {
-        self.replica_root
-            .clone()
-            .unwrap_or_else(|| softfig_deploy::xdg_data_home().join("softfig").join("peers"))
+        self.replica_root.clone().unwrap_or_else(|| {
+            softfig_deploy::xdg_data_home()
+                .join("softfig")
+                .join("peers")
+        })
     }
 
     /// M4 deploy: the `$HOME` boundary the deploy verbs resolve targets against —
@@ -461,7 +465,10 @@ mod tests {
         // Bootstrap/local fields untouched by the overlay.
         assert_eq!(cfg.state_root.as_deref(), Some(Path::new("/state")));
         assert_eq!(cfg.socket_path.as_deref(), Some(Path::new("/run/sock")));
-        assert!(cfg.growlight.allow_relock, "allow_relock stays from pointer");
+        assert!(
+            cfg.growlight.allow_relock,
+            "allow_relock stays from pointer"
+        );
         assert_eq!(cfg.replica_root.as_deref(), Some(Path::new("/peers")));
     }
 
@@ -472,7 +479,10 @@ mod tests {
         // sweep-fixes 006), so a relative $XDG_DATA_HOME can't make a second
         // frontend classify the daemon's managed symlinks as Conflict. (Slice 005.)
         let cfg = KeeperConfig::new("/garden");
-        assert_eq!(cfg.deploy_cache_root(), softfig_deploy::default_cache_root());
+        assert_eq!(
+            cfg.deploy_cache_root(),
+            softfig_deploy::default_cache_root()
+        );
     }
 
     #[test]
@@ -480,7 +490,9 @@ mod tests {
         let cfg = KeeperConfig::new("/garden");
         assert_eq!(
             cfg.replica_root(),
-            softfig_deploy::xdg_data_home().join("softfig").join("peers")
+            softfig_deploy::xdg_data_home()
+                .join("softfig")
+                .join("peers")
         );
     }
 

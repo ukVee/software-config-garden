@@ -19,8 +19,8 @@
 //! every encrypt/decrypt. Compromise of one sealed file's subkey leaks
 //! only that file (HKDF separation).
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
@@ -312,6 +312,9 @@ mod tests {
             read_master_id(&[LAYER_B_MARKER]),
             Err(VaultError::MalformedBlob)
         ));
-        assert!(matches!(read_master_id(&[]), Err(VaultError::MalformedBlob)));
+        assert!(matches!(
+            read_master_id(&[]),
+            Err(VaultError::MalformedBlob)
+        ));
     }
 }

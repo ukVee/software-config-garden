@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::attest::{verify_static_attestation, KEY_LEN, SIG_LEN};
+use crate::attest::{KEY_LEN, SIG_LEN, verify_static_attestation};
 use crate::error::{NetError, Result};
 
 /// Filename of the ring within `.softfig/`.
@@ -178,7 +178,11 @@ impl Ring {
     /// Add `entry`, or replace an existing row with the same `device_id`
     /// (re-pairing refreshes name / transport key / endpoints). Idempotent.
     pub fn upsert(&mut self, entry: RingEntry) {
-        match self.peers.iter_mut().find(|e| e.device_id == entry.device_id) {
+        match self
+            .peers
+            .iter_mut()
+            .find(|e| e.device_id == entry.device_id)
+        {
             Some(slot) => *slot = entry,
             None => self.peers.push(entry),
         }
@@ -393,9 +397,10 @@ mod tests {
         ring.save(&path).unwrap();
 
         let mut text = fs::read_to_string(&path).unwrap();
-        let good = hex::encode(
-            x25519_dalek::x25519([11u8; 32], x25519_dalek::X25519_BASEPOINT_BYTES),
-        );
+        let good = hex::encode(x25519_dalek::x25519(
+            [11u8; 32],
+            x25519_dalek::X25519_BASEPOINT_BYTES,
+        ));
         let mut bad_bytes = x25519_dalek::x25519([11u8; 32], x25519_dalek::X25519_BASEPOINT_BYTES);
         bad_bytes[0] ^= 0x01;
         text = text.replace(&good, &hex::encode(bad_bytes));

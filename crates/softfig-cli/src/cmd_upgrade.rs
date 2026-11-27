@@ -34,19 +34,21 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use semver::Version;
-use softfig_install::detect::{package_owned, package_owned_message, Distro, Supervisor};
+use softfig_install::detect::{Distro, Supervisor, package_owned, package_owned_message};
 use softfig_install::source;
-use softfig_install::stage::{rollback, stage_and_swap, StageOutcome, PREVIOUS_SET_DIR};
+use softfig_install::stage::{PREVIOUS_SET_DIR, StageOutcome, rollback, stage_and_swap};
 use softfig_ipc::compat::SetReport;
 use softfig_ipc::{
     growlightd_runtime_socket_path, runtime_socket_path,
-    verbs::{op, StatusReply},
+    verbs::{StatusReply, op},
 };
 
-use crate::cmd_daemon::{cycle, stop_daemon, try_daemon_call, CycleArgs, CYCLE_RESTART_TIMEOUT_SECS};
+use crate::cmd_daemon::{
+    CYCLE_RESTART_TIMEOUT_SECS, CycleArgs, cycle, stop_daemon, try_daemon_call,
+};
 
 #[derive(Args, Debug)]
 pub struct UpgradeArgs {
@@ -180,7 +182,9 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
     //     build. soft-fig has no store migration yet — `Db::open` refuses any
     //     `user_version` but its own — so a schema-bumping release would cycle
     //     the daemon into a binary that cannot open the store (report 079).
-    let current_schema = daemon.store_schema.unwrap_or(softfig_store::db::SCHEMA_VERSION);
+    let current_schema = daemon
+        .store_schema
+        .unwrap_or(softfig_store::db::SCHEMA_VERSION);
     check_store_schema(current_schema, declared_store_schema(source.path())?)?;
 
     // 3. Build the program from source (the same build the release workflow
@@ -209,9 +213,16 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
     //    identity; --force re-swaps even an identical identity).
     match stage_and_swap(source.path(), &prefix, args.force)? {
         StageOutcome::Noop { version, .. } => {
-            println!("already at {version} in {} — nothing to swap", prefix.display());
+            println!(
+                "already at {version} in {} — nothing to swap",
+                prefix.display()
+            );
         }
-        StageOutcome::Swapped { version, build_id, from } => {
+        StageOutcome::Swapped {
+            version,
+            build_id,
+            from,
+        } => {
             match from {
                 Some((prev_version, prev_build_id)) if prev_version == version => {
                     println!(
@@ -226,7 +237,10 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
                     );
                 }
                 None => {
-                    println!("installed: {version} (build {build_id}) in {}", prefix.display());
+                    println!(
+                        "installed: {version} (build {build_id}) in {}",
+                        prefix.display()
+                    );
                 }
             }
             println!(
@@ -267,7 +281,10 @@ pub fn run(args: UpgradeArgs) -> Result<()> {
         // absent.
         let unit_managed = supervisor == Supervisor::SystemdUser && keeperd_unit_active();
         stop_daemon(&socket)?;
-        println!("{}", non_cycle_message(no_cycle_reason(supervisor, &daemon), unit_managed));
+        println!(
+            "{}",
+            non_cycle_message(no_cycle_reason(supervisor, &daemon), unit_managed)
+        );
     } else {
         println!("daemon not running — start it with `softfig daemon start`.");
     }
@@ -307,7 +324,10 @@ fn agents_scaffold(prefix: &Path, garden_root: Option<&str>) {
              `{} agents scaffold` after.",
             softfig.display()
         ),
-        Err(e) => println!("agents scaffold could not run ({e}); run `{} agents scaffold` by hand.", softfig.display()),
+        Err(e) => println!(
+            "agents scaffold could not run ({e}); run `{} agents scaffold` by hand.",
+            softfig.display()
+        ),
     }
 }
 
@@ -331,7 +351,10 @@ fn default_prefix() -> PathBuf {
 /// fails is a hard stop: the upgrade must not build a half-updated tree.
 fn pull(source: &Path, no_pull: bool) -> Result<()> {
     if !source.join(".git").is_dir() {
-        println!("not a git checkout — building {source} as-is.", source = source.display());
+        println!(
+            "not a git checkout — building {source} as-is.",
+            source = source.display()
+        );
         return Ok(());
     }
     if no_pull {
@@ -420,8 +443,8 @@ fn declared_version(source: &Path) -> Result<String> {
     let manifest = source.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest)
         .with_context(|| format!("reading {}", manifest.display()))?;
-    let doc: toml::Value = toml::from_str(&text)
-        .with_context(|| format!("parsing {}", manifest.display()))?;
+    let doc: toml::Value =
+        toml::from_str(&text).with_context(|| format!("parsing {}", manifest.display()))?;
     // Every crate here inherits `version.workspace = true`, so the workspace
     // `version` is what the build will produce.
     if let Some(v) = doc
@@ -534,7 +557,12 @@ fn keeperd_unit_active() -> bool {
 fn print_plan(args: &UpgradeArgs, prefix: &Path, recorded: Option<&Path>, socket: &Path) {
     let explicit = args.source.is_some() || args.repo.is_some() || recorded.is_some();
     let described = if explicit {
-        source::describe(args.source.as_deref(), args.repo.as_deref(), args.r#ref.as_deref(), recorded)
+        source::describe(
+            args.source.as_deref(),
+            args.repo.as_deref(),
+            args.r#ref.as_deref(),
+            recorded,
+        )
     } else {
         format!(
             "the newest release newer than {} at {} (looked up when run for real)",
@@ -547,12 +575,29 @@ fn print_plan(args: &UpgradeArgs, prefix: &Path, recorded: Option<&Path>, socket
     println!("dry run — softfig upgrade would:");
     println!("  source        build {described}");
     if args.source.is_some() || recorded.is_some() {
-        println!("  pull          {}", if args.no_pull { "skipped (--no-pull)" } else { "git pull --ff-only" });
+        println!(
+            "  pull          {}",
+            if args.no_pull {
+                "skipped (--no-pull)"
+            } else {
+                "git pull --ff-only"
+            }
+        );
     }
     println!("  check         the support window and the store schema, before the build");
     println!("  build         cargo build --release --locked");
-    println!("  install       swap the set into {} (previous set kept for --rollback)", prefix.display());
-    println!("  migrate       {}", if args.no_migrate { "skipped (--no-migrate)" } else { "finish an unfinished M2a migration" });
+    println!(
+        "  install       swap the set into {} (previous set kept for --rollback)",
+        prefix.display()
+    );
+    println!(
+        "  migrate       {}",
+        if args.no_migrate {
+            "skipped (--no-migrate)"
+        } else {
+            "finish an unfinished M2a migration"
+        }
+    );
     let daemon_plan = if !daemon.running {
         "not running — nothing to cycle".to_string()
     } else if can_cycle(supervisor, &daemon) {
@@ -639,13 +684,21 @@ fn run_migrations(prefix: &Path, garden_root: Option<&str>, socket: &Path) -> Re
 /// A source this can't read is refused rather than guessed.
 fn declared_store_schema(source: &Path) -> Result<u32> {
     let path = source.join("crates/softfig-store/src/db.rs");
-    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     text.lines()
         .find_map(|line| {
-            let rest = line.trim().strip_prefix("pub const SCHEMA_VERSION: u32 =")?;
+            let rest = line
+                .trim()
+                .strip_prefix("pub const SCHEMA_VERSION: u32 =")?;
             rest.trim().trim_end_matches(';').trim().parse().ok()
         })
-        .ok_or_else(|| anyhow::anyhow!("no `pub const SCHEMA_VERSION: u32` in {} — cannot check the store schema", path.display()))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no `pub const SCHEMA_VERSION: u32` in {} — cannot check the store schema",
+                path.display()
+            )
+        })
 }
 
 /// Refuse an upgrade across a store-schema change (report 079).
@@ -662,15 +715,15 @@ fn check_store_schema(current: u32, declared: u32) -> Result<()> {
 
 /// Does a `migrate` status output name a prepared-but-not-finalized garden?
 fn needs_finalize(status: &str) -> bool {
-    status.contains("prepared (or finalized)")
-        && status.contains("run `softfig migrate finalize`")
+    status.contains("prepared (or finalized)") && status.contains("run `softfig migrate finalize`")
 }
 
 /// Run `program args…`, returning combined stdout+stderr.
 fn run_captured(program: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(program).args(args).output().with_context(|| {
-        format!("running {} {}", program.display(), args.join(" "))
-    })?;
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("running {} {}", program.display(), args.join(" ")))?;
     let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&out.stderr));
     if !out.status.success() {
@@ -736,7 +789,7 @@ mod tests {
     use std::thread::JoinHandle;
 
     use serde_json::json;
-    use softfig_ipc::{Request, Response, PROTOCOL_VERSION};
+    use softfig_ipc::{PROTOCOL_VERSION, Request, Response};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
@@ -779,7 +832,9 @@ mod tests {
                         next              fully migrated; nothing to do\n";
         assert!(!needs_finalize(migrated));
         // An unmigrated garden prints neither.
-        assert!(!needs_finalize("phase             unmigrated (no keeper.toml)\n"));
+        assert!(!needs_finalize(
+            "phase             unmigrated (no keeper.toml)\n"
+        ));
     }
 
     // ---- M1: the daemon-state preflight + cycle decision ----
@@ -792,7 +847,9 @@ mod tests {
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
             let req: Request = serde_json::from_str(line.trim_end()).unwrap();
             assert_eq!(req.op, op::STATUS);
             let mut bytes = serde_json::to_vec(&Response::ok(reply)).unwrap();
@@ -867,15 +924,27 @@ mod tests {
     #[test]
     fn can_cycle_requires_supervisor_running_unlocked_and_relock() {
         // The one combination that cycles.
-        assert!(can_cycle(Supervisor::SystemdUser, &state(true, false, true)));
+        assert!(can_cycle(
+            Supervisor::SystemdUser,
+            &state(true, false, true)
+        ));
         // Supervisor::None → no respawn, shutdown path.
         assert!(!can_cycle(Supervisor::None, &state(true, false, true)));
         // Locked → cycle can only resume an unlocked session.
-        assert!(!can_cycle(Supervisor::SystemdUser, &state(true, true, true)));
+        assert!(!can_cycle(
+            Supervisor::SystemdUser,
+            &state(true, true, true)
+        ));
         // Relock disabled → the mint would bail.
-        assert!(!can_cycle(Supervisor::SystemdUser, &state(true, false, false)));
+        assert!(!can_cycle(
+            Supervisor::SystemdUser,
+            &state(true, false, false)
+        ));
         // Not running → nothing to cycle.
-        assert!(!can_cycle(Supervisor::SystemdUser, &state(false, false, true)));
+        assert!(!can_cycle(
+            Supervisor::SystemdUser,
+            &state(false, false, true)
+        ));
     }
 
     #[test]
@@ -910,7 +979,11 @@ mod tests {
     #[test]
     fn declared_version_falls_back_to_the_package_version() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
         assert_eq!(declared_version(dir.path()).unwrap(), "0.1.0");
     }
 
@@ -921,7 +994,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("crates/softfig-store/src");
         std::fs::create_dir_all(&db).unwrap();
-        std::fs::write(db.join("db.rs"), "use x;\n\npub const SCHEMA_VERSION: u32 = 2;\n").unwrap();
+        std::fs::write(
+            db.join("db.rs"),
+            "use x;\n\npub const SCHEMA_VERSION: u32 = 2;\n",
+        )
+        .unwrap();
         assert_eq!(declared_store_schema(dir.path()).unwrap(), 2);
 
         let err = check_store_schema(1, 2).unwrap_err().to_string();
@@ -939,7 +1016,10 @@ mod tests {
     #[test]
     fn this_source_declares_this_builds_store_schema() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        assert_eq!(declared_store_schema(&root).unwrap(), softfig_store::db::SCHEMA_VERSION);
+        assert_eq!(
+            declared_store_schema(&root).unwrap(),
+            softfig_store::db::SCHEMA_VERSION
+        );
     }
 
     /// Report 081 item 8: under the keeperd unit the human only unlocks; a
@@ -947,7 +1027,10 @@ mod tests {
     #[test]
     fn the_non_cycle_message_fits_the_supervisor() {
         let unit = non_cycle_message("the daemon is locked", true);
-        assert!(unit.contains("softfig daemon unlock") && !unit.contains("daemon start"), "{unit}");
+        assert!(
+            unit.contains("softfig daemon unlock") && !unit.contains("daemon start"),
+            "{unit}"
+        );
         let manual = non_cycle_message("no systemd user bus detected", false);
         assert!(manual.contains("softfig daemon start"), "{manual}");
     }
@@ -1007,7 +1090,10 @@ mod tests {
         let err = confirm_upgraded(&socket, "1.0.0-alpha.1").unwrap_err();
         mock.join().unwrap();
         assert!(err.to_string().contains("replaced on disk"), "got: {err}");
-        assert!(err.to_string().contains("cycle the daemon again"), "got: {err}");
+        assert!(
+            err.to_string().contains("cycle the daemon again"),
+            "got: {err}"
+        );
     }
 
     #[test]

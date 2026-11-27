@@ -9,21 +9,21 @@
 //! Reads require Unlocked — decryption needs the session — but never
 //! write, never commit, and never touch the suppression map.
 
-use softfig_vcs::Repo;
 use softfig_fuse::SealedQuery;
+use softfig_ipc::ErrorKind;
 use softfig_ipc::verbs::{
     FileProvenanceArgs, FileProvenanceReply, GrowlightQueueReply, ListTreeArgs, ListTreeReply,
     ProvenanceEntry, ReadFileArgs, ReadFileReply, ReadVersionsArgs, ReadVersionsReply,
     SectionVersion, TreeEntry,
 };
-use softfig_ipc::ErrorKind;
 use softfig_store::{Hash, TreeEntryKind};
+use softfig_vcs::Repo;
 
 use crate::actions::sections::edit;
 use crate::daemon::{Daemon, KeeperError};
 use crate::handlers::{
-    path_to_repo_rel_string, require_unlocked, resolve_path_in_tree, validate_repo_path,
-    HandlerResult,
+    HandlerResult, path_to_repo_rel_string, require_unlocked, resolve_path_in_tree,
+    validate_repo_path,
 };
 use crate::server::err_to_response;
 
@@ -43,9 +43,7 @@ pub fn list_tree(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     // No commits yet → empty garden.
     let tip = match repo.tip().map_err(|e| err_to_response(e.into()))? {
         Some(h) => h,
-        None => {
-            return Ok(serde_json::to_value(ListTreeReply { entries: vec![] }).unwrap())
-        }
+        None => return Ok(serde_json::to_value(ListTreeReply { entries: vec![] }).unwrap()),
     };
     let row = repo
         .db()
@@ -99,8 +97,7 @@ pub fn read_file(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     require_unlocked(&inner)?;
     let garden_root = inner.config.garden_root.clone();
 
-    let abs = validate_repo_path(&garden_root, &args.path)
-        .map_err(|m| (ErrorKind::BadArgs, m))?;
+    let abs = validate_repo_path(&garden_root, &args.path).map_err(|m| (ErrorKind::BadArgs, m))?;
     let rel = path_to_repo_rel_string(&garden_root, &abs)
         .ok_or((ErrorKind::BadArgs, "path outside garden root".into()))?;
 
@@ -156,8 +153,7 @@ pub fn read_versions(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
     require_unlocked(&inner)?;
     let garden_root = inner.config.garden_root.clone();
 
-    let abs = validate_repo_path(&garden_root, &args.path)
-        .map_err(|m| (ErrorKind::BadArgs, m))?;
+    let abs = validate_repo_path(&garden_root, &args.path).map_err(|m| (ErrorKind::BadArgs, m))?;
     let rel = path_to_repo_rel_string(&garden_root, &abs)
         .ok_or((ErrorKind::BadArgs, "path outside garden root".into()))?;
 
@@ -297,7 +293,11 @@ pub fn file_provenance(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
     let tip = match repo.tip().map_err(|e| err_to_response(e.into()))? {
         Some(h) => h,
         None => {
-            return Ok(serde_json::to_value(FileProvenanceReply { path: rel, edits: vec![] }).unwrap())
+            return Ok(serde_json::to_value(FileProvenanceReply {
+                path: rel,
+                edits: vec![],
+            })
+            .unwrap());
         }
     };
 

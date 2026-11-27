@@ -25,10 +25,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use include_dir::{include_dir, Dir, DirEntry};
-use softfig_vcs::Repo;
-use softfig_vault::params::VaultParams;
+use include_dir::{Dir, DirEntry, include_dir};
 use softfig_vault::Vault;
+use softfig_vault::params::VaultParams;
+use softfig_vcs::Repo;
 
 mod keeper_pointer;
 
@@ -43,17 +43,22 @@ pub const ALWAYS_DIRS: &[&str] = &["meta", "journal", "inbox"];
 /// Toggleable top-level concept dirs (the default-on set the user may
 /// trim during `--customize`).
 pub const CONCEPT_DIRS: &[&str] = &[
-    "packages", "services", "os", "input", "hardware", "storage", "audio", "users", "shell",
-    "snapshots", "projects",
+    "packages",
+    "services",
+    "os",
+    "input",
+    "hardware",
+    "storage",
+    "audio",
+    "users",
+    "shell",
+    "snapshots",
+    "projects",
 ];
 
 /// Empty dirs whose `.keep` sentinel must survive into the commit so the
 /// walker (which prunes sentinel-free empty dirs) keeps them.
-const KEEP_DIRS: &[&str] = &[
-    "journal/decisions",
-    "journal/incidents",
-    "journal/archive",
-];
+const KEEP_DIRS: &[&str] = &["journal/decisions", "journal/incidents", "journal/archive"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum OnboardError {
@@ -137,7 +142,10 @@ pub fn plan(opts: &OnboardOptions) -> Result<ScaffoldPlan> {
     for d in KEEP_DIRS {
         let rel = PathBuf::from(d).join(".keep");
         if !files.iter().any(|f| f.path == rel) {
-            files.push(ScaffoldFile { path: rel, contents: Vec::new() });
+            files.push(ScaffoldFile {
+                path: rel,
+                contents: Vec::new(),
+            });
         }
     }
 
@@ -171,7 +179,10 @@ fn is_included(path: &Path, opts: &OnboardOptions) -> bool {
     let Some(include) = &opts.include else {
         return true;
     };
-    let first = path.components().next().and_then(|c| c.as_os_str().to_str());
+    let first = path
+        .components()
+        .next()
+        .and_then(|c| c.as_os_str().to_str());
     match first {
         Some(top) if CONCEPT_DIRS.contains(&top) => include.contains(top),
         _ => true, // top-level file, or an always-on dir
@@ -247,8 +258,12 @@ pub fn onboard_with_params(
     let plan = plan(opts)?;
     apply(&plan, staging.path())?;
 
-    let (_repo, genesis) =
-        Repo::create_fresh(&opts.garden_root, &opts.state_root, staging.path(), &session)?;
+    let (_repo, genesis) = Repo::create_fresh(
+        &opts.garden_root,
+        &opts.state_root,
+        staging.path(),
+        &session,
+    )?;
 
     keeper_pointer::write(&opts.garden_root, &opts.state_root)?;
 

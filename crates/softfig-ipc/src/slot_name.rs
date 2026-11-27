@@ -47,7 +47,10 @@ impl fmt::Display for SlotNameError {
                 write!(f, "slot name may only contain [A-Za-z0-9._-] (got {c:?})")
             }
             SlotNameError::ReservedSuffix => {
-                write!(f, "slot name may not end in `.lock` (Claude's lock dirs use it)")
+                write!(
+                    f,
+                    "slot name may not end in `.lock` (Claude's lock dirs use it)"
+                )
             }
         }
     }
@@ -95,7 +98,10 @@ mod tests {
 
     #[test]
     fn path_separator_is_rejected() {
-        assert!(matches!(validate_slot_name("/bad"), Err(SlotNameError::BadStart)));
+        assert!(matches!(
+            validate_slot_name("/bad"),
+            Err(SlotNameError::BadStart)
+        ));
         assert!(matches!(
             validate_slot_name("sub/dir"),
             Err(SlotNameError::BadChar('/'))
@@ -122,7 +128,10 @@ mod tests {
 
     #[test]
     fn lock_suffix_is_rejected() {
-        assert_eq!(validate_slot_name("slot1.lock"), Err(SlotNameError::ReservedSuffix));
+        assert_eq!(
+            validate_slot_name("slot1.lock"),
+            Err(SlotNameError::ReservedSuffix)
+        );
         assert!(validate_slot_name("lock").is_ok());
         assert!(validate_slot_name("slot1.locked").is_ok());
     }

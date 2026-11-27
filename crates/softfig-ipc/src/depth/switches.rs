@@ -282,7 +282,8 @@ impl Switches {
 /// Set one switch from a TOML value. `Err` names what was wrong with it.
 fn set(sw: &mut Switches, key: &str, v: &Value) -> Result<(), String> {
     fn boolean(v: &Value) -> Result<bool, String> {
-        v.as_bool().ok_or_else(|| format!("expects true or false, got {v}"))
+        v.as_bool()
+            .ok_or_else(|| format!("expects true or false, got {v}"))
     }
     fn count(v: &Value) -> Result<u64, String> {
         v.as_integer()
@@ -290,7 +291,8 @@ fn set(sw: &mut Switches, key: &str, v: &Value) -> Result<(), String> {
             .ok_or_else(|| format!("expects a non-negative integer, got {v}"))
     }
     fn word(v: &Value) -> Result<&str, String> {
-        v.as_str().ok_or_else(|| format!("expects a string, got {v}"))
+        v.as_str()
+            .ok_or_else(|| format!("expects a string, got {v}"))
     }
     match key {
         "enabled" => sw.enabled = boolean(v)?,
@@ -694,11 +696,17 @@ repeat_nudge = false
         let r = cfg.resolve(Harness::Opencode, Some("llm-router/qwen3.6-mtp-96k"));
         // Both model patterns match; the more specific qwen one is applied last.
         assert_eq!(r.switches.detail, Detail::Full);
-        assert_eq!(r.origin["detail"], Layer::Model("llm-router/qwen3.6-*".into()));
+        assert_eq!(
+            r.origin["detail"],
+            Layer::Model("llm-router/qwen3.6-*".into())
+        );
         assert_eq!(r.switches.stop_tokens, 80_000);
         // Only the broad pattern sets repeat_nudge, so it survives.
         assert!(!r.switches.repeat_nudge);
-        assert_eq!(r.origin["repeat_nudge"], Layer::Model("llm-router/*".into()));
+        assert_eq!(
+            r.origin["repeat_nudge"],
+            Layer::Model("llm-router/*".into())
+        );
         assert!(!r.switches.codemode);
         assert_eq!(r.origin["codemode"], Layer::Harness(Harness::Opencode));
         assert_eq!(r.origin["enabled"], Layer::Depth);
@@ -743,7 +751,10 @@ repeat_nudge = false
             cfg.context,
             vec![
                 ("growlight/".into(), Provider::GrowlightStatus),
-                ("growlight/backlog/milestones/*/".into(), Provider::ItemBrief),
+                (
+                    "growlight/backlog/milestones/*/".into(),
+                    Provider::ItemBrief
+                ),
             ]
         );
     }
@@ -751,12 +762,18 @@ repeat_nudge = false
     #[test]
     fn typos_are_errors_that_name_the_table_and_key() {
         for (doc, needle) in [
-            ("[depth]\nwrite_gaurd = false\n", "[depth] write_gaurd is not a switch"),
+            (
+                "[depth]\nwrite_gaurd = false\n",
+                "[depth] write_gaurd is not a switch",
+            ),
             (
                 "[depth.harness.opencode]\ndetail = \"ful\"\n",
                 "[depth.harness.opencode] detail unknown detail \"ful\"",
             ),
-            ("[depth.harness.codex]\ndetail = \"lean\"\n", "[depth.harness.codex]: unknown harness"),
+            (
+                "[depth.harness.codex]\ndetail = \"lean\"\n",
+                "[depth.harness.codex]: unknown harness",
+            ),
             (
                 "[depth.model.\"x/*\"]\nstop_tokens = -1\n",
                 "[depth.model.\"x/*\"] stop_tokens expects a non-negative integer",
@@ -765,7 +782,10 @@ repeat_nudge = false
                 "[depth.harness.claude]\ncontext_budget = \"pct\"\n",
                 "unknown budget \"pct\"",
             ),
-            ("[depth]\nenabled = \"yes\"\n", "[depth] enabled expects true or false"),
+            (
+                "[depth]\nenabled = \"yes\"\n",
+                "[depth] enabled expects true or false",
+            ),
             (
                 "[depth.context]\n\"growlight/\" = \"run-this\"\n",
                 "[depth.context] \"growlight/\": unknown provider \"run-this\"",
@@ -822,22 +842,41 @@ repeat_nudge = false
         assert_eq!(qwen.switches.stop(), Some(82_304));
         assert_eq!(qwen.switches.warn(), Some(72_304));
         assert!(!qwen.switches.auto_roll);
-        assert_eq!(qwen.origin["window"], Layer::Model("llm-router/qwen3.6-*".into()));
-        assert!(qwen.rows().contains(&("window", "98304".into(), &Layer::Model("llm-router/qwen3.6-*".into()))));
+        assert_eq!(
+            qwen.origin["window"],
+            Layer::Model("llm-router/qwen3.6-*".into())
+        );
+        assert!(qwen.rows().contains(&(
+            "window",
+            "98304".into(),
+            &Layer::Model("llm-router/qwen3.6-*".into())
+        )));
 
         // Another model keeps the flat stop; the row says there is no window.
-        let flash = cfg.resolve(Harness::Opencode, Some("deepseek/deepseek-flash")).switches;
-        assert_eq!((flash.window, flash.stop(), flash.warn()), (None, Some(100_000), Some(90_000)));
+        let flash = cfg
+            .resolve(Harness::Opencode, Some("deepseek/deepseek-flash"))
+            .switches;
+        assert_eq!(
+            (flash.window, flash.stop(), flash.warn()),
+            (None, Some(100_000), Some(90_000))
+        );
         assert_eq!(get(&flash, "window").as_deref(), Some("-"));
 
         // Claude Code budgets by tokens too (owner, 2026-11-26), but a hook can't
         // start a session, so it never auto-rolls.
         let claude = Switches::defaults_for(Harness::Claude);
-        assert_eq!((claude.stop(), claude.warn(), claude.auto_roll), (Some(100_000), Some(90_000), false));
+        assert_eq!(
+            (claude.stop(), claude.warn(), claude.auto_roll),
+            (Some(100_000), Some(90_000), false)
+        );
         assert!(Switches::defaults_for(Harness::Opencode).auto_roll);
 
         let err = DepthConfig::parse("[depth.model.\"x/*\"]\nwindow = 0\n").unwrap_err();
-        assert!(err.to_string().contains("window expects a positive token count"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("window expects a positive token count"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -861,20 +900,39 @@ stop_tokens = 400000
         .unwrap();
         let at = |h, m| cfg.resolve(h, Some(m)).switches;
         let qwen = at(Harness::Opencode, "llm-router/qwen3.6-128k-ub2048");
-        assert_eq!((qwen.stop(), qwen.roll_point()), (Some(100_000), None), "under 200k: work to the stop");
+        assert_eq!(
+            (qwen.stop(), qwen.roll_point()),
+            (Some(100_000), None),
+            "under 200k: work to the stop"
+        );
         let small = at(Harness::Opencode, "llm-router/qwen3.6-mtp-96k-ub1024");
-        assert_eq!((small.stop(), small.roll_point()), (Some(82_304), None), "window − 16k");
+        assert_eq!(
+            (small.stop(), small.roll_point()),
+            (Some(82_304), None),
+            "window − 16k"
+        );
         let pro = at(Harness::Opencode, "deepseek/deepseek-v4-pro");
-        assert_eq!((pro.stop(), pro.roll_point()), (Some(200_000), Some(100_000)), "exactly 200k counts");
+        assert_eq!(
+            (pro.stop(), pro.roll_point()),
+            (Some(200_000), Some(100_000)),
+            "exactly 200k counts"
+        );
         let sonnet = at(Harness::Claude, "claude:claude-sonnet-5-5");
-        assert_eq!((sonnet.stop(), sonnet.roll_point(), sonnet.warn()), (Some(400_000), Some(200_000), Some(390_000)));
+        assert_eq!(
+            (sonnet.stop(), sonnet.roll_point(), sonnet.warn()),
+            (Some(400_000), Some(200_000), Some(390_000))
+        );
 
         assert_eq!(qwen.notify_band(0), Some(0));
         assert_eq!(qwen.notify_band(4_999), Some(0));
         assert_eq!(qwen.notify_band(5_000), Some(5));
         assert_eq!(qwen.notify_band(47_300), Some(45));
         assert_eq!(qwen.notify_band(100_000), Some(100));
-        assert_eq!(qwen.notify_band(123_000), Some(120), "past the stop keeps counting");
+        assert_eq!(
+            qwen.notify_band(123_000),
+            Some(120),
+            "past the stop keeps counting"
+        );
         let mut off = qwen.clone();
         off.notify_percent = 0;
         assert_eq!(off.notify_band(50_000), None);
@@ -884,8 +942,14 @@ stop_tokens = 400000
         assert_eq!(ten.roll_point(), Some(70_000));
 
         for (doc, needle) in [
-            ("[depth]\nearly_roll_percent = 0\n", "early_roll_percent expects a percentage from 1 to 100"),
-            ("[depth]\nnotify_percent = 101\n", "notify_percent expects a percentage from 0 (off) to 100"),
+            (
+                "[depth]\nearly_roll_percent = 0\n",
+                "early_roll_percent expects a percentage from 1 to 100",
+            ),
+            (
+                "[depth]\nnotify_percent = 101\n",
+                "notify_percent expects a percentage from 0 (off) to 100",
+            ),
         ] {
             let err = DepthConfig::parse(doc).unwrap_err().to_string();
             assert!(err.contains(needle), "{err}");
@@ -898,17 +962,27 @@ stop_tokens = 400000
         let r = cfg.resolve(Harness::Opencode, Some("llm-router/qwen3.6-x"));
         let rows = r.rows();
         assert_eq!(rows.len(), SWITCH_NAMES.len());
-        assert!(rows.contains(&("detail", "\"full\"".into(), &Layer::Model("llm-router/qwen3.6-*".into()))));
+        assert!(rows.contains(&(
+            "detail",
+            "\"full\"".into(),
+            &Layer::Model("llm-router/qwen3.6-*".into())
+        )));
         assert_eq!(
             Layer::Model("llm-router/qwen3.6-*".into()).to_string(),
             "[depth.model.\"llm-router/qwen3.6-*\"]"
         );
-        assert_eq!(Layer::Harness(Harness::Claude).to_string(), "[depth.harness.claude]");
+        assert_eq!(
+            Layer::Harness(Harness::Claude).to_string(),
+            "[depth.harness.claude]"
+        );
     }
 
     #[test]
     fn glob_matches_whole_strings_with_star_spanning_slashes() {
-        assert!(glob("llm-router/qwen3.6-*", "llm-router/qwen3.6-mtp-96k-ub1024"));
+        assert!(glob(
+            "llm-router/qwen3.6-*",
+            "llm-router/qwen3.6-mtp-96k-ub1024"
+        ));
         assert!(glob("*", ""));
         assert!(glob("*/*", "a/b/c"));
         assert!(glob("a*c", "abbbc"));

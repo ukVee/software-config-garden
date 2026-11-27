@@ -205,8 +205,8 @@ mod tests {
     //! with each enabled shared chain grafted at its mount prefix. Headless
     //! (Db-backed, no `/dev/fuse`); the live union render is a deferred smoke.
     use super::*;
-    use softfig_vcs::{walk, Chain, ChainRegistry, Intent, Repo};
-    use softfig_vault::{params::VaultParams, Vault};
+    use softfig_vault::{Vault, params::VaultParams};
+    use softfig_vcs::{Chain, ChainRegistry, Intent, Repo, walk};
 
     const PASS: &[u8] = b"correct horse battery staple";
     const B_REF: &str = "chain-b";
@@ -312,7 +312,9 @@ mod tests {
         for d in ["a", "a/b", "ab", "a-b", "z"] {
             view.by_path.insert(PathBuf::from(d), dir());
         }
-        for f in ["a/b.txt", "a/b/c.md", "a/c.md", "a.txt", "a-b/x.md", "ab/y.md", "z/a.md"] {
+        for f in [
+            "a/b.txt", "a/b/c.md", "a/c.md", "a.txt", "a-b/x.md", "ab/y.md", "z/a.md",
+        ] {
             view.by_path.insert(PathBuf::from(f), blob(f));
         }
         let full_scan = |dir: &Path| -> Vec<PathBuf> {
@@ -327,7 +329,10 @@ mod tests {
             let got: Vec<PathBuf> = view.children(d).map(|(p, _)| p.to_path_buf()).collect();
             assert_eq!(got, full_scan(d), "children of {d:?}");
         }
-        let root: Vec<_> = view.children(Path::new("")).map(|(p, _)| p.to_path_buf()).collect();
+        let root: Vec<_> = view
+            .children(Path::new(""))
+            .map(|(p, _)| p.to_path_buf())
+            .collect();
         assert_eq!(
             root,
             ["a", "a-b", "a.txt", "ab", "z"].map(PathBuf::from).to_vec(),

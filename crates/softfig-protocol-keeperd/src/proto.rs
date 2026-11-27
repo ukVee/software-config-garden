@@ -95,10 +95,7 @@ pub enum Response {
 
 impl Response {
     pub fn ok(data: Value) -> Self {
-        Response::Ok {
-            ok: OkTrue,
-            data,
-        }
+        Response::Ok { ok: OkTrue, data }
     }
 
     pub fn err(kind: ErrorKind, error: impl Into<String>) -> Self {
@@ -314,9 +311,15 @@ mod tests {
         assert_eq!(back.member, None);
 
         let stamped = Request::new("patch_file", serde_json::json!({})).with_member(Some("c"));
-        let back: Request = serde_json::from_str(&serde_json::to_string(&stamped).unwrap()).unwrap();
+        let back: Request =
+            serde_json::from_str(&serde_json::to_string(&stamped).unwrap()).unwrap();
         assert_eq!(back.member.as_deref(), Some("c"));
-        assert_eq!(Request::new("x", serde_json::json!({})).with_member(None).member, None);
+        assert_eq!(
+            Request::new("x", serde_json::json!({}))
+                .with_member(None)
+                .member,
+            None
+        );
     }
 
     /// The `agent` stamp rides the wire like `member`: absent for a human (the

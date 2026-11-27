@@ -132,7 +132,12 @@ fn read_response_by(stream: &mut UnixStream, deadline: Instant) -> Result<Respon
         let left = deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "no complete reply before the deadline"))?;
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "no complete reply before the deadline",
+                )
+            })?;
         stream.set_read_timeout(Some(left))?;
         match stream.read(&mut chunk) {
             Ok(0) if buf.is_empty() => return Err(ClientError::UnexpectedEof),
@@ -147,10 +152,7 @@ fn read_response_by(stream: &mut UnixStream, deadline: Instant) -> Result<Respon
 
 /// Convenience: call + unwrap to the data payload, mapping daemon errors
 /// to `ClientError::Daemon`.
-pub fn call_data(
-    stream: &mut UnixStream,
-    req: &Request,
-) -> Result<serde_json::Value, ClientError> {
+pub fn call_data(stream: &mut UnixStream, req: &Request) -> Result<serde_json::Value, ClientError> {
     let resp = call(stream, req)?;
     match resp.into_result() {
         Ok(v) => Ok(v),

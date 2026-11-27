@@ -11,10 +11,10 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
 use softfig_vcs::{Intent, Repo};
 
 const PASS: &[u8] = b"correct horse battery staple";
@@ -34,7 +34,11 @@ fn init_vault_at(garden: &Path) -> VaultSession {
 }
 
 fn edit_intent(summary: &str) -> Intent {
-    Intent::new("memory_edit", serde_json::json!({ "summary": summary, "files": [] })).unwrap()
+    Intent::new(
+        "memory_edit",
+        serde_json::json!({ "summary": summary, "files": [] }),
+    )
+    .unwrap()
 }
 
 fn commit_count(repo: &Repo) -> usize {
@@ -168,7 +172,10 @@ fn commit_over_tree_skips_the_tip_s_own_tree() {
         )
         .unwrap();
 
-    assert!(outcome.is_no_op(), "re-authoring our own tree must not commit");
+    assert!(
+        outcome.is_no_op(),
+        "re-authoring our own tree must not commit"
+    );
     assert_eq!(outcome.hash, genesis);
     assert_eq!(commit_count(&repo), before);
 }

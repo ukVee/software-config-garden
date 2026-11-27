@@ -91,11 +91,7 @@ pub fn start(daemon: Daemon) -> Result<DaemonHandle> {
     })
 }
 
-fn accept_loop(
-    listener: UnixListener,
-    daemon: Daemon,
-    socket_path: PathBuf,
-) -> Result<()> {
+fn accept_loop(listener: UnixListener, daemon: Daemon, socket_path: PathBuf) -> Result<()> {
     loop {
         if daemon.state() == State::Stopping {
             break;
@@ -245,7 +241,11 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
     if req.v != softfig_ipc::PROTOCOL_VERSION {
         return Response::err(
             ErrorKind::BadArgs,
-            format!("unsupported protocol version {} (want {})", req.v, softfig_ipc::PROTOCOL_VERSION),
+            format!(
+                "unsupported protocol version {} (want {})",
+                req.v,
+                softfig_ipc::PROTOCOL_VERSION
+            ),
         );
     }
 
@@ -255,12 +255,13 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
     // A stamp that can't name a member is refused — a garbled member must not
     // be served as a human, the same fail-closed rule softfig-mcp applies.
     if let Some(member) = req.member.as_deref()
-        && !softfig_ipc::is_safe_member_id(member) {
-            return Response::err(
-                ErrorKind::BadArgs,
-                format!("request member {member:?} is not a safe member id"),
-            );
-        }
+        && !softfig_ipc::is_safe_member_id(member)
+    {
+        return Response::err(
+            ErrorKind::BadArgs,
+            format!("request member {member:?} is not a safe member id"),
+        );
+    }
     let member = match crate::caller::resolve(req.member.as_deref(), connection) {
         Ok(member) => member,
         Err(refused) => return Response::err(ErrorKind::BadArgs, refused),
@@ -277,7 +278,9 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
             format!(
                 "{} — {} (spec-growlight-queue §6.7). Fleet member {member} may post_message \
                  @human instead",
-                softfig_ipc::queue_v2::QueueRefusal::MemberNotAllowed { verb: req.op.clone() },
+                softfig_ipc::queue_v2::QueueRefusal::MemberNotAllowed {
+                    verb: req.op.clone()
+                },
                 softfig_ipc::member::HUMAN_QUEUE_VERB_WHY,
             ),
         );
@@ -401,10 +404,7 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
         op::DEPLOY_PLAN => crate::deploy::deploy_plan(daemon, req.args),
         op::DEPLOY_APPLY => crate::deploy::deploy_apply(daemon, req.args),
         op::SHUTDOWN => handlers::shutdown(daemon, req.args),
-        other => Err((
-            ErrorKind::BadArgs,
-            format!("unknown op {other:?}"),
-        )),
+        other => Err((ErrorKind::BadArgs, format!("unknown op {other:?}"))),
     };
 
     // M5e part 3a: a successful local authoring write stamps the activity window,
@@ -471,7 +471,10 @@ mod tests {
     fn a_request_from_another_build_is_refused() {
         let (_g, daemon) = unlocked();
         let mut req = Request::new(softfig_ipc::op::LOG, serde_json::json!({}));
-        assert!(matches!(dispatch(&daemon, req.clone(), None), Response::Ok { .. }), "same build");
+        assert!(
+            matches!(dispatch(&daemon, req.clone(), None), Response::Ok { .. }),
+            "same build"
+        );
         req.binary_version = Some("0.0.1".into());
         let (kind, msg) = err_of(dispatch(&daemon, req.clone(), None));
         assert_eq!(kind, ErrorKind::VersionMismatch);
@@ -480,7 +483,10 @@ mod tests {
             "{msg}"
         );
         req.binary_version = None;
-        assert!(matches!(dispatch(&daemon, req, None), Response::Ok { .. }), "unstamped");
+        assert!(
+            matches!(dispatch(&daemon, req, None), Response::Ok { .. }),
+            "unstamped"
+        );
     }
 
     /// The lifecycle ops are never refused for the build: `daemon cycle` and
@@ -501,8 +507,14 @@ mod tests {
     #[test]
     fn status_reports_every_axis() {
         let (_g, daemon) = unlocked();
-        let resp = dispatch(&daemon, Request::new(softfig_ipc::op::STATUS, serde_json::json!({})), None);
-        let Response::Ok { data, .. } = resp else { panic!("{resp:?}") };
+        let resp = dispatch(
+            &daemon,
+            Request::new(softfig_ipc::op::STATUS, serde_json::json!({})),
+            None,
+        );
+        let Response::Ok { data, .. } = resp else {
+            panic!("{resp:?}")
+        };
         let reply: StatusReply = serde_json::from_value(data).unwrap();
         let axes = reply.axes.as_ref().expect("axes");
         assert_eq!(axes.binary, softfig_ipc::compat::binary_version());
@@ -521,7 +533,8 @@ mod tests {
     #[test]
     fn a_garbled_member_stamp_is_refused() {
         let (_g, daemon) = unlocked();
-        let req = Request::new(softfig_ipc::op::STATUS, serde_json::json!({})).with_member(Some("../x"));
+        let req =
+            Request::new(softfig_ipc::op::STATUS, serde_json::json!({})).with_member(Some("../x"));
         let (kind, msg) = err_of(dispatch(&daemon, req, None));
         assert_eq!(kind, ErrorKind::BadArgs);
         assert!(msg.contains("not a safe member id"), "{msg}");
@@ -537,11 +550,23 @@ mod tests {
             "path": "growlight/backlog/milestones/m/slices/001-a.md",
             "content": "# a\n\n> Model: claude\n",
         });
-        let member = Request::new(softfig_ipc::op::REPLACE_FILE, args.clone()).with_member(Some("c"));
+        let member =
+            Request::new(softfig_ipc::op::REPLACE_FILE, args.clone()).with_member(Some("c"));
         let (_, msg) = err_of(dispatch(&daemon, member, None));
-        assert!(msg.starts_with("field_not_allowed:") && msg.contains("member c"), "{msg}");
-        assert_eq!(crate::caller::member(), None, "the scope ended with the request");
-        let human = dispatch(&daemon, Request::new(softfig_ipc::op::REPLACE_FILE, args), None);
+        assert!(
+            msg.starts_with("field_not_allowed:") && msg.contains("member c"),
+            "{msg}"
+        );
+        assert_eq!(
+            crate::caller::member(),
+            None,
+            "the scope ended with the request"
+        );
+        let human = dispatch(
+            &daemon,
+            Request::new(softfig_ipc::op::REPLACE_FILE, args),
+            None,
+        );
         assert!(matches!(human, Response::Ok { .. }), "{human:?}");
     }
 
@@ -590,7 +615,8 @@ mod tests {
         const TOML: &str = "config/growlight.toml";
         const DOC: &str = "config/README.md";
         let (_g, daemon) = unlocked();
-        let human = |op: &str, args: serde_json::Value| dispatch(&daemon, Request::new(op, args), None);
+        let human =
+            |op: &str, args: serde_json::Value| dispatch(&daemon, Request::new(op, args), None);
         let member = |op: &str, args: serde_json::Value| {
             dispatch(&daemon, Request::new(op, args).with_member(Some("c")), None)
         };
@@ -601,18 +627,36 @@ mod tests {
         let seed = "[schedule]\nenabled = true\nwindows = [\"23:00-07:00\"]\n";
         let widened = seed.replace("23:00-07:00", "00:00-00:00");
         let ok = |resp: Response| assert!(matches!(resp, Response::Ok { .. }), "{resp:?}");
-        ok(human(op::REPLACE_FILE, serde_json::json!({ "path": TOML, "content": seed })));
-        ok(human(op::REPLACE_FILE, serde_json::json!({ "path": DOC, "content": "# cfg\n\n## a\n\nbody\n" })));
+        ok(human(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": TOML, "content": seed }),
+        ));
+        ok(human(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": DOC, "content": "# cfg\n\n## a\n\nbody\n" }),
+        ));
 
         let patch = serde_json::json!({ "path": TOML, "old": "23:00-07:00", "new": "00:00-00:00" });
         let attempts = [
-            ("replace_file", member(op::REPLACE_FILE, serde_json::json!({ "path": TOML, "content": widened }))),
+            (
+                "replace_file",
+                member(
+                    op::REPLACE_FILE,
+                    serde_json::json!({ "path": TOML, "content": widened }),
+                ),
+            ),
             ("patch_file", member(op::PATCH_FILE, patch.clone())),
             (
                 "edit_section",
-                member(op::EDIT_SECTION, serde_json::json!({ "path": DOC, "heading": "a", "body": "x\n" })),
+                member(
+                    op::EDIT_SECTION,
+                    serde_json::json!({ "path": DOC, "heading": "a", "body": "x\n" }),
+                ),
             ),
-            ("unlink", member(op::UNLINK, serde_json::json!({ "path": TOML }))),
+            (
+                "unlink",
+                member(op::UNLINK, serde_json::json!({ "path": TOML })),
+            ),
             (
                 "batch",
                 member(
@@ -622,32 +666,56 @@ mod tests {
             ),
             (
                 "replace_file creating",
-                member(op::REPLACE_FILE, serde_json::json!({ "path": "config/pricing.toml", "content": "x = 1\n" })),
+                member(
+                    op::REPLACE_FILE,
+                    serde_json::json!({ "path": "config/pricing.toml", "content": "x = 1\n" }),
+                ),
             ),
         ];
         for (verb, resp) in attempts {
             let (_, msg) = err_of(resp);
             // `batch` wraps its sub-op's refusal ("batch op[0] … failed: …").
-            assert!(msg.contains("member_not_allowed:") && msg.contains("member c"), "{verb}: {msg}");
+            assert!(
+                msg.contains("member_not_allowed:") && msg.contains("member c"),
+                "{verb}: {msg}"
+            );
         }
-        assert_eq!(read(TOML).as_deref(), Some(seed), "every refusal left the config untouched");
+        assert_eq!(
+            read(TOML).as_deref(),
+            Some(seed),
+            "every refusal left the config untouched"
+        );
         assert_eq!(read(DOC).as_deref(), Some("# cfg\n\n## a\n\nbody\n"));
-        assert_eq!(read("config/pricing.toml"), None, "a refused create wrote nothing");
+        assert_eq!(
+            read("config/pricing.toml"),
+            None,
+            "a refused create wrote nothing"
+        );
 
         // A refused batch op never follows an op that already landed.
         let mixed = serde_json::json!({ "ops": [
             { "op": "patch_file", "args": { "path": "projects/p/notes/001-x.md", "old": "a", "new": "b" } },
             { "op": "patch_file", "args": patch.clone() },
         ] });
-        ok(human(op::REPLACE_FILE, serde_json::json!({ "path": "projects/p/notes/001-x.md", "content": "a\n" })));
+        ok(human(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": "projects/p/notes/001-x.md", "content": "a\n" }),
+        ));
         let (_, msg) = err_of(member(op::BATCH, mixed));
         assert!(msg.contains("member_not_allowed:"), "{msg}");
-        assert_eq!(read("projects/p/notes/001-x.md").as_deref(), Some("a\n"), "the whole batch refused");
+        assert_eq!(
+            read("projects/p/notes/001-x.md").as_deref(),
+            Some("a\n"),
+            "the whole batch refused"
+        );
 
         // The same calls without the stamp are a human's, and land.
         ok(human(op::PATCH_FILE, patch));
         assert_eq!(read(TOML).as_deref(), Some(widened.as_str()));
-        ok(human(op::EDIT_SECTION, serde_json::json!({ "path": DOC, "heading": "a", "body": "x\n" })));
+        ok(human(
+            op::EDIT_SECTION,
+            serde_json::json!({ "path": DOC, "heading": "a", "body": "x\n" }),
+        ));
         ok(human(op::UNLINK, serde_json::json!({ "path": TOML })));
     }
 
@@ -660,7 +728,10 @@ mod tests {
         let seed = "[schedule]\nenabled = true\n";
         let resp = dispatch(
             &daemon,
-            Request::new(op::REPLACE_FILE, serde_json::json!({ "path": "config/growlight.toml", "content": seed })),
+            Request::new(
+                op::REPLACE_FILE,
+                serde_json::json!({ "path": "config/growlight.toml", "content": seed }),
+            ),
             None,
         );
         assert!(matches!(resp, Response::Ok { .. }), "{resp:?}");
@@ -680,8 +751,14 @@ mod tests {
         assert!(matches!(resp, Response::Ok { .. }), "{resp:?}");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        assert_eq!(wt.read_to_string("projects/p/notes/001-x.md").as_deref(), Some("# noted\n"));
-        assert_eq!(wt.read_to_string("config/growlight.toml").as_deref(), Some(seed));
+        assert_eq!(
+            wt.read_to_string("projects/p/notes/001-x.md").as_deref(),
+            Some("# noted\n")
+        );
+        assert_eq!(
+            wt.read_to_string("config/growlight.toml").as_deref(),
+            Some(seed)
+        );
     }
 
     /// A member's `slice_insert` is relayed to growlightd as a member call
@@ -697,7 +774,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
             let reply = Response::ok(serde_json::json!({ "relayed": true }));
             let mut bytes = serde_json::to_vec(&reply).unwrap();
             bytes.push(b'\n');
@@ -707,17 +786,30 @@ mod tests {
         let args = serde_json::json!({ "milestone": "m", "slug": "found", "body": "work" });
         let req = Request::new(softfig_ipc::op::SLICE_INSERT, args.clone()).with_member(Some("c"));
         let resp = dispatch(&daemon, req, None);
-        assert!(matches!(&resp, Response::Ok { data, .. } if data["relayed"] == true), "{resp:?}");
+        assert!(
+            matches!(&resp, Response::Ok { data, .. } if data["relayed"] == true),
+            "{resp:?}"
+        );
         let relayed = server.join().unwrap();
         assert_eq!(relayed.op, softfig_ipc::growlightd::op::MEMBER_SLICE_INSERT);
-        assert_eq!(relayed.member, None, "growlightd reads the identity from the envelope");
+        assert_eq!(
+            relayed.member, None,
+            "growlightd reads the identity from the envelope"
+        );
         let call: MemberCall<SliceInsertArgs> = serde_json::from_value(relayed.args).unwrap();
         assert_eq!(call.member.as_deref(), Some("c"));
-        assert_eq!((call.args.milestone.as_str(), call.args.slug.as_str()), ("m", "found"));
+        assert_eq!(
+            (call.args.milestone.as_str(), call.args.slug.as_str()),
+            ("m", "found")
+        );
 
         // The human path never dials growlightd: the listener is gone, and
         // keeperd answers from its own v2 state (here: no queue at all).
-        let human = dispatch(&daemon, Request::new(softfig_ipc::op::SLICE_INSERT, args), None);
+        let human = dispatch(
+            &daemon,
+            Request::new(softfig_ipc::op::SLICE_INSERT, args),
+            None,
+        );
         let (_, msg) = err_of(human);
         assert!(!msg.contains("growlightd"), "{msg}");
         let inner = daemon.inner.lock().unwrap();
@@ -732,11 +824,19 @@ mod tests {
     #[test]
     fn an_unstamped_call_from_a_member_scope_is_refused_the_human_queue_verbs() {
         let (_g, daemon) = unlocked();
-        let args = serde_json::json!({ "name": "softfig", "repo": "~/x", "id": "e", "fleet": true });
+        let args =
+            serde_json::json!({ "name": "softfig", "repo": "~/x", "id": "e", "fleet": true });
         for verb in softfig_ipc::member::HUMAN_QUEUE_VERBS {
-            let (kind, msg) = err_of(dispatch(&daemon, Request::new(verb, args.clone()), Some("qa")));
+            let (kind, msg) = err_of(dispatch(
+                &daemon,
+                Request::new(verb, args.clone()),
+                Some("qa"),
+            ));
             assert_eq!(kind, ErrorKind::BadArgs, "{verb}");
-            assert!(msg.starts_with("member_not_allowed:") && msg.contains(verb), "{verb}: {msg}");
+            assert!(
+                msg.starts_with("member_not_allowed:") && msg.contains(verb),
+                "{verb}: {msg}"
+            );
             assert!(msg.contains("member qa"), "{verb}: {msg}");
         }
         let inner = daemon.inner.lock().unwrap();
@@ -755,11 +855,17 @@ mod tests {
         let stamped = Request::new(op, args.clone()).with_member(Some("qa"));
         for (how, resp) in [
             ("stamp", dispatch(&daemon, stamped, None)),
-            ("scope", dispatch(&daemon, Request::new(op, args.clone()), Some("qa"))),
+            (
+                "scope",
+                dispatch(&daemon, Request::new(op, args.clone()), Some("qa")),
+            ),
         ] {
             let (kind, msg) = err_of(resp);
             assert_eq!(kind, ErrorKind::BadArgs, "{how}");
-            assert!(msg.starts_with("member_not_allowed:") && msg.contains(op), "{how}: {msg}");
+            assert!(
+                msg.starts_with("member_not_allowed:") && msg.contains(op),
+                "{how}: {msg}"
+            );
             assert!(msg.contains("member qa"), "{how}: {msg}");
         }
         let (_, human) = err_of(dispatch(&daemon, Request::new(op, args), None));
@@ -773,7 +879,11 @@ mod tests {
     fn a_humans_cli_call_still_shapes_the_queue() {
         let (_g, daemon) = unlocked();
         let args = serde_json::json!({ "name": "softfig", "repo": "~/x" });
-        let human = dispatch(&daemon, Request::new(softfig_ipc::op::QUEUE_ADD_PROJECT, args), None);
+        let human = dispatch(
+            &daemon,
+            Request::new(softfig_ipc::op::QUEUE_ADD_PROJECT, args),
+            None,
+        );
         assert!(matches!(human, Response::Ok { .. }), "{human:?}");
         let inner = daemon.inner.lock().unwrap();
         assert!(WorkTree::new(&daemon, &inner).exists(softfig_ipc::queue_v2::QUEUE_FILE));
@@ -784,12 +894,17 @@ mod tests {
     #[test]
     fn a_stamp_that_disagrees_with_the_scope_is_refused() {
         let (_g, daemon) = unlocked();
-        let req = Request::new(softfig_ipc::op::STATUS, serde_json::json!({})).with_member(Some("other"));
+        let req =
+            Request::new(softfig_ipc::op::STATUS, serde_json::json!({})).with_member(Some("other"));
         let (kind, msg) = err_of(dispatch(&daemon, req, Some("qa")));
         assert_eq!(kind, ErrorKind::BadArgs);
         assert!(msg.contains("disagrees") && msg.contains("\"qa\""), "{msg}");
-        let agrees = Request::new(softfig_ipc::op::STATUS, serde_json::json!({})).with_member(Some("qa"));
-        assert!(matches!(dispatch(&daemon, agrees, Some("qa")), Response::Ok { .. }));
+        let agrees =
+            Request::new(softfig_ipc::op::STATUS, serde_json::json!({})).with_member(Some("qa"));
+        assert!(matches!(
+            dispatch(&daemon, agrees, Some("qa")),
+            Response::Ok { .. }
+        ));
     }
 
     /// Every member guard now reaches a member's CLI call: the scope alone holds
@@ -804,9 +919,19 @@ mod tests {
         });
         let cli = Request::new(softfig_ipc::op::REPLACE_FILE, args);
         let (_, msg) = err_of(dispatch(&daemon, cli, Some("c")));
-        assert!(msg.starts_with("field_not_allowed:") && msg.contains("member c"), "{msg}");
-        assert_eq!(crate::caller::member(), None, "the scope ended with the request");
+        assert!(
+            msg.starts_with("field_not_allowed:") && msg.contains("member c"),
+            "{msg}"
+        );
+        assert_eq!(
+            crate::caller::member(),
+            None,
+            "the scope ended with the request"
+        );
         let status = Request::new(softfig_ipc::op::STATUS, serde_json::json!({}));
-        assert!(matches!(dispatch(&daemon, status, Some("c")), Response::Ok { .. }));
+        assert!(matches!(
+            dispatch(&daemon, status, Some("c")),
+            Response::Ok { .. }
+        ));
     }
 }

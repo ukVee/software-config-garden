@@ -53,14 +53,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::{Result, VaultError};
 use crate::kek::{self, Kek};
-use crate::params::{aad, ActiveKey, VaultParams, CURRENT_FORMAT_VERSION, KEY_LEN};
+use crate::params::{ActiveKey, CURRENT_FORMAT_VERSION, KEY_LEN, VaultParams, aad};
 use crate::recovery_policy::{DeclaredPolicy, RecoveryPath, RecoveryPolicy, RecoveryStatus};
 use crate::storage::{self, VaultPaths};
 
@@ -625,7 +625,10 @@ pub fn check_integrity(bundle: &EscrowBundle) -> IntegrityReport {
         ),
     ] {
         if !decoded.contains_key(name) {
-            findings.push(Finding::Missing { name: name.to_string(), why });
+            findings.push(Finding::Missing {
+                name: name.to_string(),
+                why,
+            });
         }
     }
 
@@ -734,12 +737,8 @@ pub fn prove_openable(bundle: &EscrowBundle, passphrase: &[u8]) -> Result<OpenPr
     let active: ActiveKey = member_toml(bundle, storage::ACTIVE_FILE)?;
 
     let wrapped_self = member_bytes(bundle, storage::KEK_SELF_FILE)?;
-    let kek = kek::unwrap_kek_under_passphrase(
-        passphrase,
-        &wrapped_self,
-        &params.argon2,
-        aad::KEK_SELF,
-    )?;
+    let kek =
+        kek::unwrap_kek_under_passphrase(passphrase, &wrapped_self, &params.argon2, aad::KEK_SELF)?;
 
     // Active first: it is the generation the proof is really about, so a
     // failure there should be the failure reported.
@@ -873,7 +872,9 @@ fn member_bytes(bundle: &EscrowBundle, name: &str) -> Result<Vec<u8>> {
     bundle
         .member(name)
         .ok_or_else(|| {
-            VaultError::EscrowMalformed(format!("this bundle carries no '{name}' to verify against"))
+            VaultError::EscrowMalformed(format!(
+                "this bundle carries no '{name}' to verify against"
+            ))
         })?
         .decoded()
 }
@@ -1056,7 +1057,8 @@ pub fn record_verification(
         ..entry
     };
     log.format_version = ESCROW_RECORD_FORMAT_VERSION;
-    log.entries.retain(|e| e.bundle_blake3 != entry.bundle_blake3);
+    log.entries
+        .retain(|e| e.bundle_blake3 != entry.bundle_blake3);
     log.entries.push(entry.clone());
     log.entries.sort_by_key(|e| e.verified_at);
     let excess = log.entries.len().saturating_sub(MAX_VERIFICATION_RECORDS);
@@ -1166,8 +1168,11 @@ mod tests {
     #[test]
     fn bundle_is_written_at_0600_and_carries_each_members_mode() {
         let (tmp, paths) = fixture(&minimal());
-        fs::set_permissions(paths.root.join("params.toml"), fs::Permissions::from_mode(0o644))
-            .unwrap();
+        fs::set_permissions(
+            paths.root.join("params.toml"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         fs::set_permissions(paths.root.join("k.self"), fs::Permissions::from_mode(0o600)).unwrap();
 
         let dest = tmp.path().join("escrow.toml");
@@ -1270,13 +1275,19 @@ mod tests {
     fn a_clean_bundle_reports_intact() {
         let (_tmp, text) = exported(&minimal());
         let report = check_integrity(&parse(&text).unwrap());
-        assert!(report.is_intact(), "unexpected findings: {:?}", report.findings);
+        assert!(
+            report.is_intact(),
+            "unexpected findings: {:?}",
+            report.findings
+        );
         assert_eq!(report.garden_id, "garden-1");
         assert_eq!(report.policy, "passphrase-only");
         assert!(report.undeclared_doors.is_empty());
         assert_eq!(
             report.self_blake3,
-            blake3::hash(b"eighty-eight-ish bytes of sealed K").to_hex().to_string(),
+            blake3::hash(b"eighty-eight-ish bytes of sealed K")
+                .to_hex()
+                .to_string(),
             "the report hashes the k.self it actually carries, not the manifest's claim"
         );
     }
@@ -1291,7 +1302,13 @@ mod tests {
         let text = text.replace(&target, &String::from_utf8(flipped).unwrap());
 
         match findings_of(&text).as_slice() {
-            [Finding::Corrupt { name, expected, actual }] => {
+            [
+                Finding::Corrupt {
+                    name,
+                    expected,
+                    actual,
+                },
+            ] => {
                 assert_eq!(name, "identity.key");
                 assert_ne!(expected, actual);
             }
@@ -1318,12 +1335,19 @@ mod tests {
     fn a_member_name_outside_the_allowlist_is_refused() {
         // Path traversal is the case that matters: these names become paths on
         // a restore, so an escrow reader must reject them long before then.
-        for name in ["../../etc/passwd", "master/../k.self", "notes.txt", "master/x.key"] {
+        for name in [
+            "../../etc/passwd",
+            "master/../k.self",
+            "notes.txt",
+            "master/x.key",
+        ] {
             let (_tmp, text) = exported(&minimal());
             let text = text.replace("name = \"identity.key\"", &format!("name = {name:?}"));
             let findings = findings_of(&text);
             assert!(
-                findings.iter().any(|f| matches!(f, Finding::Unknown { name: n } if n == name)),
+                findings
+                    .iter()
+                    .any(|f| matches!(f, Finding::Unknown { name: n } if n == name)),
                 "{name} should be refused, got {findings:?}"
             );
         }
@@ -1339,7 +1363,9 @@ mod tests {
 
         let findings = check_integrity(&doubled).findings;
         assert!(
-            findings.iter().any(|f| matches!(f, Finding::Duplicate { .. })),
+            findings
+                .iter()
+                .any(|f| matches!(f, Finding::Duplicate { .. })),
             "got {findings:?}"
         );
     }
@@ -1353,7 +1379,10 @@ mod tests {
         assert!(
             findings.iter().any(|f| matches!(
                 f,
-                Finding::CountMismatch { declared: 99, actual: 5 }
+                Finding::CountMismatch {
+                    declared: 99,
+                    actual: 5
+                }
             )),
             "got {findings:?}"
         );
@@ -1404,7 +1433,11 @@ mod tests {
         );
 
         let report = check_integrity(&parse(&text).unwrap());
-        assert!(report.is_intact(), "an extra door is not a gap: {:?}", report.findings);
+        assert!(
+            report.is_intact(),
+            "an extra door is not a gap: {:?}",
+            report.findings
+        );
         assert_eq!(report.undeclared_doors, vec!["phrase"]);
     }
 
@@ -1431,7 +1464,10 @@ mod tests {
         let a = tmp.path().join("a.toml");
         let summary = export(&paths, None, &a, false).unwrap();
         assert!(
-            !summary.members.iter().any(|m| m == storage::ESCROW_RECORD_FILE),
+            !summary
+                .members
+                .iter()
+                .any(|m| m == storage::ESCROW_RECORD_FILE),
             "the verification record is not key material and must not be escrowed"
         );
         assert!(!member_name_is_known(storage::ESCROW_RECORD_FILE));
@@ -1474,7 +1510,10 @@ mod tests {
         }
         let log = read_verifications(&paths).unwrap();
         assert_eq!(log.entries.len(), MAX_VERIFICATION_RECORDS);
-        assert!(log.verified("bundle-0").is_none(), "the oldest rows age out");
+        assert!(
+            log.verified("bundle-0").is_none(),
+            "the oldest rows age out"
+        );
         assert!(log.verified("bundle-20").is_some(), "the newest is kept");
     }
 
@@ -1498,5 +1537,4 @@ mod tests {
             "an audit record worth gating a drop on is worth refusing to overwrite"
         );
     }
-
 }

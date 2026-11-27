@@ -27,8 +27,7 @@ struct KeeperPointer<'a> {
 
 pub fn write(garden_root: &Path, state_root: &Path) -> Result<()> {
     let pointer = KeeperPointer { state_root };
-    let body = toml::to_string_pretty(&pointer)
-        .expect("KeeperPointer always serializes to TOML");
+    let body = toml::to_string_pretty(&pointer).expect("KeeperPointer always serializes to TOML");
 
     for base in [garden_root, state_root] {
         let dir = base.join(".softfig");

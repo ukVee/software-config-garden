@@ -14,12 +14,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use softfig_install::detect::{package_owned, package_owned_message, Distro};
+use softfig_install::detect::{Distro, package_owned, package_owned_message};
 use softfig_install::prompt::{Answer, Consent, Fixed, Offer, Tty};
 use softfig_install::source;
 use softfig_install::stage::{INSTALL_LOCK_FILE, PREVIOUS_SET_DIR};
 use softfig_ipc::compat::{INSTALLED_SET, SWAP_IN_PROGRESS_MARKER};
-use softfig_ipc::{runtime_socket_path, verbs::op, StatusReply};
+use softfig_ipc::{StatusReply, runtime_socket_path, verbs::op};
 
 use crate::cmd_daemon::try_daemon_call;
 
@@ -171,7 +171,9 @@ pub fn removal_plan(prefix: &Path) -> RemovalPlan {
     if gui.is_file() {
         binaries.push(gui);
     }
-    let units = unit_dir().map(|d| existing_units_in(&d)).unwrap_or_default();
+    let units = unit_dir()
+        .map(|d| existing_units_in(&d))
+        .unwrap_or_default();
     let has_mcp = which_claude();
     RemovalPlan {
         binaries,
@@ -218,7 +220,11 @@ fn print_plan(plan: &RemovalPlan, store: Option<&StorePaths>, recorded: Option<&
         }
     }
     for p in &plan.install_state {
-        let what = if p.ends_with(PREVIOUS_SET_DIR) { " (the previous set kept for rollback)" } else { "" };
+        let what = if p.ends_with(PREVIOUS_SET_DIR) {
+            " (the previous set kept for rollback)"
+        } else {
+            ""
+        };
         println!("  install state {}{what}", p.display());
     }
     if plan.units.is_empty() {
@@ -230,11 +236,20 @@ fn print_plan(plan: &RemovalPlan, store: Option<&StorePaths>, recorded: Option<&
     }
     println!(
         "  MCP           {}",
-        if plan.has_mcp { "softfig-mcp registration (deregister)" } else { "(claude CLI not found)" }
+        if plan.has_mcp {
+            "softfig-mcp registration (deregister)"
+        } else {
+            "(claude CLI not found)"
+        }
     );
-    println!("  agents        the opencode depth plugin and the Claude Code depth hook (the garden's agent config stays)");
+    println!(
+        "  agents        the opencode depth plugin and the Claude Code depth hook (the garden's agent config stays)"
+    );
     match recorded {
-        Some(src) => println!("  source        {} (recorded at install; removed with the program)", src.display()),
+        Some(src) => println!(
+            "  source        {} (recorded at install; removed with the program)",
+            src.display()
+        ),
         None => println!("  source        (none recorded)"),
     }
     match store {
@@ -352,9 +367,8 @@ fn remove_units() -> Result<()> {
 }
 
 fn which_claude() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join("claude").is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("claude").is_file()))
 }
 
 fn remove_mcp() -> Result<()> {
@@ -409,7 +423,9 @@ fn read_state_root(garden: &Path) -> Option<PathBuf> {
     struct KeeperToml {
         state_root: Option<PathBuf>,
     }
-    toml::from_str::<KeeperToml>(&raw).ok().and_then(|c| c.state_root)
+    toml::from_str::<KeeperToml>(&raw)
+        .ok()
+        .and_then(|c| c.state_root)
 }
 
 fn data_removal_summary(sp: &StorePaths) -> String {
@@ -601,7 +617,10 @@ mod tests {
 
         let sp = resolve_store_paths(&garden);
         assert_eq!(sp.garden, garden);
-        assert_eq!(sp.store.as_deref(), Some(state_root.join(".softfig").as_path()));
+        assert_eq!(
+            sp.store.as_deref(),
+            Some(state_root.join(".softfig").as_path())
+        );
     }
 
     #[test]

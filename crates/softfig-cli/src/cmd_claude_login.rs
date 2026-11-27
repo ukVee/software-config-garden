@@ -40,8 +40,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Map, Value};
 use softfig_ipc::claude_profiles::{
-    self as profiles, ACCOUNT_FILE, ACTIVE_LINK, CONFIG_DIR_ENV, CREDENTIALS_FILE,
-    CredentialState, HOME_SLOT, SlotDir, credential_state, read_active, resolve_active,
+    self as profiles, ACCOUNT_FILE, ACTIVE_LINK, CONFIG_DIR_ENV, CREDENTIALS_FILE, CredentialState,
+    HOME_SLOT, SlotDir, credential_state, read_active, resolve_active,
 };
 
 use crate::slot_layout::{classify, shared_names};
@@ -190,9 +190,9 @@ impl Env {
     /// A new store slot's path: refuses `home` and malformed names.
     fn new_store_slot(&self, slot: &str) -> Result<PathBuf> {
         match self.resolve(slot)? {
-            SlotDir::Home => bail!(
-                "`{HOME_SLOT}` is reserved: it means Claude's default config dir (~/.claude)"
-            ),
+            SlotDir::Home => {
+                bail!("`{HOME_SLOT}` is reserved: it means Claude's default config dir (~/.claude)")
+            }
             SlotDir::Store(p) => Ok(p),
         }
     }
@@ -350,7 +350,10 @@ fn set_active(store: &Path, slot: &str) -> Result<()> {
         };
     }
     if lstat(&link)?.is_some_and(|m| !m.file_type().is_symlink()) {
-        bail!("{} is not a symlink; refusing to replace it", link.display());
+        bail!(
+            "{} is not a symlink; refusing to replace it",
+            link.display()
+        );
     }
     atomic_symlink(Path::new(slot), &link)
 }
@@ -493,9 +496,7 @@ fn link_shared(claude_home: &Path, slot_dir: &Path) -> Result<Vec<&'static str>>
         }
         let dst = slot_dir.join(name);
         match lstat(&dst)? {
-            None => {
-                symlink(&src, &dst).with_context(|| format!("symlink {}", dst.display()))?
-            }
+            None => symlink(&src, &dst).with_context(|| format!("symlink {}", dst.display()))?,
             Some(md) if md.file_type().is_symlink() && fs::read_link(&dst)? == src => {}
             Some(_) => bail!("{} exists and is not the shared link", dst.display()),
         }
@@ -549,17 +550,34 @@ fn add(env: &Env, slot: &str, from: Option<&str>, out: &mut dyn Write) -> Result
     };
 
     writeln!(out, "created slot {slot} at {}", dest.display())?;
-    writeln!(out, "  shared links: {}", if linked.is_empty() { "(none)".into() } else { linked.join(", ") })?;
+    writeln!(
+        out,
+        "  shared links: {}",
+        if linked.is_empty() {
+            "(none)".into()
+        } else {
+            linked.join(", ")
+        }
+    )?;
     match &seed {
         Some(v) => {
-            let mcp = v.get("mcpServers").and_then(Value::as_object).map_or(0, Map::len);
-            let projects = v.get("projects").and_then(Value::as_object).map_or(0, Map::len);
+            let mcp = v
+                .get("mcpServers")
+                .and_then(Value::as_object)
+                .map_or(0, Map::len);
+            let projects = v
+                .get("projects")
+                .and_then(Value::as_object)
+                .map_or(0, Map::len);
             writeln!(
                 out,
                 "  .claude.json seeded from {source_name}: {mcp} MCP server(s), {projects} project(s)"
             )?;
         }
-        None => writeln!(out, "  .claude.json: {source_name} has none, so nothing seeded")?,
+        None => writeln!(
+            out,
+            "  .claude.json: {source_name} has none, so nothing seeded"
+        )?,
     }
     Ok(dest)
 }
@@ -575,7 +593,10 @@ fn add_then_login(
     let dest = add(env, &a.slot, a.from.as_deref(), out)?;
     let slot = &a.slot;
     if a.no_login {
-        writeln!(out, "  skipped login; run `softfig claude-login run {slot} -- claude auth login`")?;
+        writeln!(
+            out,
+            "  skipped login; run `softfig claude-login run {slot} -- claude auth login`"
+        )?;
         return Ok(());
     }
     out.flush()?;
@@ -589,7 +610,10 @@ fn add_then_login(
     }
     match credential_state(&dest)? {
         CredentialState::Ok => writeln!(out, "slot {slot} is logged in")?,
-        other => writeln!(out, "warning: slot {slot}'s credentials after login: {other:?}")?,
+        other => writeln!(
+            out,
+            "warning: slot {slot}'s credentials after login: {other:?}"
+        )?,
     }
     Ok(())
 }
@@ -622,7 +646,11 @@ impl ProcScan {
         let own_uid = fs::metadata(root.join("self"))
             .context("stat /proc/self (needed to check for running claude)")?
             .uid();
-        Ok(Self { root, own_pid: std::process::id(), own_uid })
+        Ok(Self {
+            root,
+            own_pid: std::process::id(),
+            own_uid,
+        })
     }
 }
 
@@ -636,8 +664,7 @@ impl ClaudeProcesses for ProcScan {
                 continue;
             };
             let dir = ent.path();
-            if pid == self.own_pid || !fs::metadata(&dir).is_ok_and(|m| m.uid() == self.own_uid)
-            {
+            if pid == self.own_pid || !fs::metadata(&dir).is_ok_and(|m| m.uid() == self.own_uid) {
                 continue;
             }
             let Ok(raw) = fs::read(dir.join("cmdline")) else {
@@ -669,7 +696,10 @@ fn is_claude(argv: &[String], exe: Option<&Path>) -> bool {
     };
     Path::new(argv0).file_name().is_some_and(|n| n == "claude")
         || exe.is_some_and(|e| e.parent().is_some_and(|p| p.ends_with("claude/versions")))
-        || argv.iter().take(2).any(|a| a.contains("@anthropic-ai/claude-code"))
+        || argv
+            .iter()
+            .take(2)
+            .any(|a| a.contains("@anthropic-ai/claude-code"))
 }
 
 /// `rename(2)`, the production mover. Tests swap in one that fails with
@@ -701,8 +731,7 @@ fn move_file(src: &Path, dst: &Path, rename: RenameFn) -> Result<()> {
             fs::remove_file(src).with_context(|| format!("remove {}", src.display()))?;
         }
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("move {} -> {}", src.display(), dst.display()));
+            return Err(e).with_context(|| format!("move {} -> {}", src.display(), dst.display()));
         }
     }
     sync_parent(dst)?;
@@ -765,7 +794,10 @@ fn migrate(
     }
     let live = procs.live()?;
     if !live.is_empty() {
-        let list: Vec<String> = live.iter().map(|l| format!("  {}  {}", l.pid, l.cmdline)).collect();
+        let list: Vec<String> = live
+            .iter()
+            .map(|l| format!("  {}  {}", l.pid, l.cmdline))
+            .collect();
         bail!(
             "refusing to migrate while claude is running: a token refresh mid-move could \
              lose the account. Close these first, the daemon included:\n{}",
@@ -781,7 +813,10 @@ fn migrate(
     // file (a symlinked credential is not ours to move).
     for src in [&src_creds, &env.home_account] {
         if lstat(src)?.is_some_and(|m| !m.is_file()) {
-            bail!("{} is not a regular file; migrate only moves a real file", src.display());
+            bail!(
+                "{} is not a regular file; migrate only moves a real file",
+                src.display()
+            );
         }
     }
     if lstat(&src_creds)?.is_none() && !(resuming && lstat(&staged_creds)?.is_some()) {
@@ -806,8 +841,15 @@ fn migrate(
     if resuming {
         writeln!(out, "resumed an interrupted migrate of {slot}")?;
     }
-    writeln!(out, "migrated the home account into slot {slot} at {}", dest.display())?;
-    writeln!(out, "  .credentials.json: {creds:?}; .claude.json: {account:?}")?;
+    writeln!(
+        out,
+        "migrated the home account into slot {slot} at {}",
+        dest.display()
+    )?;
+    writeln!(
+        out,
+        "  .credentials.json: {creds:?}; .claude.json: {account:?}"
+    )?;
     writeln!(out, "  shared links: {}", linked.join(", "))?;
     writeln!(out, "active: {slot}")?;
     writeln!(
@@ -875,28 +917,64 @@ fn dir(env: &Env, a: &DirArgs, out: &mut dyn Write) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Finding {
     /// A dir or account file is open to group/other.
-    LoosePerms { path: PathBuf, mode: u32, want: u32 },
+    LoosePerms {
+        path: PathBuf,
+        mode: u32,
+        want: u32,
+    },
     /// Claude replaced a Shared link with a real file or dir (rename-on-write).
-    SharedReplaced { slot: String, name: &'static str },
+    SharedReplaced {
+        slot: String,
+        name: &'static str,
+    },
     /// A Shared link points somewhere other than `~/.claude/<name>`.
-    SharedRetargeted { slot: String, name: &'static str, target: PathBuf },
+    SharedRetargeted {
+        slot: String,
+        name: &'static str,
+        target: PathBuf,
+    },
     /// A Shared link whose `~/.claude/<name>` source is gone.
-    SharedDangling { slot: String, name: &'static str },
+    SharedDangling {
+        slot: String,
+        name: &'static str,
+    },
     /// `~/.claude/<name>` exists but the slot has no link to it.
-    SharedMissing { slot: String, name: &'static str },
+    SharedMissing {
+        slot: String,
+        name: &'static str,
+    },
     /// A top-level name the slot layout doesn't classify.
-    UnknownName { place: String, name: String },
-    CredentialsMissing { slot: String },
-    CredentialsNotRegular { slot: String },
+    UnknownName {
+        place: String,
+        name: String,
+    },
+    CredentialsMissing {
+        slot: String,
+    },
+    CredentialsNotRegular {
+        slot: String,
+    },
     /// `.claude.json` is a symlink or another non-regular file.
-    AccountNotRegular { slot: String },
-    AccountUnreadable { slot: String, why: String },
+    AccountNotRegular {
+        slot: String,
+    },
+    AccountUnreadable {
+        slot: String,
+        why: String,
+    },
     /// An allow-listed `.claude.json` field differs from the active slot's.
-    AccountDrift { slot: String, active: String, detail: String },
+    AccountDrift {
+        slot: String,
+        active: String,
+        detail: String,
+    },
     /// `<store>/active` does not resolve.
     ActiveBroken(String),
     /// Something in the store root that is neither a slot nor `active`.
-    StrayStoreEntry { name: String, why: &'static str },
+    StrayStoreEntry {
+        name: String,
+        why: &'static str,
+    },
 }
 
 impl std::fmt::Display for Finding {
@@ -904,7 +982,11 @@ impl std::fmt::Display for Finding {
         use Finding::*;
         match self {
             LoosePerms { path, mode, want } => {
-                write!(f, "{} has mode {mode:o}; want {want:o} (chmod {want:o})", path.display())
+                write!(
+                    f,
+                    "{} has mode {mode:o}; want {want:o} (chmod {want:o})",
+                    path.display()
+                )
             }
             SharedReplaced { slot, name } => write!(
                 f,
@@ -917,7 +999,10 @@ impl std::fmt::Display for Finding {
                 target.display()
             ),
             SharedDangling { slot, name } => {
-                write!(f, "slot {slot}: {name} links to ~/.claude/{name}, which is gone")
+                write!(
+                    f,
+                    "slot {slot}: {name} links to ~/.claude/{name}, which is gone"
+                )
             }
             SharedMissing { slot, name } => write!(
                 f,
@@ -943,7 +1028,11 @@ impl std::fmt::Display for Finding {
                 write!(f, "slot {slot}: .claude.json is not a regular file")
             }
             AccountUnreadable { slot, why } => write!(f, "slot {slot}: {why}"),
-            AccountDrift { slot, active, detail } => {
+            AccountDrift {
+                slot,
+                active,
+                detail,
+            } => {
                 write!(f, "slot {slot} differs from active slot {active}: {detail}")
             }
             ActiveBroken(why) => write!(f, "{why}"),
@@ -956,7 +1045,11 @@ impl std::fmt::Display for Finding {
 fn check_mode(path: &Path, md: &fs::Metadata, want: u32, findings: &mut Vec<Finding>) {
     let mode = md.permissions().mode() & 0o777;
     if mode & !want != 0 {
-        findings.push(Finding::LoosePerms { path: path.to_path_buf(), mode, want });
+        findings.push(Finding::LoosePerms {
+            path: path.to_path_buf(),
+            mode,
+            want,
+        });
     }
 }
 
@@ -1017,13 +1110,21 @@ fn check_account(slot: &str, path: &Path, findings: &mut Vec<Finding>) -> Result
     match read_account(path) {
         Ok(v) => Ok(v.map(|v| seed_projection(&v))),
         Err(e) => {
-            findings.push(Finding::AccountUnreadable { slot: slot.into(), why: e.to_string() });
+            findings.push(Finding::AccountUnreadable {
+                slot: slot.into(),
+                why: e.to_string(),
+            });
             Ok(None)
         }
     }
 }
 
-fn check_shared_links(env: &Env, slot: &str, dir: &Path, findings: &mut Vec<Finding>) -> Result<()> {
+fn check_shared_links(
+    env: &Env,
+    slot: &str,
+    dir: &Path,
+    findings: &mut Vec<Finding>,
+) -> Result<()> {
     for name in shared_names() {
         let src = env.claude_home.join(name);
         let dst = dir.join(name);
@@ -1050,7 +1151,10 @@ fn account_drift(active: &Value, other: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     let empty = Map::new();
     let obj = |v: &Value, k: &str| -> Map<String, Value> {
-        v.get(k).and_then(Value::as_object).cloned().unwrap_or_default()
+        v.get(k)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
     };
 
     let (a_mcp, o_mcp) = (obj(active, "mcpServers"), obj(other, "mcpServers"));
@@ -1065,13 +1169,19 @@ fn account_drift(active: &Value, other: &Value) -> Vec<String> {
         .map(|(k, _)| k.clone())
         .collect();
     if !only_active.is_empty() {
-        lines.push(format!("MCP servers missing here: {}", only_active.join(", ")));
+        lines.push(format!(
+            "MCP servers missing here: {}",
+            only_active.join(", ")
+        ));
     }
     if !only_other.is_empty() {
         lines.push(format!("MCP servers only here: {}", only_other.join(", ")));
     }
     if !differ.is_empty() {
-        lines.push(format!("MCP servers configured differently: {}", differ.join(", ")));
+        lines.push(format!(
+            "MCP servers configured differently: {}",
+            differ.join(", ")
+        ));
     }
     if active.get("hasCompletedOnboarding") != other.get("hasCompletedOnboarding") {
         lines.push("hasCompletedOnboarding differs".into());
@@ -1079,12 +1189,17 @@ fn account_drift(active: &Value, other: &Value) -> Vec<String> {
 
     let (a_proj, o_proj) = (obj(active, "projects"), obj(other, "projects"));
     let trusted = |p: Option<&Value>| {
-        p.and_then(|p| p.get("hasTrustDialogAccepted")).and_then(Value::as_bool) == Some(true)
+        p.and_then(|p| p.get("hasTrustDialogAccepted"))
+            .and_then(Value::as_bool)
+            == Some(true)
     };
     let mut trust_lost = Vec::new();
     let mut trust_extra = Vec::new();
     let mut settings = Vec::new();
-    for path in a_proj.keys().chain(o_proj.keys().filter(|k| !a_proj.contains_key(*k))) {
+    for path in a_proj
+        .keys()
+        .chain(o_proj.keys().filter(|k| !a_proj.contains_key(*k)))
+    {
         let (a, o) = (a_proj.get(path), o_proj.get(path));
         match (trusted(a), trusted(o)) {
             (true, false) => trust_lost.push(path.clone()),
@@ -1362,9 +1477,18 @@ mod tests {
 
         /// Log the home slot in: fake credentials + an account file.
         fn home_logged_in(&self, account: &Value) {
-            write_new(&self.env.claude_home.join(CREDENTIALS_FILE), FAKE_CREDS.as_bytes(), 0o600)
-                .unwrap();
-            write_new(&self.env.home_account, account.to_string().as_bytes(), 0o600).unwrap();
+            write_new(
+                &self.env.claude_home.join(CREDENTIALS_FILE),
+                FAKE_CREDS.as_bytes(),
+                0o600,
+            )
+            .unwrap();
+            write_new(
+                &self.env.home_account,
+                account.to_string().as_bytes(),
+                0o600,
+            )
+            .unwrap();
         }
 
         fn slot(&self, name: &str) -> PathBuf {
@@ -1411,7 +1535,10 @@ mod tests {
     struct SomeClaude;
     impl ClaudeProcesses for SomeClaude {
         fn live(&self) -> Result<Vec<LiveClaude>> {
-            Ok(vec![LiveClaude { pid: 4242, cmdline: "claude daemon run".into() }])
+            Ok(vec![LiveClaude {
+                pid: 4242,
+                cmdline: "claude daemon run".into(),
+            }])
         }
     }
 
@@ -1441,14 +1568,37 @@ mod tests {
         assert_eq!(dir, fx.slot("slot2"));
         assert_eq!(mode_of(&fx.env.store), 0o700);
         assert_eq!(mode_of(&dir), 0o700);
-        for name in ["settings.json", "CLAUDE.md", "statusline-command.sh", "skills", "plugins", "projects"] {
+        for name in [
+            "settings.json",
+            "CLAUDE.md",
+            "statusline-command.sh",
+            "skills",
+            "plugins",
+            "projects",
+        ] {
             let link = dir.join(name);
-            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "{name}");
-            assert_eq!(fs::read_link(&link).unwrap(), fx.env.claude_home.join(name), "{name}");
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{name}"
+            );
+            assert_eq!(
+                fs::read_link(&link).unwrap(),
+                fx.env.claude_home.join(name),
+                "{name}"
+            );
         }
         // Shared names with no source are not linked; per-slot names are
         // Claude's to create; credentials come only from `auth login`.
-        for absent in ["agents", "commands", "keybindings.json", "sessions", CREDENTIALS_FILE] {
+        for absent in [
+            "agents",
+            "commands",
+            "keybindings.json",
+            "sessions",
+            CREDENTIALS_FILE,
+        ] {
             assert!(lstat(&dir.join(absent)).unwrap().is_none(), "{absent}");
         }
         assert_eq!(mode_of(&dir.join(ACCOUNT_FILE)), 0o600);
@@ -1481,7 +1631,13 @@ mod tests {
             })
         );
         let text = fs::read_to_string(dir.join(ACCOUNT_FILE)).unwrap();
-        for leaked in ["oauthAccount", "userID", "cachedGrowthBookFeatures", "statsigCache", "a@example.com"] {
+        for leaked in [
+            "oauthAccount",
+            "userID",
+            "cachedGrowthBookFeatures",
+            "statsigCache",
+            "a@example.com",
+        ] {
             assert!(!text.contains(leaked), "{leaked} must not cross slots");
         }
     }
@@ -1501,7 +1657,9 @@ mod tests {
         assert!(add(&fx.env, "x.lock", None, &mut Vec::new()).is_err());
         assert!(add(&fx.env, "slot3", Some("ghost"), &mut Vec::new()).is_err());
         add(&fx.env, "slot2", None, &mut Vec::new()).unwrap();
-        let err = add(&fx.env, "slot2", None, &mut Vec::new()).unwrap_err().to_string();
+        let err = add(&fx.env, "slot2", None, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("already exists"), "{err}");
     }
 
@@ -1509,7 +1667,11 @@ mod tests {
     fn add_no_login_never_launches_and_login_runs_in_the_slot() {
         let fx = Fixture::new();
         let mut launched: Vec<Command> = Vec::new();
-        let a = AddArgs { slot: "slot2".into(), from: None, no_login: true };
+        let a = AddArgs {
+            slot: "slot2".into(),
+            from: None,
+            no_login: true,
+        };
         add_then_login(&fx.env, &a, &mut Vec::new(), &mut |c| {
             launched.push(c);
             Ok(ExitStatus::default())
@@ -1517,17 +1679,29 @@ mod tests {
         .unwrap();
         assert!(launched.is_empty(), "--no-login must not launch claude");
 
-        let a = AddArgs { slot: "slot3".into(), from: None, no_login: false };
+        let a = AddArgs {
+            slot: "slot3".into(),
+            from: None,
+            no_login: false,
+        };
         add_then_login(&fx.env, &a, &mut Vec::new(), &mut |c| {
             launched.push(c);
             Ok(ExitStatus::default())
         })
         .unwrap();
-        let [c] = &launched[..] else { panic!("one launch") };
+        let [c] = &launched[..] else {
+            panic!("one launch")
+        };
         assert_eq!(c.get_program(), "claude");
         assert_eq!(c.get_args().collect::<Vec<_>>(), ["auth", "login"]);
         let envs: Vec<_> = c.get_envs().collect();
-        assert_eq!(envs, [(OsStr::new(CONFIG_DIR_ENV), Some(fx.slot("slot3").as_os_str()))]);
+        assert_eq!(
+            envs,
+            [(
+                OsStr::new(CONFIG_DIR_ENV),
+                Some(fx.slot("slot3").as_os_str())
+            )]
+        );
     }
 
     // ---- migrate ----
@@ -1537,20 +1711,43 @@ mod tests {
         let fx = Fixture::new();
         fx.home_logged_in(&account_fixture());
         let creds = fx.env.claude_home.join(CREDENTIALS_FILE);
-        let (creds_ino, account_ino) =
-            (fs::metadata(&creds).unwrap().ino(), fs::metadata(&fx.env.home_account).unwrap().ino());
+        let (creds_ino, account_ino) = (
+            fs::metadata(&creds).unwrap().ino(),
+            fs::metadata(&fx.env.home_account).unwrap().ino(),
+        );
 
         migrate(&fx.env, "slot1", &NoClaude, rename_file, &mut Vec::new()).unwrap();
 
         let dir = fx.slot("slot1");
-        assert!(lstat(&creds).unwrap().is_none(), "source credential is gone");
-        assert!(lstat(&fx.env.home_account).unwrap().is_none(), "source account file is gone");
-        assert_eq!(fs::metadata(dir.join(CREDENTIALS_FILE)).unwrap().ino(), creds_ino);
-        assert_eq!(fs::metadata(dir.join(ACCOUNT_FILE)).unwrap().ino(), account_ino);
-        assert_eq!(fs::read_to_string(dir.join(CREDENTIALS_FILE)).unwrap(), FAKE_CREDS);
-        assert_eq!(fs::read_link(dir.join("projects")).unwrap(), fx.env.claude_home.join("projects"));
+        assert!(
+            lstat(&creds).unwrap().is_none(),
+            "source credential is gone"
+        );
+        assert!(
+            lstat(&fx.env.home_account).unwrap().is_none(),
+            "source account file is gone"
+        );
+        assert_eq!(
+            fs::metadata(dir.join(CREDENTIALS_FILE)).unwrap().ino(),
+            creds_ino
+        );
+        assert_eq!(
+            fs::metadata(dir.join(ACCOUNT_FILE)).unwrap().ino(),
+            account_ino
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(CREDENTIALS_FILE)).unwrap(),
+            FAKE_CREDS
+        );
+        assert_eq!(
+            fs::read_link(dir.join("projects")).unwrap(),
+            fx.env.claude_home.join("projects")
+        );
         assert_eq!(read_active(&fx.env.store).unwrap(), "slot1");
-        assert_eq!(names_in(&fx.env.store), BTreeSet::from(["active".into(), "slot1".into()]));
+        assert_eq!(
+            names_in(&fx.env.store),
+            BTreeSet::from(["active".into(), "slot1".into()])
+        );
     }
 
     #[test]
@@ -1560,10 +1757,16 @@ mod tests {
         let err = migrate(&fx.env, "slot1", &SomeClaude, rename_file, &mut Vec::new())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("4242") && err.contains("claude daemon run"), "{err}");
+        assert!(
+            err.contains("4242") && err.contains("claude daemon run"),
+            "{err}"
+        );
         assert!(fx.env.claude_home.join(CREDENTIALS_FILE).is_file());
         assert!(fx.env.home_account.is_file());
-        assert!(lstat(&fx.env.store).unwrap().is_none(), "no store, no staging");
+        assert!(
+            lstat(&fx.env.store).unwrap().is_none(),
+            "no store, no staging"
+        );
     }
 
     #[test]
@@ -1576,14 +1779,21 @@ mod tests {
         fs::create_dir_all(fx.slot("slot1")).unwrap();
         let err = migrate(&fx.env, "slot1", &NoClaude, rename_file, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
-        assert!(fx.env.claude_home.join(CREDENTIALS_FILE).is_file(), "untouched");
+        assert!(
+            fx.env.claude_home.join(CREDENTIALS_FILE).is_file(),
+            "untouched"
+        );
     }
 
     #[test]
     fn migrate_refuses_a_symlinked_credential() {
         let fx = Fixture::new();
         fs::write(fx.home.join("elsewhere.json"), FAKE_CREDS).unwrap();
-        symlink(fx.home.join("elsewhere.json"), fx.env.claude_home.join(CREDENTIALS_FILE)).unwrap();
+        symlink(
+            fx.home.join("elsewhere.json"),
+            fx.env.claude_home.join(CREDENTIALS_FILE),
+        )
+        .unwrap();
         let err = migrate(&fx.env, "slot1", &NoClaude, rename_file, &mut Vec::new()).unwrap_err();
         assert!(err.to_string().contains("not a regular file"), "{err}");
         assert!(lstat(&fx.slot("slot1")).unwrap().is_none());
@@ -1598,13 +1808,20 @@ mod tests {
         let staging = fx.env.store.join(".migrate-slot1");
         ensure_dir_mode(&fx.env.store, 0o700).unwrap();
         ensure_dir_mode(&staging, 0o700).unwrap();
-        fs::rename(fx.env.claude_home.join(CREDENTIALS_FILE), staging.join(CREDENTIALS_FILE)).unwrap();
+        fs::rename(
+            fx.env.claude_home.join(CREDENTIALS_FILE),
+            staging.join(CREDENTIALS_FILE),
+        )
+        .unwrap();
 
         let mut out = Vec::new();
         migrate(&fx.env, "slot1", &NoClaude, rename_file, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("resumed"), "{out}");
-        assert!(out.contains(".credentials.json: AlreadyThere; .claude.json: Moved"), "{out}");
+        assert!(
+            out.contains(".credentials.json: AlreadyThere; .claude.json: Moved"),
+            "{out}"
+        );
         assert!(fx.slot("slot1").join(CREDENTIALS_FILE).is_file());
         assert!(fx.slot("slot1").join(ACCOUNT_FILE).is_file());
         assert!(lstat(&staging).unwrap().is_none());
@@ -1619,10 +1836,22 @@ mod tests {
         let staging = fx.env.store.join(".migrate-slot1");
         ensure_dir_mode(&fx.env.store, 0o700).unwrap();
         ensure_dir_mode(&staging, 0o700).unwrap();
-        write_new(&staging.join(CREDENTIALS_FILE), FAKE_CREDS.as_bytes(), 0o600).unwrap();
+        write_new(
+            &staging.join(CREDENTIALS_FILE),
+            FAKE_CREDS.as_bytes(),
+            0o600,
+        )
+        .unwrap();
         migrate(&fx.env, "slot1", &NoClaude, rename_file, &mut Vec::new()).unwrap();
-        assert!(lstat(&fx.env.claude_home.join(CREDENTIALS_FILE)).unwrap().is_none());
-        assert_eq!(fs::read_to_string(fx.slot("slot1").join(CREDENTIALS_FILE)).unwrap(), FAKE_CREDS);
+        assert!(
+            lstat(&fx.env.claude_home.join(CREDENTIALS_FILE))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            fs::read_to_string(fx.slot("slot1").join(CREDENTIALS_FILE)).unwrap(),
+            FAKE_CREDS
+        );
 
         // Different bytes: a login happened after the interruption. Refuse,
         // and keep both.
@@ -1645,11 +1874,21 @@ mod tests {
         fx.home_logged_in(&account_fixture());
         migrate(&fx.env, "slot1", &NoClaude, cross_device, &mut Vec::new()).unwrap();
         let dir = fx.slot("slot1");
-        assert!(lstat(&fx.env.claude_home.join(CREDENTIALS_FILE)).unwrap().is_none());
+        assert!(
+            lstat(&fx.env.claude_home.join(CREDENTIALS_FILE))
+                .unwrap()
+                .is_none()
+        );
         assert!(lstat(&fx.env.home_account).unwrap().is_none());
-        assert_eq!(fs::read_to_string(dir.join(CREDENTIALS_FILE)).unwrap(), FAKE_CREDS);
+        assert_eq!(
+            fs::read_to_string(dir.join(CREDENTIALS_FILE)).unwrap(),
+            FAKE_CREDS
+        );
         assert_eq!(mode_of(&dir.join(CREDENTIALS_FILE)), 0o600);
-        assert!(!names_in(&dir).iter().any(|n| n.contains(".tmp.")), "no temp left behind");
+        assert!(
+            !names_in(&dir).iter().any(|n| n.contains(".tmp.")),
+            "no temp left behind"
+        );
     }
 
     // ---- use / dir / run ----
@@ -1659,14 +1898,25 @@ mod tests {
         let fx = Fixture::new();
         let dir_active = || {
             let mut out = Vec::new();
-            dir(&fx.env, &DirArgs { slot: None, active: true }, &mut out).unwrap();
+            dir(
+                &fx.env,
+                &DirArgs {
+                    slot: None,
+                    active: true,
+                },
+                &mut out,
+            )
+            .unwrap();
             String::from_utf8(out).unwrap()
         };
         assert_eq!(dir_active(), "", "no store yet: home, prints nothing");
 
         fx.add_logged_in("slot2");
         use_slot(&fx.env, "slot2", &mut Vec::new()).unwrap();
-        assert_eq!(fs::read_link(fx.env.store.join(ACTIVE_LINK)).unwrap(), Path::new("slot2"));
+        assert_eq!(
+            fs::read_link(fx.env.store.join(ACTIVE_LINK)).unwrap(),
+            Path::new("slot2")
+        );
         assert_eq!(dir_active(), format!("{}\n", fx.slot("slot2").display()));
 
         use_slot(&fx.env, HOME_SLOT, &mut Vec::new()).unwrap();
@@ -1679,10 +1929,30 @@ mod tests {
     fn use_and_dir_refuse_a_missing_slot_and_a_broken_pointer() {
         let fx = Fixture::new();
         assert!(use_slot(&fx.env, "ghost", &mut Vec::new()).is_err());
-        assert!(dir(&fx.env, &DirArgs { slot: Some("ghost".into()), active: false }, &mut Vec::new()).is_err());
+        assert!(
+            dir(
+                &fx.env,
+                &DirArgs {
+                    slot: Some("ghost".into()),
+                    active: false
+                },
+                &mut Vec::new()
+            )
+            .is_err()
+        );
         ensure_dir_mode(&fx.env.store, 0o700).unwrap();
         symlink("ghost", fx.env.store.join(ACTIVE_LINK)).unwrap();
-        assert!(dir(&fx.env, &DirArgs { slot: None, active: true }, &mut Vec::new()).is_err());
+        assert!(
+            dir(
+                &fx.env,
+                &DirArgs {
+                    slot: None,
+                    active: true
+                },
+                &mut Vec::new()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1690,9 +1960,28 @@ mod tests {
         let fx = Fixture::new();
         fx.add_logged_in("slot2");
         let mut out = Vec::new();
-        dir(&fx.env, &DirArgs { slot: Some("slot2".into()), active: false }, &mut out).unwrap();
-        dir(&fx.env, &DirArgs { slot: Some(HOME_SLOT.into()), active: false }, &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), format!("{}\n", fx.slot("slot2").display()));
+        dir(
+            &fx.env,
+            &DirArgs {
+                slot: Some("slot2".into()),
+                active: false,
+            },
+            &mut out,
+        )
+        .unwrap();
+        dir(
+            &fx.env,
+            &DirArgs {
+                slot: Some(HOME_SLOT.into()),
+                active: false,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{}\n", fx.slot("slot2").display())
+        );
     }
 
     #[test]
@@ -1704,14 +1993,27 @@ mod tests {
         assert_eq!(c.get_program(), "claude");
         assert_eq!(c.get_args().collect::<Vec<_>>(), ["--version"]);
         let envs: Vec<_> = c.get_envs().collect();
-        assert_eq!(envs, [(OsStr::new(CONFIG_DIR_ENV), Some(fx.slot("slot2").as_os_str()))]);
+        assert_eq!(
+            envs,
+            [(
+                OsStr::new(CONFIG_DIR_ENV),
+                Some(fx.slot("slot2").as_os_str())
+            )]
+        );
 
         let c = run_command(&fx.env, HOME_SLOT, &[]).unwrap();
         assert_eq!(c.get_program(), "claude", "argv defaults to claude");
         let envs: Vec<_> = c.get_envs().collect();
-        assert_eq!(envs, [(OsStr::new(CONFIG_DIR_ENV), None)], "home unsets, never sets HOME");
+        assert_eq!(
+            envs,
+            [(OsStr::new(CONFIG_DIR_ENV), None)],
+            "home unsets, never sets HOME"
+        );
 
-        assert!(run_command(&fx.env, "ghost", &argv).is_err(), "fails closed on a missing slot");
+        assert!(
+            run_command(&fx.env, "ghost", &argv).is_err(),
+            "fails closed on a missing slot"
+        );
     }
 
     // ---- list ----
@@ -1721,7 +2023,11 @@ mod tests {
         let fx = Fixture::new();
         fx.home_logged_in(&account_fixture());
         let dir = fx.add_logged_in("slot2");
-        fs::write(dir.join(ACCOUNT_FILE), r#"{"oauthAccount":{"emailAddress":"b@example.com"}}"#).unwrap();
+        fs::write(
+            dir.join(ACCOUNT_FILE),
+            r#"{"oauthAccount":{"emailAddress":"b@example.com"}}"#,
+        )
+        .unwrap();
         add(&fx.env, "slot3", None, &mut Vec::new()).unwrap();
         use_slot(&fx.env, "slot2", &mut Vec::new()).unwrap();
 
@@ -1731,7 +2037,11 @@ mod tests {
         let lines: Vec<&str> = out.lines().skip(1).collect();
         assert_eq!(
             lines,
-            ["  home   a@example.com", "* slot2  b@example.com", "  slot3  (logged out)"],
+            [
+                "  home   a@example.com",
+                "* slot2  b@example.com",
+                "  slot3  (logged out)"
+            ],
             "{out}"
         );
     }
@@ -1768,9 +2078,15 @@ mod tests {
         fs::write(&link, "{}").unwrap();
         assert_eq!(
             doctor_findings(&fx),
-            [Finding::SharedReplaced { slot: "slot2".into(), name: "settings.json" }]
+            [Finding::SharedReplaced {
+                slot: "slot2".into(),
+                name: "settings.json"
+            }]
         );
-        assert!(doctor(&fx.env, &mut Vec::new()).is_err(), "non-zero exit on a finding");
+        assert!(
+            doctor(&fx.env, &mut Vec::new()).is_err(),
+            "non-zero exit on a finding"
+        );
     }
 
     #[test]
@@ -1782,13 +2098,28 @@ mod tests {
         fs::remove_dir(fx.env.claude_home.join("plugins")).unwrap();
         fs::remove_file(d.join("statusline-command.sh")).unwrap();
         let f = doctor_findings(&fx);
-        assert!(f.contains(&Finding::SharedRetargeted {
-            slot: "slot2".into(),
-            name: "CLAUDE.md",
-            target: "/elsewhere/CLAUDE.md".into()
-        }), "{f:?}");
-        assert!(f.contains(&Finding::SharedDangling { slot: "slot1".into(), name: "plugins" }), "{f:?}");
-        assert!(f.contains(&Finding::SharedMissing { slot: "slot2".into(), name: "statusline-command.sh" }), "{f:?}");
+        assert!(
+            f.contains(&Finding::SharedRetargeted {
+                slot: "slot2".into(),
+                name: "CLAUDE.md",
+                target: "/elsewhere/CLAUDE.md".into()
+            }),
+            "{f:?}"
+        );
+        assert!(
+            f.contains(&Finding::SharedDangling {
+                slot: "slot1".into(),
+                name: "plugins"
+            }),
+            "{f:?}"
+        );
+        assert!(
+            f.contains(&Finding::SharedMissing {
+                slot: "slot2".into(),
+                name: "statusline-command.sh"
+            }),
+            "{f:?}"
+        );
     }
 
     #[test]
@@ -1801,8 +2132,14 @@ mod tests {
         assert_eq!(
             doctor_findings(&fx),
             [
-                Finding::UnknownName { place: "~/.claude".into(), name: "brand-new-state".into() },
-                Finding::UnknownName { place: "slot slot1".into(), name: "mystery.json".into() },
+                Finding::UnknownName {
+                    place: "~/.claude".into(),
+                    name: "brand-new-state".into()
+                },
+                Finding::UnknownName {
+                    place: "slot slot1".into(),
+                    name: "mystery.json".into()
+                },
             ]
         );
     }
@@ -1845,8 +2182,12 @@ mod tests {
         assert_eq!(
             doctor_findings(&fx),
             [
-                Finding::CredentialsNotRegular { slot: "slot1".into() },
-                Finding::CredentialsMissing { slot: "slot2".into() },
+                Finding::CredentialsNotRegular {
+                    slot: "slot1".into()
+                },
+                Finding::CredentialsMissing {
+                    slot: "slot2".into()
+                },
             ]
         );
     }
@@ -1854,10 +2195,18 @@ mod tests {
     #[test]
     fn doctor_reports_home_credentials_only_while_home_is_active() {
         let fx = Fixture::new();
-        assert_eq!(doctor_findings(&fx), [Finding::CredentialsMissing { slot: HOME_SLOT.into() }]);
+        assert_eq!(
+            doctor_findings(&fx),
+            [Finding::CredentialsMissing {
+                slot: HOME_SLOT.into()
+            }]
+        );
         let fx = healthy();
         let f = doctor_findings(&fx);
-        assert!(f.is_empty(), "a migrated home has no credentials by design: {f:?}");
+        assert!(
+            f.is_empty(),
+            "a migrated home has no credentials by design: {f:?}"
+        );
     }
 
     #[test]
@@ -1871,7 +2220,11 @@ mod tests {
         let details: Vec<String> = doctor_findings(&fx)
             .into_iter()
             .map(|f| match f {
-                Finding::AccountDrift { slot, active, detail } => {
+                Finding::AccountDrift {
+                    slot,
+                    active,
+                    detail,
+                } => {
                     assert_eq!((slot.as_str(), active.as_str()), ("slot2", "slot1"));
                     detail
                 }
@@ -1894,7 +2247,10 @@ mod tests {
         fs::remove_file(fx.env.store.join(ACTIVE_LINK)).unwrap();
         symlink("ghost", fx.env.store.join(ACTIVE_LINK)).unwrap();
         let f = doctor_findings(&fx);
-        assert!(matches!(&f[..], [Finding::ActiveBroken(why)] if why.contains("ghost")), "{f:?}");
+        assert!(
+            matches!(&f[..], [Finding::ActiveBroken(why)] if why.contains("ghost")),
+            "{f:?}"
+        );
     }
 
     #[test]
@@ -1930,20 +2286,35 @@ mod tests {
 
     #[test]
     fn dir_takes_exactly_one_of_a_slot_or_active() {
-        assert!(matches!(parse(&["dir", "--active"]), Ok(ClaudeLoginCmd::Dir(DirArgs { slot: None, active: true }))));
-        assert!(matches!(parse(&["dir", "slot2"]), Ok(ClaudeLoginCmd::Dir(DirArgs { slot: Some(_), active: false }))));
+        assert!(matches!(
+            parse(&["dir", "--active"]),
+            Ok(ClaudeLoginCmd::Dir(DirArgs {
+                slot: None,
+                active: true
+            }))
+        ));
+        assert!(matches!(
+            parse(&["dir", "slot2"]),
+            Ok(ClaudeLoginCmd::Dir(DirArgs {
+                slot: Some(_),
+                active: false
+            }))
+        ));
         assert!(parse(&["dir"]).is_err());
         assert!(parse(&["dir", "slot2", "--active"]).is_err());
     }
 
     #[test]
     fn run_passes_everything_after_the_separator_through() {
-        let Ok(ClaudeLoginCmd::Run(a)) = parse(&["run", "slot2", "--", "claude", "--resume", "-p"]) else {
+        let Ok(ClaudeLoginCmd::Run(a)) = parse(&["run", "slot2", "--", "claude", "--resume", "-p"])
+        else {
             panic!("run should parse");
         };
         assert_eq!(a.slot, "slot2");
         assert_eq!(a.argv, ["claude", "--resume", "-p"].map(OsString::from));
-        let Ok(ClaudeLoginCmd::Run(a)) = parse(&["run", "home"]) else { panic!() };
+        let Ok(ClaudeLoginCmd::Run(a)) = parse(&["run", "home"]) else {
+            panic!()
+        };
         assert!(a.argv.is_empty());
     }
 
@@ -1962,20 +2333,46 @@ mod tests {
             }
         };
         proc(10, &["/home/u/.local/bin/claude", "daemon", "run"], None);
-        proc(11, &["2.1.308", "--resume", "x"], Some("/home/u/.local/share/claude/versions/2.1.308"));
-        proc(12, &["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"], None);
+        proc(
+            11,
+            &["2.1.308", "--resume", "x"],
+            Some("/home/u/.local/share/claude/versions/2.1.308"),
+        );
+        proc(
+            12,
+            &[
+                "node",
+                "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            ],
+            None,
+        );
         proc(13, &["bash"], Some("/usr/bin/bash"));
         proc(14, &["claude"], None);
         fs::create_dir(root.join("self")).unwrap();
 
         let uid = fs::metadata(root).unwrap().uid();
-        let scan = ProcScan { root: root.to_path_buf(), own_pid: 14, own_uid: uid };
+        let scan = ProcScan {
+            root: root.to_path_buf(),
+            own_pid: 14,
+            own_uid: uid,
+        };
         let pids: Vec<u32> = scan.live().unwrap().iter().map(|l| l.pid).collect();
         assert_eq!(pids, [10, 11, 12]);
 
-        let other_user = ProcScan { root: root.to_path_buf(), own_pid: 0, own_uid: uid + 1 };
-        assert!(other_user.live().unwrap().is_empty(), "another user's claude is not ours");
-        let gone = ProcScan { root: root.join("missing"), own_pid: 0, own_uid: uid };
+        let other_user = ProcScan {
+            root: root.to_path_buf(),
+            own_pid: 0,
+            own_uid: uid + 1,
+        };
+        assert!(
+            other_user.live().unwrap().is_empty(),
+            "another user's claude is not ours"
+        );
+        let gone = ProcScan {
+            root: root.join("missing"),
+            own_pid: 0,
+            own_uid: uid,
+        };
         assert!(gone.live().is_err(), "an unreadable procfs fails closed");
     }
 
@@ -1985,11 +2382,20 @@ mod tests {
     fn status_headroom_flag_matches_picker_thresholds() {
         use softfig_growlightd::profile_budget::Headroom;
         use softfig_growlightd::profile_pin::{HEADROOM_STALL_PCT, HEADROOM_WARN_PCT};
-        let flag = |pct| flag_for_headroom(&Headroom { pct, resets_at: None });
+        let flag = |pct| {
+            flag_for_headroom(&Headroom {
+                pct,
+                resets_at: None,
+            })
+        };
         assert_eq!(flag(100), "");
         assert_eq!(flag(HEADROOM_WARN_PCT), "", "the warn branch is `<`");
         assert_eq!(flag(HEADROOM_WARN_PCT - 1), "   (WARN)");
-        assert_eq!(flag(HEADROOM_STALL_PCT), "   (STALL)", "the stall floor is `<=`");
+        assert_eq!(
+            flag(HEADROOM_STALL_PCT),
+            "   (STALL)",
+            "the stall floor is `<=`"
+        );
         assert_eq!(flag(0), "   (STALL)");
     }
 

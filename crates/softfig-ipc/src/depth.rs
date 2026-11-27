@@ -74,7 +74,9 @@ impl std::str::FromStr for Harness {
 
 pub mod switches;
 
-pub use switches::{ContextBudget, DepthConfig, DepthConfigError, Layer, Provider, Resolved, Switches};
+pub use switches::{
+    ContextBudget, DepthConfig, DepthConfigError, Layer, Provider, Resolved, Switches,
+};
 
 /// One rule file, `rules/NNN-slug.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,11 +368,12 @@ pub fn touched_paths(
         .iter()
         .filter_map(|k| input.get(*k).and_then(Value::as_str))
         .filter(|s| !s.is_empty())
-        .chain(input.as_object().into_iter().flat_map(|o| {
-            o.values()
-                .filter_map(Value::as_str)
-                .flat_map(patch_paths)
-        }))
+        .chain(
+            input
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.values().filter_map(Value::as_str).flat_map(patch_paths)),
+        )
         .map(|s| {
             let p = Path::new(s);
             if p.is_absolute() {
@@ -438,12 +441,7 @@ const NOTE_FOLDERS: [&str; 4] = ["notes", "troubleshooting", "rules", "code-revi
 /// The message names the verbs to use instead: the `> Verbs:` lines of the
 /// target's stack, deepest first, then what the folder kind implies (the note
 /// verbs in an accretive folder, the section verbs elsewhere).
-pub fn write_refusal(
-    tool: &str,
-    input: &Value,
-    cwd: &Path,
-    garden_root: &Path,
-) -> Option<String> {
+pub fn write_refusal(tool: &str, input: &Value, cwd: &Path, garden_root: &Path) -> Option<String> {
     let lower = tool.to_ascii_lowercase();
     if !BUILTIN_WRITE_TOOLS.contains(&lower.as_str()) {
         return None;
@@ -477,7 +475,12 @@ pub fn write_refusal(
     let defaults: &[&str] = if in_note_folder {
         &["add_note", "revise_note"]
     } else {
-        &["patch_file", "edit_section", "append_to_section", "add_section"]
+        &[
+            "patch_file",
+            "edit_section",
+            "append_to_section",
+            "add_section",
+        ]
     };
     for v in defaults {
         if !verbs.iter().any(|x| x == v) {
@@ -750,7 +753,12 @@ mod tests {
         assert!(touched_paths("WebFetch", &json!({"url": "https://x"}), cwd, Some(g)).is_empty());
         // opencode before 2.4 spelled it `filePath`.
         assert_eq!(
-            touched_paths("edit", &json!({"filePath": "a.md", "oldString": "x"}), cwd, Some(g)),
+            touched_paths(
+                "edit",
+                &json!({"filePath": "a.md", "oldString": "x"}),
+                cwd,
+                Some(g)
+            ),
             vec![PathBuf::from("/w/a.md")]
         );
         // A patch's targets live inside its text, whatever the key is called.
@@ -765,7 +773,10 @@ mod tests {
 
     #[test]
     fn patch_paths_reads_only_patch_headers() {
-        assert_eq!(patch_paths("plain text with no headers"), Vec::<&str>::new());
+        assert_eq!(
+            patch_paths("plain text with no headers"),
+            Vec::<&str>::new()
+        );
         assert_eq!(patch_paths("*** Update File:   \n"), Vec::<&str>::new());
         assert_eq!(
             patch_paths("  *** Update File: x/y.md\n+*** Add File: not-a-header? no, it is\n"),
@@ -791,18 +802,32 @@ mod tests {
             "{msg}"
         );
         // An accretive folder implies the note verbs.
-        let msg = write_refusal("write", &json!({"path": g.join("audio/notes/001-x.md")}), Path::new("/elsewhere"), g)
-            .unwrap();
-        assert!(msg.contains("Use `add_note`, `revise_note` instead"), "{msg}");
+        let msg = write_refusal(
+            "write",
+            &json!({"path": g.join("audio/notes/001-x.md")}),
+            Path::new("/elsewhere"),
+            g,
+        )
+        .unwrap();
+        assert!(
+            msg.contains("Use `add_note`, `revise_note` instead"),
+            "{msg}"
+        );
         // Claude Code's spelling, and a patch that touches the garden among other files.
         assert!(write_refusal("Write", &json!({"file_path": g.join("meta/x.md")}), g, g).is_some());
-        let patch = format!("*** Begin Patch\n*** Update File: /tmp/x.rs\n*** Update File: {}\n*** End Patch\n", g.join("audio/CLAUDE.md").display());
-        let msg = write_refusal("patch", &json!({"patchText": patch}), Path::new("/tmp"), g).unwrap();
+        let patch = format!(
+            "*** Begin Patch\n*** Update File: /tmp/x.rs\n*** Update File: {}\n*** End Patch\n",
+            g.join("audio/CLAUDE.md").display()
+        );
+        let msg =
+            write_refusal("patch", &json!({"patchText": patch}), Path::new("/tmp"), g).unwrap();
         assert!(msg.contains("(audio/CLAUDE.md)"), "{msg}");
 
         // Not a write tool, or not the garden: no refusal.
         assert!(write_refusal("read", &json!({"path": "growlight/x.md"}), g, g).is_none());
-        assert!(write_refusal("softfig-mcp_add_note", &json!({"dir": "audio/notes"}), g, g).is_none());
+        assert!(
+            write_refusal("softfig-mcp_add_note", &json!({"dir": "audio/notes"}), g, g).is_none()
+        );
         assert!(write_refusal("edit", &json!({"path": "/tmp/x.rs"}), g, g).is_none());
         // A sibling whose name merely starts with the garden's is not the garden.
         let sibling = format!("{}-other/x.md", g.display());
@@ -810,7 +835,10 @@ mod tests {
         // `..` can't climb out of the check.
         let escaped = format!("{}/../x.md", g.display());
         assert!(write_refusal("edit", &json!({"path": escaped}), g, g).is_none());
-        let back_in = format!("/tmp/../{}/meta/x.md", g.display().to_string().trim_start_matches('/'));
+        let back_in = format!(
+            "/tmp/../{}/meta/x.md",
+            g.display().to_string().trim_start_matches('/')
+        );
         assert!(write_refusal("edit", &json!({"path": back_in}), g, g).is_some());
     }
 

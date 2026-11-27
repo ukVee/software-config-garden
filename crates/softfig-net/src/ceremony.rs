@@ -45,7 +45,7 @@ use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error::{NetError, Result};
-use crate::proto::{frame, Frame, SharedKeyCommit, SharedKeyHandoff, SharedKeyReveal};
+use crate::proto::{Frame, SharedKeyCommit, SharedKeyHandoff, SharedKeyReveal, frame};
 
 /// A member's secret contribution `r_i`. Random per ceremony; revealed to all
 /// members in the reveal phase (so it is public *after* the ceremony, and the
@@ -197,9 +197,7 @@ pub fn commit_signing_bytes(
     device_id: &[u8; 32],
     commitment: &Commitment,
 ) -> Vec<u8> {
-    let mut m = Vec::with_capacity(
-        COMMIT_DOMAIN.len() + 32 + 4 + chain_id.len() + 32 + 32 + 32,
-    );
+    let mut m = Vec::with_capacity(COMMIT_DOMAIN.len() + 32 + 4 + chain_id.len() + 32 + 32 + 32);
     m.extend_from_slice(COMMIT_DOMAIN);
     m.extend_from_slice(nonce);
     m.extend_from_slice(&(chain_id.len() as u32).to_be_bytes());
@@ -221,9 +219,7 @@ pub fn reveal_signing_bytes(
     device_id: &[u8; 32],
     r: &Contribution,
 ) -> Vec<u8> {
-    let mut m = Vec::with_capacity(
-        REVEAL_DOMAIN.len() + 32 + 4 + chain_id.len() + 32 + 32 + 32,
-    );
+    let mut m = Vec::with_capacity(REVEAL_DOMAIN.len() + 32 + 4 + chain_id.len() + 32 + 32 + 32);
     m.extend_from_slice(REVEAL_DOMAIN);
     m.extend_from_slice(nonce);
     m.extend_from_slice(&(chain_id.len() as u32).to_be_bytes());
@@ -305,10 +301,7 @@ pub struct MemberContribution {
 /// count prefix: `ikm` and `info` are distinct HKDF inputs, and every honest
 /// member feeds the same set, so the one count in `info` pins the cardinality of
 /// both.
-pub fn derive_shared_key(
-    nonce: &CeremonyNonce,
-    contributions: &[MemberContribution],
-) -> SharedKey {
+pub fn derive_shared_key(nonce: &CeremonyNonce, contributions: &[MemberContribution]) -> SharedKey {
     let mut sorted: Vec<&MemberContribution> = contributions.iter().collect();
     sorted.sort_by_key(|a| a.device_id);
 
@@ -728,10 +721,7 @@ impl Ceremony {
             // reveal is what triggers this). A missing one is a driver bug.
             let commit_sig = self.commit_sigs[idx].expect("all commit signatures present");
             let reveal_sig = self.reveal_sigs[idx].expect("all reveal signatures present");
-            contributions.push(MemberContribution {
-                device_id: *id,
-                r,
-            });
+            contributions.push(MemberContribution { device_id: *id, r });
             entries.push(TranscriptEntry {
                 device_id: *id,
                 commitment,
@@ -922,7 +912,13 @@ where
     // 1. Sign + broadcast our commitment. (The state machine self-seeded it in
     //    `Ceremony::new`; the mesh has to hear it.)
     let commitment = ceremony.local_commitment();
-    let csig = signer.sign(&commit_signing_bytes(&nonce, &chain_id, &msd, &local_id, &commitment));
+    let csig = signer.sign(&commit_signing_bytes(
+        &nonce,
+        &chain_id,
+        &msd,
+        &local_id,
+        &commitment,
+    ));
     // Retain our own commit signature in the machine — `new` self-seeded the
     // commitment before a signer existed, so the transcript gets ours only here.
     ceremony.record_local_commit_sig(csig);
@@ -946,13 +942,11 @@ where
             // hand-off instead of joining the ceremony. Surface it — we lost `S`
             // to a failed persist and the peer is closing that gap. The caller
             // authenticates the transcript against the vault before trusting it.
-            Some(frame::Kind::SharedKeyHandoff(h)) => {
-                return Ok(CeremonyOutcome::Handoff(h))
-            }
+            Some(frame::Kind::SharedKeyHandoff(h)) => return Ok(CeremonyOutcome::Handoff(h)),
             _ => {
                 return Err(NetError::Protocol(
                     "unexpected frame during the ceremony commit phase",
-                ))
+                ));
             }
         }
     }
@@ -960,7 +954,13 @@ where
     // 3. All commitments in — sign + broadcast our reveal, then record it
     //    locally (the machine self-seeds our commitment but not our reveal).
     let contribution = ceremony.local_contribution();
-    let rsig = signer.sign(&reveal_signing_bytes(&nonce, &chain_id, &msd, &local_id, &contribution));
+    let rsig = signer.sign(&reveal_signing_bytes(
+        &nonce,
+        &chain_id,
+        &msd,
+        &local_id,
+        &contribution,
+    ));
     transport.broadcast(&Frame::shared_key_reveal(SharedKeyReveal {
         nonce: nonce.to_vec(),
         chain_id: chain_id.clone(),
@@ -985,12 +985,12 @@ where
             Some(frame::Kind::SharedKeyCommit(_)) => {
                 return Err(NetError::Protocol(
                     "shared-key-commit arrived during the ceremony reveal phase",
-                ))
+                ));
             }
             _ => {
                 return Err(NetError::Protocol(
                     "unexpected frame during the ceremony reveal phase",
-                ))
+                ));
             }
         }
     }
@@ -1059,7 +1059,14 @@ fn feed_reveal(
     let msd = *ceremony.member_set_digest();
     let device_id = to_id32(&r.device_id)?;
     let contribution = to_id32(&r.contribution)?;
-    if !verify_reveal_sig(nonce, chain_id, &msd, &device_id, &contribution, &r.signature) {
+    if !verify_reveal_sig(
+        nonce,
+        chain_id,
+        &msd,
+        &device_id,
+        &contribution,
+        &r.signature,
+    ) {
         return Err(NetError::Protocol(
             "shared-key-reveal signature failed to verify",
         ));
@@ -1160,8 +1167,12 @@ mod tests {
             if i == local {
                 continue;
             }
-            c.accept_commitment(&m.id, commitment(&NONCE, &m.id, &m.r), honest_csig(members, m))
-                .unwrap();
+            c.accept_commitment(
+                &m.id,
+                commitment(&NONCE, &m.id, &m.r),
+                honest_csig(members, m),
+            )
+            .unwrap();
         }
         assert_eq!(c.phase(), Phase::Revealing);
         // Reveal phase: every other member reveals; then ourselves last.
@@ -1169,7 +1180,8 @@ mod tests {
             if i == local {
                 continue;
             }
-            c.accept_reveal(&m.id, m.r, honest_rsig(members, m)).unwrap();
+            c.accept_reveal(&m.id, m.r, honest_rsig(members, m))
+                .unwrap();
         }
         c.accept_reveal(
             &members[local].id,
@@ -1205,7 +1217,10 @@ mod tests {
         let via_machine = run_honest(&members, 0).shared_key().unwrap().clone();
         let forward: Vec<_> = members
             .iter()
-            .map(|m| MemberContribution { device_id: m.id, r: m.r })
+            .map(|m| MemberContribution {
+                device_id: m.id,
+                r: m.r,
+            })
             .collect();
         let mut reversed = forward.clone();
         reversed.reverse();
@@ -1227,11 +1242,17 @@ mod tests {
         // recompute — intact and so slip past every functional test.
         let two: Vec<_> = [member(1, 11), member(2, 22)]
             .iter()
-            .map(|m| MemberContribution { device_id: m.id, r: m.r })
+            .map(|m| MemberContribution {
+                device_id: m.id,
+                r: m.r,
+            })
             .collect();
         let three: Vec<_> = [member(1, 11), member(2, 22), member(3, 33)]
             .iter()
-            .map(|m| MemberContribution { device_id: m.id, r: m.r })
+            .map(|m| MemberContribution {
+                device_id: m.id,
+                r: m.r,
+            })
             .collect();
         let s2 = derive_shared_key(&NONCE, &two);
         let s3 = derive_shared_key(&NONCE, &three);
@@ -1249,10 +1270,16 @@ mod tests {
         // chain's already-used nonces.
         let a = [1u8; 32];
         let b = [2u8; 32];
-        assert!(nonce_is_fresh(&a, &[]), "any nonce is fresh against no history");
+        assert!(
+            nonce_is_fresh(&a, &[]),
+            "any nonce is fresh against no history"
+        );
         assert!(nonce_is_fresh(&a, &[b]), "a distinct nonce is fresh");
         assert!(!nonce_is_fresh(&a, &[a]), "a replayed nonce is not fresh");
-        assert!(!nonce_is_fresh(&a, &[b, a]), "reuse anywhere in history is caught");
+        assert!(
+            !nonce_is_fresh(&a, &[b, a]),
+            "reuse anywhere in history is caught"
+        );
     }
 
     #[test]
@@ -1323,7 +1350,11 @@ mod tests {
         // The honest reveal from the other ceremony does not open the commitment
         // under THIS ceremony's nonce.
         let err = c
-            .accept_reveal(&members[1].id, members[1].r, honest_rsig(&members, &members[1]))
+            .accept_reveal(
+                &members[1].id,
+                members[1].r,
+                honest_rsig(&members, &members[1]),
+            )
             .unwrap_err();
         assert!(matches!(err, NetError::Protocol(_)));
         assert_eq!(c.phase(), Phase::Aborted);
@@ -1363,7 +1394,10 @@ mod tests {
         let contributions: Vec<MemberContribution> = ids
             .iter()
             .zip(rs.iter())
-            .map(|(id, r)| MemberContribution { device_id: *id, r: *r })
+            .map(|(id, r)| MemberContribution {
+                device_id: *id,
+                r: *r,
+            })
             .collect();
         let s = derive_shared_key(&NONCE, &contributions);
         let members: Vec<TranscriptEntry> = ids
@@ -1415,15 +1449,32 @@ mod tests {
             // The attacker's OWN entry is correctly self-signed over the padded
             // set — the recombination attack only needs the victims' entries to
             // survive, which they must not.
-            commit_sig: sign_commit(&attacker.sk, &NONCE, CHAIN, &padded_msd, &attacker.id, &att_comm),
-            reveal_sig: sign_reveal(&attacker.sk, &NONCE, CHAIN, &padded_msd, &attacker.id, &attacker.r),
+            commit_sig: sign_commit(
+                &attacker.sk,
+                &NONCE,
+                CHAIN,
+                &padded_msd,
+                &attacker.id,
+                &att_comm,
+            ),
+            reveal_sig: sign_reveal(
+                &attacker.sk,
+                &NONCE,
+                CHAIN,
+                &padded_msd,
+                &attacker.id,
+                &attacker.r,
+            ),
         };
         // Recompute key_id for the 3-member derivation so the keyless key_id
         // check the old verify() relied on would still pass — isolating the
         // member-set binding as the thing that catches the forgery.
         let contributions: Vec<MemberContribution> = padded
             .iter()
-            .map(|m| MemberContribution { device_id: m.id, r: m.r })
+            .map(|m| MemberContribution {
+                device_id: m.id,
+                r: m.r,
+            })
             .collect();
         let s3 = derive_shared_key(&NONCE, &contributions);
         let mut forged = genuine.clone();
@@ -1453,7 +1504,10 @@ mod tests {
             }],
             key_id: key_id(&derive_shared_key(
                 &NONCE,
-                &[MemberContribution { device_id: m.id, r: m.r }],
+                &[MemberContribution {
+                    device_id: m.id,
+                    r: m.r,
+                }],
             )),
         };
         assert!(!one.verify());
@@ -1479,8 +1533,14 @@ mod tests {
             key_id: key_id(&derive_shared_key(
                 &NONCE,
                 &[
-                    MemberContribution { device_id: d.id, r: d.r },
-                    MemberContribution { device_id: d.id, r: d.r },
+                    MemberContribution {
+                        device_id: d.id,
+                        r: d.r,
+                    },
+                    MemberContribution {
+                        device_id: d.id,
+                        r: d.r,
+                    },
                 ],
             )),
         };
@@ -1534,7 +1594,11 @@ mod tests {
         // out of phase.
         assert_eq!(c.phase(), Phase::Committing);
         let err = c
-            .accept_reveal(&members[0].id, members[0].r, honest_rsig(&members, &members[0]))
+            .accept_reveal(
+                &members[0].id,
+                members[0].r,
+                honest_rsig(&members, &members[0]),
+            )
             .unwrap_err();
         assert!(matches!(err, NetError::Protocol(_)));
     }
@@ -1564,7 +1628,14 @@ mod tests {
         // A reveal signature is not valid under a different nonce (anti-replay at
         // the signature layer, complementing the commitment binding).
         let other_nonce = [8u8; 32];
-        assert!(!verify_reveal_sig(&other_nonce, CHAIN, &msd, &m.id, &m.r, &rsig));
+        assert!(!verify_reveal_sig(
+            &other_nonce,
+            CHAIN,
+            &msd,
+            &m.id,
+            &m.r,
+            &rsig
+        ));
 
         // Slice 013 / CORR-1: mutating the member set invalidates the signatures.
         // A signature minted over the {m1, m2} set does not verify once the set is
@@ -1573,8 +1644,22 @@ mod tests {
         let padded = [member(1, 11), member(2, 22), member(3, 33)];
         let padded_msd = set_digest(&padded);
         assert_ne!(msd, padded_msd);
-        assert!(!verify_commit_sig(&NONCE, CHAIN, &padded_msd, &m.id, &comm, &csig));
-        assert!(!verify_reveal_sig(&NONCE, CHAIN, &padded_msd, &m.id, &m.r, &rsig));
+        assert!(!verify_commit_sig(
+            &NONCE,
+            CHAIN,
+            &padded_msd,
+            &m.id,
+            &comm,
+            &csig
+        ));
+        assert!(!verify_reveal_sig(
+            &NONCE,
+            CHAIN,
+            &padded_msd,
+            &m.id,
+            &m.r,
+            &rsig
+        ));
     }
 
     // --- drive-loop tests --------------------------------------------------
@@ -1726,9 +1811,14 @@ mod tests {
             sent: Vec::new(),
         };
         let signer = RawSigner(members[0].sk.clone());
-        let mut ceremony =
-            Ceremony::new(NONCE, CHAIN.to_vec(), &ids(&members), members[0].id, members[0].r)
-                .unwrap();
+        let mut ceremony = Ceremony::new(
+            NONCE,
+            CHAIN.to_vec(),
+            &ids(&members),
+            members[0].id,
+            members[0].r,
+        )
+        .unwrap();
         let err = run_ceremony(&mut transport, &signer, &mut ceremony).unwrap_err();
         assert!(matches!(err, NetError::Protocol(_)));
         // Our own commitment went out before the peer's frame was rejected.
@@ -1762,9 +1852,14 @@ mod tests {
             sent: Vec::new(),
         };
         let signer = RawSigner(members[0].sk.clone());
-        let mut ceremony =
-            Ceremony::new(NONCE, CHAIN.to_vec(), &ids(&members), members[0].id, members[0].r)
-                .unwrap();
+        let mut ceremony = Ceremony::new(
+            NONCE,
+            CHAIN.to_vec(),
+            &ids(&members),
+            members[0].id,
+            members[0].r,
+        )
+        .unwrap();
         let err = run_ceremony(&mut transport, &signer, &mut ceremony).unwrap_err();
         assert!(matches!(err, NetError::Protocol(_)));
         assert_eq!(ceremony.phase(), Phase::Aborted);
@@ -1798,9 +1893,14 @@ mod tests {
             sent: Vec::new(),
         };
         let signer = RawSigner(members[0].sk.clone());
-        let mut ceremony =
-            Ceremony::new(NONCE, CHAIN.to_vec(), &ids(&members), members[0].id, members[0].r)
-                .unwrap();
+        let mut ceremony = Ceremony::new(
+            NONCE,
+            CHAIN.to_vec(),
+            &ids(&members),
+            members[0].id,
+            members[0].r,
+        )
+        .unwrap();
         let err = run_ceremony(&mut transport, &signer, &mut ceremony).unwrap_err();
         assert!(matches!(err, NetError::Protocol(_)));
     }
@@ -1823,9 +1923,14 @@ mod tests {
             sent: Vec::new(),
         };
         let signer = RawSigner(members[0].sk.clone());
-        let mut ceremony =
-            Ceremony::new(NONCE, CHAIN.to_vec(), &ids(&members), members[0].id, members[0].r)
-                .unwrap();
+        let mut ceremony = Ceremony::new(
+            NONCE,
+            CHAIN.to_vec(),
+            &ids(&members),
+            members[0].id,
+            members[0].r,
+        )
+        .unwrap();
         let outcome = run_ceremony(&mut transport, &signer, &mut ceremony).unwrap();
         let CeremonyOutcome::Handoff(h) = outcome else {
             panic!("expected a hand-off outcome");
@@ -1847,9 +1952,18 @@ mod tests {
     fn shared_key_debug_is_redacted() {
         let key = SharedKey::from_bytes([0xEE; 32]); // 0xEE == 238 decimal / "ee" hex
         for rendered in [format!("{key:?}"), format!("{key:#?}")] {
-            assert!(rendered.contains("redacted"), "want a redaction marker: {rendered}");
-            assert!(!rendered.contains("238"), "leaked a decimal key byte: {rendered}");
-            assert!(!rendered.contains("ee"), "leaked a hex key byte: {rendered}");
+            assert!(
+                rendered.contains("redacted"),
+                "want a redaction marker: {rendered}"
+            );
+            assert!(
+                !rendered.contains("238"),
+                "leaked a decimal key byte: {rendered}"
+            );
+            assert!(
+                !rendered.contains("ee"),
+                "leaked a hex key byte: {rendered}"
+            );
         }
         // The `Derived(S, transcript)` variant redacts S through the same impl.
         let outcome = CeremonyOutcome::Derived(
@@ -1862,7 +1976,10 @@ mod tests {
             },
         );
         let rendered = format!("{outcome:?}");
-        assert!(rendered.contains("redacted"), "outcome must redact S: {rendered}");
+        assert!(
+            rendered.contains("redacted"),
+            "outcome must redact S: {rendered}"
+        );
         assert!(!rendered.contains("238"), "outcome leaked S: {rendered}");
     }
 
@@ -1881,7 +1998,10 @@ mod tests {
         let framed = format!("{:?}", Frame::shared_key_handoff(handoff.clone()));
         let via_outcome = format!("{:?}", CeremonyOutcome::Handoff(handoff));
         for rendered in [direct, framed, via_outcome] {
-            assert!(rendered.contains("redacted 32B"), "want a redaction marker: {rendered}");
+            assert!(
+                rendered.contains("redacted 32B"),
+                "want a redaction marker: {rendered}"
+            );
             assert!(!rendered.contains("238"), "leaked a key byte: {rendered}");
         }
     }
@@ -1915,7 +2035,8 @@ mod tests {
                     continue;
                 }
                 // `:?}` catches both positional `{:?}` and named `{frame:?}`.
-                let debugish = line.contains(":?}") || line.contains(":#?}") || line.contains("dbg!(");
+                let debugish =
+                    line.contains(":?}") || line.contains(":#?}") || line.contains("dbg!(");
                 if !debugish {
                     continue;
                 }

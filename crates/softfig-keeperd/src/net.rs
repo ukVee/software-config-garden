@@ -44,46 +44,43 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use mdns_sd::{ServiceDaemon, ServiceEvent};
-use softfig_ipc::verbs::DiscoveredDevice;
-use softfig_ipc::ErrorKind;
-use softfig_net::ceremony::{
-    nonce_is_fresh, run_ceremony, Ceremony, CeremonyOutcome, SharedKey,
-};
-use softfig_net::discovery::{self, Advertisement};
-use softfig_net::endpoint_cache::{endpoint_cache_path, EndpointCache};
-use softfig_net::pairing::{pair_initiator, pair_responder, LocalDevice, PendingPair};
-use softfig_net::proto::{
-    frame, ChainRejected, DeviceStateAnnounce, Frame, ReplicaGrant, ShareOffer, SharedChainPush,
-    SharedKeyCommit, SharedKeyHandoff, TipAnnounce, TurnRequest, TurnRevoke, TurnYield,
-};
-use softfig_net::connect::{plan_routes, Route};
-use softfig_net::relay::{relay_connect, Relay, RelayStream};
-use softfig_net::ring::{ring_path, Ring, RingEntry, RING_FILE};
-use softfig_net::transport::{ik_initiator, ik_responder, NoiseSession};
-use softfig_net::{
-    chain_rejected_signing_bytes, device_state_signing_bytes, pull_replication_pipelined,
-    pull_subtree, serve_replication,
-    share_offer_signing_bytes, shared_chain_push_signing_bytes, static_attestation_message,
-    turn_request_signing_bytes, turn_revoke_signing_bytes,
-    turn_yield_signing_bytes, verify_device_state_sig, verify_grant, verify_share_offer_sig,
-    verify_shared_chain_push_sig, verify_turn_request_sig, verify_turn_revoke_sig,
-    verify_turn_yield_sig, ChainRejectReason, ChainRejection, DeviceState, LeaseEvent, LeaseScope,
-    NetError, ServeSummary, WriteTurn,
-};
 use crate::chain_health::{ChainHealth, Class as HealthClass, Role as HealthRole};
+use mdns_sd::{ServiceDaemon, ServiceEvent};
+use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::DiscoveredDevice;
+use softfig_net::ceremony::{Ceremony, CeremonyOutcome, SharedKey, nonce_is_fresh, run_ceremony};
+use softfig_net::connect::{Route, plan_routes};
+use softfig_net::discovery::{self, Advertisement};
+use softfig_net::endpoint_cache::{EndpointCache, endpoint_cache_path};
+use softfig_net::pairing::{LocalDevice, PendingPair, pair_initiator, pair_responder};
+use softfig_net::proto::{
+    ChainRejected, DeviceStateAnnounce, Frame, ReplicaGrant, ShareOffer, SharedChainPush,
+    SharedKeyCommit, SharedKeyHandoff, TipAnnounce, TurnRequest, TurnRevoke, TurnYield, frame,
+};
+use softfig_net::relay::{Relay, RelayStream, relay_connect};
+use softfig_net::ring::{RING_FILE, Ring, RingEntry, ring_path};
+use softfig_net::transport::{NoiseSession, ik_initiator, ik_responder};
+use softfig_net::{
+    ChainRejectReason, ChainRejection, DeviceState, LeaseEvent, LeaseScope, NetError, ServeSummary,
+    WriteTurn, chain_rejected_signing_bytes, device_state_signing_bytes,
+    pull_replication_pipelined, pull_subtree, serve_replication, share_offer_signing_bytes,
+    shared_chain_push_signing_bytes, static_attestation_message, turn_request_signing_bytes,
+    turn_revoke_signing_bytes, turn_yield_signing_bytes, verify_device_state_sig, verify_grant,
+    verify_share_offer_sig, verify_shared_chain_push_sig, verify_turn_request_sig,
+    verify_turn_revoke_sig, verify_turn_yield_sig,
+};
 use softfig_store::Hash;
 use softfig_vault::VaultSession;
 use softfig_vcs::{Intent, Repo};
 
 use crate::actions::conventions::now_unix_secs;
 use crate::actions::{
-    apply_shared_pull, resolve_sync_conflict, ConflictResolution, ConflictSides, SharedPullInput,
-    SharedPullOutcome, WorkTree,
+    ConflictResolution, ConflictSides, SharedPullInput, SharedPullOutcome, WorkTree,
+    apply_shared_pull, resolve_sync_conflict,
 };
 use crate::ceremony::{
-    assemble_member_set, persist_ceremony_outcome, rotate_shared_key, CeremonyLink,
-    SessionTransport, VaultCeremonySigner,
+    CeremonyLink, SessionTransport, VaultCeremonySigner, assemble_member_set,
+    persist_ceremony_outcome, rotate_shared_key,
 };
 use crate::config::KeeperConfig;
 use crate::daemon::{Daemon, DaemonInner};
@@ -230,9 +227,10 @@ pub fn build_local_device(session: &VaultSession, device_name: String) -> LocalD
 /// (Linux live hostname) so no `unsafe` `gethostname` is needed.
 pub fn device_name(config: &KeeperConfig) -> String {
     if let Some(name) = &config.net.device_name
-        && !name.trim().is_empty() {
-            return name.clone();
-        }
+        && !name.trim().is_empty()
+    {
+        return name.clone();
+    }
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
         .map(|s| s.trim().to_string())
@@ -341,7 +339,10 @@ impl PendingPairs {
 /// [`explain_pairing_handshake_failure`] — on this path the overwhelmingly
 /// likely cause is a peer running a pre-057 build, and a bare transport error
 /// gives the user nothing to act on.
-pub fn initiate_pairing(local: &LocalDevice, endpoint: &str) -> Result<PendingPair<TcpStream>, NetError> {
+pub fn initiate_pairing(
+    local: &LocalDevice,
+    endpoint: &str,
+) -> Result<PendingPair<TcpStream>, NetError> {
     let addr: SocketAddr = endpoint
         .to_socket_addrs()?
         .next()
@@ -411,7 +412,10 @@ fn membership_rel() -> String {
 /// the legacy one is ignored), then merge volatile endpoints from the sidecar.
 /// `from_toml_str`/`Ring::load` re-verify every attestation, so a tampered
 /// membership file is rejected.
-pub(crate) fn load_ring(worktree: &WorkTree, state_dir: &std::path::Path) -> Result<Ring, NetError> {
+pub(crate) fn load_ring(
+    worktree: &WorkTree,
+    state_dir: &std::path::Path,
+) -> Result<Ring, NetError> {
     let rel = membership_rel();
     let mut ring = if worktree.exists(&rel) {
         // Present-but-unreadable membership is a tamper signal, not a silent
@@ -456,8 +460,8 @@ pub fn write_and_commit_membership(
     }
 
     let payload = serde_json::json!({ "summary": format!("{} ring members", ring.len()) });
-    let intent = Intent::new("peers_changed", payload)
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        Intent::new("peers_changed", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = crate::actions::commit_now(inner, intent)?;
 
     // Refresh the volatile endpoint sidecar (never committed) so a known peer's
@@ -521,7 +525,13 @@ impl NetRuntime {
         let mut threads = Vec::new();
 
         // Inbound Noise listener.
-        let listen_addr = match config.net.listen.to_socket_addrs().ok().and_then(|mut a| a.next()) {
+        let listen_addr = match config
+            .net
+            .listen
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut a| a.next())
+        {
             Some(addr) => match TcpListener::bind(addr) {
                 Ok(listener) => {
                     let _ = listener.set_nonblocking(true);
@@ -536,7 +546,10 @@ impl NetRuntime {
                     bound
                 }
                 Err(e) => {
-                    eprintln!("keeperd: net: bind {} failed ({e}); inbound listener off", addr);
+                    eprintln!(
+                        "keeperd: net: bind {} failed ({e}); inbound listener off",
+                        addr
+                    );
                     None
                 }
             },
@@ -557,10 +570,7 @@ impl NetRuntime {
                     let paired = ring.lock().map(|r| !r.is_empty()).unwrap_or(false);
                     // Slice A: publish the friendly name unless the deployment
                     // opted into a fingerprint-only broadcast.
-                    let name = config
-                        .net
-                        .advertise_name
-                        .then(|| local.device_name.clone());
+                    let name = config.net.advertise_name.then(|| local.device_name.clone());
                     let ad = Advertisement {
                         device_id: local.device_id,
                         paired,
@@ -796,7 +806,7 @@ fn peek_inbound_role(conn: &TcpStream) -> std::io::Result<(InboundRole, u16)> {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
                     "peer closed without sending a handshake",
-                ))
+                ));
             }
             Ok(n) if n >= 2 => {
                 let len = u16::from_be_bytes(buf);
@@ -949,12 +959,8 @@ pub fn serve_established(
         // and the session closes). Every one is signature-verified against its
         // claimed sender AND S-member-authorized against committed membership
         // before it touches the lease — the security spine the slice requires.
-        Some(frame::Kind::DeviceStateAnnounce(a)) => {
-            handle_device_state_announce(daemon, owner, a)
-        }
-        Some(frame::Kind::TurnRequest(req)) => {
-            handle_turn_request(daemon, local, owner, ring, req)
-        }
+        Some(frame::Kind::DeviceStateAnnounce(a)) => handle_device_state_announce(daemon, owner, a),
+        Some(frame::Kind::TurnRequest(req)) => handle_turn_request(daemon, local, owner, ring, req),
         Some(frame::Kind::TurnYield(y)) => handle_turn_yield(daemon, local, owner, ring, y),
         Some(frame::Kind::TurnRevoke(rv)) => handle_turn_revoke(daemon, local, owner, ring, rv),
         // M5e slice 002 part 2b — a chain S-member pushed a committed edit for us
@@ -1119,7 +1125,11 @@ fn handle_device_state_announce(daemon: &Daemon, owner: &RingEntry, a: DeviceSta
     let mut inner = daemon.inner.lock().unwrap();
     // Monotonic per device: a `seq` at or below the stored one is a replay or a
     // reordered stale frame — drop it, never let it clobber a fresher state.
-    if inner.peer_states.get(&dev).is_some_and(|prev| prev.seq >= a.seq) {
+    if inner
+        .peer_states
+        .get(&dev)
+        .is_some_and(|prev| prev.seq >= a.seq)
+    {
         return;
     }
     inner.peer_states.insert(
@@ -1285,13 +1295,14 @@ fn handle_turn_revoke(
     }
     let mut inner = daemon.inner.lock().unwrap();
     if let Some(turn) = inner.write_turns.get_mut(&chain)
-        && turn.apply_revoke(&revoked, rv.epoch) {
-            eprintln!(
-                "keeperd: net: turn for {chain} revoked (holder {} epoch {})",
-                hex::encode(revoked),
-                rv.epoch
-            );
-        }
+        && turn.apply_revoke(&revoked, rv.epoch)
+    {
+        eprintln!(
+            "keeperd: net: turn for {chain} revoked (holder {} epoch {})",
+            hex::encode(revoked),
+            rv.epoch
+        );
+    }
 }
 
 // --- M5e write-turn coordination (outbound driver + expiry poll) ------------
@@ -1519,7 +1530,10 @@ fn fan_turn_frame(
 ) {
     for host in targets {
         if let Err(e) = send_turn_frame_to(local, host, relay_client, frame) {
-            eprintln!("keeperd: net: {what} to {} skipped: {e}", host.fingerprint());
+            eprintln!(
+                "keeperd: net: {what} to {} skipped: {e}",
+                host.fingerprint()
+            );
         }
     }
 }
@@ -1640,7 +1654,12 @@ fn build_device_state_announce(
     seq: u64,
 ) -> Frame {
     let signature = session
-        .sign(&device_state_signing_bytes(&local.device_id, state, true, seq))
+        .sign(&device_state_signing_bytes(
+            &local.device_id,
+            state,
+            true,
+            seq,
+        ))
         .to_bytes()
         .to_vec();
     Frame::device_state_announce(DeviceStateAnnounce {
@@ -1851,7 +1870,13 @@ fn reconcile_write_turns(daemon: &Daemon, local: &LocalDevice) {
         );
     }
     for (frame, targets) in revoke_frames {
-        fan_turn_frame(local, &targets, relay_client.as_ref(), &frame, "turn-revoke");
+        fan_turn_frame(
+            local,
+            &targets,
+            relay_client.as_ref(),
+            &frame,
+            "turn-revoke",
+        );
     }
     for (frame, targets, what) in turn_frames {
         fan_turn_frame(local, &targets, relay_client.as_ref(), &frame, what);
@@ -2061,12 +2086,12 @@ fn serve_ceremony_responder<L: CeremonyLink>(
             });
             let mut link = link;
             match link.send_frame(&handoff) {
-                Ok(()) => eprintln!(
-                    "keeperd: net: shared-key hand-off served for {chain}: {key_id}"
-                ),
-                Err(e) => eprintln!(
-                    "keeperd: net: shared-key hand-off for {chain} failed to send: {e}"
-                ),
+                Ok(()) => {
+                    eprintln!("keeperd: net: shared-key hand-off served for {chain}: {key_id}")
+                }
+                Err(e) => {
+                    eprintln!("keeperd: net: shared-key hand-off for {chain} failed to send: {e}")
+                }
             }
             return;
         }
@@ -2130,9 +2155,9 @@ fn serve_ceremony_responder<L: CeremonyLink>(
                 ("ceremony", "persisting")
             };
             match outcome {
-                Ok(_) => eprintln!(
-                    "keeperd: net: shared-key {verb} complete for {chain}: {key_id}"
-                ),
+                Ok(_) => {
+                    eprintln!("keeperd: net: shared-key {verb} complete for {chain}: {key_id}")
+                }
                 Err((_, e)) => eprintln!(
                     "keeperd: net: shared-key {verb} for {chain} derived {key_id} but \
                      {gerund} failed: {e}"
@@ -2169,9 +2194,7 @@ fn serve_replica_ingest(
     };
     let owner_fp = owner.fingerprint();
     if !host_enabled {
-        eprintln!(
-            "keeperd: net: replica grant from {owner_fp} ignored ([replica] host = false)"
-        );
+        eprintln!("keeperd: net: replica grant from {owner_fp} ignored ([replica] host = false)");
         return;
     }
     if !verify_grant(&grant, &owner.device_id, &local.device_id) {
@@ -2265,9 +2288,10 @@ fn reject_chain_push(
         eprintln!("{line}");
     }
     if let Some(frame) = frame
-        && let Err(e) = session.send_frame(&frame) {
-            eprintln!("keeperd: net: shared-chain {chain}: could not send the rejection: {e}");
-        }
+        && let Err(e) = session.send_frame(&frame)
+    {
+        eprintln!("keeperd: net: shared-chain {chain}: could not send the rejection: {e}");
+    }
 }
 
 /// S-member pushed a committed edit for us to adopt. The choreography mirrors
@@ -2429,8 +2453,11 @@ fn serve_shared_chain_push(
         // applies straight through (`meta/spec-sync.md` §"Sync semantics"). The
         // apply is not a local write, so this is the receive-side counterpart to
         // `gate_shared_chain_commit`, never a second pass through it.
-        let our_state =
-            active_or_idle(inner.last_write_at.map(|t| Instant::now().duration_since(t)));
+        let our_state = active_or_idle(
+            inner
+                .last_write_at
+                .map(|t| Instant::now().duration_since(t)),
+        );
         let yield_turn = {
             let turn = inner
                 .write_turns
@@ -2592,9 +2619,19 @@ fn serve_shared_chain_push(
             members
                 .iter()
                 .filter(|id| **id != local.device_id && **id != sender)
-                .filter_map(|id| ring_snapshot.peers().iter().find(|p| &p.device_id == id).cloned())
+                .filter_map(|id| {
+                    ring_snapshot
+                        .peers()
+                        .iter()
+                        .find(|p| &p.device_id == id)
+                        .cloned()
+                })
                 .filter(|host| !plan_routes(host, relay_available).is_empty())
-                .filter(|host| !inner.chain_health.pushes_suppressed(&chain, &host.device_id, now))
+                .filter(|host| {
+                    !inner
+                        .chain_health
+                        .pushes_suppressed(&chain, &host.device_id, now)
+                })
                 .collect()
         };
         if !targets.is_empty() {
@@ -2932,9 +2969,10 @@ fn reconcile_replicas(daemon: &Daemon, local: &LocalDevice, closures: &Arc<Closu
             // small write in `state_dir` (where the ledger already lives), only
             // on the revoke-all edge.
             if health.retain_granted(&ledger.push_to)
-                && let Err(e) = health.save(&state_dir) {
-                    eprintln!("keeperd: net: replica health save failed: {e}");
-                }
+                && let Err(e) = health.save(&state_dir)
+            {
+                eprintln!("keeperd: net: replica health save failed: {e}");
+            }
             return;
         }
         let announce = match replica::build_announce_with(repo, session, closures) {
@@ -3062,10 +3100,10 @@ fn reconcile_replicas(daemon: &Daemon, local: &LocalDevice, closures: &Arc<Closu
 /// safe (the same posture as `reconcile_replicas`). All snapshotting is under the
 /// daemon lock; every dial runs off it.
 #[doc(hidden)] // test seam — see `serve_established`. One tick, driven directly:
-               // "a refused sender stops pushing on the NEXT tick" (task 059) is
-               // a claim about this function's target resolution, so
-               // `tests/chain_rejection.rs` calls it rather than waiting on the
-               // live net runtime's timer + mDNS.
+// "a refused sender stops pushing on the NEXT tick" (task 059) is
+// a claim about this function's target resolution, so
+// `tests/chain_rejection.rs` calls it rather than waiting on the
+// live net runtime's timer + mDNS.
 pub fn reconcile_shared_pushes(daemon: &Daemon, local: &LocalDevice) {
     struct SharedPush {
         chain: String,
@@ -3085,7 +3123,9 @@ pub fn reconcile_shared_pushes(daemon: &Daemon, local: &LocalDevice) {
             match crate::handlers::read_committed_shared_subtrees_for_mutation(repo, &session) {
                 Ok(m) => m,
                 Err((_, e)) => {
-                    eprintln!("keeperd: net: shared-chain push skipped: cannot read membership: {e}");
+                    eprintln!(
+                        "keeperd: net: shared-chain push skipped: cannot read membership: {e}"
+                    );
                     return;
                 }
             };
@@ -3137,7 +3177,8 @@ pub fn reconcile_shared_pushes(daemon: &Daemon, local: &LocalDevice) {
             if targets.is_empty() {
                 continue; // no reachable S-member, or all of them latched-refusing
             }
-            let (writer_device, files) = shared_push_provenance(&tip_row.payload, &local.device_name);
+            let (writer_device, files) =
+                shared_push_provenance(&tip_row.payload, &local.device_name);
             // Placement never crosses the wire (m5f slice 002): the frame names
             // the share by its stable id, and provenance files travel
             // chain-relative — this device's `mount_path` is per-device state
@@ -3569,7 +3610,11 @@ fn reconcile_ceremonies(daemon: &Daemon, local: &LocalDevice) {
     let seen_before: HashSet<String> = {
         let mut inner = daemon.inner.lock().unwrap();
         let prior = std::mem::take(&mut inner.ceremony_seen_pending);
-        let seen_before = pending.iter().filter(|c| prior.contains(*c)).cloned().collect();
+        let seen_before = pending
+            .iter()
+            .filter(|c| prior.contains(*c))
+            .cloned()
+            .collect();
         inner.ceremony_seen_pending = pending.iter().cloned().collect();
         seen_before
     };
@@ -3580,7 +3625,11 @@ fn reconcile_ceremonies(daemon: &Daemon, local: &LocalDevice) {
         // responder) first — exactly one ceremony per chain per window. The
         // asymmetric flow still converges: the sole row-holder initiates once it
         // has seen the chain pending before, higher or not (`should_initiate_now`).
-        if !should_initiate_now(&local.device_id, &host.device_id, seen_before.contains(&ref_name)) {
+        if !should_initiate_now(
+            &local.device_id,
+            &host.device_id,
+            seen_before.contains(&ref_name),
+        ) {
             narrate_sweep_decline("ceremony", defer_reason(local, &host, &ref_name), false);
             continue;
         }
@@ -3591,8 +3640,14 @@ fn reconcile_ceremonies(daemon: &Daemon, local: &LocalDevice) {
             narrate_sweep_decline("ceremony", in_flight_reason(&ref_name), false);
             continue;
         };
-        match ceremony_with_host(local, &host, relay_client.as_ref(), &signer, &members, &ref_name)
-        {
+        match ceremony_with_host(
+            local,
+            &host,
+            relay_client.as_ref(),
+            &signer,
+            &members,
+            &ref_name,
+        ) {
             Ok(CeremonyOutcome::Derived(mut s, transcript)) => {
                 let key_id = transcript.key_id.clone();
                 match persist_ceremony_outcome(daemon, &s, &transcript) {
@@ -3614,14 +3669,12 @@ fn reconcile_ceremonies(daemon: &Daemon, local: &LocalDevice) {
                     Ok(key_id) => eprintln!(
                         "keeperd: net: shared-key recovered for {ref_name} via hand-off: {key_id}"
                     ),
-                    Err(e) => eprintln!(
-                        "keeperd: net: shared-key hand-off for {ref_name} rejected: {e}"
-                    ),
+                    Err(e) => {
+                        eprintln!("keeperd: net: shared-key hand-off for {ref_name} rejected: {e}")
+                    }
                 }
             }
-            Err(e) => eprintln!(
-                "keeperd: net: shared-key ceremony for {ref_name} skipped: {e}"
-            ),
+            Err(e) => eprintln!("keeperd: net: shared-key ceremony for {ref_name} skipped: {e}"),
         }
     }
 }
@@ -3809,7 +3862,11 @@ fn reconcile_rekeys(daemon: &Daemon, local: &LocalDevice) {
     let seen_before: HashSet<String> = {
         let mut inner = daemon.inner.lock().unwrap();
         let prior = std::mem::take(&mut inner.rekey_seen_stale);
-        let seen_before = stale.iter().filter(|c| prior.contains(*c)).cloned().collect();
+        let seen_before = stale
+            .iter()
+            .filter(|c| prior.contains(*c))
+            .cloned()
+            .collect();
         inner.rekey_seen_stale = stale.iter().cloned().collect();
         seen_before
     };
@@ -3819,7 +3876,11 @@ fn reconcile_rekeys(daemon: &Daemon, local: &LocalDevice) {
         // tick so the lower device's rotation lands (and this device responds)
         // first — one rotation per chain per window, so both sides converge on one
         // `S'` instead of racing to two.
-        if !should_initiate_now(&local.device_id, &host.device_id, seen_before.contains(&ref_name)) {
+        if !should_initiate_now(
+            &local.device_id,
+            &host.device_id,
+            seen_before.contains(&ref_name),
+        ) {
             narrate_sweep_decline("rekey", defer_reason(local, &host, &ref_name), false);
             continue;
         }
@@ -3829,7 +3890,14 @@ fn reconcile_rekeys(daemon: &Daemon, local: &LocalDevice) {
             narrate_sweep_decline("rekey", in_flight_reason(&ref_name), false);
             continue;
         };
-        match ceremony_with_host(local, &host, relay_client.as_ref(), &signer, &members, &ref_name) {
+        match ceremony_with_host(
+            local,
+            &host,
+            relay_client.as_ref(),
+            &signer,
+            &members,
+            &ref_name,
+        ) {
             Ok(CeremonyOutcome::Derived(mut s, transcript)) => {
                 let key_id = transcript.key_id.clone();
                 match rotate_shared_key(daemon, &s, &transcript) {
@@ -3889,7 +3957,7 @@ fn ceremony_with_host(
                     relay_client.expect("relay route planned without a relay client");
                 match dial_relay(local, host, relay_endpoint, relay_static) {
                     Ok(session) => {
-                        return drive_initiator(session, signer, members, local, ref_name)
+                        return drive_initiator(session, signer, members, local, ref_name);
                     }
                     Err(e) => {
                         last_err = e;
@@ -3935,7 +4003,11 @@ fn drive_initiator<L: CeremonyLink>(
 fn relay_client_config(config: &KeeperConfig) -> Option<(String, [u8; 32])> {
     let endpoint = config.relay.endpoint.clone()?;
     let key_hex = config.relay.static_key.as_ref()?;
-    let key: [u8; 32] = hex::decode(key_hex.trim()).ok()?.as_slice().try_into().ok()?;
+    let key: [u8; 32] = hex::decode(key_hex.trim())
+        .ok()?
+        .as_slice()
+        .try_into()
+        .ok()?;
     Some((endpoint, key))
 }
 
@@ -3990,7 +4062,13 @@ fn push_to_host(
                             last_err = format!("send grant (relay {relay_endpoint}): {e}");
                             continue;
                         }
-                        return serve_chain(&mut session, announce, garden_root, state_root, closures);
+                        return serve_chain(
+                            &mut session,
+                            announce,
+                            garden_root,
+                            state_root,
+                            closures,
+                        );
                     }
                     Err(e) => {
                         last_err = e;
@@ -4020,8 +4098,13 @@ fn dial_direct(
         .map_err(|e| format!("connect {endpoint}: {e}"))?;
     let _ = stream.set_read_timeout(Some(PUSH_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(PUSH_IO_TIMEOUT));
-    ik_initiator(stream, &local.transport_secret, &host.transport_pubkey, &local.hello())
-        .map_err(|e| format!("IK handshake {endpoint}: {e}"))
+    ik_initiator(
+        stream,
+        &local.transport_secret,
+        &host.transport_pubkey,
+        &local.hello(),
+    )
+    .map_err(|e| format!("IK handshake {endpoint}: {e}"))
 }
 
 /// Dial the configured relay and run [`relay_connect`]: the outer IK to the
@@ -4045,8 +4128,19 @@ fn dial_relay(
         .map_err(|e| format!("connect relay {relay_endpoint}: {e}"))?;
     let _ = stream.set_read_timeout(Some(PUSH_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(PUSH_IO_TIMEOUT));
-    relay_connect(stream, relay_static, local, &host.device_id, &host.transport_pubkey)
-        .map_err(|e| format!("relay connect to {} via {relay_endpoint}: {e}", host.fingerprint()))
+    relay_connect(
+        stream,
+        relay_static,
+        local,
+        &host.device_id,
+        &host.transport_pubkey,
+    )
+    .map_err(|e| {
+        format!(
+            "relay connect to {} via {relay_endpoint}: {e}",
+            host.fingerprint()
+        )
+    })
 }
 
 /// Serve this device's chain over an established (direct or relayed) session:
@@ -4240,9 +4334,10 @@ fn observe_push_outcome(
 /// accepted push from a signed refusal. `Err` is reserved for "no round-trip
 /// happened at all". Feed the result to [`observe_push_outcome`] rather than
 /// testing it for `Err`: a refusal is an `Ok`, by design.
-#[doc(hidden)] // test seam — see `serve_established`. Drives the outbound push
-               // primitive directly so the 3-daemon mesh test can seed A→B over
-               // a real dial (the same path the `Applied`-arm re-push uses).
+#[doc(hidden)]
+// test seam — see `serve_established`. Drives the outbound push
+// primitive directly so the 3-daemon mesh test can seed A→B over
+// a real dial (the same path the `Applied`-arm re-push uses).
 #[allow(clippy::too_many_arguments)]
 pub fn push_shared_chain_to_host(
     local: &LocalDevice,
@@ -4282,7 +4377,12 @@ pub fn push_shared_chain_to_host(
                             last_err = format!("send push (relay {relay_endpoint}): {e}");
                             continue;
                         }
-                        return serve_shared_subtree(&mut session, new_tree, garden_root, state_root);
+                        return serve_shared_subtree(
+                            &mut session,
+                            new_tree,
+                            garden_root,
+                            state_root,
+                        );
                     }
                     Err(e) => {
                         last_err = e;
@@ -4302,8 +4402,7 @@ pub fn push_shared_chain_to_host(
 /// such fields) is attributed to THIS device with an empty file list. Advisory
 /// only — the receiver stores it as provenance; the tree is the source of truth.
 fn shared_push_provenance(payload: &str, local_name: &str) -> (String, Vec<String>) {
-    let json: serde_json::Value =
-        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+    let json: serde_json::Value = serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
     let writer = json
         .get("writer_device")
         .and_then(|v| v.as_str())
@@ -4312,7 +4411,11 @@ fn shared_push_provenance(payload: &str, local_name: &str) -> (String, Vec<Strin
     let files = json
         .get("files")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     (writer, files)
 }
@@ -4337,7 +4440,10 @@ fn placement_free_files(files: Vec<String>, mount_path: &str) -> Vec<String> {
 /// Announce on the LAN, returning the registered fullname (empty on failure).
 /// Best-effort — announce needs real multicast (the manual smoke step).
 fn announce_best_effort(svc: &ServiceDaemon, ad: &Advertisement) -> String {
-    let instance = format!("softfig-{}", &ad.fingerprint()[..12.min(ad.fingerprint().len())]);
+    let instance = format!(
+        "softfig-{}",
+        &ad.fingerprint()[..12.min(ad.fingerprint().len())]
+    );
     let host = match primary_local_ip() {
         Some(ip) => {
             let addrs = [ip];
@@ -4362,11 +4468,7 @@ fn primary_local_ip() -> Option<IpAddr> {
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("224.0.0.251:5353").ok()?;
     let ip = sock.local_addr().ok()?.ip();
-    if ip.is_unspecified() {
-        None
-    } else {
-        Some(ip)
-    }
+    if ip.is_unspecified() { None } else { Some(ip) }
 }
 
 #[cfg(test)]
@@ -4841,7 +4943,7 @@ mod tests {
     #[test]
     fn push_to_host_falls_back_to_the_relay_when_no_lan_endpoint() {
         use softfig_store::{Db, ObjectStore, StorePaths};
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
 
         // --- Owner: a real garden (vault + signed chain). ---
         let owner_tmp = tempfile::tempdir().unwrap();
@@ -4877,8 +4979,10 @@ mod tests {
 
         // --- Relay: blind, ring-authorized (owner + host are members). ---
         let (relay_ld, _relay_entry) = transport_device(100, 101, "relay");
-        let relay_static =
-            x25519_dalek::x25519(relay_ld.transport_secret, x25519_dalek::X25519_BASEPOINT_BYTES);
+        let relay_static = x25519_dalek::x25519(
+            relay_ld.transport_secret,
+            x25519_dalek::X25519_BASEPOINT_BYTES,
+        );
         let mut ring = Ring::default();
         ring.upsert(owner_entry);
         ring.upsert(host_entry.clone());
@@ -4902,14 +5006,14 @@ mod tests {
             let relay_addr = relay_addr.clone();
             thread::spawn(move || {
                 let conn = softfig_net::testing::connect_within(&relay_addr, "the relay");
-                let mut session = match softfig_net::relay::relay_accept(conn, &relay_static, &host_ld)
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("relay_accept: {e}")));
-                        return;
-                    }
-                };
+                let mut session =
+                    match softfig_net::relay::relay_accept(conn, &relay_static, &host_ld) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = tx.send(Err(format!("relay_accept: {e}")));
+                            return;
+                        }
+                    };
                 let grant = match session.recv_frame().map(|f| f.kind) {
                     Ok(Some(frame::Kind::ReplicaGrant(g))) => g,
                     other => {
@@ -4937,7 +5041,10 @@ mod tests {
         // Don't push until the host has parked at the relay.
         let deadline = Instant::now() + Duration::from_secs(5);
         while !relay.is_registered(&host_entry.device_id) {
-            assert!(Instant::now() < deadline, "host never registered at the relay");
+            assert!(
+                Instant::now() < deadline,
+                "host never registered at the relay"
+            );
             thread::sleep(Duration::from_millis(10));
         }
 
@@ -5012,10 +5119,8 @@ mod tests {
                 .without_net()
                 .with_unmounted_fuse_attach(),
         );
-        let reply = crate::handlers::unlock(
-            &daemon,
-            serde_json::json!({ "passphrase": CEREMONY_PASS }),
-        );
+        let reply =
+            crate::handlers::unlock(&daemon, serde_json::json!({ "passphrase": CEREMONY_PASS }));
         assert!(reply.is_ok(), "unlock: {reply:?}");
         (daemon, tmp)
     }
@@ -5187,7 +5292,11 @@ mod tests {
             let text = wt
                 .read_to_string(&crate::ceremony::ceremony_record_rel(&kid))
                 .expect("B committed its record");
-            assert!(crate::ceremony::parse_transcript_record(&text).unwrap().verify());
+            assert!(
+                crate::ceremony::parse_transcript_record(&text)
+                    .unwrap()
+                    .verify()
+            );
             let membership = crate::handlers::read_committed_shared_subtrees_for_mutation(
                 inner.repo.as_ref().unwrap(),
                 session,
@@ -5242,12 +5351,15 @@ mod tests {
         members: &[SignedMember<'_>],
     ) -> (SharedKey, Transcript) {
         use softfig_net::ceremony::{
-            commit_signing_bytes, commitment, derive_shared_key, key_id, member_set_digest,
-            reveal_signing_bytes, MemberContribution, TranscriptEntry,
+            MemberContribution, TranscriptEntry, commit_signing_bytes, commitment,
+            derive_shared_key, key_id, member_set_digest, reveal_signing_bytes,
         };
         let contributions: Vec<MemberContribution> = members
             .iter()
-            .map(|(id, r, _)| MemberContribution { device_id: *id, r: *r })
+            .map(|(id, r, _)| MemberContribution {
+                device_id: *id,
+                r: *r,
+            })
             .collect();
         let s = derive_shared_key(&nonce, &contributions);
         // Slice 013: every commit/reveal signature binds the whole member set.
@@ -5304,10 +5416,14 @@ mod tests {
         // Unkeyed → always an establishment candidate.
         {
             let inner = daemon.inner.lock().unwrap();
-            let (session, repo) =
-                (inner.session.as_ref().unwrap(), inner.repo.as_ref().unwrap());
+            let (session, repo) = (
+                inner.session.as_ref().unwrap(),
+                inner.repo.as_ref().unwrap(),
+            );
             assert!(
-                chains_awaiting_key(repo, session).unwrap().contains(&ref_name),
+                chains_awaiting_key(repo, session)
+                    .unwrap()
+                    .contains(&ref_name),
                 "an unkeyed row awaits establishment"
             );
         }
@@ -5325,16 +5441,26 @@ mod tests {
         );
         let kid = transcript.key_id.clone();
         persist_ceremony_outcome(&daemon, &s, &transcript).expect("persist keys row + seals S");
-        assert_eq!(row_key_id(&daemon, &ref_name).as_deref(), Some(kid.as_str()));
+        assert_eq!(
+            row_key_id(&daemon, &ref_name).as_deref(),
+            Some(kid.as_str())
+        );
 
         // Keyed + usable S → NOT a candidate.
         {
             let inner = daemon.inner.lock().unwrap();
-            let (session, repo) =
-                (inner.session.as_ref().unwrap(), inner.repo.as_ref().unwrap());
-            assert!(session.load_shared_key(&kid).is_ok(), "S usable after persist");
+            let (session, repo) = (
+                inner.session.as_ref().unwrap(),
+                inner.repo.as_ref().unwrap(),
+            );
             assert!(
-                !chains_awaiting_key(repo, session).unwrap().contains(&ref_name),
+                session.load_shared_key(&kid).is_ok(),
+                "S usable after persist"
+            );
+            assert!(
+                !chains_awaiting_key(repo, session)
+                    .unwrap()
+                    .contains(&ref_name),
                 "a keyed row with usable S is left alone"
             );
         }
@@ -5349,11 +5475,15 @@ mod tests {
         }
         {
             let inner = daemon.inner.lock().unwrap();
-            let (session, repo) =
-                (inner.session.as_ref().unwrap(), inner.repo.as_ref().unwrap());
+            let (session, repo) = (
+                inner.session.as_ref().unwrap(),
+                inner.repo.as_ref().unwrap(),
+            );
             assert!(session.load_shared_key(&kid).is_err(), "S now unusable");
             assert!(
-                chains_awaiting_key(repo, session).unwrap().contains(&ref_name),
+                chains_awaiting_key(repo, session)
+                    .unwrap()
+                    .contains(&ref_name),
                 "ROTATE-2: a keyed-but-unusable-S row is re-driven through recovery"
             );
         }
@@ -5436,7 +5566,11 @@ mod tests {
         );
         // Still the full set → not stale.
         let unchanged = [our_id, peer_id(9), peer_id(10)];
-        assert!(stale_keyed_chains(repo, session, &unchanged).unwrap().is_empty());
+        assert!(
+            stale_keyed_chains(repo, session, &unchanged)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// End to end over loopback: a keyed shared chain whose membership went stale
@@ -5509,14 +5643,21 @@ mod tests {
         {
             let mut inner = daemon_a.inner.lock().unwrap();
             let mut snap = softfig_vcs::WalkSnapshot::empty();
-            snap.insert_file(std::path::Path::new("note.md"), 0o644, b"shared secret".to_vec())
-                .unwrap();
+            snap.insert_file(
+                std::path::Path::new("note.md"),
+                0o644,
+                b"shared secret".to_vec(),
+            )
+            .unwrap();
             crate::actions::commit_snapshot_to_now(
                 &mut inner,
                 &ref_name,
                 snap,
-                Intent::new("shared_subtrees_changed", serde_json::json!({ "summary": "seed" }))
-                    .unwrap(),
+                Intent::new(
+                    "shared_subtrees_changed",
+                    serde_json::json!({ "summary": "seed" }),
+                )
+                .unwrap(),
             )
             .expect("seed blob");
         }
@@ -5577,10 +5718,9 @@ mod tests {
             let inner = daemon_a.inner.lock().unwrap();
             let session = inner.session.as_ref().unwrap();
             let repo = inner.repo.as_ref().unwrap();
-            let membership = crate::handlers::read_committed_shared_subtrees_for_mutation(
-                repo, session,
-            )
-            .unwrap();
+            let membership =
+                crate::handlers::read_committed_shared_subtrees_for_mutation(repo, session)
+                    .unwrap();
             let kid = membership
                 .subtrees
                 .iter()
@@ -5590,7 +5730,10 @@ mod tests {
                 .clone()
                 .expect("A's row is keyed");
             assert_ne!(kid, old_kid, "A rotated to a fresh key");
-            assert!(session.has_shared_key(&old_kid), "old S retained (custody limit)");
+            assert!(
+                session.has_shared_key(&old_kid),
+                "old S retained (custody limit)"
+            );
             assert!(session.has_shared_key(&kid), "new S' sealed");
 
             let tip = repo.tip_of(&ref_name).unwrap().unwrap();
@@ -5623,10 +5766,9 @@ mod tests {
             let session = inner.session.as_ref().unwrap();
             let repo = inner.repo.as_ref().unwrap();
             assert!(session.has_shared_key(&new_kid), "B sealed the same S'");
-            let membership = crate::handlers::read_committed_shared_subtrees_for_mutation(
-                repo, session,
-            )
-            .unwrap();
+            let membership =
+                crate::handlers::read_committed_shared_subtrees_for_mutation(repo, session)
+                    .unwrap();
             assert_eq!(
                 membership
                     .subtrees
@@ -5701,7 +5843,10 @@ mod tests {
             let inner = daemon_b.inner.lock().unwrap();
             let session = inner.session.as_ref().unwrap();
             let repo = inner.repo.as_ref().unwrap();
-            assert!(session.load_shared_key(&expected_kid).is_err(), "B starts without S");
+            assert!(
+                session.load_shared_key(&expected_kid).is_err(),
+                "B starts without S"
+            );
             let membership =
                 crate::handlers::read_committed_shared_subtrees_for_mutation(repo, session)
                     .unwrap();
@@ -5835,7 +5980,10 @@ mod tests {
                 .store_shared_key(&kid, s.expose())
                 .expect("pre-seal S");
         }
-        assert!(row_key_id(&daemon, &ref_name).is_none(), "row still unkeyed");
+        assert!(
+            row_key_id(&daemon, &ref_name).is_none(),
+            "row still unkeyed"
+        );
 
         // The hand-off frame the keyed peer would send, carrying the same S.
         let handoff = SharedKeyHandoff {
@@ -5847,7 +5995,10 @@ mod tests {
         assert_eq!(recovered, kid);
 
         // Row filled, record committed, S still the single sealed key.
-        assert_eq!(row_key_id(&daemon, &ref_name).as_deref(), Some(kid.as_str()));
+        assert_eq!(
+            row_key_id(&daemon, &ref_name).as_deref(),
+            Some(kid.as_str())
+        );
         let inner = daemon.inner.lock().unwrap();
         let session = inner.session.as_ref().unwrap();
         let repo = inner.repo.as_ref().unwrap();
@@ -5932,7 +6083,9 @@ mod tests {
                 Ok(())
             }
             fn recv_frame(&mut self) -> Result<Frame, NetError> {
-                Err(NetError::Protocol("gated responder must not drive the link"))
+                Err(NetError::Protocol(
+                    "gated responder must not drive the link",
+                ))
             }
         }
         let commit = SharedKeyCommit {
@@ -6008,7 +6161,9 @@ mod tests {
                 Ok(())
             }
             fn recv_frame(&mut self) -> Result<Frame, NetError> {
-                Err(NetError::Protocol("hand-off responder must not read the link"))
+                Err(NetError::Protocol(
+                    "hand-off responder must not read the link",
+                ))
             }
         }
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -6052,7 +6207,10 @@ mod tests {
             .find(|r| r.ref_name == ref_name)
             .expect("row");
         assert_eq!(row.key_id.as_deref(), Some(transcript.key_id.as_str()));
-        assert_eq!(inner.repo.as_ref().unwrap().tip().unwrap().unwrap(), keyed_tip);
+        assert_eq!(
+            inner.repo.as_ref().unwrap().tip().unwrap().unwrap(),
+            keyed_tip
+        );
     }
 
     /// The committed membership row's `key_id` for a chain, if keyed.
@@ -6125,7 +6283,9 @@ mod tests {
                 Ok(())
             }
             fn recv_frame(&mut self) -> Result<Frame, NetError> {
-                Err(NetError::Protocol("in-flight responder must not drive the link"))
+                Err(NetError::Protocol(
+                    "in-flight responder must not drive the link",
+                ))
             }
         }
         let commit = SharedKeyCommit {
@@ -6141,7 +6301,16 @@ mod tests {
         assert!(row_key_id(&daemon, &ref_name).is_none());
         assert!(!tmp.path().join(".softfig/vault/shared-keys").exists());
         assert_eq!(
-            daemon.inner.lock().unwrap().repo.as_ref().unwrap().tip().unwrap().unwrap(),
+            daemon
+                .inner
+                .lock()
+                .unwrap()
+                .repo
+                .as_ref()
+                .unwrap()
+                .tip()
+                .unwrap()
+                .unwrap(),
             keyed_tip
         );
         drop(guard);
@@ -6219,7 +6388,9 @@ mod tests {
                 Ok(())
             }
             fn recv_frame(&mut self) -> Result<Frame, NetError> {
-                Err(NetError::Protocol("refused rotation must not drive the link"))
+                Err(NetError::Protocol(
+                    "refused rotation must not drive the link",
+                ))
             }
         }
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -6248,7 +6419,16 @@ mod tests {
             "the chain keeps its original key"
         );
         assert_eq!(
-            daemon.inner.lock().unwrap().repo.as_ref().unwrap().tip().unwrap().unwrap(),
+            daemon
+                .inner
+                .lock()
+                .unwrap()
+                .repo
+                .as_ref()
+                .unwrap()
+                .tip()
+                .unwrap()
+                .unwrap(),
             keyed_tip,
             "no rotation was persisted"
         );
@@ -6332,7 +6512,12 @@ mod tests {
         // prior pass) → no ceremony, both rows still unkeyed.
         reconcile_ceremonies(higher_daemon, higher_local);
         assert!(row_key_id(higher_daemon, &ref_name).is_none());
-        assert!(!higher_tmp.path().join(".softfig/vault/shared-keys").exists());
+        assert!(
+            !higher_tmp
+                .path()
+                .join(".softfig/vault/shared-keys")
+                .exists()
+        );
 
         // Lower sweeps: it initiates the one ceremony; the higher serves it.
         reconcile_ceremonies(lower_daemon, lower_local);
@@ -6344,18 +6529,45 @@ mod tests {
         // Converged: one key_id on both rows, identical S in both vaults.
         let lower_kid = row_key_id(lower_daemon, &ref_name).expect("lower keyed");
         let higher_kid = row_key_id(higher_daemon, &ref_name).expect("higher keyed");
-        assert_eq!(lower_kid, higher_kid, "both members converged on one key_id");
+        assert_eq!(
+            lower_kid, higher_kid,
+            "both members converged on one key_id"
+        );
         let s_lower = {
             let inner = lower_daemon.inner.lock().unwrap();
-            *inner.session.as_ref().unwrap().load_shared_key(&lower_kid).expect("S lower")
+            *inner
+                .session
+                .as_ref()
+                .unwrap()
+                .load_shared_key(&lower_kid)
+                .expect("S lower")
         };
         let s_higher = {
             let inner = higher_daemon.inner.lock().unwrap();
-            *inner.session.as_ref().unwrap().load_shared_key(&higher_kid).expect("S higher")
+            *inner
+                .session
+                .as_ref()
+                .unwrap()
+                .load_shared_key(&higher_kid)
+                .expect("S higher")
         };
         assert_eq!(s_lower, s_higher, "both members hold the identical S");
-        assert!(daemon_a.inner.lock().unwrap().last_shared_key_divergence.is_none());
-        assert!(daemon_b.inner.lock().unwrap().last_shared_key_divergence.is_none());
+        assert!(
+            daemon_a
+                .inner
+                .lock()
+                .unwrap()
+                .last_shared_key_divergence
+                .is_none()
+        );
+        assert!(
+            daemon_b
+                .inner
+                .lock()
+                .unwrap()
+                .last_shared_key_divergence
+                .is_none()
+        );
     }
 
     // --- m5f slice 002: placement never crosses the wire ---------------------
@@ -6363,8 +6575,8 @@ mod tests {
     #[test]
     fn placement_free_files_strips_only_this_devices_mount_prefix() {
         let files = vec![
-            "notes/wiki/index.md".to_string(),   // under this device's mount → stripped
-            "recipes/pie.md".to_string(),        // already chain-relative → verbatim
+            "notes/wiki/index.md".to_string(), // under this device's mount → stripped
+            "recipes/pie.md".to_string(),      // already chain-relative → verbatim
             "notes/wikiing/decoy.md".to_string(), // string-prefix sibling, not under the mount
         ];
         let out = placement_free_files(files, "notes/wiki");
@@ -6382,7 +6594,7 @@ mod tests {
     /// through `placement_free_files`.
     #[test]
     fn shared_chain_push_frame_carries_no_mount_path() {
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
 
         let tmp = tempfile::tempdir().unwrap();
         let mut params = VaultParams::default();
@@ -6442,7 +6654,7 @@ mod tests {
     /// `mount_path` field ever landing; this proves the built frame's shape.
     #[test]
     fn share_offer_frame_carries_recommendation_not_placement() {
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
 
         let tmp = tempfile::tempdir().unwrap();
         let mut params = VaultParams::default();
@@ -6504,7 +6716,8 @@ mod tests {
             c
         });
         let conn = softfig_net::testing::accept_within(&listener, "057 role peek");
-        conn.set_read_timeout(Some(Duration::from_millis(600))).unwrap();
+        conn.set_read_timeout(Some(Duration::from_millis(600)))
+            .unwrap();
         let decided = peek_inbound_role(&conn);
         let _ = client.join();
         (decided, conn)
@@ -6563,7 +6776,8 @@ mod tests {
 
         use std::io::Read;
         let mut got = vec![0u8; msg.len()];
-        conn.read_exact(&mut got).expect("the bytes are still queued");
+        conn.read_exact(&mut got)
+            .expect("the bytes are still queued");
         assert_eq!(got, msg, "peeking must not consume the handshake");
     }
 
@@ -6600,12 +6814,19 @@ mod tests {
 
         // The pairing was served and parked for human confirmation.
         let parked = daemon.inner.lock().unwrap().pending_pairs.list();
-        assert_eq!(parked.len(), 1, "the pairing must be parked for confirmation");
+        assert_eq!(
+            parked.len(),
+            1,
+            "the pairing must be parked for confirmation"
+        );
         let (_id, sas, fp, name) = &parked[0];
         assert_eq!(name, "newcomer");
         // The responder parks the *newcomer's* fingerprint; the initiator's
         // `peer()` is this established device — they are different by design.
-        assert_eq!(fp, &newcomer_fp, "the parked peer is the device that dialed in");
+        assert_eq!(
+            fp, &newcomer_fp,
+            "the parked peer is the device that dialed in"
+        );
         assert_eq!(
             sas,
             &initiator_pending.sas().grouped(),
@@ -6697,7 +6918,11 @@ mod tests {
         let a_pending = dialer.join().expect("dialer thread");
 
         let parked = daemon_b.inner.lock().unwrap().pending_pairs.list();
-        assert_eq!(parked.len(), 1, "B parks the pairing despite holding a peer");
+        assert_eq!(
+            parked.len(),
+            1,
+            "B parks the pairing despite holding a peer"
+        );
         assert_eq!(
             parked[0].1,
             a_pending.sas().grouped(),

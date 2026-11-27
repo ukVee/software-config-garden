@@ -145,7 +145,10 @@ mod tests {
         let mut h = HolderStore::new();
         let k = key("queue", "p1");
         h.record(k.clone(), "agent-a");
-        assert_eq!(h.gate(&k, Some("agent-b")), ClaimGate::Deny("agent-a".into()));
+        assert_eq!(
+            h.gate(&k, Some("agent-b")),
+            ClaimGate::Deny("agent-a".into())
+        );
     }
 
     #[test]
@@ -179,6 +182,9 @@ mod tests {
         let k2 = key("queue:softfig", "p1");
         h.record(k1.clone(), "agent-a");
         assert_eq!(h.gate(&k2, Some("agent-b")), ClaimGate::Grant);
-        assert_eq!(h.gate(&k1, Some("agent-b")), ClaimGate::Deny("agent-a".into()));
+        assert_eq!(
+            h.gate(&k1, Some("agent-b")),
+            ClaimGate::Deny("agent-a".into())
+        );
     }
 }

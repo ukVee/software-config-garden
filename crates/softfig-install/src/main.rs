@@ -15,16 +15,20 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use softfig_install::detect::{package_owned, package_owned_message, which, Distro, Supervisor};
+use softfig_install::detect::{Distro, Supervisor, package_owned, package_owned_message, which};
 use softfig_install::gate::{self, Gate};
 use softfig_install::prompt::{Answer, Consent, Fixed, Offer, Tty};
 use softfig_install::source::{self, Source};
-use softfig_install::stage::{stage_and_swap, StageOutcome};
+use softfig_install::stage::{StageOutcome, stage_and_swap};
 use softfig_install::unit;
 use softfig_ipc::compat::SetReport;
 
 #[derive(Parser, Debug)]
-#[command(name = "softfig-install", version, about = "soft-fig: the guided install front door")]
+#[command(
+    name = "softfig-install",
+    version,
+    about = "soft-fig: the guided install front door"
+)]
 struct Cli {
     /// Build an existing source checkout at this path.
     #[arg(long)]
@@ -153,21 +157,40 @@ fn default_garden() -> PathBuf {
 /// `--repo`/`--ref` clone, or the baked repo + tag — never the current dir.
 /// The `--dry-run` plan: everything the install would do, nothing done.
 fn print_plan(cli: &Cli, prefix: &Path, garden: &Path) {
-    let described = source::describe(cli.source.as_deref(), cli.repo.as_deref(), cli.r#ref.as_deref(), None);
+    let described = source::describe(
+        cli.source.as_deref(),
+        cli.repo.as_deref(),
+        cli.r#ref.as_deref(),
+        None,
+    );
     println!("dry run — softfig-install would:");
     println!("  source        build {described}");
     match cli.source.as_deref().map(Gate::probe) {
         Some(Ok(gate)) if gate.is_ok() => println!("  toolchain     ok"),
-        Some(Ok(gate)) => println!("  toolchain     FAILS — {}", gate::failure_message(&gate).lines().next().unwrap_or("")),
+        Some(Ok(gate)) => println!(
+            "  toolchain     FAILS — {}",
+            gate::failure_message(&gate).lines().next().unwrap_or("")
+        ),
         Some(Err(e)) => println!("  toolchain     cannot check: {e}"),
         None => println!("  toolchain     checked after the clone"),
     }
     println!("  build         cargo build --release --locked");
-    println!("  install       the installed set into {}", prefix.display());
-    println!("  offer         the softfig-keeperd systemd user unit (--garden {})", garden.display());
+    println!(
+        "  install       the installed set into {}",
+        prefix.display()
+    );
+    println!(
+        "  offer         the softfig-keeperd systemd user unit (--garden {})",
+        garden.display()
+    );
     println!("  offer         the softfig-mcp registration with Claude Code");
-    println!("  offer         softfig agents scaffold (the opencode depth plugin, the Claude Code depth hook)");
-    println!("  then          softfig onboard (garden at {})", garden.display());
+    println!(
+        "  offer         softfig agents scaffold (the opencode depth plugin, the Claude Code depth hook)"
+    );
+    println!(
+        "  then          softfig onboard (garden at {})",
+        garden.display()
+    );
     println!("nothing cloned, built or installed.");
 }
 
@@ -204,7 +227,10 @@ fn build_program(source: &Path) -> Result<()> {
 fn install_set(source: &Path, prefix: &Path) -> Result<()> {
     match stage_and_swap(source, prefix, false)? {
         StageOutcome::Noop { version, .. } => {
-            println!("already installed: {version} in {} — nothing to do", prefix.display());
+            println!(
+                "already installed: {version} in {} — nothing to do",
+                prefix.display()
+            );
         }
         StageOutcome::Swapped { .. } => {
             println!("installed: {}", SetReport::scan(prefix));
@@ -229,9 +255,8 @@ fn check_fuse(distro: &Distro) {
 
 /// Non-fatal PATH check — `~/.local/bin` must be on PATH for `softfig` to work.
 fn check_path(prefix: &Path) {
-    let on_path = std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|d| d == prefix)
-    });
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d == prefix));
     if !on_path {
         println!(
             "NOTE: {} is not on your PATH — add it to your shell profile.",
@@ -259,7 +284,10 @@ fn offer_unit(
     let template = match std::fs::read_to_string(&unit_src) {
         Ok(text) => text,
         Err(_) => {
-            println!("unit file not found in source ({}) — skipping the unit offer.", unit_src.display());
+            println!(
+                "unit file not found in source ({}) — skipping the unit offer.",
+                unit_src.display()
+            );
             return;
         }
     };
@@ -308,7 +336,9 @@ fn offer_unit(
     let enabled = systemctl(&["--user", "daemon-reload"])
         .and_then(|()| systemctl(&enable_args(garden_exists)));
     match enabled {
-        Ok(()) if garden_exists => println!("unit enabled and started (reversible: {})", offer.undo),
+        Ok(()) if garden_exists => {
+            println!("unit enabled and started (reversible: {})", offer.undo)
+        }
         Ok(()) => println!(
             "unit enabled; it starts at your next login. Start it now, after \
              `softfig onboard` has created the garden: systemctl --user start \
@@ -425,7 +455,11 @@ fn handoff(prefix: &Path, garden: &Path) {
     println!();
     println!("Done. Next:");
     println!("  1. Scaffold the garden (interactive — needs a passphrase at a TTY):");
-    println!("       {} onboard --garden-root {}", softfig.display(), garden.display());
+    println!(
+        "       {} onboard --garden-root {}",
+        softfig.display(),
+        garden.display()
+    );
     println!("  2. Unlock the session once per boot:");
     println!("       {} daemon unlock", softfig.display());
     println!("  3. Write the garden's agent config (once the garden is unlocked):");
@@ -441,8 +475,14 @@ mod tests {
     /// but not started; once the garden exists, `--now` starts it.
     #[test]
     fn the_unit_starts_now_only_when_the_garden_exists() {
-        assert_eq!(enable_args(false), ["--user", "enable", "softfig-keeperd.service"]);
-        assert_eq!(enable_args(true), ["--user", "enable", "--now", "softfig-keeperd.service"]);
+        assert_eq!(
+            enable_args(false),
+            ["--user", "enable", "softfig-keeperd.service"]
+        );
+        assert_eq!(
+            enable_args(true),
+            ["--user", "enable", "--now", "softfig-keeperd.service"]
+        );
     }
 
     /// Report 081 item 1: a failing `systemctl` is an error, not "enabled".

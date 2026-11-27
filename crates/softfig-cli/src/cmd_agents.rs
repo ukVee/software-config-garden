@@ -34,8 +34,8 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::Value;
-use softfig_ipc::agents::{self, HookState};
 use softfig_ipc::ClientError;
+use softfig_ipc::agents::{self, HookState};
 use softfig_ipc::depth::{DepthConfig, Harness};
 use softfig_ipc::verbs::{AgentsScaffoldArgs, AgentsScaffoldReply, ScaffoldFileState};
 use softfig_ipc::{op, runtime_socket_path};
@@ -234,7 +234,11 @@ fn device_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
 
 fn opencode_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
     let Some(version_text) = dev.opencode_version.as_deref() else {
-        return vec![Line::new(Status::Skipped, "opencode", "not on PATH; nothing to guard")];
+        return vec![Line::new(
+            Status::Skipped,
+            "opencode",
+            "not on PATH; nothing to guard",
+        )];
     };
     let ((a, b, c), (x, y, z)) = agents::OPENCODE_SUPPORTED;
     let range = format!("{a}.{b}.{c} to below {x}.{y}.{z}");
@@ -242,7 +246,9 @@ fn opencode_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         return vec![Line::new(
             Status::Unsupported,
             "opencode",
-            format!("can't read a version from {version_text:?}; tested {range}. The plugin is not installed"),
+            format!(
+                "can't read a version from {version_text:?}; tested {range}. The plugin is not installed"
+            ),
         )];
     };
     let shown = format!("{}.{}.{}", v.0, v.1, v.2);
@@ -250,16 +256,28 @@ fn opencode_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         return vec![Line::new(
             Status::Unsupported,
             "opencode",
-            format!("{shown} is outside the tested {range}; the plugin is not installed, rather than half-work"),
+            format!(
+                "{shown} is outside the tested {range}; the plugin is not installed, rather than half-work"
+            ),
         )];
     }
-    let mut lines = vec![Line::new(Status::Current, "opencode", format!("{shown} (tested {range})"))];
+    let mut lines = vec![Line::new(
+        Status::Current,
+        "opencode",
+        format!("{shown} (tested {range})"),
+    )];
     let path = dev
         .opencode_dir
         .join("plugins")
         .join(agents::OPENCODE_PLUGIN_FILE);
     let text = agents::opencode_plugin(inp.garden_root, inp.softfig_bin);
-    let mut line = file_line("opencode plugin", &path, &text, inp.check, "opencode-plugin");
+    let mut line = file_line(
+        "opencode plugin",
+        &path,
+        &text,
+        inp.check,
+        "opencode-plugin",
+    );
     if line.status == Status::Written {
         line.detail.push_str(
             "; opencode's background service loads plugins when it starts an instance, so \
@@ -282,8 +300,16 @@ fn file_line(piece: &str, path: &Path, text: &str, check: bool, render_name: &st
         return Line::new(Status::Current, piece, shown);
     }
     if let Some(owner) = managed_by(path) {
-        let what = if current.is_some() { "differs from" } else { "is missing" };
-        let status = if check { Status::Drifted } else { Status::Managed };
+        let what = if current.is_some() {
+            "differs from"
+        } else {
+            "is missing"
+        };
+        let status = if check {
+            Status::Drifted
+        } else {
+            Status::Managed
+        };
         return Line::new(
             status,
             piece,
@@ -294,7 +320,11 @@ fn file_line(piece: &str, path: &Path, text: &str, check: bool, render_name: &st
         );
     }
     if check {
-        let status = if current.is_some() { Status::Drifted } else { Status::Missing };
+        let status = if current.is_some() {
+            Status::Drifted
+        } else {
+            Status::Missing
+        };
         return Line::new(status, piece, shown);
     }
     match write_atomic(path, text.as_bytes(), 0o644) {
@@ -348,7 +378,10 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         return vec![Line::new(
             Status::Skipped,
             PIECE,
-            format!("{} doesn't exist; Claude Code isn't set up here", dev.claude_home.display()),
+            format!(
+                "{} doesn't exist; Claude Code isn't set up here",
+                dev.claude_home.display()
+            ),
         )];
     }
     let sw = inp.cfg.resolve(Harness::Claude, None).switches;
@@ -386,7 +419,11 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
         return vec![Line::new(Status::Current, PIECE, format!("{shown}{why}"))];
     }
     if let Some(owner) = managed_by(&path) {
-        let status = if inp.check { Status::Drifted } else { Status::Managed };
+        let status = if inp.check {
+            Status::Drifted
+        } else {
+            Status::Managed
+        };
         return vec![Line::new(
             status,
             PIECE,
@@ -401,12 +438,20 @@ fn claude_lines(dev: &Device, inp: &Inputs) -> Vec<Line> {
             (true, HookState::Missing) => Status::Missing,
             _ => Status::Drifted,
         };
-        let detail = if wanted { shown } else { format!("{shown} still has softfig's hook{why}") };
+        let detail = if wanted {
+            shown
+        } else {
+            format!("{shown} still has softfig's hook{why}")
+        };
         return vec![Line::new(status, PIECE, detail)];
     }
     if wanted {
         if let Err(e) = agents::apply_claude_hook(&mut settings, &entries) {
-            return vec![Line::new(Status::Problem, PIECE, format!("{shown}: {e}; fix it by hand"))];
+            return vec![Line::new(
+                Status::Problem,
+                PIECE,
+                format!("{shown}: {e}; fix it by hand"),
+            )];
         }
     } else {
         agents::remove_claude_hook(&mut settings);
@@ -451,7 +496,9 @@ fn slot_lines(dev: &Device, check: bool) -> Vec<Line> {
                         piece,
                         format!("{shown} → {}", src.display()),
                     )),
-                    Err(e) => lines.push(Line::new(Status::Problem, piece, format!("{shown}: {e}"))),
+                    Err(e) => {
+                        lines.push(Line::new(Status::Problem, piece, format!("{shown}: {e}")))
+                    }
                 },
                 Ok(m) if m.file_type().is_symlink() => match fs::read_link(&dst) {
                     Ok(t) if t == src && dst.exists() => {
@@ -467,7 +514,9 @@ fn slot_lines(dev: &Device, check: bool) -> Vec<Line> {
                             src.display()
                         ),
                     )),
-                    Err(e) => lines.push(Line::new(Status::Problem, piece, format!("{shown}: {e}"))),
+                    Err(e) => {
+                        lines.push(Line::new(Status::Problem, piece, format!("{shown}: {e}")))
+                    }
                 },
                 Ok(_) => lines.push(Line::new(
                     Status::Problem,
@@ -497,7 +546,11 @@ fn remove_lines(dev: &Device) -> Vec<Line> {
         .join(agents::OPENCODE_PLUGIN_FILE);
     let shown = plugin.display().to_string();
     lines.push(match fs::symlink_metadata(&plugin) {
-        Err(_) => Line::new(Status::Current, "opencode plugin", format!("{shown} absent")),
+        Err(_) => Line::new(
+            Status::Current,
+            "opencode plugin",
+            format!("{shown} absent"),
+        ),
         Ok(_) => match managed_by(&plugin) {
             Some(owner) => Line::new(
                 Status::Managed,
@@ -515,7 +568,11 @@ fn remove_lines(dev: &Device) -> Vec<Line> {
     let shown = path.display().to_string();
     let mut settings: Value = match fs::read_to_string(&path) {
         Err(_) => {
-            lines.push(Line::new(Status::Current, "claude hook", format!("{shown} absent")));
+            lines.push(Line::new(
+                Status::Current,
+                "claude hook",
+                format!("{shown} absent"),
+            ));
             return lines;
         }
         Ok(t) => match serde_json::from_str(&t) {
@@ -532,7 +589,11 @@ fn remove_lines(dev: &Device) -> Vec<Line> {
     };
     let mut probe = settings.clone();
     if !agents::remove_claude_hook(&mut probe) {
-        lines.push(Line::new(Status::Current, "claude hook", format!("{shown} has none")));
+        lines.push(Line::new(
+            Status::Current,
+            "claude hook",
+            format!("{shown} has none"),
+        ));
         return lines;
     }
     if let Some(owner) = managed_by(&path) {
@@ -545,10 +606,12 @@ fn remove_lines(dev: &Device) -> Vec<Line> {
     }
     agents::remove_claude_hook(&mut settings);
     let mode = fs::metadata(&path).map_or(0o644, |m| m.permissions().mode() & 0o7777);
-    lines.push(match write_atomic(&path, agents::pretty(&settings).as_bytes(), mode) {
-        Ok(()) => Line::new(Status::Removed, "claude hook", shown),
-        Err(e) => Line::new(Status::Problem, "claude hook", format!("{shown}: {e:#}")),
-    });
+    lines.push(
+        match write_atomic(&path, agents::pretty(&settings).as_bytes(), mode) {
+            Ok(()) => Line::new(Status::Removed, "claude hook", shown),
+            Err(e) => Line::new(Status::Problem, "claude hook", format!("{shown}: {e:#}")),
+        },
+    );
     lines
 }
 
@@ -619,7 +682,11 @@ fn garden_lines(socket: &Path, check: bool) -> Vec<Line> {
         ));
     }
     if reply.committed {
-        lines.push(Line::new(Status::Written, "garden", format!("commit {}", short(&reply.hash))));
+        lines.push(Line::new(
+            Status::Written,
+            "garden",
+            format!("commit {}", short(&reply.hash)),
+        ));
     }
     lines
 }
@@ -637,13 +704,17 @@ fn garden_and_config(override_: Option<PathBuf>) -> Result<(PathBuf, DepthConfig
         .context("the plugin and the hook name the garden root")?;
     let (cfg, warning) = match DepthConfig::load(&root) {
         Ok(cfg) => (cfg, None),
-        Err(e) => (DepthConfig::default(), Some(format!("{e}; rendered the compiled defaults"))),
+        Err(e) => (
+            DepthConfig::default(),
+            Some(format!("{e}; rendered the compiled defaults")),
+        ),
     };
     Ok((root, cfg, warning))
 }
 
 fn softfig_bin(override_: Option<PathBuf>) -> PathBuf {
-    override_.unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("softfig")))
+    override_
+        .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("softfig")))
 }
 
 fn scaffold(args: ScaffoldArgs) -> Result<()> {
@@ -674,7 +745,11 @@ fn scaffold(args: ScaffoldArgs) -> Result<()> {
     if failing > 0 {
         bail!(
             "{failing} piece(s) {}",
-            if args.check { "differ from this build's render" } else { "need a human" }
+            if args.check {
+                "differ from this build's render"
+            } else {
+                "need a human"
+            }
         );
     }
     Ok(())
@@ -767,7 +842,13 @@ mod tests {
                 let p = e.unwrap().path();
                 let m = fs::symlink_metadata(&p).unwrap();
                 if m.file_type().is_symlink() {
-                    out.push((p.clone(), fs::read_link(&p).unwrap().into_os_string().into_encoded_bytes()));
+                    out.push((
+                        p.clone(),
+                        fs::read_link(&p)
+                            .unwrap()
+                            .into_os_string()
+                            .into_encoded_bytes(),
+                    ));
                 } else if m.is_dir() {
                     stack.push(p);
                 } else {
@@ -784,7 +865,10 @@ mod tests {
         let fx = fx(Some("opencode v2.4.1"));
         let check = run(&fx, true);
         assert!(check.iter().any(|l| l.status.fails(true)), "{check:?}");
-        assert!(!fx.dev.opencode_dir.join("plugins").exists(), "check wrote nothing");
+        assert!(
+            !fx.dev.opencode_dir.join("plugins").exists(),
+            "check wrote nothing"
+        );
 
         let first = run(&fx, false);
         assert!(!first.iter().any(|l| l.status.fails(false)), "{first:?}");
@@ -803,17 +887,22 @@ mod tests {
         let after_first = snapshot(&home);
 
         let second = run(&fx, false);
-        assert!(second.iter().all(|l| l.status == Status::Current), "{second:?}");
+        assert!(
+            second.iter().all(|l| l.status == Status::Current),
+            "{second:?}"
+        );
         assert_eq!(snapshot(&home), after_first, "a second run changes no byte");
         let check = run(&fx, true);
         assert!(!check.iter().any(|l| l.status.fails(true)), "{check:?}");
 
         // The installed files are the renders.
-        let plugin = fs::read_to_string(fx.dev.opencode_dir.join("plugins/softfig-depth.ts")).unwrap();
+        let plugin =
+            fs::read_to_string(fx.dev.opencode_dir.join("plugins/softfig-depth.ts")).unwrap();
         assert_eq!(plugin, agents::opencode_plugin(&fx.garden, &fx.bin));
-        let settings: Value =
-            serde_json::from_str(&fs::read_to_string(fx.dev.claude_home.join("settings.json")).unwrap())
-                .unwrap();
+        let settings: Value = serde_json::from_str(
+            &fs::read_to_string(fx.dev.claude_home.join("settings.json")).unwrap(),
+        )
+        .unwrap();
         let claude = fx.cfg.resolve(Harness::Claude, None).switches;
         assert_eq!(
             agents::claude_hook_state(
@@ -822,7 +911,11 @@ mod tests {
             ),
             HookState::Current
         );
-        assert_eq!(settings["hooks"]["PreToolUse"].as_array().unwrap().len(), 1, "the gate");
+        assert_eq!(
+            settings["hooks"]["PreToolUse"].as_array().unwrap().len(),
+            1,
+            "the gate"
+        );
     }
 
     #[test]
@@ -832,10 +925,16 @@ mod tests {
         let plugin = fx.dev.opencode_dir.join("plugins/softfig-depth.ts");
         fs::write(&plugin, "export default {}\n").unwrap();
         let check = run(&fx, true);
-        assert!(statuses(&check).contains(&("opencode plugin".into(), Status::Drifted)), "{check:?}");
+        assert!(
+            statuses(&check).contains(&("opencode plugin".into(), Status::Drifted)),
+            "{check:?}"
+        );
         assert!(check.iter().any(|l| l.status.fails(true)));
         run(&fx, false);
-        assert_eq!(fs::read_to_string(&plugin).unwrap(), agents::opencode_plugin(&fx.garden, &fx.bin));
+        assert_eq!(
+            fs::read_to_string(&plugin).unwrap(),
+            agents::opencode_plugin(&fx.garden, &fx.bin)
+        );
     }
 
     #[test]
@@ -851,9 +950,16 @@ mod tests {
         run(&fx, false);
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["model"], "opus");
-        assert_eq!(after["hooks"]["PostToolUse"][0], theirs["hooks"]["PostToolUse"][0]);
+        assert_eq!(
+            after["hooks"]["PostToolUse"][0],
+            theirs["hooks"]["PostToolUse"][0]
+        );
         assert_eq!(after["hooks"]["PostToolUse"].as_array().unwrap().len(), 2);
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "mode kept");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "mode kept"
+        );
     }
 
     #[test]
@@ -865,7 +971,10 @@ mod tests {
         )
         .unwrap();
         let check = run(&fx, true);
-        assert!(statuses(&check).contains(&("claude hook".into(), Status::Drifted)), "{check:?}");
+        assert!(
+            statuses(&check).contains(&("claude hook".into(), Status::Drifted)),
+            "{check:?}"
+        );
         run(&fx, false);
         let after: Value = serde_json::from_str(
             &fs::read_to_string(fx.dev.claude_home.join("settings.json")).unwrap(),
@@ -880,19 +989,36 @@ mod tests {
     fn remove_takes_out_the_plugin_and_only_our_hook() {
         let fx = fx(Some("2.4.1"));
         let path = fx.dev.claude_home.join("settings.json");
-        let theirs = serde_json::json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]});
-        fs::write(&path, serde_json::json!({"hooks": {"PostToolUse": [theirs]}}).to_string()).unwrap();
+        let theirs =
+            serde_json::json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]});
+        fs::write(
+            &path,
+            serde_json::json!({"hooks": {"PostToolUse": [theirs]}}).to_string(),
+        )
+        .unwrap();
         run(&fx, false);
         let lines = remove_lines(&fx.dev);
         assert_eq!(
             statuses(&lines),
-            [("opencode plugin".into(), Status::Removed), ("claude hook".into(), Status::Removed)]
+            [
+                ("opencode plugin".into(), Status::Removed),
+                ("claude hook".into(), Status::Removed)
+            ]
         );
-        assert!(!fx.dev.opencode_dir.join("plugins/softfig-depth.ts").exists());
+        assert!(
+            !fx.dev
+                .opencode_dir
+                .join("plugins/softfig-depth.ts")
+                .exists()
+        );
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["hooks"]["PostToolUse"], serde_json::json!([theirs]));
         // A second removal finds nothing to do.
-        assert!(remove_lines(&fx.dev).iter().all(|l| l.status == Status::Current));
+        assert!(
+            remove_lines(&fx.dev)
+                .iter()
+                .all(|l| l.status == Status::Current)
+        );
     }
 
     #[test]
@@ -929,10 +1055,20 @@ mod tests {
         fs::create_dir_all(slot.join("projects/-x/memory")).unwrap();
         fs::write(slot.join("projects/-x/memory/MEMORY.md"), "mine").unwrap();
         let lines = run(&fx, false);
-        let forked: Vec<_> = lines.iter().filter(|l| l.status == Status::Problem).collect();
+        let forked: Vec<_> = lines
+            .iter()
+            .filter(|l| l.status == Status::Problem)
+            .collect();
         assert_eq!(forked.len(), 1, "{lines:?}");
-        assert!(forked[0].detail.contains("projects has forked"), "{}", forked[0].detail);
-        assert_eq!(fs::read_to_string(slot.join("projects/-x/memory/MEMORY.md")).unwrap(), "mine");
+        assert!(
+            forked[0].detail.contains("projects has forked"),
+            "{}",
+            forked[0].detail
+        );
+        assert_eq!(
+            fs::read_to_string(slot.join("projects/-x/memory/MEMORY.md")).unwrap(),
+            "mine"
+        );
     }
 
     #[test]
@@ -946,10 +1082,18 @@ mod tests {
         let lines = run(&fx, false);
         let plugin = lines.iter().find(|l| l.piece == "opencode plugin").unwrap();
         assert_eq!(plugin.status, Status::Managed, "{plugin:?}");
-        assert!(plugin.detail.contains("softfig agents render opencode-plugin"));
+        assert!(
+            plugin
+                .detail
+                .contains("softfig agents render opencode-plugin")
+        );
         assert!(!plugins.join("softfig-depth.ts").exists());
         let check = run(&fx, true);
-        assert!(check.iter().any(|l| l.piece == "opencode plugin" && l.status == Status::Drifted));
+        assert!(
+            check
+                .iter()
+                .any(|l| l.piece == "opencode plugin" && l.status == Status::Drifted)
+        );
         fs::set_permissions(&plugins, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

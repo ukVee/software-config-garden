@@ -152,11 +152,7 @@ fn wrapping_step(selected: usize, len: usize, forward: bool) -> usize {
         return 0;
     }
     if forward {
-        if selected + 1 >= len {
-            0
-        } else {
-            selected + 1
-        }
+        if selected + 1 >= len { 0 } else { selected + 1 }
     } else if selected == 0 {
         len - 1
     } else {
@@ -517,9 +513,10 @@ impl BacklogTree {
     /// or slice isn't loaded.
     pub fn refine_slice_status(&mut self, milestone: &str, num: &str, body: &str) {
         if let Some(children) = self.slices.get_mut(milestone)
-            && let Some(child) = children.iter_mut().find(|c| c.num == num) {
-                child.status = derive_slice_status(child.reviewed.as_deref(), Some(body));
-            }
+            && let Some(child) = children.iter_mut().find(|c| c.num == num)
+        {
+            child.status = derive_slice_status(child.reviewed.as_deref(), Some(body));
+        }
     }
 
     /// Set the slice the live runtime baton is actively working (`(milestone_id,
@@ -561,36 +558,35 @@ impl BacklogTree {
                 path: None,
                 slice_num: None,
             });
-            if expanded
-                && let Some(children) = self.slices.get(&item.id) {
-                    for s in children {
-                        // Clamp the stored file-derived status to the parent
-                        // milestone's authoritative queue status (task 045): a
-                        // spec-reviewed slice of a not-yet-started milestone reads
-                        // `queued`, not `done`. `active` is then a live overlay from
-                        // the baton pointer, applied on top (only ever set for the
-                        // active milestone's slice).
-                        let clamped = clamp_slice_status(&item.status, s.status);
-                        let status = if self.is_active_slice(&item.id, &s.num) {
-                            SliceStatus::Active.as_str()
-                        } else {
-                            clamped.as_str()
-                        };
-                        out.push(BacklogVisibleRow {
-                            kind: BacklogKind::Slice,
-                            key: format!("{}#{}", item.id, s.num),
-                            item_id: item.id.clone(),
-                            label: format!("{} {}", s.num, s.title),
-                            status: status.to_string(),
-                            depth: 1,
-                            expandable: false,
-                            expanded: false,
-                            loaded: true,
-                            path: Some(s.path.clone()),
-                            slice_num: Some(s.num.clone()),
-                        });
-                    }
+            if expanded && let Some(children) = self.slices.get(&item.id) {
+                for s in children {
+                    // Clamp the stored file-derived status to the parent
+                    // milestone's authoritative queue status (task 045): a
+                    // spec-reviewed slice of a not-yet-started milestone reads
+                    // `queued`, not `done`. `active` is then a live overlay from
+                    // the baton pointer, applied on top (only ever set for the
+                    // active milestone's slice).
+                    let clamped = clamp_slice_status(&item.status, s.status);
+                    let status = if self.is_active_slice(&item.id, &s.num) {
+                        SliceStatus::Active.as_str()
+                    } else {
+                        clamped.as_str()
+                    };
+                    out.push(BacklogVisibleRow {
+                        kind: BacklogKind::Slice,
+                        key: format!("{}#{}", item.id, s.num),
+                        item_id: item.id.clone(),
+                        label: format!("{} {}", s.num, s.title),
+                        status: status.to_string(),
+                        depth: 1,
+                        expandable: false,
+                        expanded: false,
+                        loaded: true,
+                        path: Some(s.path.clone()),
+                        slice_num: Some(s.num.clone()),
+                    });
                 }
+            }
         }
         for ctx in &self.loop_context {
             out.push(BacklogVisibleRow {
@@ -718,10 +714,7 @@ mod tests {
         let mut t = TreeModel::new();
         t.set_children(
             "",
-            vec![
-                entry("meta", "", true),
-                entry("CLAUDE.md", "", false),
-            ],
+            vec![entry("meta", "", true), entry("CLAUDE.md", "", false)],
         );
         let vis = t.visible();
         assert_eq!(vis.len(), 2);
@@ -744,7 +737,10 @@ mod tests {
         // load children → they appear nested at depth 1
         t.set_children(
             "journal",
-            vec![entry("decisions", "journal", true), entry("CLAUDE.md", "journal", false)],
+            vec![
+                entry("decisions", "journal", true),
+                entry("CLAUDE.md", "journal", false),
+            ],
         );
         let vis = t.visible();
         assert_eq!(vis.len(), 3);
@@ -939,7 +935,10 @@ mod tests {
         // Nav wraps across the whole list, backlog + context together.
         assert_eq!(t.selected, 0);
         t.move_up();
-        assert_eq!(t.selected, 2, "wrap up from the top lands on the last context row");
+        assert_eq!(
+            t.selected, 2,
+            "wrap up from the top lands on the last context row"
+        );
     }
 
     #[test]
@@ -949,7 +948,9 @@ mod tests {
         t.set_items(vec![task("042", "t")]);
         // Off by default → no baton row.
         assert!(
-            t.visible().iter().all(|r| r.kind != BacklogKind::RuntimeBaton),
+            t.visible()
+                .iter()
+                .all(|r| r.kind != BacklogKind::RuntimeBaton),
             "the baton node is off until turned on",
         );
         // Turned on → one node, last, after the loop-context section.
@@ -965,7 +966,10 @@ mod tests {
         // Nav wraps onto it: from the top row, move_up lands on the baton node.
         t.selected = 0;
         t.move_up();
-        assert_eq!(t.selected, 2, "wrap-up lands on the last row (the baton node)");
+        assert_eq!(
+            t.selected, 2,
+            "wrap-up lands on the last row (the baton node)"
+        );
     }
 
     #[test]
@@ -990,11 +994,17 @@ mod tests {
         assert_eq!(last.label, "coordination bus");
         assert_eq!(last.status, "history");
         assert!(!last.expandable);
-        assert_eq!(last.path, None, "a keeperd tail_bus read carries no garden path");
+        assert_eq!(
+            last.path, None,
+            "a keeperd tail_bus read carries no garden path"
+        );
         // Nav wraps onto it: from the top row, move_up lands on the bus node.
         t.selected = 0;
         t.move_up();
-        assert_eq!(t.selected, 3, "wrap-up lands on the last row (the bus node)");
+        assert_eq!(
+            t.selected, 3,
+            "wrap-up lands on the last row (the bus node)"
+        );
     }
 
     #[test]
@@ -1006,13 +1016,19 @@ mod tests {
         t.set_bus(true);
         // Off by default → no injected-context row.
         assert!(
-            t.visible().iter().all(|r| r.kind != BacklogKind::InjectedContext),
+            t.visible()
+                .iter()
+                .all(|r| r.kind != BacklogKind::InjectedContext),
             "the injected-context node is off until turned on",
         );
         // Turned on → one node, last, after the bus node.
         t.set_injected_context(true);
         let vis = t.visible();
-        assert_eq!(vis.len(), 5, "task + 1 loop-context + baton + bus + injected-context");
+        assert_eq!(
+            vis.len(),
+            5,
+            "task + 1 loop-context + baton + bus + injected-context"
+        );
         // The bus node still precedes it; injected-context now closes the tree.
         assert_eq!(vis[3].kind, BacklogKind::Bus);
         let last = vis.last().unwrap();
@@ -1024,7 +1040,10 @@ mod tests {
         // Nav wraps onto it: from the top row, move_up lands on the injected node.
         t.selected = 0;
         t.move_up();
-        assert_eq!(t.selected, 4, "wrap-up lands on the last row (the injected-context node)");
+        assert_eq!(
+            t.selected, 4,
+            "wrap-up lands on the last row (the injected-context node)"
+        );
     }
 
     #[test]

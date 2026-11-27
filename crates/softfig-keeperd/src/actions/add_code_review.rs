@@ -11,10 +11,10 @@
 //! it); the expected template lives in the garden's
 //! `journal/decisions/decision-softfig-code-review-records.md`.
 
-use softfig_ipc::verbs::{AddCodeReviewArgs, AddCodeReviewReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{AddCodeReviewArgs, AddCodeReviewReply};
 
-use super::add_note::{add_numbered_doc, CODE_REVIEW_GENRE};
+use super::add_note::{CODE_REVIEW_GENRE, add_numbered_doc};
 use crate::daemon::Daemon;
 use crate::handlers::HandlerResult;
 

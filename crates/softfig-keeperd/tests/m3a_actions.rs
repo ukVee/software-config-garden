@@ -10,19 +10,18 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_vcs::Repo;
 use softfig_ipc::verbs::{
-    op, AddCodeReviewArgs, AddCodeReviewReply, AddNoteArgs, AddNoteReply, AddProjectArgs,
-    AddProjectReply, AddSectionArgs,
-    AppendToSectionArgs, ArchiveArgs, ArchiveReply, DocEditReply, EditSectionArgs,
-    LogDecisionArgs, LogDecisionReply, LogIncidentArgs, LogIncidentReply, MigrateConfigReply,
-    MigrateReindexReply, MigrateSplitReply,
-    RefreshSnapshotArgs, RefreshSnapshotReply, ReviseNoteArgs, ReviseNoteReply, SetReviewedArgs,
+    AddCodeReviewArgs, AddCodeReviewReply, AddNoteArgs, AddNoteReply, AddProjectArgs,
+    AddProjectReply, AddSectionArgs, AppendToSectionArgs, ArchiveArgs, ArchiveReply, DocEditReply,
+    EditSectionArgs, LogDecisionArgs, LogDecisionReply, LogIncidentArgs, LogIncidentReply,
+    MigrateConfigReply, MigrateReindexReply, MigrateSplitReply, RefreshSnapshotArgs,
+    RefreshSnapshotReply, ReviseNoteArgs, ReviseNoteReply, SetReviewedArgs, op,
 };
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::actions::conventions;
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::{err_kind, fast_params, ok_data, send, wait_for_socket};
@@ -80,7 +79,12 @@ impl Fixture {
     /// How many commits the store holds — the direct way to assert that a verb
     /// minted one, or (task 028) that it deliberately minted none.
     fn commit_count(&self) -> usize {
-        Repo::open(&self.garden).unwrap().db().list_commits().unwrap().len()
+        Repo::open(&self.garden)
+            .unwrap()
+            .db()
+            .list_commits()
+            .unwrap()
+            .len()
     }
 
     /// Intent + payload of the current tip commit (read via a fresh repo
@@ -121,7 +125,10 @@ fn log_decision_happy() {
     assert_eq!(reply.path, "journal/decisions/decision-use-foo.md");
 
     let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
-    assert!(content.starts_with("# decision: use-foo\n"), "header: {content:?}");
+    assert!(
+        content.starts_with("# decision: use-foo\n"),
+        "header: {content:?}"
+    );
     assert!(content.contains(&format!("\n\nDate: {}\n", conventions::today_hyphen())));
     assert!(content.contains("We chose foo over bar."));
 
@@ -161,7 +168,10 @@ fn log_decision_rejects_bad_slug() {
 fn log_decision_rejects_on_exists() {
     let fx = Fixture::start();
     let args = serde_json::json!({ "slug": "dup", "body": "first" });
-    assert!(matches!(fx.call(op::LOG_DECISION, args.clone()), Response::Ok { .. }));
+    assert!(matches!(
+        fx.call(op::LOG_DECISION, args.clone()),
+        Response::Ok { .. }
+    ));
     assert_eq!(
         err_kind(fx.call(op::LOG_DECISION, args)),
         ErrorKind::PathAlreadyExists
@@ -184,7 +194,10 @@ fn log_incident_happy_with_explicit_date() {
         .unwrap(),
     );
     let reply: LogIncidentReply = serde_json::from_value(ok_data(resp)).unwrap();
-    assert_eq!(reply.path, "journal/incidents/incident-20260426-tty-loop.md");
+    assert_eq!(
+        reply.path,
+        "journal/incidents/incident-20260426-tty-loop.md"
+    );
 
     let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
     assert!(
@@ -304,7 +317,9 @@ fn add_project_happy_creates_four_stubs() {
     // not a `notes.md` monolith.
     for stub in ["CLAUDE.md", "instructions.md", "notes/.seq", "refs.md"] {
         assert!(
-            fx.garden.join(format!("projects/cool-proj/{stub}")).exists(),
+            fx.garden
+                .join(format!("projects/cool-proj/{stub}"))
+                .exists(),
             "missing {stub}"
         );
     }
@@ -338,7 +353,10 @@ fn add_project_omits_repo_sentence_when_absent() {
 fn add_project_rejects_existing() {
     let fx = Fixture::start();
     let args = serde_json::json!({ "name": "dup-proj" });
-    assert!(matches!(fx.call(op::ADD_PROJECT, args.clone()), Response::Ok { .. }));
+    assert!(matches!(
+        fx.call(op::ADD_PROJECT, args.clone()),
+        Response::Ok { .. }
+    ));
     assert_eq!(
         err_kind(fx.call(op::ADD_PROJECT, args)),
         ErrorKind::PathAlreadyExists
@@ -381,9 +399,15 @@ fn refresh_snapshot_overwrites() {
     let fx = Fixture::start();
     std::fs::create_dir_all(fx.garden.join("snapshots")).unwrap();
     let args = serde_json::json!({ "path": "snapshots/x.md", "content": "v1" });
-    assert!(matches!(fx.call(op::REFRESH_SNAPSHOT, args), Response::Ok { .. }));
+    assert!(matches!(
+        fx.call(op::REFRESH_SNAPSHOT, args),
+        Response::Ok { .. }
+    ));
     let args2 = serde_json::json!({ "path": "snapshots/x.md", "content": "v2" });
-    assert!(matches!(fx.call(op::REFRESH_SNAPSHOT, args2), Response::Ok { .. }));
+    assert!(matches!(
+        fx.call(op::REFRESH_SNAPSHOT, args2),
+        Response::Ok { .. }
+    ));
     let content = std::fs::read_to_string(fx.garden.join("snapshots/x.md")).unwrap();
     assert_eq!(content, "v2");
 }
@@ -432,11 +456,20 @@ fn add_note_happy_assigns_001_and_seq() {
         .unwrap(),
     );
     let reply: AddNoteReply = serde_json::from_value(ok_data(resp)).unwrap();
-    assert_eq!(reply.path, "services/waydroid/notes/001-container-networking.md");
+    assert_eq!(
+        reply.path,
+        "services/waydroid/notes/001-container-networking.md"
+    );
 
     let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
-    assert!(content.starts_with("# Container networking\n"), "header: {content:?}");
-    assert!(content.contains(&format!("> Last reviewed: {}\n", conventions::today_hyphen())));
+    assert!(
+        content.starts_with("# Container networking\n"),
+        "header: {content:?}"
+    );
+    assert!(content.contains(&format!(
+        "> Last reviewed: {}\n",
+        conventions::today_hyphen()
+    )));
     assert!(content.contains("Waydroid uses an internal bridge."));
 
     // `.seq` high-water mark bumped to 1.
@@ -584,11 +617,20 @@ fn add_code_review_happy_assigns_001_and_seq() {
         .unwrap(),
     );
     let reply: AddCodeReviewReply = serde_json::from_value(ok_data(resp)).unwrap();
-    assert_eq!(reply.path, "projects/demo/code-reviews/001-fleet-loop-spin.md");
+    assert_eq!(
+        reply.path,
+        "projects/demo/code-reviews/001-fleet-loop-spin.md"
+    );
 
     let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
-    assert!(content.starts_with("# Code review: fleet-loop-spin\n"), "header: {content:?}");
-    assert!(content.contains(&format!("> Last reviewed: {}\n", conventions::today_hyphen())));
+    assert!(
+        content.starts_with("# Code review: fleet-loop-spin\n"),
+        "header: {content:?}"
+    );
+    assert!(content.contains(&format!(
+        "> Last reviewed: {}\n",
+        conventions::today_hyphen()
+    )));
     assert!(content.contains("Pass, no defects."));
 
     // `.seq` high-water mark bumped to 1 — an independent sequence.
@@ -697,7 +739,10 @@ fn revise_note_replaces_body_keeps_title() {
     assert_eq!(reply.path, "services/waydroid/notes/001-gpu.md");
 
     let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
-    assert!(content.starts_with("# GPU passthrough\n"), "title preserved: {content:?}");
+    assert!(
+        content.starts_with("# GPU passthrough\n"),
+        "title preserved: {content:?}"
+    );
     assert!(content.contains("new body with venus"));
     assert!(!content.contains("old body"));
 
@@ -735,7 +780,11 @@ fn write_doc(fx: &Fixture, rel: &str, content: &str) {
 #[test]
 fn edit_section_replaces_body_keeps_siblings() {
     let fx = Fixture::start();
-    write_doc(&fx, "x.md", "# Doc\n\n## Alpha\n\nold alpha\n\n## Beta\n\nbeta body\n");
+    write_doc(
+        &fx,
+        "x.md",
+        "# Doc\n\n## Alpha\n\nold alpha\n\n## Beta\n\nbeta body\n",
+    );
     let resp = fx.call(
         op::EDIT_SECTION,
         serde_json::to_value(EditSectionArgs {
@@ -750,7 +799,10 @@ fn edit_section_replaces_body_keeps_siblings() {
     let reply: DocEditReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert_eq!(reply.path, "x.md");
     let content = std::fs::read_to_string(fx.garden.join("x.md")).unwrap();
-    assert_eq!(content, "# Doc\n\n## Alpha\n\nnew alpha\n\n## Beta\n\nbeta body\n");
+    assert_eq!(
+        content,
+        "# Doc\n\n## Alpha\n\nnew alpha\n\n## Beta\n\nbeta body\n"
+    );
 
     let (intent, payload) = fx.tip_intent();
     assert_eq!(intent, "section_edited");
@@ -852,16 +904,29 @@ fn section_op_refuses_inline_vault_region() {
 #[test]
 fn set_reviewed_bumps_date() {
     let fx = Fixture::start();
-    write_doc(&fx, "n.md", "# Note\n\n> Last reviewed: 2020-01-01\n\nbody\n");
+    write_doc(
+        &fx,
+        "n.md",
+        "# Note\n\n> Last reviewed: 2020-01-01\n\nbody\n",
+    );
     let resp = fx.call(
         op::SET_REVIEWED,
-        serde_json::to_value(SetReviewedArgs { path: "n.md".into() }).unwrap(),
+        serde_json::to_value(SetReviewedArgs {
+            path: "n.md".into(),
+        })
+        .unwrap(),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "set_reviewed: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "set_reviewed: {resp:?}"
+    );
     let content = std::fs::read_to_string(fx.garden.join("n.md")).unwrap();
     assert_eq!(
         content,
-        format!("# Note\n\n> Last reviewed: {}\n\nbody\n", conventions::today_hyphen())
+        format!(
+            "# Note\n\n> Last reviewed: {}\n\nbody\n",
+            conventions::today_hyphen()
+        )
     );
     assert_eq!(fx.tip_intent().0, "reviewed_stamped");
 }
@@ -874,7 +939,11 @@ fn set_reviewed_bumps_date() {
 fn set_reviewed_restamp_same_day_mints_no_commit() {
     let fx = Fixture::start();
     let today = conventions::today_hyphen();
-    write_doc(&fx, "n.md", &format!("# Note\n\n> Last reviewed: {today}\n\nbody\n"));
+    write_doc(
+        &fx,
+        "n.md",
+        &format!("# Note\n\n> Last reviewed: {today}\n\nbody\n"),
+    );
     // First stamp: the file is new to the tip, so this one really does commit.
     let resp = fx.call(op::SET_REVIEWED, serde_json::json!({ "path": "n.md" }));
     assert!(matches!(resp, Response::Ok { .. }), "first stamp: {resp:?}");
@@ -885,7 +954,11 @@ fn set_reviewed_restamp_same_day_mints_no_commit() {
     let resp = fx.call(op::SET_REVIEWED, serde_json::json!({ "path": "n.md" }));
     assert!(matches!(resp, Response::Ok { .. }), "re-stamp: {resp:?}");
 
-    assert_eq!(fx.commit_count(), count, "the re-stamp minted an empty commit");
+    assert_eq!(
+        fx.commit_count(),
+        count,
+        "the re-stamp minted an empty commit"
+    );
     assert_eq!(fx.tip(), tip, "the tip must not move on a no-op");
     // The reply still carries a usable hash: the untouched tip.
     let reply = ok_data(fx.call(op::SET_REVIEWED, serde_json::json!({ "path": "n.md" })));
@@ -907,7 +980,11 @@ fn set_reviewed_rejects_missing_line() {
 #[test]
 fn add_note_builds_index_in_parent_claude_md() {
     let fx = Fixture::start();
-    write_doc(&fx, "services/waydroid/CLAUDE.md", "# services/waydroid/\n\nrouting prose\n");
+    write_doc(
+        &fx,
+        "services/waydroid/CLAUDE.md",
+        "# services/waydroid/\n\nrouting prose\n",
+    );
 
     fx.call(
         op::ADD_NOTE,
@@ -929,16 +1006,13 @@ fn add_note_builds_index_in_parent_claude_md() {
         }),
     );
 
-    let claude =
-        std::fs::read_to_string(fx.garden.join("services/waydroid/CLAUDE.md")).unwrap();
+    let claude = std::fs::read_to_string(fx.garden.join("services/waydroid/CLAUDE.md")).unwrap();
     // Hand-authored prose preserved.
     assert!(claude.starts_with("# services/waydroid/\n\nrouting prose\n"));
     // Managed region present with both rows, linked relative to the host.
     assert!(claude.contains("<!-- softfig:index notes -->"), "{claude}");
     assert!(claude.contains("<!-- /softfig:index notes -->"), "{claude}");
-    assert!(claude.contains(
-        "| 001 | [Container networking](notes/001-container-networking.md) |"
-    ));
+    assert!(claude.contains("| 001 | [Container networking](notes/001-container-networking.md) |"));
     assert!(claude.contains("| 002 | [GPU passthrough](notes/002-gpu-passthrough.md) |"));
 
     // The index write rides along inside the `note_added` commit.
@@ -952,7 +1026,11 @@ fn add_note_builds_index_in_parent_claude_md() {
 #[test]
 fn add_note_writes_a_rule_file_with_its_own_index_and_budget() {
     let fx = Fixture::start();
-    write_doc(&fx, "growlight/CLAUDE.md", "# growlight/\n\nrouting prose\n");
+    write_doc(
+        &fx,
+        "growlight/CLAUDE.md",
+        "# growlight/\n\nrouting prose\n",
+    );
 
     let resp = fx.call(
         op::ADD_NOTE,
@@ -964,7 +1042,10 @@ fn add_note_writes_a_rule_file_with_its_own_index_and_budget() {
         }),
     );
     let reply: AddNoteReply = serde_json::from_value(ok_data(resp)).unwrap();
-    assert_eq!(reply.path, "growlight/rules/001-never-hand-edit-the-queue.md");
+    assert_eq!(
+        reply.path,
+        "growlight/rules/001-never-hand-edit-the-queue.md"
+    );
     assert_eq!(fx.tip_intent().0, "note_added");
 
     let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
@@ -1045,7 +1126,9 @@ fn set_reviewed_updates_index_reviewed_column() {
     let today = conventions::today_hyphen();
     for rel in ["input/notes/001-tilt.md", "input/CLAUDE.md"] {
         let p = fx.garden.join(rel);
-        let stale = std::fs::read_to_string(&p).unwrap().replace(&today, "2020-01-01");
+        let stale = std::fs::read_to_string(&p)
+            .unwrap()
+            .replace(&today, "2020-01-01");
         std::fs::write(&p, stale).unwrap();
     }
 
@@ -1053,16 +1136,24 @@ fn set_reviewed_updates_index_reviewed_column() {
         op::SET_REVIEWED,
         serde_json::json!({ "path": "input/notes/001-tilt.md" }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "set_reviewed: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "set_reviewed: {resp:?}"
+    );
 
     let note = std::fs::read_to_string(fx.garden.join("input/notes/001-tilt.md")).unwrap();
     assert!(note.contains(&format!("Last reviewed: {today}")), "{note}");
     let claude = std::fs::read_to_string(fx.garden.join("input/CLAUDE.md")).unwrap();
     assert!(
-        claude.contains(&format!("| 001 | [Stylus tilt](notes/001-tilt.md) | {today} |")),
+        claude.contains(&format!(
+            "| 001 | [Stylus tilt](notes/001-tilt.md) | {today} |"
+        )),
         "index cell must equal the note's header: {claude}"
     );
-    assert!(!claude.contains("2020-01-01"), "stale cell survived: {claude}");
+    assert!(
+        !claude.contains("2020-01-01"),
+        "stale cell survived: {claude}"
+    );
 }
 
 /// Task 060 + review 031 D1: the `Reviewed` cell is derived. A hand edit of
@@ -1090,7 +1181,11 @@ fn hand_patched_index_cell_is_refused_or_re_derived() {
             "new": row("2026-09-06"),
         }),
     );
-    assert_eq!(err_kind(resp), ErrorKind::BadArgs, "a managed cell is not patchable");
+    assert_eq!(
+        err_kind(resp),
+        ErrorKind::BadArgs,
+        "a managed cell is not patchable"
+    );
 
     let host = std::fs::read_to_string(fx.garden.join("storage/CLAUDE.md")).unwrap();
     let resp = fx.call(
@@ -1099,8 +1194,14 @@ fn hand_patched_index_cell_is_refused_or_re_derived() {
     );
     let reply = ok_data(resp);
     let claude = std::fs::read_to_string(fx.garden.join("storage/CLAUDE.md")).unwrap();
-    assert!(claude.contains(&row(&today)), "cell re-derived from the note: {claude}");
-    assert!(!claude.contains("2026-09-06"), "hand-set cell persisted: {claude}");
+    assert!(
+        claude.contains(&row(&today)),
+        "cell re-derived from the note: {claude}"
+    );
+    assert!(
+        !claude.contains("2026-09-06"),
+        "hand-set cell persisted: {claude}"
+    );
     assert_eq!(
         reply["version"].as_str().unwrap(),
         softfig_store::Hash::of(claude.as_bytes()).to_hex(),
@@ -1125,7 +1226,9 @@ fn chained_patch_on_a_drifted_host_does_not_conflict() {
     // Drift the cell behind the daemon's back (a pre-060 garden, a FUSE hand edit).
     let host_abs = fx.garden.join("hardware/CLAUDE.md");
     let today = conventions::today_hyphen();
-    let drifted = std::fs::read_to_string(&host_abs).unwrap().replace(&today, "2026-09-06");
+    let drifted = std::fs::read_to_string(&host_abs)
+        .unwrap()
+        .replace(&today, "2026-09-06");
     std::fs::write(&host_abs, drifted).unwrap();
 
     let first = ok_data(fx.call(
@@ -1133,7 +1236,10 @@ fn chained_patch_on_a_drifted_host_does_not_conflict() {
         serde_json::json!({ "path": "hardware/CLAUDE.md", "old": "lead prose", "new": "lead" }),
     ));
     let on_disk = std::fs::read_to_string(&host_abs).unwrap();
-    assert!(!on_disk.contains("2026-09-06"), "the upkeep re-derived the cell: {on_disk}");
+    assert!(
+        !on_disk.contains("2026-09-06"),
+        "the upkeep re-derived the cell: {on_disk}"
+    );
     assert_eq!(
         first["version"].as_str().unwrap(),
         softfig_store::Hash::of(on_disk.as_bytes()).to_hex()
@@ -1149,7 +1255,10 @@ fn chained_patch_on_a_drifted_host_does_not_conflict() {
             "expected_version": first["version"],
         }),
     );
-    assert!(matches!(second, Response::Ok { .. }), "chained patch: {second:?}");
+    assert!(
+        matches!(second, Response::Ok { .. }),
+        "chained patch: {second:?}"
+    );
 }
 
 /// Review 031 D2: an `index <folder>` tag is file *content*, so a tag naming
@@ -1171,11 +1280,12 @@ fn index_region_tag_cannot_reach_outside_the_garden() {
     // garden/h/../../<outside>/notes == <outside>/notes (sibling temp dirs).
     let name = outside.path().file_name().unwrap().to_str().unwrap();
     let tag = format!("index ../../{name}/notes");
-    let host = format!(
-        "# h/\n\n<!-- softfig:{tag} -->\n\nstale\n\n<!-- /softfig:{tag} -->\n"
-    );
+    let host = format!("# h/\n\n<!-- softfig:{tag} -->\n\nstale\n\n<!-- /softfig:{tag} -->\n");
     write_doc(&fx, "h/CLAUDE.md", "# h/\n");
-    ok_data(fx.call(op::REPLACE_FILE, serde_json::json!({ "path": "h/CLAUDE.md", "content": host })));
+    ok_data(fx.call(
+        op::REPLACE_FILE,
+        serde_json::json!({ "path": "h/CLAUDE.md", "content": host }),
+    ));
 
     assert_eq!(
         std::fs::read_to_string(&outside_claude).unwrap(),
@@ -1183,7 +1293,10 @@ fn index_region_tag_cannot_reach_outside_the_garden() {
         "a CLAUDE.md outside the garden was rewritten"
     );
     let written = std::fs::read_to_string(fx.garden.join("h/CLAUDE.md")).unwrap();
-    assert!(!written.contains("OUTSIDE-SECRET"), "outside note read into the index: {written}");
+    assert!(
+        !written.contains("OUTSIDE-SECRET"),
+        "outside note read into the index: {written}"
+    );
 }
 
 /// Review 031 posture 3: the host `CLAUDE.md` is usually unsealed, so a
@@ -1192,7 +1305,10 @@ fn index_region_tag_cannot_reach_outside_the_garden() {
 fn sealed_note_title_stays_out_of_the_index() {
     let fx = Fixture::start();
     write_doc(&fx, "personal/CLAUDE.md", "# personal/\n");
-    ok_data(fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "personal/notes/**" })));
+    ok_data(fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "personal/notes/**" }),
+    ));
     ok_data(fx.call(
         op::ADD_NOTE,
         serde_json::json!({
@@ -1200,8 +1316,14 @@ fn sealed_note_title_stays_out_of_the_index() {
         }),
     ));
     let host = std::fs::read_to_string(fx.garden.join("personal/CLAUDE.md")).unwrap();
-    assert!(!host.contains("ACME-CONFIDENTIAL"), "sealed title leaked: {host}");
-    assert!(host.contains("| 001 | [(sealed)](notes/001-salary.md) |  |"), "{host}");
+    assert!(
+        !host.contains("ACME-CONFIDENTIAL"),
+        "sealed title leaked: {host}"
+    );
+    assert!(
+        host.contains("| 001 | [(sealed)](notes/001-salary.md) |  |"),
+        "{host}"
+    );
 }
 
 /// Review 031 gap 3: an edit elsewhere in a host doc must not drop the index
@@ -1211,14 +1333,21 @@ fn sealed_note_title_stays_out_of_the_index() {
 fn unrelated_host_edit_keeps_an_empty_folder_region() {
     let fx = Fixture::start();
     let region = "<!-- softfig:index notes -->\n\n| # | Note | Reviewed |\n|---|------|----------|\n\n<!-- /softfig:index notes -->";
-    write_doc(&fx, "audio/CLAUDE.md", &format!("# audio/\n\n## Routing\n\nold\n\n{region}\n"));
+    write_doc(
+        &fx,
+        "audio/CLAUDE.md",
+        &format!("# audio/\n\n## Routing\n\nold\n\n{region}\n"),
+    );
     std::fs::create_dir_all(fx.garden.join("audio/notes")).unwrap();
     ok_data(fx.call(
         op::ADD_SECTION,
         serde_json::json!({ "path": "audio/CLAUDE.md", "heading": "Later", "body": "new" }),
     ));
     let host = std::fs::read_to_string(fx.garden.join("audio/CLAUDE.md")).unwrap();
-    assert!(host.contains("<!-- softfig:index notes -->"), "region dropped: {host}");
+    assert!(
+        host.contains("<!-- softfig:index notes -->"),
+        "region dropped: {host}"
+    );
 }
 
 /// `revise_note` swaps a note's body wholesale. A caller only ever reads
@@ -1260,7 +1389,10 @@ fn migrate_reindex_backfills_drift_and_reruns_clean() {
     // claims 2026-09-06. Note 002 stays in step, so only one row may move.
     let today = conventions::today_hyphen();
     let row1 = |date: &str| format!("| 001 | [Debloat](notes/001-debloat.md) | {date} |");
-    for (rel, date) in [("storage/notes/001-debloat.md", "2026-09-25"), ("storage/CLAUDE.md", "2026-09-06")] {
+    for (rel, date) in [
+        ("storage/notes/001-debloat.md", "2026-09-25"),
+        ("storage/CLAUDE.md", "2026-09-06"),
+    ] {
         let p = fx.garden.join(rel);
         let text = std::fs::read_to_string(&p).unwrap();
         let text = if rel.ends_with("CLAUDE.md") {
@@ -1286,12 +1418,19 @@ fn migrate_reindex_backfills_drift_and_reruns_clean() {
     assert!(!reply.applied && reply.hash.is_none());
     assert_eq!(reply.regions.len(), 1, "{:?}", reply.regions);
     let r = &reply.regions[0];
-    assert_eq!((r.host.as_str(), r.region.as_str()), ("storage/CLAUDE.md", "index notes"));
+    assert_eq!(
+        (r.host.as_str(), r.region.as_str()),
+        ("storage/CLAUDE.md", "index notes")
+    );
     assert_eq!(r.removed, vec![row1("2026-09-06")]);
     assert_eq!(r.added, vec![row1("2026-09-25")]);
     assert_eq!(reply.skipped.len(), 1, "{:?}", reply.skipped);
     assert_eq!(reply.skipped[0].host, "audio/CLAUDE.md");
-    assert!(host().contains(&row1("2026-09-06")), "dry run wrote: {}", host());
+    assert!(
+        host().contains(&row1("2026-09-06")),
+        "dry run wrote: {}",
+        host()
+    );
 
     // Apply: the cell now equals the note's header, in one commit.
     let resp = fx.call(op::MIGRATE_REINDEX, serde_json::json!({ "apply": true }));
@@ -1299,7 +1438,11 @@ fn migrate_reindex_backfills_drift_and_reruns_clean() {
     assert!(reply.applied && reply.hash.is_some());
     let note = std::fs::read_to_string(fx.garden.join("storage/notes/001-debloat.md")).unwrap();
     assert!(note.contains("> Last reviewed: 2026-09-25"), "{note}");
-    assert!(host().contains(&row1("2026-09-25")), "cell not re-derived: {}", host());
+    assert!(
+        host().contains(&row1("2026-09-25")),
+        "cell not re-derived: {}",
+        host()
+    );
     assert!(host().contains(&format!("| 002 | [zram](notes/002-zram.md) | {today} |")));
     let (intent, payload) = fx.tip_intent();
     assert_eq!(intent, "index_reindexed");
@@ -1313,7 +1456,11 @@ fn migrate_reindex_backfills_drift_and_reruns_clean() {
     let tip = fx.tip();
     let resp = fx.call(op::MIGRATE_REINDEX, serde_json::json!({ "apply": true }));
     let reply: MigrateReindexReply = serde_json::from_value(ok_data(resp)).unwrap();
-    assert!(reply.regions.is_empty(), "second run drifted: {:?}", reply.regions);
+    assert!(
+        reply.regions.is_empty(),
+        "second run drifted: {:?}",
+        reply.regions
+    );
     assert!(reply.hash.is_none());
     assert_eq!(fx.tip(), tip, "a clean re-run must not commit");
 }
@@ -1328,9 +1475,11 @@ fn archive_last_note_removes_index_region() {
         op::ADD_NOTE,
         serde_json::json!({ "dir": "audio/notes", "slug": "pw", "title": "Pipewire", "body": "x" }),
     );
-    assert!(std::fs::read_to_string(fx.garden.join("audio/CLAUDE.md"))
-        .unwrap()
-        .contains("<!-- softfig:index notes -->"));
+    assert!(
+        std::fs::read_to_string(fx.garden.join("audio/CLAUDE.md"))
+            .unwrap()
+            .contains("<!-- softfig:index notes -->")
+    );
 
     let resp = fx.call(
         op::ARCHIVE,
@@ -1338,7 +1487,10 @@ fn archive_last_note_removes_index_region() {
     );
     assert!(matches!(resp, Response::Ok { .. }), "archive: {resp:?}");
     let claude = std::fs::read_to_string(fx.garden.join("audio/CLAUDE.md")).unwrap();
-    assert!(!claude.contains("softfig:index notes"), "region should be gone: {claude}");
+    assert!(
+        !claude.contains("softfig:index notes"),
+        "region should be gone: {claude}"
+    );
     // Hand-authored prose survives the removal.
     assert!(claude.contains("how audio fits."));
 }
@@ -1378,7 +1530,10 @@ fn add_note_sibling_ref_creates_backlink() {
     let base =
         std::fs::read_to_string(fx.garden.join("services/waydroid/notes/001-base.md")).unwrap();
     assert!(base.contains("<!-- softfig:backlinks -->"), "{base}");
-    assert!(base.contains("- `services/waydroid/notes/002-uses.md`"), "{base}");
+    assert!(
+        base.contains("- `services/waydroid/notes/002-uses.md`"),
+        "{base}"
+    );
     // The referencing note keeps its `[[…]]` body verbatim.
     let uses =
         std::fs::read_to_string(fx.garden.join("services/waydroid/notes/002-uses.md")).unwrap();
@@ -1417,16 +1572,21 @@ fn revise_note_dropping_ref_removes_backlink() {
         op::ADD_NOTE,
         serde_json::json!({ "dir": "input/notes", "slug": "uses", "title": "Uses", "body": "see [[001-base]]" }),
     );
-    assert!(std::fs::read_to_string(fx.garden.join("input/notes/001-base.md"))
-        .unwrap()
-        .contains("softfig:backlinks"));
+    assert!(
+        std::fs::read_to_string(fx.garden.join("input/notes/001-base.md"))
+            .unwrap()
+            .contains("softfig:backlinks")
+    );
 
     fx.call(
         op::REVISE_NOTE,
         serde_json::json!({ "dir": "input/notes", "id": 2, "body": "no more refs" }),
     );
     let base = std::fs::read_to_string(fx.garden.join("input/notes/001-base.md")).unwrap();
-    assert!(!base.contains("softfig:backlinks"), "stale region remained: {base}");
+    assert!(
+        !base.contains("softfig:backlinks"),
+        "stale region remained: {base}"
+    );
 }
 
 /// Archiving a referenced note repoints inbound `[[…]]` refs at the archived
@@ -1504,23 +1664,27 @@ fn migrate_split_dry_run_then_apply_then_idempotent() {
 
     // Numbered notes + seq materialized; the monolith left its old path.
     let n1 = std::fs::read_to_string(
-        fx.garden.join("services/waydroid/notes/001-container-networking.md"),
+        fx.garden
+            .join("services/waydroid/notes/001-container-networking.md"),
     )
     .unwrap();
     assert!(n1.starts_with("# container networking\n"), "header: {n1:?}");
     assert!(n1.contains(&format!("> Last reviewed: {}", conventions::today_hyphen())));
     assert!(n1.contains("internal bridge"));
-    let n2 =
-        std::fs::read_to_string(fx.garden.join("services/waydroid/notes/002-gpu-passthrough.md"))
-            .unwrap();
+    let n2 = std::fs::read_to_string(
+        fx.garden
+            .join("services/waydroid/notes/002-gpu-passthrough.md"),
+    )
+    .unwrap();
     assert!(n2.contains("venus driver"));
     let seq = std::fs::read_to_string(fx.garden.join("services/waydroid/notes/.seq")).unwrap();
     assert_eq!(seq.trim(), "2");
     assert!(!fx.garden.join("services/waydroid/notes.md").exists());
-    assert!(fx
-        .garden
-        .join("journal/archive/services-waydroid-notes/notes.md")
-        .exists());
+    assert!(
+        fx.garden
+            .join("journal/archive/services-waydroid-notes/notes.md")
+            .exists()
+    );
 
     // The commit is a monolith_split with the right payload.
     let (intent, payload) = fx.tip_intent();
@@ -1534,7 +1698,11 @@ fn migrate_split_dry_run_then_apply_then_idempotent() {
     let resp = fx.call(op::MIGRATE_SPLIT, serde_json::json!({ "apply": true }));
     let reply: MigrateSplitReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert!(reply.splits.is_empty(), "re-run split: {:?}", reply.splits);
-    assert!(reply.skipped.is_empty(), "re-run skipped: {:?}", reply.skipped);
+    assert!(
+        reply.skipped.is_empty(),
+        "re-run skipped: {:?}",
+        reply.skipped
+    );
 }
 
 /// A monolith whose accretive folder already exists (a partial/prior

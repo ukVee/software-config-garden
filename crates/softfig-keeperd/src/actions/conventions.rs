@@ -77,8 +77,13 @@ pub fn is_accretive_dir(dir_rel: &str) -> bool {
 /// can touch a note's `Last reviewed:` line must re-derive it — keeping that
 /// decision keyed on one list is what stops the next genre from re-opening the
 /// drift.
-pub const INDEXED_FOLDERS: [&str; 5] =
-    ["notes", "troubleshooting", "code-reviews", "rules", "slices"];
+pub const INDEXED_FOLDERS: [&str; 5] = [
+    "notes",
+    "troubleshooting",
+    "code-reviews",
+    "rules",
+    "slices",
+];
 
 /// Whether `dir_rel`'s basename names a folder with a derived index table in
 /// its parent `CLAUDE.md`. See [`INDEXED_FOLDERS`].
@@ -322,7 +327,10 @@ pub fn validate_project_name(name: &str) -> Result<(), (ErrorKind, String)> {
     if name.is_empty() || name.len() > PROJECT_NAME_MAX {
         return Err((
             ErrorKind::InvalidProjectName,
-            format!("project name must be 1–{PROJECT_NAME_MAX} bytes, got {}", name.len()),
+            format!(
+                "project name must be 1–{PROJECT_NAME_MAX} bytes, got {}",
+                name.len()
+            ),
         ));
     }
     let bytes = name.as_bytes();
@@ -546,14 +554,21 @@ mod tests {
 
     #[test]
     fn note_filename_zero_pads() {
-        assert_eq!(note_filename(1, "container-networking"), "001-container-networking.md");
+        assert_eq!(
+            note_filename(1, "container-networking"),
+            "001-container-networking.md"
+        );
         assert_eq!(note_filename(42, "gpu"), "042-gpu.md");
         assert_eq!(note_filename(123, "x"), "123-x.md");
     }
 
     #[test]
     fn note_doc_shape() {
-        let doc = note_doc("GPU passthrough", "2026-06-10", "It needs the venus driver.\n\n");
+        let doc = note_doc(
+            "GPU passthrough",
+            "2026-06-10",
+            "It needs the venus driver.\n\n",
+        );
         assert_eq!(
             doc,
             "# GPU passthrough\n\n> Last reviewed: 2026-06-10\n\nIt needs the venus driver.\n"
@@ -582,7 +597,10 @@ mod tests {
     fn note_reviewed_reads_quoted_and_bare() {
         let doc = "# N\n\n> Last reviewed: 2026-06-10\n\nbody\n";
         assert_eq!(note_reviewed(doc).as_deref(), Some("2026-06-10"));
-        assert_eq!(note_reviewed("Last reviewed: 2020-01-01\n").as_deref(), Some("2020-01-01"));
+        assert_eq!(
+            note_reviewed("Last reviewed: 2020-01-01\n").as_deref(),
+            Some("2020-01-01")
+        );
         assert_eq!(note_reviewed("# N\n\nno stamp\n"), None);
         // A prose mention is not a stamp line.
         assert_eq!(note_reviewed("see Last reviewed: foo\n"), None);
@@ -607,7 +625,15 @@ mod tests {
         assert_eq!(sanitize_name_component("x/../../y"), "x_._._y");
         assert_eq!(sanitize_name_component(""), "_");
         // Invariant: never a separator, never a bare `..` run, never empty.
-        for s in ["a/b", "../escape", "x/../../y", "..", "///", "a..b..c", "dev name!"] {
+        for s in [
+            "a/b",
+            "../escape",
+            "x/../../y",
+            "..",
+            "///",
+            "a..b..c",
+            "dev name!",
+        ] {
             let out = sanitize_name_component(s);
             assert!(!out.contains('/'), "{s:?} -> {out:?} kept a separator");
             assert!(!out.contains(".."), "{s:?} -> {out:?} kept a '..' run");

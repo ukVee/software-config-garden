@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 
 use softfig_store::{Hash, ReadCounts};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
-use softfig_vcs::{reachable_extend, reachable_from, Intent, Reachable, Repo};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
+use softfig_vcs::{Intent, Reachable, Repo, reachable_extend, reachable_from};
 
 const PASS: &[u8] = b"correct horse battery staple";
 
@@ -21,7 +21,12 @@ fn init() -> (tempfile::TempDir, Repo, VaultSession) {
     (tmp, repo, session)
 }
 
-fn commit_file(tmp: &tempfile::TempDir, repo: &mut Repo, session: &VaultSession, rel: &str) -> Hash {
+fn commit_file(
+    tmp: &tempfile::TempDir,
+    repo: &mut Repo,
+    session: &VaultSession,
+    rel: &str,
+) -> Hash {
     let path = tmp.path().join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, format!("body of {rel}")).unwrap();
@@ -68,7 +73,10 @@ fn a_tip_that_does_not_descend_falls_back_to_an_exact_fresh_walk() {
     let base = reachable_from(repo.db(), second).unwrap();
     let (ext, walked) = reachable_extend(repo.db(), base, second, first).unwrap();
     let fresh = reachable_from(repo.db(), first).unwrap();
-    assert!(same(&ext, &fresh), "must not serve a superset of the tip's closure");
+    assert!(
+        same(&ext, &fresh),
+        "must not serve a superset of the tip's closure"
+    );
     assert_eq!(walked, fresh.commits.len());
 }
 
@@ -100,7 +108,10 @@ fn extend_reads_only_the_new_root_trees_and_the_subtrees_they_change() {
             trees: after.trees - before.trees,
         },
         // Two new commits; first root + changed `dir`, then the second root.
-        ReadCounts { commits: 2, trees: 3 },
+        ReadCounts {
+            commits: 2,
+            trees: 3
+        },
         "extend read trees the cached closure already holds"
     );
     assert!(same(&ext, &reachable_from(repo.db(), new).unwrap()));

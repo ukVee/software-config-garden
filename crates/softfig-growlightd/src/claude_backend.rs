@@ -484,9 +484,10 @@ fn is_rate_limit_error(ev: &Value) -> bool {
             .map(str::to_ascii_lowercase)
     };
     if let Some(e) = field("error").or_else(|| field("apiError"))
-        && (e == "usage_limit_reached" || e == "rate_limit") {
-            return true;
-        }
+        && (e == "usage_limit_reached" || e == "rate_limit")
+    {
+        return true;
+    }
     ev.get("apiErrorStatus").and_then(Value::as_i64) == Some(429)
 }
 
@@ -704,7 +705,9 @@ fn observe_claude_line(
         // fleet (fix ①). A `warning`/`allowed` passes `None`, clearing any prior trip.
         let rejected = reading.status.as_deref() == Some("rejected");
         let trip = rejected.then(|| WindowTrip {
-            reopen: reading.resets_at.unwrap_or(at + RATE_LIMIT_FALLBACK_HOLD_SECS),
+            reopen: reading
+                .resets_at
+                .unwrap_or(at + RATE_LIMIT_FALLBACK_HOLD_SECS),
         });
         budget.record_window(window, pct, trip, reading.resets_at);
         // Tee the SAME reading to the runtime `usage.json` (task 048) AND to this
@@ -1148,7 +1151,9 @@ impl ClaudeFlavor {
             .cloned()
             .collect();
         let slots = self.session_slots.lock().unwrap();
-        live.iter().filter_map(|id| slots.get(id).cloned()).collect()
+        live.iter()
+            .filter_map(|id| slots.get(id).cloned())
+            .collect()
     }
 
     /// Pick the slot a pooled member's next session runs on (slices 003, 004,
@@ -1263,10 +1268,16 @@ impl ClaudeFlavor {
             .get()
             .map(|view| view.lock().unwrap().clone())
             .unwrap_or_default();
-        let unreserved: Vec<String> =
-            candidates.iter().filter(|slot| !reserve_held.contains(*slot)).cloned().collect();
+        let unreserved: Vec<String> = candidates
+            .iter()
+            .filter(|slot| !reserve_held.contains(*slot))
+            .cloned()
+            .collect();
         if unreserved.is_empty() && !candidates.is_empty() {
-            return Err(SpawnKind::Hold { slots: Vec::new(), until: None });
+            return Err(SpawnKind::Hold {
+                slots: Vec::new(),
+                until: None,
+            });
         }
         let candidates: &[String] = if unreserved.len() == candidates.len() {
             candidates
@@ -1370,13 +1381,10 @@ impl BackendFlavor for ClaudeFlavor {
         // unpooled or no-store spawn never populates this cell, and
         // `child_env`'s fallback inline pick keeps the pre-slice-002 shape for
         // backends constructed outside the harness (bare tests).
-        self.chosen.lock().unwrap().insert(
-            agent.to_string(),
-            ChosenSlot {
-                slot,
-                pooled: true,
-            },
-        );
+        self.chosen
+            .lock()
+            .unwrap()
+            .insert(agent.to_string(), ChosenSlot { slot, pooled: true });
         Ok(())
     }
 
@@ -1883,7 +1891,10 @@ mod tests {
             vec![
                 (AgentDeltaKind::Thinking, "hmm".to_string()),
                 (AgentDeltaKind::Assistant, "hi".to_string()),
-                (AgentDeltaKind::ToolCall, r#"Bash({"command":"ls"})"#.to_string()),
+                (
+                    AgentDeltaKind::ToolCall,
+                    r#"Bash({"command":"ls"})"#.to_string()
+                ),
             ]
         );
 
@@ -1891,9 +1902,7 @@ mod tests {
         assert!(deltas_for_line(r#"{"type":"system","subtype":"init"}"#).is_empty());
         assert!(deltas_for_line(r#"{"type":"result","result":"done"}"#).is_empty());
         assert!(deltas_for_line("not json at all").is_empty());
-        assert!(
-            deltas_for_line(r#"{"type":"assistant","message":{"content":[]}}"#).is_empty()
-        );
+        assert!(deltas_for_line(r#"{"type":"assistant","message":{"content":[]}}"#).is_empty());
     }
 
     #[test]
@@ -1924,13 +1933,29 @@ mod tests {
         let clock = AtomicI64::new(0);
         let now = || clock.fetch_add(10, Ordering::SeqCst) + 10;
 
-        pump(Cursor::new(STREAM), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(STREAM),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         // The four content deltas reach the hub in block order, tagged by kind.
         let expect = [
             Event::agent_delta("tab", AgentDeltaKind::Thinking, "let me check the file"),
             Event::agent_delta("tab", AgentDeltaKind::Assistant, "I'll read it now."),
-            Event::agent_delta("tab", AgentDeltaKind::ToolCall, r#"Read({"file_path":"/x"})"#),
+            Event::agent_delta(
+                "tab",
+                AgentDeltaKind::ToolCall,
+                r#"Read({"file_path":"/x"})"#,
+            ),
             Event::agent_delta("tab", AgentDeltaKind::Assistant, "Done."),
         ];
         for want in expect {
@@ -1969,7 +1994,19 @@ mod tests {
         let stream_err = AgentStreamErrState::default();
         let now = || 100; // init line stamped at t=100, then nothing more
 
-        pump(Cursor::new(silent), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(silent),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         // No exit recorded → still Alive, but pinned at the stale init stamp.
         assert_eq!(state.observe(), AgentHealth::Alive { last_active: 100 });
@@ -2000,10 +2037,12 @@ mod tests {
     #[test]
     fn budget_for_result_line_ignores_non_result_and_unbudgeted_lines() {
         // Non-result lines carry no budget reading.
-        assert!(budget_for_result_line(
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#
-        )
-        .is_none());
+        assert!(
+            budget_for_result_line(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#
+            )
+            .is_none()
+        );
         assert!(budget_for_result_line("not json").is_none());
         // A result with neither a window nor a rate_limits object → nothing to surface.
         assert!(budget_for_result_line(r#"{"type":"result","result":"done"}"#).is_none());
@@ -2096,11 +2135,7 @@ mod tests {
         let seven_allowed = r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","status":"allowed","resetsAt":1782900000}}"#;
         assert_eq!(
             rate_limit_window_for_line(seven_allowed),
-            Some((
-                BudgetWindow::SevenDay,
-                0,
-                raw("allowed", Some(1782900000))
-            ))
+            Some((BudgetWindow::SevenDay, 0, raw("allowed", Some(1782900000))))
         );
         // A `warning` saturates the pct (throttling the live aggregate) but is NOT a
         // rejection, so it never latches a timed hold (task 037 ②) — the raw status
@@ -2134,7 +2169,9 @@ mod tests {
 
     #[test]
     fn pump_folds_rate_limit_events_into_a_reserve_that_trips_the_gate() {
-        use crate::admission::{AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason};
+        use crate::admission::{
+            AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason,
+        };
         use crate::config::Policy;
         use crate::usage::usage_alert_reached;
 
@@ -2158,10 +2195,24 @@ mod tests {
             r#"{"type":"result","subtype":"success","usage":{"input_tokens":1},"modelUsage":{"claude-opus-4-8":{"contextWindow":1000000}}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         // The non-"allowed" 5h status folded to a saturated 100; the allowed 7d to 0.
-        let reserve = budget.observe().expect("a reserve was folded from the events");
+        let reserve = budget
+            .observe()
+            .expect("a reserve was folded from the events");
         assert_eq!(reserve, BudgetUsage::new(100, 0));
 
         // The tripped 5h window surfaces its `resetsAt` for the timed-resume hold
@@ -2175,7 +2226,10 @@ mod tests {
 
         // End-to-end: this reading trips the §9 fleet near-exhaustion rung AND
         // makes the admission governor REFUSE a start on the 5h rail.
-        assert!(usage_alert_reached(reserve), "a rejected 5h window reaches the alert rung");
+        assert!(
+            usage_alert_reached(reserve),
+            "a rejected 5h window reaches the alert rung"
+        );
         let g = AdmissionGovernor::new(Policy::default());
         let rate = RateState {
             tpm_used: 0,
@@ -2214,7 +2268,19 @@ mod tests {
             r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","status":"warning","resetsAt":1782900000}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         assert_eq!(
             budget.window_resets(),
@@ -2235,7 +2301,19 @@ mod tests {
             r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"allowed"}}"#,
             "\n",
         );
-        pump(Cursor::new(no_boundary), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(no_boundary),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
         assert_eq!(
             budget.window_resets(),
             WindowResets::new(None, Some(1782900000)),
@@ -2269,15 +2347,36 @@ mod tests {
             r#"{"type":"result","subtype":"success","usage":{"input_tokens":1},"modelUsage":{"claude-opus-4-8":{"contextWindow":1000000}}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "a", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "a",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         let written = UsageSnapshot::load(&path)
             .unwrap()
             .expect("the headless run wrote the budget file");
-        assert_eq!(written.ts, 1_782_360_000.0, "stamped with the run's own clock");
-        assert_eq!(written.rate_limits.five_hour.status.as_deref(), Some("warning"));
+        assert_eq!(
+            written.ts, 1_782_360_000.0,
+            "stamped with the run's own clock"
+        );
+        assert_eq!(
+            written.rate_limits.five_hour.status.as_deref(),
+            Some("warning")
+        );
         assert_eq!(written.rate_limits.five_hour.resets_at, Some(1_782_367_800));
-        assert_eq!(written.rate_limits.seven_day.status.as_deref(), Some("allowed"));
+        assert_eq!(
+            written.rate_limits.seven_day.status.as_deref(),
+            Some("allowed")
+        );
         assert_eq!(written.rate_limits.seven_day.resets_at, Some(1_782_900_000));
         // The wire reported no percentage, so the file claims none — a `0` here would
         // read as an empty pool and silently disable every governor downstream.
@@ -2310,7 +2409,19 @@ mod tests {
             r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"rejected"}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
         // The pct still saturates (throttles the aggregate)...
         assert_eq!(budget.observe(), Some(BudgetUsage::new(100, 0)));
         // ...and the reopen is the bounded fail-safe off the line's clock (100), not
@@ -2339,7 +2450,19 @@ mod tests {
             r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"warning","resetsAt":1782367800}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
         assert_eq!(
             budget.observe(),
             Some(BudgetUsage::new(100, 0)),
@@ -2372,10 +2495,24 @@ mod tests {
             r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","status":"allowed","resetsAt":1782900000}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         // Both windows allowed → a fresh (0,0) reserve: no alert, admission admits.
-        let reserve = budget.observe().expect("an allowed reading still records (0,0)");
+        let reserve = budget
+            .observe()
+            .expect("an allowed reading still records (0,0)");
         assert_eq!(reserve, BudgetUsage::new(0, 0));
         assert!(!usage_alert_reached(reserve));
         let g = AdmissionGovernor::new(Policy::default());
@@ -2415,7 +2552,9 @@ mod tests {
 
     #[test]
     fn pump_meters_result_usage_into_a_rate_that_trips_the_tpm_gate() {
-        use crate::admission::{AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason};
+        use crate::admission::{
+            AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason,
+        };
         use crate::config::{Policy, RateLimits};
 
         let hub = EventHub::new();
@@ -2433,7 +2572,19 @@ mod tests {
             r#"{"type":"result","subtype":"success","usage":{"input_tokens":80000,"output_tokens":10000},"modelUsage":{"claude-opus-4-8":{"contextWindow":1000000}}}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         // The meter observed 90k tokens / 1 request in the trailing minute.
         let (tpm_used, rpm_used) = rate_meter.window(1000);
@@ -2461,7 +2612,12 @@ mod tests {
             rpm_per_agent: 10,
         };
         assert_eq!(
-            g.decide(Intent::Start, 0, BudgetUsage::new(10, 5), with_limits(tight)),
+            g.decide(
+                Intent::Start,
+                0,
+                BudgetUsage::new(10, 5),
+                with_limits(tight)
+            ),
             AdmissionDecision::Refuse {
                 reason: RefuseReason::Tpm
             },
@@ -2471,15 +2627,22 @@ mod tests {
         // The SAME metered usage under the roomier default ceiling (2M) admits —
         // the gate is driven by real data, not a permissive constant.
         assert!(
-            g.decide(Intent::Start, 0, BudgetUsage::new(10, 5), with_limits(RateLimits::default()))
-                .is_admit(),
+            g.decide(
+                Intent::Start,
+                0,
+                BudgetUsage::new(10, 5),
+                with_limits(RateLimits::default())
+            )
+            .is_admit(),
             "the same 90k under a 2M ceiling admits",
         );
     }
 
     #[test]
     fn the_metered_request_count_trips_the_rpm_gate() {
-        use crate::admission::{AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason};
+        use crate::admission::{
+            AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason,
+        };
         use crate::config::Policy;
 
         // Three completed turns in the minute → 3 requests (token-cheap).
@@ -2534,9 +2697,15 @@ mod tests {
             Arc::new(Mutex::new(BTreeMap::new())),
             Arc::new(Mutex::new(BTreeMap::new())),
         ));
-        let spec = AgentSpec::new("a1", blocker.join("a1/loop.json"), blocker.join("a1/mcp.json"));
+        let spec = AgentSpec::new(
+            "a1",
+            blocker.join("a1/loop.json"),
+            blocker.join("a1/mcp.json"),
+        );
 
-        let err = backend.spawn(&spec).expect_err("generation failure ⇒ no spawn");
+        let err = backend
+            .spawn(&spec)
+            .expect_err("generation failure ⇒ no spawn");
         let SpawnKind::Failed(err) = err else {
             panic!("preapproval generation failure must fail hard, never Hold: {err:?}");
         };
@@ -2565,7 +2734,10 @@ mod tests {
             &caps,
         );
         // The paths here are valid UTF-8, so render for readable assertions.
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
 
         // The controller is `systemd-run` in the USER manager, a `--scope` (so it
         // inherits our stdio for the stream-json tail, not a detached `--service`),
@@ -2632,7 +2804,10 @@ mod tests {
             &scope_base_name_gen("a1", 7),
             &BuildCaps::default(),
         );
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
             s,
             vec![
@@ -2679,7 +2854,10 @@ mod tests {
             Path::new("/run/agents/a1/mcp.json"),
             &tail,
         );
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
             s,
             vec![
@@ -2731,7 +2909,11 @@ mod tests {
         assert_eq!(rejected.kind, StreamErrorKind::RateLimit);
         assert!(rejected.is_rate_limit());
         assert_eq!(rejected.resets_at, Some(1792183200));
-        assert!(rejected.text.contains("session limit"), "the text rides along: {}", rejected.text);
+        assert!(
+            rejected.text.contains("session limit"),
+            "the text rides along: {}",
+            rejected.text
+        );
 
         // `usage_limit_reached` on the `error` field alone, no boundary → the pinned
         // fail-safe reopen (task 037 fix ① policy), never a blind re-roll.
@@ -2741,7 +2923,10 @@ mod tests {
         )
         .expect("an usage_limit_reached result latches");
         assert_eq!(no_reset.kind, StreamErrorKind::RateLimit);
-        assert_eq!(no_reset.resets_at, Some(500 + RATE_LIMIT_FALLBACK_HOLD_SECS));
+        assert_eq!(
+            no_reset.resets_at,
+            Some(500 + RATE_LIMIT_FALLBACK_HOLD_SECS)
+        );
 
         // The assistant-text form: the API's own wording, marker-matched so an agent
         // merely discussing limits never trips it.
@@ -2770,7 +2955,10 @@ mod tests {
         .expect("any errored result latches");
         assert_eq!(other.kind, StreamErrorKind::Other);
         assert!(!other.is_rate_limit());
-        assert_eq!(other.resets_at, None, "a non-rate-limit error holds nothing");
+        assert_eq!(
+            other.resets_at, None,
+            "a non-rate-limit error holds nothing"
+        );
 
         // claude-model-select slice 003 — the model-refused signatures (the
         // 2026-10-23 probe against claude-code 2.1.308): the terminal result's
@@ -2841,7 +3029,19 @@ mod tests {
             r#"{"type":"result","is_error":true,"result":"You've hit your session limit","error":"rate_limit","apiErrorStatus":429,"resetsAt":1782367800}"#,
             "\n",
         );
-        pump(Cursor::new(stream), "tab", &hub, &state, &budget, &rate_meter, &usage_cap, &UsageCapture::disabled(), None, &stream_err, &now);
+        pump(
+            Cursor::new(stream),
+            "tab",
+            &hub,
+            &state,
+            &budget,
+            &rate_meter,
+            &usage_cap,
+            &UsageCapture::disabled(),
+            None,
+            &stream_err,
+            &now,
+        );
 
         // Last-write-wins: the terminal 429 is what the session died on.
         let latched = stream_err.observe().expect("the stream error is latched");
@@ -2932,7 +3132,9 @@ mod tests {
                 store: has_store.then(|| store.clone()),
                 pools: pools
                     .iter()
-                    .map(|(id, pool)| (id.to_string(), pool.iter().map(|s| s.to_string()).collect()))
+                    .map(|(id, pool)| {
+                        (id.to_string(), pool.iter().map(|s| s.to_string()).collect())
+                    })
                     .collect(),
                 by_profile_dir: with_by_profile_dir.then(|| by_profile_dir.clone()),
             });
@@ -2985,7 +3187,8 @@ mod tests {
         }
 
         fn activate(&self, name: &str) {
-            std::os::unix::fs::symlink(name, self.store.join(claude_profiles::ACTIVE_LINK)).unwrap();
+            std::os::unix::fs::symlink(name, self.store.join(claude_profiles::ACTIVE_LINK))
+                .unwrap();
         }
 
         fn env(&self, agent: &str) -> Result<Vec<EnvChange>, SpawnError> {
@@ -3006,10 +3209,10 @@ mod tests {
         fn spawn(&self, agent: &str) -> Vec<EnvChange> {
             let env = self.env(agent).expect("spawn env");
             self.backend.flavor.spawned(agent);
-            self.live
-                .lock()
-                .unwrap()
-                .insert(agent.to_string(), format!("growlight-agent-{agent}-0.scope"));
+            self.live.lock().unwrap().insert(
+                agent.to_string(),
+                format!("growlight-agent-{agent}-0.scope"),
+            );
             env
         }
 
@@ -3018,12 +3221,18 @@ mod tests {
         }
 
         fn history(&self, agent: &str) -> Vec<crate::profile_pin::ProfilePin> {
-            crate::profile_pin::read_pin_history(&crate::profile_pin::pin_paths(&self.agents, agent))
+            crate::profile_pin::read_pin_history(&crate::profile_pin::pin_paths(
+                &self.agents,
+                agent,
+            ))
         }
     }
 
     fn set_to(path: &Path) -> Vec<EnvChange> {
-        vec![(OsString::from("CLAUDE_CONFIG_DIR"), Some(path.as_os_str().to_owned()))]
+        vec![(
+            OsString::from("CLAUDE_CONFIG_DIR"),
+            Some(path.as_os_str().to_owned()),
+        )]
     }
 
     fn assert_no_home(env: &[EnvChange]) {
@@ -3075,7 +3284,10 @@ mod tests {
             Arc::new(Mutex::new(BTreeMap::new())),
         );
         let paths = crate::preapproval::agent_paths(&none.agents, "b");
-        assert_eq!(plain.flavor.child_env("b", &paths).unwrap(), Vec::<EnvChange>::new());
+        assert_eq!(
+            plain.flavor.child_env("b", &paths).unwrap(),
+            Vec::<EnvChange>::new()
+        );
     }
 
     #[test]
@@ -3087,14 +3299,20 @@ mod tests {
         assert_eq!(env, set_to(&fx.store.join("slot2")));
         assert_no_home(&env);
         assert_eq!(fx.backend.active_profile("b").as_deref(), Some("slot2"));
-        assert!(fx.history("b").is_empty(), "only pooled picks enter the history");
+        assert!(
+            fx.history("b").is_empty(),
+            "only pooled picks enter the history"
+        );
     }
 
     #[test]
     fn a_missing_slot_dir_fails_the_spawn_closed() {
         let fx = SlotFixture::new(&[("a", &["slot1"])]);
         let err = fx.env("a").expect_err("no slot1 dir");
-        assert!(err.0.contains("\"slot1\"") && err.0.contains("\"a\""), "{err}");
+        assert!(
+            err.0.contains("\"slot1\"") && err.0.contains("\"a\""),
+            "{err}"
+        );
 
         // The unpooled path refuses a dangling `active` too — never home.
         fx.activate("ghost");
@@ -3110,13 +3328,23 @@ mod tests {
         std::fs::write(fx._tmp.path().join("real.json"), "{}").unwrap();
         std::os::unix::fs::symlink(
             fx._tmp.path().join("real.json"),
-            fx.store.join("slot1").join(claude_profiles::CREDENTIALS_FILE),
+            fx.store
+                .join("slot1")
+                .join(claude_profiles::CREDENTIALS_FILE),
         )
         .unwrap();
         let err = fx.env("a").expect_err("symlinked credential");
-        assert!(err.0.contains("not a regular file") && err.0.contains("\"slot1\""), "{err}");
+        assert!(
+            err.0.contains("not a regular file") && err.0.contains("\"slot1\""),
+            "{err}"
+        );
         // A directory where the credential belongs.
-        std::fs::create_dir_all(fx.store.join("slot2").join(claude_profiles::CREDENTIALS_FILE)).unwrap();
+        std::fs::create_dir_all(
+            fx.store
+                .join("slot2")
+                .join(claude_profiles::CREDENTIALS_FILE),
+        )
+        .unwrap();
         assert!(fx.env("d").is_err());
         // A logged-out slot (dir, no credential). Slice 003 (M-C) tightens
         // this: the pool-slot pre-filter drops a `Missing`-credential slot
@@ -3174,7 +3402,10 @@ mod tests {
         fx.slot("slot1").slot("slot2");
         // `child_env` ran but the child never started (no `spawned`).
         assert_eq!(fx.env("a").unwrap(), set_to(&fx.store.join("slot1")));
-        assert!(fx.history("a").is_empty(), "a failed launch records no pick");
+        assert!(
+            fx.history("a").is_empty(),
+            "a failed launch records no pick"
+        );
         assert_eq!(fx.backend.active_profile("a"), None);
         // The retry picks the same slot (nothing was used) and records it once.
         assert_eq!(fx.spawn("a"), set_to(&fx.store.join("slot1")));
@@ -3252,9 +3483,17 @@ mod tests {
         holds.lock().unwrap().extend("slot1", 10_000);
         reserve.lock().unwrap().insert("slot2".to_string());
         let paths = crate::preapproval::agent_paths(&fx.agents, "a");
-        match fx.backend.flavor.child_env("a", &paths).expect_err("only a reserved slot is left") {
+        match fx
+            .backend
+            .flavor
+            .child_env("a", &paths)
+            .expect_err("only a reserved slot is left")
+        {
             SpawnKind::Hold { slots, until } => {
-                assert!(slots.is_empty(), "no rate-limit entry is stamped on a reserved slot");
+                assert!(
+                    slots.is_empty(),
+                    "no rate-limit entry is stamped on a reserved slot"
+                );
                 assert_eq!(until, None);
             }
             other => panic!("expected Hold, got {other:?}"),
@@ -3277,7 +3516,12 @@ mod tests {
         holds.lock().unwrap().extend("slot1", 10_000);
         holds.lock().unwrap().extend("slot2", 20_000);
         let paths = crate::preapproval::agent_paths(&fx.agents, "a");
-        match fx.backend.flavor.child_env("a", &paths).expect_err("all held") {
+        match fx
+            .backend
+            .flavor
+            .child_env("a", &paths)
+            .expect_err("all held")
+        {
             SpawnKind::Hold { slots, until } => {
                 assert_eq!(slots, vec!["slot1".to_string(), "slot2".to_string()]);
                 assert_eq!(until, Some(10_000), "earliest reset wins");
@@ -3367,7 +3611,12 @@ mod tests {
         holds.lock().unwrap().extend("slot1", 10_000);
         holds.lock().unwrap().extend("slot2", 20_000);
         let paths = crate::preapproval::agent_paths(&fx.agents, "a");
-        match fx.backend.flavor.child_env("a", &paths).expect_err("all held") {
+        match fx
+            .backend
+            .flavor
+            .child_env("a", &paths)
+            .expect_err("all held")
+        {
             SpawnKind::Hold { slots, until } => {
                 assert_eq!(slots, vec!["slot1".to_string(), "slot2".to_string()]);
                 assert_eq!(until, Some(10_000), "earliest reset wins");
@@ -3429,10 +3678,18 @@ mod tests {
             queue: Some("default".into()),
         };
         let spec = AgentSpec::new("a", "loop.json", "mcp.json")
-            .with_model(softfig_ipc::model_choice::ModelChoice::claude_on(None, Some("high".into())))
+            .with_model(softfig_ipc::model_choice::ModelChoice::claude_on(
+                None,
+                Some("high".into()),
+            ))
             .with_telemetry(tags.clone());
-        let observer = backend.flavor.new_observer(&spec, Arc::new(AgentRateState::default()));
-        for line in include_str!("../../softfig-telemetry/tests/fixtures/claude-assistant-usage-run.jsonl").lines() {
+        let observer = backend
+            .flavor
+            .new_observer(&spec, Arc::new(AgentRateState::default()));
+        for line in
+            include_str!("../../softfig-telemetry/tests/fixtures/claude-assistant-usage-run.jsonl")
+                .lines()
+        {
             observer.observe(line, 1);
         }
         observer.finish(2);
@@ -3442,7 +3699,10 @@ mod tests {
         for row in rows.iter() {
             assert_eq!(row.member, "a");
             assert_eq!(row.effort.as_deref(), Some("high"));
-            assert_eq!((&row.item_id, &row.slice_id, &row.queue), (&tags.item_id, &tags.slice_id, &tags.queue));
+            assert_eq!(
+                (&row.item_id, &row.slice_id, &row.queue),
+                (&tags.item_id, &tags.slice_id, &tags.queue)
+            );
         }
     }
 }

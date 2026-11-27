@@ -44,9 +44,7 @@ use std::io::{Read, Write};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
 use crate::error::{NetError, Result};
-use crate::proto::{
-    frame, CommitData, Frame, ObjectData, ReplicaGrant, TipAnnounce, TreeData,
-};
+use crate::proto::{CommitData, Frame, ObjectData, ReplicaGrant, TipAnnounce, TreeData, frame};
 use crate::transport::{NoiseReader, NoiseSession, NoiseWriter, SplitIo};
 use crate::turn::ChainRejection;
 
@@ -87,8 +85,9 @@ pub fn tipannounce_signing_bytes(chain_id: &[u8], tip_hash: &[u8], height: u64) 
 /// Length-prefixed + domain-separated; the host reconstructs and verifies it
 /// against the connecting ring member's identity key.
 pub fn grant_signing_bytes(grantee_device_id: &[u8], chain_id: &[u8], issued_at: i64) -> Vec<u8> {
-    let mut m =
-        Vec::with_capacity(GRANT_DOMAIN.len() + 8 + grantee_device_id.len() + 8 + chain_id.len() + 8);
+    let mut m = Vec::with_capacity(
+        GRANT_DOMAIN.len() + 8 + grantee_device_id.len() + 8 + chain_id.len() + 8,
+    );
     m.extend_from_slice(GRANT_DOMAIN);
     m.extend_from_slice(&(grantee_device_id.len() as u32).to_be_bytes());
     m.extend_from_slice(grantee_device_id);
@@ -105,7 +104,8 @@ pub fn verify_tipannounce(owner_pubkey: &[u8; 32], ann: &TipAnnounce) -> bool {
     let Ok(vk) = VerifyingKey::from_bytes(owner_pubkey) else {
         return false;
     };
-    let Ok(sig_bytes): std::result::Result<[u8; 64], _> = ann.signature.as_slice().try_into() else {
+    let Ok(sig_bytes): std::result::Result<[u8; 64], _> = ann.signature.as_slice().try_into()
+    else {
         return false;
     };
     let msg = tipannounce_signing_bytes(&ann.chain_id, &ann.tip_hash, ann.height);
@@ -263,9 +263,7 @@ fn negotiate_pull<S: Read + Write>(
     let mut cur = announced_tip;
     loop {
         if missing.len() > MAX_CHAIN_WALK {
-            return Err(NetError::Protocol(
-                "replication chain walk exceeded limit",
-            ));
+            return Err(NetError::Protocol("replication chain walk exceeded limit"));
         }
         if sink.has_commit(&cur) {
             // Fast-forward only: the base must be the mirror's current tip.
@@ -656,7 +654,9 @@ fn drive_backfill<R: Read>(
                     return Err(NetError::Protocol("source is missing a requested object"));
                 }
                 if to_hash32(&o.hash)? != hash {
-                    return Err(NetError::Protocol("object_data hash does not match request"));
+                    return Err(NetError::Protocol(
+                        "object_data hash does not match request",
+                    ));
                 }
                 sink.store_object(&hash, &o.payload)?;
                 summary.objects += 1;
@@ -667,7 +667,7 @@ fn drive_backfill<R: Read>(
             _ => {
                 return Err(NetError::Protocol(
                     "replication response did not match the outstanding request",
-                ))
+                ));
             }
         }
     }
@@ -798,14 +798,16 @@ pub fn serve_replication<S: Read + Write>(
                 let Some(rejection) =
                     ChainRejection::from_wire(&r.chain_id, &r.device_id, r.reason, &r.signature)
                 else {
-                    return Err(NetError::Protocol("chain-rejected device_id is not 32 bytes"));
+                    return Err(NetError::Protocol(
+                        "chain-rejected device_id is not 32 bytes",
+                    ));
                 };
                 return Err(NetError::ChainRejected(Box::new(rejection)));
             }
             _ => {
                 return Err(NetError::Protocol(
                     "unexpected frame during replication serve",
-                ))
+                ));
             }
         }
     }
@@ -847,7 +849,9 @@ fn request_commit<S: Read + Write>(
         return Err(NetError::Protocol("source is missing a requested commit"));
     }
     if to_hash32(&c.hash)? != *hash {
-        return Err(NetError::Protocol("commit_data hash does not match request"));
+        return Err(NetError::Protocol(
+            "commit_data hash does not match request",
+        ));
     }
     Ok(c)
 }
@@ -883,7 +887,9 @@ fn request_object<S: Read + Write>(
         return Err(NetError::Protocol("source is missing a requested object"));
     }
     if to_hash32(&o.hash)? != *hash {
-        return Err(NetError::Protocol("object_data hash does not match request"));
+        return Err(NetError::Protocol(
+            "object_data hash does not match request",
+        ));
     }
     Ok(o.payload)
 }
@@ -895,9 +901,9 @@ mod tests {
     //! end-to-end against a live `Repo` in keeperd's `tests/m5b_replica.rs`.
 
     use super::*;
+    use crate::HelloPayload;
     use crate::proto::{CommitData, ObjectData, TipAnnounce, TreeData, TreeEntryMsg};
     use crate::transport::{xx_initiator, xx_responder};
-    use crate::HelloPayload;
     use std::collections::HashMap;
     use std::os::unix::net::UnixStream;
     use std::thread;

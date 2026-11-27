@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 
 use softfig_growlightd::{Daemon, GrowlightdConfig};
-use softfig_ipc::connect;
-use softfig_ipc::growlightd::{op, LeaseReply, RestartReply};
 use softfig_ipc::Request;
+use softfig_ipc::connect;
+use softfig_ipc::growlightd::{LeaseReply, RestartReply, op};
 
 fn boot(socket: PathBuf, garden: PathBuf) -> softfig_growlightd::DaemonHandle {
     Daemon::new(GrowlightdConfig::new(socket, garden))
@@ -23,20 +23,14 @@ fn call_ok<T: serde::de::DeserializeOwned>(
     args: serde_json::Value,
 ) -> T {
     let mut stream = connect(socket).expect("client connects");
-    let resp =
-        softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
+    let resp = softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
     let value = resp.into_result().expect("verb ok");
     serde_json::from_value(value).expect("reply decodes")
 }
 
-fn call_err(
-    socket: &std::path::Path,
-    op: &str,
-    args: serde_json::Value,
-) -> softfig_ipc::ErrorKind {
+fn call_err(socket: &std::path::Path, op: &str, args: serde_json::Value) -> softfig_ipc::ErrorKind {
     let mut stream = connect(socket).expect("client connects");
-    let resp =
-        softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
+    let resp = softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
     match resp.into_result() {
         Err((kind, _)) => kind,
         Ok(_) => panic!("expected an error reply"),
@@ -140,15 +134,27 @@ fn lease_verbs_reject_empty_targets() {
 
     use softfig_ipc::ErrorKind::BadArgs;
     assert_eq!(
-        call_err(&socket, op::REQUEST_LEASE, serde_json::json!({ "agent": "", "key": "k" })),
+        call_err(
+            &socket,
+            op::REQUEST_LEASE,
+            serde_json::json!({ "agent": "", "key": "k" })
+        ),
         BadArgs,
     );
     assert_eq!(
-        call_err(&socket, op::REQUEST_LEASE, serde_json::json!({ "agent": "a", "key": "" })),
+        call_err(
+            &socket,
+            op::REQUEST_LEASE,
+            serde_json::json!({ "agent": "a", "key": "" })
+        ),
         BadArgs,
     );
     assert_eq!(
-        call_err(&socket, op::RELEASE_LEASE, serde_json::json!({ "agent": "a", "key": "" })),
+        call_err(
+            &socket,
+            op::RELEASE_LEASE,
+            serde_json::json!({ "agent": "a", "key": "" })
+        ),
         BadArgs,
     );
     assert_eq!(

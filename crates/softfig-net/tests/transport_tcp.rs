@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::thread;
 
 use softfig_net::proto::frame;
-use softfig_net::{ik_initiator, ik_responder, xx_initiator, xx_responder, Frame, HelloPayload};
+use softfig_net::{Frame, HelloPayload, ik_initiator, ik_responder, xx_initiator, xx_responder};
 
 /// A connected pair of loopback TCP streams: `(client, server)`.
 fn tcp_pair() -> (TcpStream, TcpStream) {
@@ -78,7 +78,8 @@ fn ik_reconnect_round_trips_over_loopback_tcp() {
         sess.send_frame(&Frame::pong(nonce)).expect("send pong");
     });
 
-    let mut client = ik_initiator(c, &sk_i, &resp_static, &hello("initiator")).expect("ik initiator");
+    let mut client =
+        ik_initiator(c, &sk_i, &resp_static, &hello("initiator")).expect("ik initiator");
     client.send_frame(&Frame::ping(7)).expect("send ping");
     let reply = client.recv_frame().expect("recv pong");
     assert!(matches!(reply.kind, Some(frame::Kind::Pong(p)) if p.nonce == 7));
@@ -94,7 +95,9 @@ fn large_message_round_trips_across_noise_chunks() {
     let sk_r = [66u8; 32];
 
     // ~200 KiB > MAX_PLAINTEXT_CHUNK (65519): forces several Noise messages.
-    let payload: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(31).wrapping_add(7)) as u8).collect();
+    let payload: Vec<u8> = (0..200_000u32)
+        .map(|i| (i.wrapping_mul(31).wrapping_add(7)) as u8)
+        .collect();
     let expected = payload.clone();
 
     let server = thread::spawn(move || {
@@ -109,6 +112,9 @@ fn large_message_round_trips_across_noise_chunks() {
     let echoed = client.recv_bytes().expect("recv echoed bytes");
 
     assert_eq!(echoed.len(), expected.len());
-    assert_eq!(echoed, expected, "large message corrupted across chunk boundaries");
+    assert_eq!(
+        echoed, expected,
+        "large message corrupted across chunk boundaries"
+    );
     server.join().unwrap();
 }

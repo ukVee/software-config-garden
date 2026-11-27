@@ -23,29 +23,30 @@
 
 use std::collections::HashSet;
 
+use softfig_ipc::ErrorKind;
 use softfig_ipc::queue_v2::{
-    milestone_doc, safe_ref_name, sub_depth, valid_branch_name, ArchivedEntry, Entry, EntryKind, EntryStatus,
-    FinalStatus, Lane, Project, QueueArchiveToml, QueueRefusal, QueueToml, RepoLocality,
-    RestackBranch, SliceItem, SliceKind, SliceStatus, SlicesToml, QUEUE_ARCHIVE_FILE,
+    ArchivedEntry, Entry, EntryKind, EntryStatus, FinalStatus, Lane, Project, QUEUE_ARCHIVE_FILE,
+    QueueArchiveToml, QueueRefusal, QueueToml, RepoLocality, RestackBranch, SliceItem, SliceKind,
+    SliceStatus, SlicesToml, milestone_doc, safe_ref_name, sub_depth, valid_branch_name,
 };
 use softfig_ipc::verbs::{
     QueueAddEntryArgs, QueueAddEntryReply, QueueAddProjectArgs, QueueAddProjectReply,
     QueueDropArgs, QueueDropReply, QueueSetProjectRepoArgs, QueueSetProjectRepoReply,
-    QueueStatusArg, QueueUpdateEntryArgs, QueueUpdateEntryReply, QueueV2EnqueueRestackArgs, QueueV2EnqueueRestackReply, SliceInsertArgs, SliceInsertReply,
-    SliceUpdateArgs, SliceUpdateReply,
+    QueueStatusArg, QueueUpdateEntryArgs, QueueUpdateEntryReply, QueueV2EnqueueRestackArgs,
+    QueueV2EnqueueRestackReply, SliceInsertArgs, SliceInsertReply, SliceUpdateArgs,
+    SliceUpdateReply,
 };
-use softfig_ipc::ErrorKind;
 use softfig_store::Hash;
 
 use super::super::numbering;
 use super::v2::{
-    apply, load_queue_state, load_slices, milestone_path, queue_view, queue_view_host, slices_file,
-    slices_view, slices_view_host, unit_doc_rel, ExtraWrites, FileWrite, ViewWrite, QUEUE_FILE,
-    QUEUE_V2_TAG, SLICES_V2_TAG,
+    ExtraWrites, FileWrite, QUEUE_FILE, QUEUE_V2_TAG, SLICES_V2_TAG, ViewWrite, apply,
+    load_queue_state, load_slices, milestone_path, queue_view, queue_view_host, slices_file,
+    slices_view, slices_view_host, unit_doc_rel,
 };
-use super::{conventions, paths, queue, WorkTree};
+use super::{WorkTree, conventions, paths, queue};
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 use crate::server::err_to_response;
 
 /// The checks a project's `repo` and `main` pass on the way in, shared by
@@ -58,13 +59,17 @@ fn check_project_repo_main(repo: &str, main: &str) -> Result<(), (ErrorKind, Str
     // Report 062: a repo neither provably local nor `host:path` is refused,
     // never guessed — the pick's remote rule and the git stack both read it.
     if RepoLocality::for_current_user(repo) == RepoLocality::Ambiguous {
-        return Err(refuse(QueueRefusal::AmbiguousRepo { repo: repo.to_string() }));
+        return Err(refuse(QueueRefusal::AmbiguousRepo {
+            repo: repo.to_string(),
+        }));
     }
     if main.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "main must be non-empty".to_string()));
     }
     if !valid_branch_name(main) {
-        return Err(refuse(QueueRefusal::BadName { name: main.to_string() }));
+        return Err(refuse(QueueRefusal::BadName {
+            name: main.to_string(),
+        }));
     }
     Ok(())
 }
@@ -76,7 +81,9 @@ pub fn queue_add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         .map_err(|e| (ErrorKind::BadArgs, format!("queue_add_project args: {e}")))?;
     // Shape + name checks before the lock, like the legacy verbs.
     if conventions::validate_slug(&args.name).is_err() {
-        return Err(refuse(QueueRefusal::BadName { name: args.name.clone() }));
+        return Err(refuse(QueueRefusal::BadName {
+            name: args.name.clone(),
+        }));
     }
     let main = args.main.as_deref().unwrap_or("main");
     check_project_repo_main(&args.repo, main)?;
@@ -93,7 +100,9 @@ pub fn queue_add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         match load_queue_state(&wt, &inner) {
             Ok(Some(qs)) => {
                 if qs.queue.model.projects.iter().any(|p| p.name == args.name) {
-                    return Err(refuse(QueueRefusal::Exists { id: args.name.clone() }));
+                    return Err(refuse(QueueRefusal::Exists {
+                        id: args.name.clone(),
+                    }));
                 }
                 (qs.queue.model, qs.queue.version)
             }
@@ -161,8 +170,12 @@ pub fn queue_add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
 /// Report 171: the repair `queue_add_project` cannot make — a migrated row's
 /// project names a repo that is not a git repo, and a repeat add is `exists`.
 pub fn queue_set_project_repo(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: QueueSetProjectRepoArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("queue_set_project_repo args: {e}")))?;
+    let args: QueueSetProjectRepoArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("queue_set_project_repo args: {e}"),
+        )
+    })?;
     if args.name.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "name must be non-empty".to_string()));
     }
@@ -182,13 +195,17 @@ pub fn queue_set_project_repo(daemon: &Daemon, args: serde_json::Value) -> Handl
         match load_queue_state(&wt, &inner) {
             Ok(Some(qs)) => (qs.queue.model, qs.queue.version, qs.archive.model),
             Ok(None) => {
-                return Err(refuse(QueueRefusal::UnknownProject { project: args.name.clone() }))
+                return Err(refuse(QueueRefusal::UnknownProject {
+                    project: args.name.clone(),
+                }));
             }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
     };
     let Some(idx) = queue.projects.iter().position(|p| p.name == args.name) else {
-        return Err(refuse(QueueRefusal::UnknownProject { project: args.name.clone() }));
+        return Err(refuse(QueueRefusal::UnknownProject {
+            project: args.name.clone(),
+        }));
     };
     // The active session is probing the old repo through this row; it takes
     // the new one at its next claim, never mid-session (the `done`/drop rule).
@@ -239,7 +256,11 @@ pub fn queue_set_project_repo(daemon: &Daemon, args: serde_json::Value) -> Handl
             "repo": args.repo,
             "main": main,
         }),
-        &[FileWrite { rel: QUEUE_FILE.to_string(), expected: queue_version, bytes }],
+        &[FileWrite {
+            rel: QUEUE_FILE.to_string(),
+            expected: queue_version,
+            bytes,
+        }],
         &[ViewWrite {
             host: queue_view_host(),
             tag: QUEUE_V2_TAG,
@@ -261,31 +282,33 @@ pub fn queue_add_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
     let args: QueueAddEntryArgs = serde_json::from_value(args)
         .map_err(|e| (ErrorKind::BadArgs, format!("queue_add_entry args: {e}")))?;
     if let Some(member) = crate::caller::member()
-        && let Some(field) = member_hold_field(&args) {
-            return Err((
-                ErrorKind::BadArgs,
-                format!(
-                    "member_not_allowed: fleet member {member} may not set `{field}` on \
+        && let Some(field) = member_hold_field(&args)
+    {
+        return Err((
+            ErrorKind::BadArgs,
+            format!(
+                "member_not_allowed: fleet member {member} may not set `{field}` on \
                      queue_add_entry — a member's found work is the fleet's, and holding an \
                      entry for the human is the human's call (spec-growlight-queue §6.7). \
                      Drop the field, or post_message @human if the work needs a person"
-                ),
-            ));
-        }
+            ),
+        ));
+    }
     if let Some(member) = crate::caller::member()
-        && let Some((field, key)) = member_reserved_field(&args) {
-            let key = softfig_ipc::item_meta::display_key(key);
-            return Err((
-                ErrorKind::BadArgs,
-                format!(
-                    "field_not_allowed: `{field}` carries a `> {key}:` line, and fleet member \
+        && let Some((field, key)) = member_reserved_field(&args)
+    {
+        let key = softfig_ipc::item_meta::display_key(key);
+        return Err((
+            ErrorKind::BadArgs,
+            format!(
+                "field_not_allowed: `{field}` carries a `> {key}:` line, and fleet member \
                      {member} may not write `> Model:`, `> Grants:`, `> Worktree:` or \
                      `> Not before:` into the docs queue_add_entry writes (spec-growlight-queue §6.7) — keeperd renders \
                      the entry's docs from these fields, and a new entry declares no model, so \
                      its slices may declare none"
-                ),
-            ));
-        }
+            ),
+        ));
+    }
     // Both member checks passed: the rows keeperd renders from these fields
     // are the verb's own, so its state writes may land for a member (F8).
     let _vouch = crate::caller::vouch_for_state(softfig_ipc::op::QUEUE_ADD_ENTRY);
@@ -334,7 +357,7 @@ fn checked_not_before(value: Option<String>) -> Result<Option<String>, (ErrorKin
 /// milestone declares nothing to take a subset of): all four keys are refused
 /// in every field, slice bodies included.
 fn member_reserved_field(args: &QueueAddEntryArgs) -> Option<(String, &'static str)> {
-    use softfig_ipc::queue_v2::{reserved_field, SUB_DOC_RESERVED};
+    use softfig_ipc::queue_v2::{SUB_DOC_RESERVED, reserved_field};
     let declares = |text: Option<&str>| text.and_then(|t| reserved_field(t, &SUB_DOC_RESERVED));
     let entry_fields = [
         ("title", args.title.as_deref()),
@@ -417,7 +440,9 @@ fn add_milestone(daemon: &Daemon, args: QueueAddEntryArgs) -> HandlerResult {
     let position = parse_position(args.position.as_deref(), args.ref_id.as_deref())?;
     for spec in &args.slices {
         if conventions::validate_slug(&spec.slug).is_err() {
-            return Err(refuse(QueueRefusal::BadName { name: spec.slug.clone() }));
+            return Err(refuse(QueueRefusal::BadName {
+                name: spec.slug.clone(),
+            }));
         }
         if spec.body.trim().is_empty() {
             return Err((
@@ -470,7 +495,10 @@ fn add_milestone(daemon: &Daemon, args: QueueAddEntryArgs) -> HandlerResult {
                 let number = i as u32 + 1;
                 let title = spec.title.as_deref().unwrap_or(&spec.slug);
                 docs.push((
-                    format!("{slices_dir}/{}", conventions::note_filename(number, &spec.slug)),
+                    format!(
+                        "{slices_dir}/{}",
+                        conventions::note_filename(number, &spec.slug)
+                    ),
                     conventions::note_doc(title, &date, &spec.body),
                 ));
                 items.push(slice_item(number));
@@ -795,7 +823,9 @@ fn restack_core(
 ) -> Result<RestackStaged, (ErrorKind, String)> {
     if let Some(live) = live_restack(queue, project) {
         if session_holds_doc(live) {
-            return Err(refuse(QueueRefusal::Started { id: live.id.clone() }));
+            return Err(refuse(QueueRefusal::Started {
+                id: live.id.clone(),
+            }));
         }
         let main = project_main(queue, &live.project);
         return merge_into_live_restack(wt, &live.id, archive, &live.project, &main, stack);
@@ -906,9 +936,10 @@ fn stack_of_doc(doc: &str) -> Vec<RestackBranch> {
             })
         })
         .collect();
-    let steps = doc
-        .lines()
-        .filter_map(|line| line.strip_prefix("- `git rebase --onto ")?.strip_suffix('`'));
+    let steps = doc.lines().filter_map(|line| {
+        line.strip_prefix("- `git rebase --onto ")?
+            .strip_suffix('`')
+    });
     for step in steps {
         let mut operands = step.split(' ');
         let (Some(onto), Some(_), Some(branch)) =
@@ -974,8 +1005,13 @@ fn bottom_first(mut pending: Vec<RestackBranch>) -> Vec<RestackBranch> {
 
 /// The headings [`restack_doc`] renders. Anything else in a restack doc was
 /// stamped there later.
-const RESTACK_TEMPLATE_HEADINGS: [&str; 5] =
-    ["## Stack", "## Before you rebase", "## Protect the work", "## Steps", "## Gate"];
+const RESTACK_TEMPLATE_HEADINGS: [&str; 5] = [
+    "## Stack",
+    "## Before you rebase",
+    "## Protect the work",
+    "## Steps",
+    "## Gate",
+];
 
 /// `doc` from its first section the template doesn't render: `## Sessions`,
 /// `## Deferred verification`. Empty when it has none.
@@ -1055,9 +1091,7 @@ fn onto_of_parent(
                 .entries
                 .iter()
                 .find(|a| {
-                    !parent.is_empty()
-                        && a.row.id == parent
-                        && a.final_status == FinalStatus::Done
+                    !parent.is_empty() && a.row.id == parent && a.final_status == FinalStatus::Done
                 })
                 .map(|a| a.row.branch.clone())
         })
@@ -1198,8 +1232,12 @@ fn add_restack(daemon: &Daemon, args: QueueAddEntryArgs) -> HandlerResult {
 /// level-triggered and finds the stack again once the row ends. One commit,
 /// `queue_v2_updated`; the restack doc + any `.seq` bump ride it as extras.
 pub fn queue_v2_enqueue_restack(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: QueueV2EnqueueRestackArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("queue_v2_enqueue_restack args: {e}")))?;
+    let args: QueueV2EnqueueRestackArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("queue_v2_enqueue_restack args: {e}"),
+        )
+    })?;
     if args.project.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "project must be non-empty".to_string()));
     }
@@ -1218,7 +1256,14 @@ pub fn queue_v2_enqueue_restack(daemon: &Daemon, args: serde_json::Value) -> Han
     } else {
         let wt = WorkTree::new(daemon, &inner);
         let mut next = numbering::next_number(&wt, &paths::tasks_dir());
-        Some(restack_core(&wt, &mut queue, &archive, &args.project, &mut next, &args.stack)?)
+        Some(restack_core(
+            &wt,
+            &mut queue,
+            &archive,
+            &args.project,
+            &mut next,
+            &args.stack,
+        )?)
     };
     // Nothing to write: the reply carries no id/path, just the current tip.
     let Some(restack) = restack.filter(|r| r.doc.is_some()) else {
@@ -1306,7 +1351,9 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
     if let Some(branch) = &args.branch
         && (branch.trim().is_empty() || !valid_branch_name(branch) || !safe_ref_name(branch))
     {
-        return Err(refuse(QueueRefusal::BadName { name: branch.clone() }));
+        return Err(refuse(QueueRefusal::BadName {
+            name: branch.clone(),
+        }));
     }
     if let Some(base) = &args.base
         && !base.is_empty()
@@ -1338,12 +1385,18 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
                 qs.queue.model,
                 qs.archive.model,
             ),
-            Ok(None) => return Err(refuse(QueueRefusal::UnknownId { id: args.id.clone() })),
+            Ok(None) => {
+                return Err(refuse(QueueRefusal::UnknownId {
+                    id: args.id.clone(),
+                }));
+            }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
     };
     if !queue.entries.iter().any(|e| e.id == args.id) {
-        return Err(refuse(QueueRefusal::UnknownId { id: args.id.clone() }));
+        return Err(refuse(QueueRefusal::UnknownId {
+            id: args.id.clone(),
+        }));
     }
 
     // 1. lane: to urgent appends at the urgent lane's back; to normal puts it
@@ -1351,16 +1404,17 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
     // row moves, and its own `lane` field must move with it (position and
     // field always agree).
     if let Some(new_lane) = args.lane
-        && queue.entries[idx_of(&queue, &args.id)].lane != new_lane {
-            let mut e = queue.entries.remove(idx_of(&queue, &args.id));
-            e.lane = new_lane;
-            let at = match new_lane {
-                Lane::Urgent => place_entry(&queue.entries, Lane::Urgent, &V2Position::Back),
-                Lane::Normal => place_entry(&queue.entries, Lane::Normal, &V2Position::Front),
-            }
-            .map_err(refuse)?;
-            queue.entries.insert(at, e);
+        && queue.entries[idx_of(&queue, &args.id)].lane != new_lane
+    {
+        let mut e = queue.entries.remove(idx_of(&queue, &args.id));
+        e.lane = new_lane;
+        let at = match new_lane {
+            Lane::Urgent => place_entry(&queue.entries, Lane::Urgent, &V2Position::Back),
+            Lane::Normal => place_entry(&queue.entries, Lane::Normal, &V2Position::Front),
         }
+        .map_err(refuse)?;
+        queue.entries.insert(at, e);
+    }
 
     // 2. move: within the lane. Refused `started` once the entry is claimed
     // (the stack order is the claim order, §8); a ref in the other lane is
@@ -1378,7 +1432,9 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
         }
         let idx = idx_of(&queue, &args.id);
         if !queue.entries[idx].claimed.is_empty() {
-            return Err(refuse(QueueRefusal::Started { id: args.id.clone() }));
+            return Err(refuse(QueueRefusal::Started {
+                id: args.id.clone(),
+            }));
         }
         let e = queue.entries.remove(idx);
         let at = place_entry(&queue.entries, e.lane, &pos).map_err(refuse)?;
@@ -1406,7 +1462,10 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
         if queue.entries[idx].kind == EntryKind::Restack && !links.is_empty() {
             return Err((
                 ErrorKind::BadArgs,
-                format!("entry {:?} is a restack: a restack takes no after links", args.id),
+                format!(
+                    "entry {:?} is a restack: a restack takes no after links",
+                    args.id
+                ),
             ));
         }
         queue.entries[idx].after = links;
@@ -1426,7 +1485,10 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
         if queue.entries[idx].kind == EntryKind::Restack {
             return Err((
                 ErrorKind::BadArgs,
-                format!("entry {:?} is a restack: it has no branch to hold out of a restack", args.id),
+                format!(
+                    "entry {:?} is a restack: it has no branch to hold out of a restack",
+                    args.id
+                ),
             ));
         }
         queue.entries[idx].auto_restack = auto_restack;
@@ -1468,7 +1530,10 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
         // sit in: a claim would resume the merge branch itself, and the stack
         // scan would count it as already merged (review 061 F7).
         if let Some(branch) = &args.branch {
-            let project = args.project.as_deref().unwrap_or(&queue.entries[idx].project);
+            let project = args
+                .project
+                .as_deref()
+                .unwrap_or(&queue.entries[idx].project);
             if let Some(p) = queue.projects.iter().find(|p| p.name == project)
                 && p.main == *branch
             {
@@ -1497,7 +1562,9 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
     if let Some(status) = args.status {
         match status {
             QueueStatusArg::Active | QueueStatusArg::Paused | QueueStatusArg::Split => {
-                return Err(refuse(QueueRefusal::DaemonOwned { id: args.id.clone() }))
+                return Err(refuse(QueueRefusal::DaemonOwned {
+                    id: args.id.clone(),
+                }));
             }
             QueueStatusArg::Done => {
                 let idx = idx_of(&queue, &args.id);
@@ -1562,11 +1629,9 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
 
     // F2: a start time set on an entry it cannot hold is kept, and said.
     let notes: Vec<String> = match (&not_before, archived) {
-        (Some(Some(_)), false) => {
-            inert_start_time_note(&queue.entries[idx_of(&queue, &args.id)])
-                .into_iter()
-                .collect()
-        }
+        (Some(Some(_)), false) => inert_start_time_note(&queue.entries[idx_of(&queue, &args.id)])
+            .into_iter()
+            .collect(),
         _ => vec![],
     };
 
@@ -1680,13 +1745,18 @@ pub fn slice_insert(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: SliceInsertArgs = serde_json::from_value(args)
         .map_err(|e| (ErrorKind::BadArgs, format!("slice_insert args: {e}")))?;
     if conventions::validate_slug(&args.slug).is_err() {
-        return Err(refuse(QueueRefusal::BadName { name: args.slug.clone() }));
+        return Err(refuse(QueueRefusal::BadName {
+            name: args.slug.clone(),
+        }));
     }
     if args.body.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "body must be non-empty".to_string()));
     }
     if args.milestone.trim().is_empty() {
-        return Err((ErrorKind::BadArgs, "milestone must be non-empty".to_string()));
+        return Err((
+            ErrorKind::BadArgs,
+            "milestone must be non-empty".to_string(),
+        ));
     }
     sub_depth(&args.milestone).map_err(refuse)?;
     let position = parse_position(args.position.as_deref(), args.ref_id.as_deref())?;
@@ -1702,7 +1772,9 @@ pub fn slice_insert(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         match load_slices(&wt, &inner, &milestone) {
             Ok(Some(loaded)) => (loaded.model, loaded.version),
             Ok(None) => {
-                return Err(refuse(QueueRefusal::UnknownId { id: milestone.clone() }))
+                return Err(refuse(QueueRefusal::UnknownId {
+                    id: milestone.clone(),
+                }));
             }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
@@ -1711,7 +1783,10 @@ pub fn slice_insert(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let (number, slice_rel) = {
         let wt = WorkTree::new(daemon, &inner);
         let number = numbering::next_number(&wt, &slices_dir);
-        let slice_rel = format!("{slices_dir}/{}", conventions::note_filename(number, &args.slug));
+        let slice_rel = format!(
+            "{slices_dir}/{}",
+            conventions::note_filename(number, &args.slug)
+        );
         if wt.exists(&slice_rel) {
             // A corrupt `.seq` squatting a live slot (write_numbered refuses
             // the same way); surface it as the spec's `exists` refusal.
@@ -1810,7 +1885,10 @@ pub fn slice_update(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: SliceUpdateArgs = serde_json::from_value(args)
         .map_err(|e| (ErrorKind::BadArgs, format!("slice_update args: {e}")))?;
     if args.milestone.trim().is_empty() {
-        return Err((ErrorKind::BadArgs, "milestone must be non-empty".to_string()));
+        return Err((
+            ErrorKind::BadArgs,
+            "milestone must be non-empty".to_string(),
+        ));
     }
     if args.id.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "id must be non-empty".to_string()));
@@ -1831,13 +1909,17 @@ pub fn slice_update(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         match load_slices(&wt, &inner, &milestone) {
             Ok(Some(loaded)) => (loaded.model.clone(), loaded.version, loaded.model),
             Ok(None) => {
-                return Err(refuse(QueueRefusal::UnknownId { id: milestone.clone() }))
+                return Err(refuse(QueueRefusal::UnknownId {
+                    id: milestone.clone(),
+                }));
             }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
     };
     if !model.items.iter().any(|i| i.id == args.id) {
-        return Err(refuse(QueueRefusal::UnknownId { id: args.id.clone() }));
+        return Err(refuse(QueueRefusal::UnknownId {
+            id: args.id.clone(),
+        }));
     }
 
     // 1. move: within `slices.toml` file order. A self-ref is a shape error
@@ -1857,7 +1939,9 @@ pub fn slice_update(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
             model.items[idx].status,
             SliceStatus::Active | SliceStatus::Done | SliceStatus::Split
         ) {
-            return Err(refuse(QueueRefusal::Started { id: args.id.clone() }));
+            return Err(refuse(QueueRefusal::Started {
+                id: args.id.clone(),
+            }));
         }
         let item = model.items.remove(idx);
         let at = place_item(&model.items, &pos).map_err(refuse)?;
@@ -1868,7 +1952,9 @@ pub fn slice_update(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     if let Some(status) = args.status {
         match status {
             SliceStatus::Active | SliceStatus::Split => {
-                return Err(refuse(QueueRefusal::DaemonOwned { id: args.id.clone() }))
+                return Err(refuse(QueueRefusal::DaemonOwned {
+                    id: args.id.clone(),
+                }));
             }
             SliceStatus::Done => {
                 let idx = slice_idx(&model, &args.id);
@@ -1982,15 +2068,23 @@ pub fn queue_drop(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
                 qs.archive.model,
                 qs.archive.version,
             ),
-            Ok(None) => return Err(refuse(QueueRefusal::UnknownId { id: args.id.clone() })),
+            Ok(None) => {
+                return Err(refuse(QueueRefusal::UnknownId {
+                    id: args.id.clone(),
+                }));
+            }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
     };
     if !queue.entries.iter().any(|e| e.id == args.id) {
-        return Err(refuse(QueueRefusal::UnknownId { id: args.id.clone() }));
+        return Err(refuse(QueueRefusal::UnknownId {
+            id: args.id.clone(),
+        }));
     }
     if queue.entries.iter().any(|e| e.after.contains(&args.id)) {
-        return Err(refuse(QueueRefusal::LinkedFrom { id: args.id.clone() }));
+        return Err(refuse(QueueRefusal::LinkedFrom {
+            id: args.id.clone(),
+        }));
     }
     let idx = idx_of(&queue, &args.id);
     if queue.entries[idx].status == EntryStatus::Active
@@ -2071,8 +2165,9 @@ pub fn queue_drop(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         // list order — the claim order §8).
         let mut by_repo: Vec<(String, Vec<RestackBranch>)> = Vec::new();
         for (project, rb) in subtree {
-            if let Some((_, stack)) =
-                by_repo.iter_mut().find(|(p, _)| queue.same_repo(p, &project))
+            if let Some((_, stack)) = by_repo
+                .iter_mut()
+                .find(|(p, _)| queue.same_repo(p, &project))
             {
                 stack.push(rb);
             } else {
@@ -2195,9 +2290,7 @@ fn refuse(r: QueueRefusal) -> (ErrorKind, String) {
     let kind = match &r {
         QueueRefusal::Exists { .. } => ErrorKind::PathAlreadyExists,
         QueueRefusal::BadName { .. } => ErrorKind::InvalidSlug,
-        QueueRefusal::UnknownProject { .. } | QueueRefusal::UnknownId { .. } => {
-            ErrorKind::NotFound
-        }
+        QueueRefusal::UnknownProject { .. } | QueueRefusal::UnknownId { .. } => ErrorKind::NotFound,
         _ => ErrorKind::BadArgs,
     };
     (kind, r.to_string())
@@ -2228,7 +2321,10 @@ impl Holders {
     /// Ask growlightd at `socket`. A read: safe to retry across a restart,
     /// bounded to [`Self::ASK_BOUND`] so the held lock is not kept long.
     fn ask(socket: &std::path::Path) -> Self {
-        let req = softfig_ipc::Request::new(softfig_ipc::growlightd::op::QUEUE_LIVE, serde_json::Value::Null);
+        let req = softfig_ipc::Request::new(
+            softfig_ipc::growlightd::op::QUEUE_LIVE,
+            serde_json::Value::Null,
+        );
         let policy = softfig_ipc::RetryPolicy {
             budget: Self::ASK_BOUND,
             call_timeout: Self::ASK_BOUND,
@@ -2251,7 +2347,10 @@ impl Holders {
                     socket.display()
                 ))
             }
-            Err(e) => Self::Unknown(format!("growlightd unreachable at {}: {e}", socket.display())),
+            Err(e) => Self::Unknown(format!(
+                "growlightd unreachable at {}: {e}",
+                socket.display()
+            )),
         }
     }
 
@@ -2363,7 +2462,10 @@ fn parse_position(
     match position {
         "front" | "back" => {
             if ref_id.is_some() {
-                return Err((ErrorKind::BadArgs, format!("position {position:?} takes no ref")));
+                return Err((
+                    ErrorKind::BadArgs,
+                    format!("position {position:?} takes no ref"),
+                ));
             }
             Ok(if position == "front" {
                 V2Position::Front
@@ -2372,8 +2474,12 @@ fn parse_position(
             })
         }
         "before" | "after" => {
-            let r = ref_id
-                .ok_or_else(|| (ErrorKind::BadArgs, format!("position {position:?} requires ref")))?;
+            let r = ref_id.ok_or_else(|| {
+                (
+                    ErrorKind::BadArgs,
+                    format!("position {position:?} requires ref"),
+                )
+            })?;
             Ok(if position == "before" {
                 V2Position::Before(r.to_string())
             } else {
@@ -2613,7 +2719,11 @@ fn restack_doc(project: &str, main: &str, date_hyphen: &str, stack: &[RestackBra
          ## Stack\n\n"
     );
     for b in stack {
-        let parent = if b.parent.is_empty() { "main" } else { &b.parent };
+        let parent = if b.parent.is_empty() {
+            "main"
+        } else {
+            &b.parent
+        };
         doc.push_str(&format!(
             "- `{}` — parent: `{parent}`, base: `{}`\n",
             b.branch, b.base
@@ -2674,9 +2784,9 @@ mod tests {
     use crate::actions::growlight::v2::write::tests::unlocked;
     use crate::actions::managed;
     use softfig_ipc::queue_v2::{
-        ArchivedEntry, FinalStatus, Project, QueueArchiveToml, SlicesToml, QUEUE_ARCHIVE_FILE,
+        ArchivedEntry, FinalStatus, Project, QUEUE_ARCHIVE_FILE, QueueArchiveToml, SlicesToml,
     };
-    use softfig_vcs::{log, Intent, TIP_REF};
+    use softfig_vcs::{Intent, TIP_REF, log};
 
     fn commit_count(daemon: &Daemon) -> usize {
         let inner = daemon.inner.lock().unwrap();
@@ -2754,14 +2864,24 @@ mod tests {
 
         let reply = add_project(&daemon, "softfig", "~/p");
 
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per verb");
-        assert!(reply.view.contains("| name | repo | main |"), "{:?}", reply.view);
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per verb"
+        );
+        assert!(
+            reply.view.contains("| name | repo | main |"),
+            "{:?}",
+            reply.view
+        );
         assert!(reply.view.contains("softfig"), "{:?}", reply.view);
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         // The file round-trips through the fail-closed loader.
-        let qs = load_queue_state(&wt, &inner).unwrap().expect("queue exists");
+        let qs = load_queue_state(&wt, &inner)
+            .unwrap()
+            .expect("queue exists");
         assert_eq!(qs.queue.model.projects.len(), 1);
         assert_eq!(qs.queue.model.projects[0].name, "softfig");
         assert_eq!(qs.queue.model.projects[0].repo, "~/p");
@@ -2771,7 +2891,10 @@ mod tests {
         let backlog = wt.read_to_string(&queue_view_host()).unwrap();
         assert!(managed::has_region(&backlog, QUEUE_V2_TAG));
         let region = managed::region_body(&backlog, QUEUE_V2_TAG).expect("region body");
-        assert!(region.contains("### Urgent") && region.contains("### Normal"), "{region}");
+        assert!(
+            region.contains("### Urgent") && region.contains("### Normal"),
+            "{region}"
+        );
         assert!(!region.contains("| name | repo | main |"), "{region}");
     }
 
@@ -2787,20 +2910,32 @@ mod tests {
             let inner = daemon.inner.lock().unwrap();
             let wt = WorkTree::new(&daemon, &inner);
             let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-            let names: Vec<&str> = qs.queue.model.projects.iter().map(|p| p.name.as_str()).collect();
+            let names: Vec<&str> = qs
+                .queue
+                .model
+                .projects
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
             assert_eq!(names, ["softfig", "other"]);
         }
 
         // Duplicate name → `exists`, no commit minted.
         let before = commit_count(&daemon);
-        let err = queue_add_project(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/x" }))
-            .unwrap_err();
+        let err = queue_add_project(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/x" }),
+        )
+        .unwrap_err();
         assert_eq!(err.0, ErrorKind::PathAlreadyExists);
         assert!(err.1.starts_with("exists:"), "{:?}", err.1);
 
         // Bad name → `bad_name`; empty repo is a shape error.
-        let err = queue_add_project(&daemon, serde_json::json!({ "name": "Bad Name", "repo": "~/x" }))
-            .unwrap_err();
+        let err = queue_add_project(
+            &daemon,
+            serde_json::json!({ "name": "Bad Name", "repo": "~/x" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("bad_name:"), "{:?}", err.1);
         // V20: a `main` that git would read as an option is refused here too.
         let err = queue_add_project(
@@ -2837,8 +2972,15 @@ mod tests {
         let reply: QueueAddProjectReply = serde_json::from_value(v).unwrap();
 
         assert_eq!(commit_count(&daemon), before, "no commit on a dry run");
-        assert!(!garden.path().join(QUEUE_FILE).exists(), "no queue.toml written");
-        assert!(reply.view.contains("softfig"), "the would-be list: {:?}", reply.view);
+        assert!(
+            !garden.path().join(QUEUE_FILE).exists(),
+            "no queue.toml written"
+        );
+        assert!(
+            reply.view.contains("softfig"),
+            "the would-be list: {:?}",
+            reply.view
+        );
     }
 
     // ---- report 171: the repair verbs --------------------------------------
@@ -2873,23 +3015,35 @@ mod tests {
         seed_queue(&daemon, vec![dev], vec![entry("a")], None);
         let before = commit_count(&daemon);
 
-        let reply = set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/repo" }))
-            .expect("set repo");
+        let reply = set_repo(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/repo" }),
+        )
+        .expect("set repo");
         assert_eq!(commit_count(&daemon), before + 1, "one commit per verb");
         assert!(reply.view.contains("~/repo"), "{:?}", reply.view);
         let q = read_queue(&daemon);
         assert_eq!(q.projects[0].repo, "~/repo");
-        assert_eq!(q.projects[0].main, "dev", "an omitted main is kept, not reset to main");
+        assert_eq!(
+            q.projects[0].main, "dev",
+            "an omitted main is kept, not reset to main"
+        );
         assert_eq!(q.entries.len(), 1, "no entry touched");
 
-        set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/repo", "main": "trunk" }))
-            .expect("set main");
+        set_repo(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/repo", "main": "trunk" }),
+        )
+        .expect("set main");
         assert_eq!(read_queue(&daemon).projects[0].main, "trunk");
 
         // A repeat of the stored values mints no commit.
         let n = commit_count(&daemon);
-        set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/repo", "main": "trunk" }))
-            .expect("no-op");
+        set_repo(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/repo", "main": "trunk" }),
+        )
+        .expect("no-op");
         assert_eq!(commit_count(&daemon), n);
     }
 
@@ -2901,31 +3055,66 @@ mod tests {
         running.project = "fixes".to_string();
         running.status = EntryStatus::Active;
         running.claimed = "2026-10-12T00:00:00Z".to_string();
-        seed_queue(&daemon, vec![project(), other_project()], vec![entry("a"), running], None);
+        seed_queue(
+            &daemon,
+            vec![project(), other_project()],
+            vec![entry("a"), running],
+            None,
+        );
         let before = commit_count(&daemon);
 
-        let err = set_repo(&daemon, serde_json::json!({ "name": "ghost", "repo": "~/p" })).unwrap_err();
+        let err = set_repo(
+            &daemon,
+            serde_json::json!({ "name": "ghost", "repo": "~/p" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_project:"), "{err:?}");
-        let err = set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "  " })).unwrap_err();
+        let err = set_repo(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "  " }),
+        )
+        .unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
         for repo in ["rel/path", ":path", "~bob/p"] {
-            let err = set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": repo })).unwrap_err();
+            let err = set_repo(
+                &daemon,
+                serde_json::json!({ "name": "softfig", "repo": repo }),
+            )
+            .unwrap_err();
             assert!(err.1.starts_with("ambiguous_repo:"), "{repo}: {err:?}");
         }
         for main in ["--show-toplevel", "a..b", " "] {
-            let err = set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/p", "main": main }))
-                .unwrap_err();
+            let err = set_repo(
+                &daemon,
+                serde_json::json!({ "name": "softfig", "repo": "~/p", "main": main }),
+            )
+            .unwrap_err();
             assert!(
                 err.1.starts_with("bad_name:") || err.0 == ErrorKind::BadArgs,
                 "{main}: {err:?}"
             );
         }
         // `fixes` has an active entry: its session is probing the old repo.
-        let err = set_repo(&daemon, serde_json::json!({ "name": "fixes", "repo": "~/new" })).unwrap_err();
-        assert!(err.1.starts_with("running:") && err.1.contains("'r'"), "{err:?}");
+        let err = set_repo(
+            &daemon,
+            serde_json::json!({ "name": "fixes", "repo": "~/new" }),
+        )
+        .unwrap_err();
+        assert!(
+            err.1.starts_with("running:") && err.1.contains("'r'"),
+            "{err:?}"
+        );
         // The idle project is still editable while another one runs.
-        set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/new" })).expect("idle project");
-        assert_eq!(commit_count(&daemon), before + 1, "only the last call committed");
+        set_repo(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/new" }),
+        )
+        .expect("idle project");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "only the last call committed"
+        );
     }
 
     #[test]
@@ -2940,7 +3129,11 @@ mod tests {
             serde_json::json!({ "name": "softfig", "repo": "~/new", "dry_run": true }),
         )
         .expect("dry run computes");
-        assert!(reply.view.contains("~/new"), "the would-be table: {:?}", reply.view);
+        assert!(
+            reply.view.contains("~/new"),
+            "the would-be table: {:?}",
+            reply.view
+        );
         assert_eq!(commit_count(&daemon), before);
         assert_eq!(read_queue(&daemon).projects[0].repo, "~/p");
     }
@@ -2953,7 +3146,12 @@ mod tests {
         claimed.base = "deadbeef".to_string();
         claimed.claimed = "2026-10-12T00:00:00Z".to_string();
         claimed.status = EntryStatus::Paused;
-        seed_queue(&daemon, vec![project(), other_project()], vec![claimed, entry("b")], None);
+        seed_queue(
+            &daemon,
+            vec![project(), other_project()],
+            vec![claimed, entry("b")],
+            None,
+        );
         let before = commit_count(&daemon);
 
         let reply = update_entry(
@@ -2963,7 +3161,11 @@ mod tests {
             }),
         )
         .expect("repair");
-        assert_eq!(commit_count(&daemon), before + 1, "one commit for the three fields");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one commit for the three fields"
+        );
         let q = read_queue(&daemon);
         let a = q.entries.iter().find(|e| e.id == "a").unwrap();
         assert_eq!(a.branch, "feat/remote-runner");
@@ -2971,15 +3173,29 @@ mod tests {
         assert_eq!(a.project, "fixes");
         assert_eq!(a.claimed, "2026-10-12T00:00:00Z", "the claim is untouched");
         assert_eq!(a.status, EntryStatus::Paused, "status is untouched");
-        assert!(reply.view.contains("feat/remote-runner") && reply.view.contains("fixes"), "{:?}", reply.view);
+        assert!(
+            reply.view.contains("feat/remote-runner") && reply.view.contains("fixes"),
+            "{:?}",
+            reply.view
+        );
         // The derived view on disk re-rendered in the same commit.
-        let md = std::fs::read_to_string(garden.path().join(softfig_ipc::queue_v2::QUEUE_VIEW_FILE))
-            .expect("queue.md");
+        let md =
+            std::fs::read_to_string(garden.path().join(softfig_ipc::queue_v2::QUEUE_VIEW_FILE))
+                .expect("queue.md");
         assert!(md.contains("feat/remote-runner"), "{md}");
 
         // A non-empty base is a rev: a branch name or a hash.
-        update_entry(&daemon, serde_json::json!({ "id": "b", "base": "958a010" })).expect("hash base");
-        assert_eq!(read_queue(&daemon).entries.iter().find(|e| e.id == "b").unwrap().base, "958a010");
+        update_entry(&daemon, serde_json::json!({ "id": "b", "base": "958a010" }))
+            .expect("hash base");
+        assert_eq!(
+            read_queue(&daemon)
+                .entries
+                .iter()
+                .find(|e| e.id == "b")
+                .unwrap()
+                .base,
+            "958a010"
+        );
 
         // The same values again change nothing.
         let n = commit_count(&daemon);
@@ -3003,29 +3219,54 @@ mod tests {
         let before = commit_count(&daemon);
 
         // The entry's own project's main.
-        let err = update_entry(&daemon, serde_json::json!({ "id": "a", "branch": "main" })).unwrap_err();
+        let err =
+            update_entry(&daemon, serde_json::json!({ "id": "a", "branch": "main" })).unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
         assert!(err.1.contains("merge branch"), "{err:?}");
         // The destination project's main counts, in the same edit as a move; the old
         // project's main does not.
-        let err = update_entry(&daemon, serde_json::json!({ "id": "a", "branch": "trunk", "project": "trunky" }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "a", "branch": "trunk", "project": "trunky" }),
+        )
+        .unwrap_err();
         assert!(err.1.contains("merge branch"), "{err:?}");
-        update_entry(&daemon, serde_json::json!({ "id": "a", "branch": "main", "project": "trunky" }))
-            .expect("main is an ordinary branch name in a project whose merge branch is trunk");
-        let err = update_entry(&daemon, serde_json::json!({ "id": "a", "branch": "trunk" })).unwrap_err();
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "a", "branch": "main", "project": "trunky" }),
+        )
+        .expect("main is an ordinary branch name in a project whose merge branch is trunk");
+        let err =
+            update_entry(&daemon, serde_json::json!({ "id": "a", "branch": "trunk" })).unwrap_err();
         assert!(err.1.contains("merge branch"), "{err:?}");
 
         // Git-legal metacharacters never reach the restack doc.
-        for bad in ["feat/x;curl${IFS}evil", "a$b", "a(b)", "a|b", "a{b}", "a&b", "a'b", "a\"b", "a`b`", "a>b"] {
+        for bad in [
+            "feat/x;curl${IFS}evil",
+            "a$b",
+            "a(b)",
+            "a|b",
+            "a{b}",
+            "a&b",
+            "a'b",
+            "a\"b",
+            "a`b`",
+            "a>b",
+        ] {
             for field in ["branch", "base"] {
-                let err = update_entry(&daemon, serde_json::json!({ "id": "a", field: bad })).unwrap_err();
+                let err = update_entry(&daemon, serde_json::json!({ "id": "a", field: bad }))
+                    .unwrap_err();
                 assert!(err.1.starts_with("bad_name:"), "{field} {bad:?}: {err:?}");
             }
         }
         // A base may be the project's main (a branch cut from main) or a hash.
-        update_entry(&daemon, serde_json::json!({ "id": "a", "base": "trunk" })).expect("base = main");
-        assert_eq!(commit_count(&daemon), before + 2, "only the two accepted edits committed");
+        update_entry(&daemon, serde_json::json!({ "id": "a", "base": "trunk" }))
+            .expect("base = main");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 2,
+            "only the two accepted edits committed"
+        );
         let q = read_queue(&daemon);
         assert_eq!(q.entries[0].branch, "main");
         assert_eq!(q.entries[0].base, "trunk");
@@ -3056,24 +3297,36 @@ mod tests {
             serde_json::json!({ "project": "fixes" }),
         ] {
             let mut args = serde_json::json!({ "id": "run" });
-            args.as_object_mut().unwrap().extend(field.as_object().unwrap().clone());
+            args.as_object_mut()
+                .unwrap()
+                .extend(field.as_object().unwrap().clone());
             let err = update_entry(&daemon, args).unwrap_err();
             assert!(err.1.starts_with("running:"), "{field}: {err:?}");
         }
         for branch in ["", " ", "--show-toplevel", "a..b", "HEAD", "x.lock"] {
-            let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "branch": branch })).unwrap_err();
+            let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "branch": branch }))
+                .unwrap_err();
             assert!(err.1.starts_with("bad_name:"), "{branch:?}: {err:?}");
         }
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "base": "-x" })).unwrap_err();
+        let err =
+            update_entry(&daemon, serde_json::json!({ "id": "ok", "base": "-x" })).unwrap_err();
         assert!(err.1.starts_with("bad_name:"), "{err:?}");
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "project": "ghost" })).unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "ok", "project": "ghost" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_project:"), "{err:?}");
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "project": " " })).unwrap_err();
+        let err =
+            update_entry(&daemon, serde_json::json!({ "id": "ok", "project": " " })).unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
         // A restack has no branch or base of its own; its project may still move.
         for field in ["branch", "base"] {
-            let err = update_entry(&daemon, serde_json::json!({ "id": "restack-softfig", field: "x" }))
-                .unwrap_err();
+            let err = update_entry(
+                &daemon,
+                serde_json::json!({ "id": "restack-softfig", field: "x" }),
+            )
+            .unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs, "{field}: {err:?}");
             assert!(err.1.contains("restack"), "{err:?}");
         }
@@ -3091,10 +3344,19 @@ mod tests {
         let mut mover = entry("mover");
         mover.status = EntryStatus::Paused;
         mover.claimed = "2026-10-12T00:00:00Z".to_string();
-        seed_queue(&daemon, vec![project(), other_project()], vec![held, mover], None);
+        seed_queue(
+            &daemon,
+            vec![project(), other_project()],
+            vec![held, mover],
+            None,
+        );
         let before = commit_count(&daemon);
 
-        let err = update_entry(&daemon, serde_json::json!({ "id": "mover", "project": "fixes" })).unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "mover", "project": "fixes" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("started:"), "{err:?}");
         assert_eq!(commit_count(&daemon), before);
     }
@@ -3123,9 +3385,16 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
         let before = commit_count(&daemon);
 
-        let reply = add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({})))
-            .expect("add entry");
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per verb");
+        let reply = add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .expect("add entry");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per verb"
+        );
         assert_eq!(reply.id, "m1");
 
         let inner = daemon.inner.lock().unwrap();
@@ -3133,13 +3402,25 @@ mod tests {
         let doc = wt
             .read_to_string("growlight/backlog/milestones/m1/CLAUDE.md")
             .expect("milestone doc");
-        assert!(doc.contains("## Mission") && doc.contains("m1 mission"), "{doc}");
-        assert!(doc.contains("queue.toml"), "the branch/status pointer, {doc}");
-        assert!(!managed::has_region(&doc, SLICES_V2_TAG), "no view in the milestone doc");
+        assert!(
+            doc.contains("## Mission") && doc.contains("m1 mission"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("queue.toml"),
+            "the branch/status pointer, {doc}"
+        );
+        assert!(
+            !managed::has_region(&doc, SLICES_V2_TAG),
+            "no view in the milestone doc"
+        );
         let view = wt
             .read_to_string("growlight/backlog/milestones/m1/slices.md")
             .expect("slices view doc");
-        assert!(managed::has_region(&view, SLICES_V2_TAG), "slices view rendered");
+        assert!(
+            managed::has_region(&view, SLICES_V2_TAG),
+            "slices view rendered"
+        );
 
         let plan = wt
             .read_to_string("growlight/backlog/milestones/m1/slices/001-plan.md")
@@ -3147,9 +3428,13 @@ mod tests {
         assert!(plan.starts_with("# Plan\n"), "{plan}");
         assert!(plan.contains("> Model: reasoning"), "{plan}");
         assert!(plan.contains("slice_insert"), "{plan}");
-        assert!(plan.contains("m1 mission"), "the mission rides the plan body, {plan}");
+        assert!(
+            plan.contains("m1 mission"),
+            "the mission rides the plan body, {plan}"
+        );
         assert_eq!(
-            wt.read_to_string("growlight/backlog/milestones/m1/slices/.seq").unwrap(),
+            wt.read_to_string("growlight/backlog/milestones/m1/slices/.seq")
+                .unwrap(),
             "1\n"
         );
 
@@ -3185,27 +3470,90 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
         let before = commit_count(&daemon);
         let declaring = [
-            ("mission", milestone_args("m1", "softfig", serde_json::json!({ "mission": "x\n> Model: claude" }))),
-            ("finish_criteria", milestone_args("m1", "softfig", serde_json::json!({ "finish_criteria": "> model: flash" }))),
-            ("title", milestone_args("m1", "softfig", serde_json::json!({ "title": "T\n> Grants: ~/x" }))),
-            ("mission", milestone_args("m1", "softfig", serde_json::json!({ "mission": "x\n> Worktree: /tmp/x" }))),
-            ("finish_criteria", milestone_args("m1", "softfig", serde_json::json!({ "finish_criteria": "> Not before: 2026-11-01 02:00Z" }))),
-            ("slices[1].title", milestone_args("m1", "softfig", serde_json::json!({ "slices": [
+            (
+                "mission",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "mission": "x\n> Model: claude" }),
+                ),
+            ),
+            (
+                "finish_criteria",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "finish_criteria": "> model: flash" }),
+                ),
+            ),
+            (
+                "title",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "title": "T\n> Grants: ~/x" }),
+                ),
+            ),
+            (
+                "mission",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "mission": "x\n> Worktree: /tmp/x" }),
+                ),
+            ),
+            (
+                "finish_criteria",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "finish_criteria": "> Not before: 2026-11-01 02:00Z" }),
+                ),
+            ),
+            (
+                "slices[1].title",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "slices": [
                 { "slug": "a", "title": "A", "body": "plain" },
                 { "slug": "b", "title": "> Worktree: /tmp/x", "body": "work" },
-            ] }))),
-            ("slices[1].body", milestone_args("m1", "softfig", serde_json::json!({ "slices": [
+            ] }),
+                ),
+            ),
+            (
+                "slices[1].body",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "slices": [
                 { "slug": "a", "title": "A", "body": "plain" },
                 { "slug": "b", "title": "B", "body": "> Model: flash\n\nwork" },
-            ] }))),
-            ("slices[1].body", milestone_args("m1", "softfig", serde_json::json!({ "slices": [
+            ] }),
+                ),
+            ),
+            (
+                "slices[1].body",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "slices": [
                 { "slug": "a", "title": "A", "body": "plain" },
                 { "slug": "b", "title": "B", "body": "> Grants: ~/x\n\nwork" },
-            ] }))),
-            ("slices[1].body", milestone_args("m1", "softfig", serde_json::json!({ "slices": [
+            ] }),
+                ),
+            ),
+            (
+                "slices[1].body",
+                milestone_args(
+                    "m1",
+                    "softfig",
+                    serde_json::json!({ "slices": [
                 { "slug": "a", "title": "A", "body": "plain" },
                 { "slug": "b", "title": "B", "body": "> not before: 2026-11-01 02:00Z\n\nwork" },
-            ] }))),
+            ] }),
+                ),
+            ),
         ];
         {
             let _member = crate::caller::enter(Some("c".into()), false);
@@ -3213,17 +3561,25 @@ mod tests {
                 let err = add_entry(&daemon, args.clone()).unwrap_err();
                 assert_eq!(err.0, ErrorKind::BadArgs);
                 assert!(
-                    err.1.starts_with("field_not_allowed:") && err.1.contains(&format!("`{field}`")),
+                    err.1.starts_with("field_not_allowed:")
+                        && err.1.contains(&format!("`{field}`")),
                     "{field}: {err:?}"
                 );
             }
             assert_eq!(commit_count(&daemon), before, "a refusal commits nothing");
-            add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({})))
-                .expect("a member's plain found work lands");
+            add_entry(
+                &daemon,
+                milestone_args("m1", "softfig", serde_json::json!({})),
+            )
+            .expect("a member's plain found work lands");
             // A prose mention of a key is not a blockquote metadata line.
             add_entry(
                 &daemon,
-                milestone_args("m2", "softfig", serde_json::json!({ "mission": "Model: claude in prose" })),
+                milestone_args(
+                    "m2",
+                    "softfig",
+                    serde_json::json!({ "mission": "Model: claude in prose" }),
+                ),
             )
             .expect("a prose mention is not a metadata line");
         }
@@ -3233,7 +3589,10 @@ mod tests {
             let plan = wt
                 .read_to_string("growlight/backlog/milestones/m1/slices/001-plan.md")
                 .expect("generated plan slice");
-            assert!(plan.contains("> Model: reasoning"), "keeperd's own line, {plan}");
+            assert!(
+                plan.contains("> Model: reasoning"),
+                "keeperd's own line, {plan}"
+            );
         }
         let (_, human) = &declaring[5];
         let mut human = human.clone();
@@ -3267,20 +3626,38 @@ mod tests {
             }
             assert_eq!(commit_count(&daemon), before, "a refusal commits nothing");
         }
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({ "fleet": false })))
-            .expect("a human may hold a milestone");
-        add_entry(&daemon, task_args("t1", "softfig", serde_json::json!({ "fleet": false })))
-            .expect("a human may hold a task");
-        add_entry(&daemon, milestone_args("m2", "softfig", serde_json::json!({})))
-            .expect("absent fleet");
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({ "fleet": false })),
+        )
+        .expect("a human may hold a milestone");
+        add_entry(
+            &daemon,
+            task_args("t1", "softfig", serde_json::json!({ "fleet": false })),
+        )
+        .expect("a human may hold a task");
+        add_entry(
+            &daemon,
+            milestone_args("m2", "softfig", serde_json::json!({})),
+        )
+        .expect("absent fleet");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let fleet: Vec<(EntryKind, bool)> =
-            qs.queue.model.entries.iter().map(|e| (e.kind, e.fleet)).collect();
+        let fleet: Vec<(EntryKind, bool)> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| (e.kind, e.fleet))
+            .collect();
         assert_eq!(
             fleet,
-            [(EntryKind::Milestone, false), (EntryKind::Task, false), (EntryKind::Milestone, true)]
+            [
+                (EntryKind::Milestone, false),
+                (EntryKind::Task, false),
+                (EntryKind::Milestone, true)
+            ]
         );
     }
 
@@ -3293,23 +3670,41 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
         update_entry(&daemon, serde_json::json!({ "id": "a", "fleet": false }))
             .expect("a human verb writes queue.toml");
         assert_eq!(commit_count(&daemon), before + 1);
         let _member = crate::caller::enter(Some("c".into()), false);
-        add_entry(&daemon, milestone_args("b", "softfig", serde_json::json!({})))
-            .expect("a member's found work writes queue.toml and a slices.toml");
+        add_entry(
+            &daemon,
+            milestone_args("b", "softfig", serde_json::json!({})),
+        )
+        .expect("a member's found work writes queue.toml and a slices.toml");
         assert_eq!(commit_count(&daemon), before + 2);
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["a", "b"]);
-        assert!(wt.exists(&slices_file("b")), "the member's milestone has its slices.toml");
+        assert!(
+            wt.exists(&slices_file("b")),
+            "the member's milestone has its slices.toml"
+        );
         let queue = wt.read_to_string(QUEUE_FILE).unwrap();
-        let err = wt.write(QUEUE_FILE, format!("{queue}\n# hand edit\n").as_bytes()).unwrap_err();
+        let err = wt
+            .write(QUEUE_FILE, format!("{queue}\n# hand edit\n").as_bytes())
+            .unwrap_err();
         assert!(err.1.starts_with("member_not_allowed:"), "{err:?}");
     }
 
@@ -3320,7 +3715,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let fleet_of = |daemon: &Daemon| {
             let inner = daemon.inner.lock().unwrap();
             let wt = WorkTree::new(daemon, &inner);
@@ -3332,7 +3731,11 @@ mod tests {
         assert!(!fleet_of(&daemon), "held for the human");
         assert_eq!(commit_count(&daemon), before + 1);
         update_entry(&daemon, serde_json::json!({ "id": "a", "fleet": false })).unwrap();
-        assert_eq!(commit_count(&daemon), before + 1, "the same hold again is a no-op");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "the same hold again is a no-op"
+        );
         update_entry(&daemon, serde_json::json!({ "id": "a", "fleet": true })).unwrap();
         assert!(fleet_of(&daemon), "released to the fleet");
         assert_eq!(commit_count(&daemon), before + 2);
@@ -3355,20 +3758,45 @@ mod tests {
             let inner = daemon.inner.lock().unwrap();
             let wt = WorkTree::new(daemon, &inner);
             let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-            qs.queue.model.entries.iter().find(|e| e.id == "held").unwrap().auto_restack
+            qs.queue
+                .model
+                .entries
+                .iter()
+                .find(|e| e.id == "held")
+                .unwrap()
+                .auto_restack
         };
         assert!(!flag_of(&daemon));
         let before = commit_count(&daemon);
-        update_entry(&daemon, serde_json::json!({ "id": "held", "auto_restack": false })).unwrap();
-        assert_eq!(commit_count(&daemon), before, "the value it already has is a no-op");
-        update_entry(&daemon, serde_json::json!({ "id": "held", "auto_restack": true })).unwrap();
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "held", "auto_restack": false }),
+        )
+        .unwrap();
+        assert_eq!(
+            commit_count(&daemon),
+            before,
+            "the value it already has is a no-op"
+        );
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "held", "auto_restack": true }),
+        )
+        .unwrap();
         assert!(flag_of(&daemon), "opted in");
         assert_eq!(commit_count(&daemon), before + 1);
-        update_entry(&daemon, serde_json::json!({ "id": "held", "auto_restack": false })).unwrap();
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "held", "auto_restack": false }),
+        )
+        .unwrap();
         assert!(!flag_of(&daemon), "held out again");
 
-        let err = queue_update_entry(&daemon, serde_json::json!({ "id": "r", "auto_restack": true }))
-            .unwrap_err();
+        let err = queue_update_entry(
+            &daemon,
+            serde_json::json!({ "id": "r", "auto_restack": true }),
+        )
+        .unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
         assert!(err.1.contains("restack"), "{err:?}");
     }
@@ -3399,17 +3827,31 @@ mod tests {
             assert_eq!(commit_count(&daemon), before, "a refusal commits nothing");
         }
         let at = "2026-11-01T02:00-04:00";
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({ "not_before": at })))
-            .expect("a human may schedule a milestone");
-        add_entry(&daemon, task_args("t1", "softfig", serde_json::json!({ "not_before": at })))
-            .expect("a human may schedule a task");
-        add_entry(&daemon, milestone_args("m2", "softfig", serde_json::json!({})))
-            .expect("absent not_before");
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({ "not_before": at })),
+        )
+        .expect("a human may schedule a milestone");
+        add_entry(
+            &daemon,
+            task_args("t1", "softfig", serde_json::json!({ "not_before": at })),
+        )
+        .expect("a human may schedule a task");
+        add_entry(
+            &daemon,
+            milestone_args("m2", "softfig", serde_json::json!({})),
+        )
+        .expect("absent not_before");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let nb: Vec<Option<&str>> =
-            qs.queue.model.entries.iter().map(|e| e.not_before.as_deref()).collect();
+        let nb: Vec<Option<&str>> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.not_before.as_deref())
+            .collect();
         assert_eq!(nb, [Some(at), Some(at), None], "kept as written");
     }
 
@@ -3421,9 +3863,18 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
-        for bad in ["tomorrow", "2026-11-01 02:00", "2026-13-01 02:00 -04:00", " "] {
+        for bad in [
+            "tomorrow",
+            "2026-11-01 02:00",
+            "2026-13-01 02:00 -04:00",
+            " ",
+        ] {
             let nb = serde_json::json!({ "not_before": bad });
             for err in [
                 add_entry(&daemon, milestone_args("m1", "softfig", nb.clone())).unwrap_err(),
@@ -3446,7 +3897,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let nb_of = |daemon: &Daemon| {
             let inner = daemon.inner.lock().unwrap();
             let wt = WorkTree::new(daemon, &inner);
@@ -3456,12 +3911,20 @@ mod tests {
         let at = "2026-11-01 02:00 -04:00";
         let before = commit_count(&daemon);
         update_entry(&daemon, serde_json::json!({ "id": "a", "not_before": "" })).unwrap();
-        assert_eq!(commit_count(&daemon), before, "clearing an absent time is a no-op");
+        assert_eq!(
+            commit_count(&daemon),
+            before,
+            "clearing an absent time is a no-op"
+        );
         update_entry(&daemon, serde_json::json!({ "id": "a", "not_before": at })).unwrap();
         assert_eq!(nb_of(&daemon).as_deref(), Some(at), "scheduled");
         assert_eq!(commit_count(&daemon), before + 1);
         update_entry(&daemon, serde_json::json!({ "id": "a", "not_before": at })).unwrap();
-        assert_eq!(commit_count(&daemon), before + 1, "the same time again is a no-op");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "the same time again is a no-op"
+        );
         update_entry(&daemon, serde_json::json!({ "id": "a", "not_before": "" })).unwrap();
         assert_eq!(nb_of(&daemon), None, "cleared");
         assert_eq!(commit_count(&daemon), before + 2);
@@ -3483,17 +3946,18 @@ mod tests {
                 .expect("kept, not refused");
             assert_eq!(reply.notes.len(), 1, "{status:?}: {:?}", reply.notes);
             assert!(
-                reply.notes[0].contains(&format!("is {status}")) && reply.notes[0].contains("queued"),
+                reply.notes[0].contains(&format!("is {status}"))
+                    && reply.notes[0].contains("queued"),
                 "{status:?}: {:?}",
                 reply.notes
             );
             // The same time again is a no-op, and still says so.
-            let again = update_entry(&daemon, serde_json::json!({ "id": "m", "not_before": at }))
-                .unwrap();
+            let again =
+                update_entry(&daemon, serde_json::json!({ "id": "m", "not_before": at })).unwrap();
             assert_eq!(again.notes, reply.notes, "{status:?}");
             // Clearing it holds nothing to explain.
-            let cleared = update_entry(&daemon, serde_json::json!({ "id": "m", "not_before": "" }))
-                .unwrap();
+            let cleared =
+                update_entry(&daemon, serde_json::json!({ "id": "m", "not_before": "" })).unwrap();
             assert!(cleared.notes.is_empty(), "{status:?}: {:?}", cleared.notes);
         }
         // A queued entry is held by it: nothing to say.
@@ -3538,7 +4002,8 @@ mod tests {
             .expect("slice 002");
         assert!(b.starts_with("# The verbs\n"), "given title wins, {b}");
         assert_eq!(
-            wt.read_to_string("growlight/backlog/milestones/m2/slices/.seq").unwrap(),
+            wt.read_to_string("growlight/backlog/milestones/m2/slices/.seq")
+                .unwrap(),
             "2\n"
         );
         assert!(!wt.exists("growlight/backlog/milestones/m2/slices/001-plan.md"));
@@ -3556,7 +4021,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("n1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("n1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         // Urgent with default back lands at the urgent lane's front (there is
         // no urgent lane yet, and urgent rows precede normal ones).
         add_entry(
@@ -3599,7 +4068,13 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["u1", "u2", "u3", "n0", "nx", "n1"]);
     }
 
@@ -3610,16 +4085,27 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
 
         // Unknown project.
-        let err = add_entry(&daemon, milestone_args("x", "ghost", serde_json::json!({}))).unwrap_err();
+        let err =
+            add_entry(&daemon, milestone_args("x", "ghost", serde_json::json!({}))).unwrap_err();
         assert!(err.1.starts_with("unknown_project:"), "{:?}", err.1);
         // Bad slug.
-        let err = add_entry(&daemon, milestone_args("Bad Slug", "softfig", serde_json::json!({})))
-            .unwrap_err();
+        let err = add_entry(
+            &daemon,
+            milestone_args("Bad Slug", "softfig", serde_json::json!({})),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("bad_name:"), "{:?}", err.1);
         // Duplicate milestone.
-        add_entry(&daemon, milestone_args("dup", "softfig", serde_json::json!({}))).unwrap();
-        let err = add_entry(&daemon, milestone_args("dup", "softfig", serde_json::json!({})))
-            .unwrap_err();
+        add_entry(
+            &daemon,
+            milestone_args("dup", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
+        let err = add_entry(
+            &daemon,
+            milestone_args("dup", "softfig", serde_json::json!({})),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("exists:"), "{:?}", err.1);
         // after-link to nowhere.
         let err = add_entry(
@@ -3642,14 +4128,22 @@ mod tests {
         // Unknown placement ref.
         let err = add_entry(
             &daemon,
-            milestone_args("w", "softfig", serde_json::json!({ "position": "before", "ref": "ghost" })),
+            milestone_args(
+                "w",
+                "softfig",
+                serde_json::json!({ "position": "before", "ref": "ghost" }),
+            ),
         )
         .unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{:?}", err.1);
         // An unknown position keyword is a shape error.
         let err = add_entry(
             &daemon,
-            milestone_args("v", "softfig", serde_json::json!({ "position": "sideways" })),
+            milestone_args(
+                "v",
+                "softfig",
+                serde_json::json!({ "position": "sideways" }),
+            ),
         )
         .unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs);
@@ -3741,8 +4235,11 @@ mod tests {
             .expect("seed");
         }
 
-        let err = add_entry(&daemon, milestone_args("123", "softfig", serde_json::json!({})))
-            .unwrap_err();
+        let err = add_entry(
+            &daemon,
+            milestone_args("123", "softfig", serde_json::json!({})),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("exists:"), "{:?}", err.1);
     }
 
@@ -3760,11 +4257,21 @@ mod tests {
         .expect("dry run computes");
         assert_eq!(commit_count(&daemon), before, "no commit on a dry run");
         assert!(
-            !garden.path().join("growlight/backlog/milestones/m/CLAUDE.md").exists(),
+            !garden
+                .path()
+                .join("growlight/backlog/milestones/m/CLAUDE.md")
+                .exists(),
             "no docs written"
         );
-        assert!(!garden.path().join(slices_file("m")).exists(), "no slices.toml written");
-        assert!(reply.view.contains("m"), "the would-be list: {:?}", reply.view);
+        assert!(
+            !garden.path().join(slices_file("m")).exists(),
+            "no slices.toml written"
+        );
+        assert!(
+            reply.view.contains("m"),
+            "the would-be list: {:?}",
+            reply.view
+        );
     }
 
     // ---- slice 005: task + restack kinds, queue_update_entry -------------
@@ -3848,9 +4355,16 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
         let before = commit_count(&daemon);
 
-        let reply = add_entry(&daemon, task_args("fix-login", "softfig", serde_json::json!({})))
-            .expect("add task");
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per verb");
+        let reply = add_entry(
+            &daemon,
+            task_args("fix-login", "softfig", serde_json::json!({})),
+        )
+        .expect("add task");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per verb"
+        );
         assert_eq!(reply.id, "001");
         assert!(
             reply
@@ -3866,19 +4380,31 @@ mod tests {
             .read_to_string("growlight/backlog/tasks/001-fix-login.md")
             .expect("task doc");
         assert!(doc.starts_with("# fix-login title\n"), "{doc}");
-        assert!(doc.contains("> Task `001`."), "the queue.toml pointer, {doc}");
-        assert!(doc.contains("## Mission") && doc.contains("fix-login mission"), "{doc}");
+        assert!(
+            doc.contains("> Task `001`."),
+            "the queue.toml pointer, {doc}"
+        );
+        assert!(
+            doc.contains("## Mission") && doc.contains("fix-login mission"),
+            "{doc}"
+        );
         assert!(
             doc.contains("## Finish criteria") && doc.contains("fix-login criteria"),
             "{doc}"
         );
-        assert_eq!(wt.read_to_string("growlight/backlog/tasks/.seq").unwrap(), "1\n");
+        assert_eq!(
+            wt.read_to_string("growlight/backlog/tasks/.seq").unwrap(),
+            "1\n"
+        );
 
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
         let e = &qs.queue.model.entries[0];
         assert_eq!(e.id, "001");
         assert_eq!(e.kind, EntryKind::Task);
-        assert_eq!(e.branch, "fix/001", "§3.1's fix/<id>, id known after numbering");
+        assert_eq!(
+            e.branch, "fix/001",
+            "§3.1's fix/<id>, id known after numbering"
+        );
         assert_eq!(e.lane, Lane::Normal);
         assert_eq!(e.status, EntryStatus::Queued);
         assert!(e.parent.is_empty() && e.base.is_empty() && e.claimed.is_empty());
@@ -3887,14 +4413,23 @@ mod tests {
         drop(inner);
 
         // A second task numbers onward through the shared tasks `.seq`.
-        let reply2 = add_entry(&daemon, task_args("fix-logout", "softfig", serde_json::json!({})))
-            .expect("second task");
+        let reply2 = add_entry(
+            &daemon,
+            task_args("fix-logout", "softfig", serde_json::json!({})),
+        )
+        .expect("second task");
         assert_eq!(reply2.id, "002");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         assert!(wt.exists("growlight/backlog/tasks/002-fix-logout.md"));
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["001", "002"], "normal-lane tasks keep file order");
     }
 
@@ -3930,8 +4465,11 @@ mod tests {
         // after-link → unknown_id.
         let err = add_entry(&daemon, task_args("t3", "ghost", serde_json::json!({}))).unwrap_err();
         assert!(err.1.starts_with("unknown_project:"), "{err:?}");
-        let err = add_entry(&daemon, task_args("Bad Slug", "softfig", serde_json::json!({})))
-            .unwrap_err();
+        let err = add_entry(
+            &daemon,
+            task_args("Bad Slug", "softfig", serde_json::json!({})),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("bad_name:"), "{err:?}");
         let err = add_entry(
             &daemon,
@@ -3948,12 +4486,20 @@ mod tests {
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
         // A normal milestone first, so the restack's urgent placement shows.
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         let reply = add_entry(&daemon, restack_args("softfig", serde_json::json!({})))
             .expect("add restack");
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per verb");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per verb"
+        );
         assert_eq!(reply.id, "001");
         assert!(
             reply
@@ -3975,8 +4521,18 @@ mod tests {
         );
 
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["001", "m1"], "the urgent restack precedes the normal milestone");
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["001", "m1"],
+            "the urgent restack precedes the normal milestone"
+        );
         let e = &qs.queue.model.entries[0];
         assert_eq!(e.kind, EntryKind::Restack);
         assert_eq!(e.lane, Lane::Urgent);
@@ -3992,8 +4548,18 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["001", "002", "m1"], "urgent entries keep file order: oldest first");
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["001", "002", "m1"],
+            "urgent entries keep file order: oldest first"
+        );
     }
 
     /// A link could point a restack at an entry its own repo hold keeps
@@ -4025,14 +4591,23 @@ mod tests {
             ("slug", serde_json::json!({ "slug": "r" })),
             ("title", serde_json::json!({ "title": "t" })),
             ("mission", serde_json::json!({ "mission": "m" })),
-            ("finish_criteria", serde_json::json!({ "finish_criteria": "f" })),
+            (
+                "finish_criteria",
+                serde_json::json!({ "finish_criteria": "f" }),
+            ),
             ("lane", serde_json::json!({ "lane": "normal" })),
             ("position", serde_json::json!({ "position": "front" })),
             ("ref", serde_json::json!({ "ref": "001" })),
             ("after", serde_json::json!({ "after": ["001"] })),
-            ("slices", serde_json::json!({ "slices": [{ "slug": "x", "body": "y" }] })),
+            (
+                "slices",
+                serde_json::json!({ "slices": [{ "slug": "x", "body": "y" }] }),
+            ),
             ("fleet", serde_json::json!({ "fleet": false })),
-            ("not_before", serde_json::json!({ "not_before": "2026-11-01 02:00 -04:00" })),
+            (
+                "not_before",
+                serde_json::json!({ "not_before": "2026-11-01 02:00 -04:00" }),
+            ),
         ] {
             let err = add_entry(&daemon, restack_args("softfig", extra)).unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs, "{name}: {err:?}");
@@ -4072,7 +4647,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         let stack = vec![
@@ -4080,17 +4659,37 @@ mod tests {
             rb("feat/two", "one", "def456", "feat/one"),
         ];
         let reply = enqueue_restack(&daemon, "softfig", stack).expect("enqueue");
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per enqueue");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per enqueue"
+        );
         assert_eq!(reply.id.as_deref(), Some("001"));
-        assert!(reply.path.as_deref().unwrap().ends_with("tasks/001-restack-softfig.md"));
+        assert!(
+            reply
+                .path
+                .as_deref()
+                .unwrap()
+                .ends_with("tasks/001-restack-softfig.md")
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
 
         // One urgent, branchless row, ahead of the normal milestone.
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["001", "m1"], "the urgent restack precedes the normal milestone");
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["001", "m1"],
+            "the urgent restack precedes the normal milestone"
+        );
         let r = &qs.queue.model.entries[0];
         assert_eq!(r.kind, EntryKind::Restack);
         assert_eq!(r.lane, Lane::Urgent);
@@ -4101,14 +4700,31 @@ mod tests {
         let doc = wt
             .read_to_string("growlight/backlog/tasks/001-restack-softfig.md")
             .expect("restack doc");
-        assert!(doc.starts_with("# Restack softfig
-"), "{doc}");
+        assert!(
+            doc.starts_with(
+                "# Restack softfig
+"
+            ),
+            "{doc}"
+        );
         assert!(doc.contains("## Stack"), "{doc}");
-        assert!(doc.contains("- `feat/one` — parent: `main`, base: `abc123`"), "{doc}");
-        assert!(doc.contains("- `feat/two` — parent: `one`, base: `def456`"), "{doc}");
+        assert!(
+            doc.contains("- `feat/one` — parent: `main`, base: `abc123`"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("- `feat/two` — parent: `one`, base: `def456`"),
+            "{doc}"
+        );
         assert!(doc.contains("## Steps"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto main abc123 feat/one`"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto feat/one def456 feat/two`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto main abc123 feat/one`"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("- `git rebase --onto feat/one def456 feat/two`"),
+            "{doc}"
+        );
         assert!(doc.contains("## Gate"), "{doc}");
         // V4: the gate comes from the project, not a hard-coded cargo command.
         assert!(doc.contains("the project's own `CLAUDE.md`"), "{doc}");
@@ -4116,17 +4732,25 @@ mod tests {
         // V1: the upstream rule comes before the first rebase step.
         let rule = doc.find("## Before you rebase").expect("the upstream rule");
         assert!(rule < doc.find("## Steps").unwrap(), "{doc}");
-        assert!(doc.contains("git for-each-ref --format='%(upstream)' refs/heads/<branch>"), "{doc}");
+        assert!(
+            doc.contains("git for-each-ref --format='%(upstream)' refs/heads/<branch>"),
+            "{doc}"
+        );
         assert!(doc.contains("`growlight_block`, `kind = human`"), "{doc}");
-        assert_eq!(wt.read_to_string("growlight/backlog/tasks/.seq").unwrap(), "1
-");
+        assert_eq!(
+            wt.read_to_string("growlight/backlog/tasks/.seq").unwrap(),
+            "1
+"
+        );
         drop(inner);
     }
 
     /// The V4 safety rules every restack doc carries, in the order a session
     /// meets them: before the first `git rebase --onto` step.
     fn assert_carries_the_safety_rules(doc: &str) {
-        let protect = doc.find("## Protect the work").unwrap_or_else(|| panic!("{doc}"));
+        let protect = doc
+            .find("## Protect the work")
+            .unwrap_or_else(|| panic!("{doc}"));
         for needle in [
             "git worktree list --porcelain",
             "--git-path \"$dir/head-name\"",
@@ -4149,9 +4773,17 @@ mod tests {
 
     #[test]
     fn the_restack_doc_protects_the_work_it_rewrites() {
-        let doc = restack_doc("softfig", "main", "2026-10-30", &[rb("feat/one", "", "abc123", "main")]);
+        let doc = restack_doc(
+            "softfig",
+            "main",
+            "2026-10-30",
+            &[rb("feat/one", "", "abc123", "main")],
+        );
         assert_carries_the_safety_rules(&doc);
-        assert!(doc.contains("- `git rebase --onto main abc123 feat/one`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto main abc123 feat/one`"),
+            "{doc}"
+        );
         // The placeholder form carries them too.
         assert_carries_the_safety_rules(&restack_doc("softfig", "main", "2026-10-30", &[]));
     }
@@ -4162,7 +4794,10 @@ mod tests {
             "softfig",
             "main",
             "2026-10-30",
-            &[rb("feat/one", "", "", "main"), rb("feat/two", "one", "def456", "feat/one")],
+            &[
+                rb("feat/one", "", "", "main"),
+                rb("feat/two", "one", "def456", "feat/one"),
+            ],
         );
         assert!(!doc.contains("--onto main  feat/one"), "{doc}");
         assert!(!doc.contains("git rebase --onto main"), "{doc}");
@@ -4170,7 +4805,10 @@ mod tests {
             doc.contains("- `feat/one`: no base is recorded for it, so do not guess one"),
             "{doc}"
         );
-        assert!(doc.contains("- `git rebase --onto feat/one def456 feat/two`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto feat/one def456 feat/two`"),
+            "{doc}"
+        );
     }
 
     #[test]
@@ -4204,9 +4842,15 @@ mod tests {
         ]
         .map(|s| doc.find(s).unwrap_or_else(|| panic!("missing {s}\n{doc}")));
         assert!(steps[0] < steps[1], "claim order, bottom first\n{doc}");
-        assert!(doc.contains("- `feat/one` — parent: `main`, base: `main-tip`"), "{doc}");
+        assert!(
+            doc.contains("- `feat/one` — parent: `main`, base: `main-tip`"),
+            "{doc}"
+        );
         assert!(doc.contains("- `feat/two` — parent: `one`"), "{doc}");
-        assert!(!doc.contains("feat/three"), "an unstarted entry is not in the stack\n{doc}");
+        assert!(
+            !doc.contains("feat/three"),
+            "an unstarted entry is not in the stack\n{doc}"
+        );
         assert_carries_the_safety_rules(&doc);
     }
 
@@ -4238,7 +4882,10 @@ mod tests {
         // still must not rewrite a pushed branch (V1).
         let doc = restack_doc("softfig", "main", "2026-10-30", &[]);
         assert!(doc.contains("## Before you rebase"), "{doc}");
-        assert!(doc.contains("git for-each-ref --format='%(upstream)'"), "{doc}");
+        assert!(
+            doc.contains("git for-each-ref --format='%(upstream)'"),
+            "{doc}"
+        );
         assert!(doc.contains("`growlight_block`, `kind = human`"), "{doc}");
     }
 
@@ -4263,7 +4910,11 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        assert_eq!(qs.queue.model.entries.len(), 1, "still exactly one restack row");
+        assert_eq!(
+            qs.queue.model.entries.len(),
+            1,
+            "still exactly one restack row"
+        );
         assert!(!wt.exists("growlight/backlog/tasks/002-restack-softfig.md"));
         drop(inner);
     }
@@ -4277,27 +4928,42 @@ mod tests {
         add_project(&daemon, "softfig", "~/p");
         add_project(&daemon, "mirror", "~/p");
 
-        let first = enqueue_restack(&daemon, "softfig", vec![rb("feat/one", "", "abc123", "main")])
-            .expect("first");
+        let first = enqueue_restack(
+            &daemon,
+            "softfig",
+            vec![rb("feat/one", "", "abc123", "main")],
+        )
+        .expect("first");
         assert_eq!(first.id.as_deref(), Some("001"));
         let wider = vec![
             rb("feat/one", "", "abc123", "main"),
             rb("feat/two", "one", "def456", "feat/one"),
         ];
         let second = enqueue_restack(&daemon, "mirror", wider).expect("second");
-        assert_eq!(second.id.as_deref(), Some("001"), "it merges into the live row");
+        assert_eq!(
+            second.id.as_deref(),
+            Some("001"),
+            "it merges into the live row"
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        assert_eq!(qs.queue.model.entries.len(), 1, "one restack row for the repo");
+        assert_eq!(
+            qs.queue.model.entries.len(),
+            1,
+            "one restack row for the repo"
+        );
         assert_eq!(qs.queue.model.entries[0].project, "softfig");
         assert!(!wt.exists("growlight/backlog/tasks/002-restack-mirror.md"));
         let doc = wt
             .read_to_string("growlight/backlog/tasks/001-restack-softfig.md")
             .expect("restack doc");
         assert!(doc.starts_with("# Restack softfig"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto feat/one def456 feat/two`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto feat/one def456 feat/two`"),
+            "{doc}"
+        );
     }
 
     /// A hand-enqueued restack names one project and renders its repo's stack,
@@ -4314,7 +4980,10 @@ mod tests {
         two.parent = "one".to_string();
         two.claimed = "2026-10-12T12:00:00Z".to_string();
         two.base = "one-tip".to_string();
-        let mirror = Project { name: "mirror".to_string(), ..project() };
+        let mirror = Project {
+            name: "mirror".to_string(),
+            ..project()
+        };
         seed_queue(&daemon, vec![project(), mirror], vec![one, two], None);
 
         add_entry(&daemon, restack_args("mirror", serde_json::json!({}))).expect("restack");
@@ -4323,13 +4992,24 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let restacks = qs.queue.model.entries.iter().filter(|e| e.kind == EntryKind::Restack);
+        let restacks = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::Restack);
         assert_eq!(restacks.count(), 1, "one row for the repo");
         let doc = wt
             .read_to_string("growlight/backlog/tasks/001-restack-mirror.md")
             .expect("restack doc");
-        assert!(doc.contains("- `git rebase --onto main main-tip feat/one`"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto feat/one one-tip feat/two`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto main main-tip feat/one`"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("- `git rebase --onto feat/one one-tip feat/two`"),
+            "{doc}"
+        );
     }
 
     #[test]
@@ -4350,9 +5030,21 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
-        add_entry(&daemon, milestone_args("b", "softfig", serde_json::json!({}))).unwrap();
-        add_entry(&daemon, milestone_args("c", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("b", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("c", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         add_entry(
             &daemon,
             milestone_args("u", "softfig", serde_json::json!({ "lane": "urgent" })),
@@ -4372,15 +5064,33 @@ mod tests {
             }),
         )
         .expect("update");
-        assert_eq!(commit_count(&daemon), before + 1, "one atomic edit, one commit");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one atomic edit, one commit"
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["c", "u", "a", "b"], "lane then move: c before u in the urgent lane");
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["c", "u", "a", "b"],
+            "lane then move: c before u in the urgent lane"
+        );
         let c = qs.queue.model.entries.iter().find(|e| e.id == "c").unwrap();
-        assert_eq!(c.after, vec!["a".to_string()], "after replaces the link list");
+        assert_eq!(
+            c.after,
+            vec!["a".to_string()],
+            "after replaces the link list"
+        );
         assert_eq!(c.status, EntryStatus::Blocked);
         assert!(reply.view.contains("c"), "{:?}", reply.view);
     }
@@ -4408,8 +5118,18 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["s", "other"], "the urgent lane precedes the normal one");
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["s", "other"],
+            "the urgent lane precedes the normal one"
+        );
         let s = &qs.queue.model.entries[0];
         assert_eq!(s.parent, "p", "parent stays");
         assert_eq!(s.base, "abc123", "base stays");
@@ -4435,7 +5155,13 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let due: Vec<_> = qs.archive.model.entries.iter().map(|a| a.re_record_due).collect();
+        let due: Vec<_> = qs
+            .archive
+            .model
+            .entries
+            .iter()
+            .map(|a| a.re_record_due)
+            .collect();
         assert_eq!(due, [true, false]);
     }
 
@@ -4461,31 +5187,49 @@ mod tests {
         let before = commit_count(&daemon);
 
         // Unknown id.
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ghost", "status": "blocked" }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "ghost", "status": "blocked" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{err:?}");
         // Move on a claimed entry → started (the stack order is claim order).
-        let err = update_entry(&daemon, serde_json::json!({ "id": "started", "move": { "to": "front" } }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "started", "move": { "to": "front" } }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("started:"), "{err:?}");
         // Cross-lane ref → lane_mismatch; unknown ref → unknown_id; self-ref
         // → shape error (the legacy reorder RefIsSelf rule).
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "move": { "to": "before", "ref": "ur" } }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "ok", "move": { "to": "before", "ref": "ur" } }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("lane_mismatch:"), "{err:?}");
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "move": { "to": "before", "ref": "ghost" } }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "ok", "move": { "to": "before", "ref": "ghost" } }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{err:?}");
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "move": { "to": "before", "ref": "ok" } }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "ok", "move": { "to": "before", "ref": "ok" } }),
+        )
+        .unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
         // A dangling after-link → unknown_id; a self-cycle → link_cycle (the
         // backstop validate catches it).
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "after": ["ghost"] }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "ok", "after": ["ghost"] }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{err:?}");
-        let err = update_entry(&daemon, serde_json::json!({ "id": "ok", "after": ["ok"] }))
-            .unwrap_err();
+        let err =
+            update_entry(&daemon, serde_json::json!({ "id": "ok", "after": ["ok"] })).unwrap_err();
         assert!(err.1.starts_with("link_cycle:"), "{err:?}");
         // Daemon-owned statuses → daemon_owned.
         for status in ["active", "paused", "split"] {
@@ -4495,8 +5239,11 @@ mod tests {
         }
         // done on an active entry → running (the running session is never
         // killed).
-        let err = update_entry(&daemon, serde_json::json!({ "id": "running", "status": "done" }))
-            .unwrap_err();
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "running", "status": "done" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("running:"), "{err:?}");
 
         assert_eq!(commit_count(&daemon), before, "refusals mint no commit");
@@ -4507,7 +5254,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         add_entry(
             &daemon,
             milestone_args("b", "softfig", serde_json::json!({ "after": ["a"] })),
@@ -4517,17 +5268,30 @@ mod tests {
 
         let reply = update_entry(&daemon, serde_json::json!({ "id": "a", "status": "done" }))
             .expect("done");
-        assert_eq!(commit_count(&daemon), before + 1, "one commit for the archive move");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one commit for the archive move"
+        );
         assert!(
             !reply.view.contains("| a | milestone"),
             "a's own row left the live view, {reply:?}"
         );
-        assert!(reply.view.contains("| b | milestone"), "b's row remains, {reply:?}");
+        assert!(
+            reply.view.contains("| b | milestone"),
+            "b's row remains, {reply:?}"
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["b"], "a left the live file");
         assert_eq!(qs.archive.model.entries.len(), 1);
         let archived = &qs.archive.model.entries[0];
@@ -4547,7 +5311,10 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        assert!(qs.queue.model.entries.is_empty(), "the live file is empty now");
+        assert!(
+            qs.queue.model.entries.is_empty(),
+            "the live file is empty now"
+        );
         let ids: Vec<&str> = qs
             .archive
             .model
@@ -4563,7 +5330,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         // The same lane, the same position, the same links, the same status:
@@ -4579,7 +5350,11 @@ mod tests {
             }),
         ] {
             let reply = update_entry(&daemon, args).expect("a no-op edit computes");
-            assert_eq!(commit_count(&daemon), before, "a no-op edit mints no commit");
+            assert_eq!(
+                commit_count(&daemon),
+                before,
+                "a no-op edit mints no commit"
+            );
             assert!(reply.view.contains("a"), "the reply still renders the list");
         }
     }
@@ -4589,7 +5364,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("a", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("a", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         let reply = update_entry(
@@ -4603,7 +5382,11 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        assert_eq!(qs.queue.model.entries[0].status, EntryStatus::Queued, "nothing landed");
+        assert_eq!(
+            qs.queue.model.entries[0].status,
+            EntryStatus::Queued,
+            "nothing landed"
+        );
         assert!(qs.archive.model.entries.is_empty());
         drop(inner);
 
@@ -4643,7 +5426,11 @@ mod tests {
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
         assert!(
-            qs.queue.model.entries.iter().all(|e| e.status == EntryStatus::Queued),
+            qs.queue
+                .model
+                .entries
+                .iter()
+                .all(|e| e.status == EntryStatus::Queued),
             "queued unblocks and un-defers"
         );
     }
@@ -4662,18 +5449,36 @@ mod tests {
         running.claimed = "2026-10-14T00:00:00Z".into();
         seed_queue(&daemon, vec![project()], vec![running], None);
 
-        let reply = update_entry(&daemon, serde_json::json!({ "id": "r", "status": "blocked" }))
-            .expect("recorded");
-        assert!(reply.view.contains("active (pending: blocked)"), "{}", reply.view);
-        update_entry(&daemon, serde_json::json!({ "id": "r", "status": "deferred" }))
-            .expect("overwritten");
+        let reply = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "r", "status": "blocked" }),
+        )
+        .expect("recorded");
+        assert!(
+            reply.view.contains("active (pending: blocked)"),
+            "{}",
+            reply.view
+        );
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "r", "status": "deferred" }),
+        )
+        .expect("overwritten");
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
         let r = &qs.queue.model.entries[0];
-        assert_eq!(r.status, EntryStatus::Active, "the running entry keeps active");
-        assert_eq!(r.pending_status, Some(EntryStatus::Deferred), "the latest change is pending");
+        assert_eq!(
+            r.status,
+            EntryStatus::Active,
+            "the running entry keeps active"
+        );
+        assert_eq!(
+            r.pending_status,
+            Some(EntryStatus::Deferred),
+            "the latest change is pending"
+        );
     }
 
     // ---- slice 006: slice_insert, slice_update, queue_drop -------------
@@ -4770,9 +5575,17 @@ mod tests {
             serde_json::json!({ "milestone": "m1", "slug": "ui", "body": "build the ui" }),
         )
         .expect("insert");
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per verb");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per verb"
+        );
         assert_eq!(reply.id, "003");
-        assert!(reply.path.ends_with("m1/slices/003-ui.md"), "{:?}", reply.path);
+        assert!(
+            reply.path.ends_with("m1/slices/003-ui.md"),
+            "{:?}",
+            reply.path
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
@@ -4783,7 +5596,8 @@ mod tests {
         assert!(doc.contains("> Last reviewed:"), "{doc}");
         assert!(doc.contains("build the ui"), "{doc}");
         assert_eq!(
-            wt.read_to_string("growlight/backlog/milestones/m1/slices/.seq").unwrap(),
+            wt.read_to_string("growlight/backlog/milestones/m1/slices/.seq")
+                .unwrap(),
             "3\n"
         );
 
@@ -4838,8 +5652,11 @@ mod tests {
             let mut inner = daemon.inner.lock().unwrap();
             {
                 let wt = WorkTree::new(&daemon, &inner);
-                wt.write("growlight/backlog/milestones/m/subs/s/CLAUDE.md", b"# backlog: m/s\n")
-                    .unwrap();
+                wt.write(
+                    "growlight/backlog/milestones/m/subs/s/CLAUDE.md",
+                    b"# backlog: m/s\n",
+                )
+                .unwrap();
                 // A real sub-milestone is born with its own slices dir, .seq
                 // and first slice doc (the split flow creates them together);
                 // seed the consistent state so slice_insert numbers onward
@@ -4877,14 +5694,13 @@ mod tests {
             "the doc landed in the sub's slices dir"
         );
         assert_eq!(
-            wt.read_to_string("growlight/backlog/milestones/m/subs/s/slices/.seq").unwrap(),
+            wt.read_to_string("growlight/backlog/milestones/m/subs/s/slices/.seq")
+                .unwrap(),
             "2\n",
             "the sub's own .seq numbered"
         );
-        let s = SlicesToml::parse(
-            &wt.read_to_string(&slices_file("m/s")).expect("slices.toml"),
-        )
-        .expect("parses");
+        let s = SlicesToml::parse(&wt.read_to_string(&slices_file("m/s")).expect("slices.toml"))
+            .expect("parses");
         assert_eq!(s.milestone, "m/s", "the file carries the sub identity");
         assert_eq!(s.items.len(), 2);
     }
@@ -4894,7 +5710,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         // Unknown milestone → unknown_id.
@@ -4943,7 +5763,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         let reply = insert_slice(
@@ -4954,7 +5778,10 @@ mod tests {
         assert_eq!(commit_count(&daemon), before, "no commit on a dry run");
         assert_eq!(reply.id, "002");
         assert!(
-            !garden.path().join("growlight/backlog/milestones/m1/slices/002-ui.md").exists(),
+            !garden
+                .path()
+                .join("growlight/backlog/milestones/m1/slices/002-ui.md")
+                .exists(),
             "no doc written"
         );
         assert!(reply.view.contains("| 2 | slice | 002 |"), "{reply:?}");
@@ -4995,14 +5822,25 @@ mod tests {
             }),
         )
         .expect("update");
-        assert_eq!(commit_count(&daemon), before + 1, "one atomic edit, one commit");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one atomic edit, one commit"
+        );
 
         let s = loaded_slices(&daemon, "m1");
         let ids: Vec<&str> = s.items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["001", "004", "002", "003"], "the move landed in file order");
+        assert_eq!(
+            ids,
+            ["001", "004", "002", "003"],
+            "the move landed in file order"
+        );
         let moved = s.items.iter().find(|i| i.id == "004").unwrap();
         assert_eq!(moved.status, SliceStatus::Blocked);
-        assert!(reply.view.contains("| 2 | slice | 004 | blocked | 0 |"), "{reply:?}");
+        assert!(
+            reply.view.contains("| 2 | slice | 004 | blocked | 0 |"),
+            "{reply:?}"
+        );
     }
 
     #[test]
@@ -5010,7 +5848,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         // Hand-seed the started statuses no human verb can set (finding 7).
         let mut active = slice_item(1);
         active.status = SliceStatus::Active;
@@ -5022,23 +5864,35 @@ mod tests {
         let before = commit_count(&daemon);
 
         // Unknown milestone → unknown_id; unknown item → unknown_id.
-        let err = update_slice(&daemon, serde_json::json!({ "milestone": "ghost", "id": "001", "status": "queued" }))
-            .unwrap_err();
+        let err = update_slice(
+            &daemon,
+            serde_json::json!({ "milestone": "ghost", "id": "001", "status": "queued" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{err:?}");
-        let err = update_slice(&daemon, serde_json::json!({ "milestone": "m1", "id": "ghost", "status": "queued" }))
-            .unwrap_err();
+        let err = update_slice(
+            &daemon,
+            serde_json::json!({ "milestone": "m1", "id": "ghost", "status": "queued" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{err:?}");
         // Moves on active/done/split items → started (the slice order is the
         // run order).
         for id in ["001", "002", "003"] {
-            let err = update_slice(&daemon, serde_json::json!({ "milestone": "m1", "id": id, "move": { "to": "front" } }))
-                .unwrap_err();
+            let err = update_slice(
+                &daemon,
+                serde_json::json!({ "milestone": "m1", "id": id, "move": { "to": "front" } }),
+            )
+            .unwrap_err();
             assert!(err.1.starts_with("started:"), "{id}: {err:?}");
         }
         // Daemon-owned statuses → daemon_owned.
         for status in ["active", "split"] {
-            let err = update_slice(&daemon, serde_json::json!({ "milestone": "m1", "id": "004", "status": status }))
-                .unwrap_err();
+            let err = update_slice(
+                &daemon,
+                serde_json::json!({ "milestone": "m1", "id": "004", "status": status }),
+            )
+            .unwrap_err();
             assert!(err.1.starts_with("daemon_owned:"), "{status}: {err:?}");
         }
         // A self-ref move → shape error; an unknown ref → unknown_id.
@@ -5057,20 +5911,34 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let mut item = slice_item(1);
         item.follow_ups = Some(3);
         seed_slices(&daemon, "m1", vec![item]);
         let before = commit_count(&daemon);
 
         // A no-op edit mints no commit (the legacy reorder idempotence).
-        update_slice(&daemon, serde_json::json!({ "milestone": "m1", "id": "001", "status": "queued" }))
-            .expect("no-op computes");
-        assert_eq!(commit_count(&daemon), before, "a no-op edit mints no commit");
+        update_slice(
+            &daemon,
+            serde_json::json!({ "milestone": "m1", "id": "001", "status": "queued" }),
+        )
+        .expect("no-op computes");
+        assert_eq!(
+            commit_count(&daemon),
+            before,
+            "a no-op edit mints no commit"
+        );
 
         // done resets follow_ups to 0 (§3.3).
-        update_slice(&daemon, serde_json::json!({ "milestone": "m1", "id": "001", "status": "done" }))
-            .expect("done");
+        update_slice(
+            &daemon,
+            serde_json::json!({ "milestone": "m1", "id": "001", "status": "done" }),
+        )
+        .expect("done");
         assert_eq!(commit_count(&daemon), before + 1);
         let s = loaded_slices(&daemon, "m1");
         assert_eq!(s.items[0].status, SliceStatus::Done);
@@ -5082,7 +5950,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         // A sub item carries no follow_ups (§3.3: slice only).
         seed_slices(
             &daemon,
@@ -5118,7 +5990,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         add_project(&daemon, "softfig", "~/p");
-        add_entry(&daemon, milestone_args("m1", "softfig", serde_json::json!({}))).unwrap();
+        add_entry(
+            &daemon,
+            milestone_args("m1", "softfig", serde_json::json!({})),
+        )
+        .unwrap();
         let before = commit_count(&daemon);
 
         let reply = update_slice(
@@ -5127,7 +6003,10 @@ mod tests {
         )
         .expect("dry run computes");
         assert_eq!(commit_count(&daemon), before, "no commit on a dry run");
-        assert!(reply.view.contains("| 1 | slice | 001 | blocked |"), "{reply:?}");
+        assert!(
+            reply.view.contains("| 1 | slice | 001 | blocked |"),
+            "{reply:?}"
+        );
         let s = loaded_slices(&daemon, "m1");
         assert_eq!(s.items[0].status, SliceStatus::Queued, "nothing landed");
     }
@@ -5153,14 +6032,24 @@ mod tests {
             serde_json::json!({ "id": "a", "reason": "superseded by the rewrite" }),
         )
         .expect("drop");
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per verb");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per verb"
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
         // The drop→restack path (§8): one restack for the child's project,
         // urgent lane, no branch — ahead of the remaining normal rows.
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["001", "b", "c"], "restack enqueued, a left the list");
         let r = &qs.queue.model.entries[0];
         assert_eq!(r.kind, EntryKind::Restack);
@@ -5178,7 +6067,10 @@ mod tests {
         let archived = &qs.archive.model.entries[0];
         assert_eq!(archived.row.id, "a");
         assert_eq!(archived.final_status, FinalStatus::Dropped);
-        assert_eq!(archived.reason.as_deref(), Some("superseded by the rewrite"));
+        assert_eq!(
+            archived.reason.as_deref(),
+            Some("superseded by the rewrite")
+        );
         assert!(!archived.finished.is_empty());
         assert!(wt.exists(QUEUE_ARCHIVE_FILE));
 
@@ -5193,7 +6085,10 @@ mod tests {
             doc.contains("- `git rebase --onto main feat/a feat/b`"),
             "{doc}"
         );
-        assert_eq!(wt.read_to_string("growlight/backlog/tasks/.seq").unwrap(), "1\n");
+        assert_eq!(
+            wt.read_to_string("growlight/backlog/tasks/.seq").unwrap(),
+            "1\n"
+        );
         // The dropped entry left the list view.
         assert!(!reply.view.contains("| a | milestone"), "{reply:?}");
         assert!(reply.view.contains("| 001 | restack"), "{reply:?}");
@@ -5201,13 +6096,22 @@ mod tests {
 
         // Dropping c (no children) appends to the archive and enqueues
         // nothing further.
-        let reply = drop_entry(&daemon, serde_json::json!({ "id": "c", "reason": "merged away" }))
-            .expect("drop");
+        let reply = drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "c", "reason": "merged away" }),
+        )
+        .expect("drop");
         assert!(!reply.view.contains("| c | milestone"), "{reply:?}");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["001", "b"], "no second restack for a childless drop");
         let archived: Vec<&str> = qs
             .archive
@@ -5243,8 +6147,11 @@ mod tests {
         h.claimed = stamp;
         seed_queue(&daemon, vec![project()], vec![r, m, g, h], None);
 
-        drop_entry(&daemon, serde_json::json!({ "id": "m", "reason": "abandoned" }))
-            .expect("drop");
+        drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "m", "reason": "abandoned" }),
+        )
+        .expect("drop");
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
@@ -5268,7 +6175,10 @@ mod tests {
             "- `git rebase --onto feat/g h-base feat/h`",
         ]
         .map(|s| doc.find(s).unwrap_or_else(|| panic!("missing {s}\n{doc}")));
-        assert!(steps[0] < steps[1], "parents rebase before their children\n{doc}");
+        assert!(
+            steps[0] < steps[1],
+            "parents rebase before their children\n{doc}"
+        );
         assert!(doc.contains("- `feat/g` — parent: `r`"), "{doc}");
         assert!(doc.contains("- `feat/h` — parent: `g`"), "{doc}");
     }
@@ -5292,7 +6202,13 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["001", "b", "c"], "exactly one restack for the repo");
         assert!(!wt.exists("growlight/backlog/tasks/002-restack-softfig.md"));
         // Both children's --onto steps ride the one restack doc, in list order.
@@ -5321,20 +6237,35 @@ mod tests {
         let mut c = entry("c");
         c.project = "mirror".to_string();
         c.parent = "a".to_string();
-        let mirror = Project { name: "mirror".to_string(), ..project() };
+        let mirror = Project {
+            name: "mirror".to_string(),
+            ..project()
+        };
         seed_queue(&daemon, vec![project(), mirror], vec![a, b, c], None);
 
         drop_entry(&daemon, serde_json::json!({ "id": "a", "reason": "gone" })).expect("drop");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["001", "b", "c"], "one restack for the repo");
         let doc = wt
             .read_to_string("growlight/backlog/tasks/001-restack-softfig.md")
             .expect("restack doc");
-        assert!(doc.contains("- `git rebase --onto main feat/a feat/b`"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto main feat/a feat/c`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto main feat/a feat/b`"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("- `git rebase --onto main feat/a feat/c`"),
+            "{doc}"
+        );
     }
 
     // ---- liveness: a holder-less `active` entry is not "running" (report 172) ----
@@ -5357,10 +6288,16 @@ mod tests {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut line = String::new();
-                if BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).is_err() {
+                if BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .is_err()
+                {
                     return;
                 }
-                assert!(line.contains("queue_live"), "asked growlightd something else: {line}");
+                assert!(
+                    line.contains("queue_live"),
+                    "asked growlightd something else: {line}"
+                );
                 let mut bytes = serde_json::to_vec(&reply).unwrap();
                 bytes.push(b'\n');
                 let _ = stream.write_all(&bytes);
@@ -5387,16 +6324,25 @@ mod tests {
         seed_queue(&daemon, vec![project()], vec![stranded(), entry("b")], None);
         live_growlightd(&daemon, sock.path(), &[]);
 
-        drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "stale restack" }))
-            .expect("nothing holds it");
+        drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "109", "reason": "stale restack" }),
+        )
+        .expect("nothing holds it");
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
         assert!(qs.queue.model.entries.iter().all(|e| e.id != "109"));
         let archived = &qs.archive.model.entries[0];
-        assert_eq!((archived.row.id.as_str(), archived.final_status), ("109", FinalStatus::Dropped));
-        assert_eq!(archived.row.pending_status, None, "a pending change dies with the row");
+        assert_eq!(
+            (archived.row.id.as_str(), archived.final_status),
+            ("109", FinalStatus::Dropped)
+        );
+        assert_eq!(
+            archived.row.pending_status, None,
+            "a pending change dies with the row"
+        );
     }
 
     #[test]
@@ -5408,8 +6354,12 @@ mod tests {
         live_growlightd(&daemon, sock.path(), &["109"]);
         let before = commit_count(&daemon);
 
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "x" })).unwrap_err();
-        assert!(err.1.starts_with("running: '109' is running a session"), "{err:?}");
+        let err =
+            drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "x" })).unwrap_err();
+        assert!(
+            err.1.starts_with("running: '109' is running a session"),
+            "{err:?}"
+        );
         assert_eq!(commit_count(&daemon), before);
     }
 
@@ -5431,11 +6381,16 @@ mod tests {
         });
 
         let start = std::time::Instant::now();
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "x" })).unwrap_err();
+        let err =
+            drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "x" })).unwrap_err();
         let elapsed = start.elapsed();
-        assert!(elapsed < std::time::Duration::from_secs(5), "held the daemon lock {elapsed:?}");
         assert!(
-            err.1.starts_with("running:") && err.1.contains("growlightd did not answer within 600 ms"),
+            elapsed < std::time::Duration::from_secs(5),
+            "held the daemon lock {elapsed:?}"
+        );
+        assert!(
+            err.1.starts_with("running:")
+                && err.1.contains("growlightd did not answer within 600 ms"),
             "{err:?}"
         );
         // The lock is free again for the next verb.
@@ -5450,13 +6405,22 @@ mod tests {
         let daemon = unlocked(garden.path()); // growlightd socket points at nothing
         seed_queue(&daemon, vec![project()], vec![stranded()], None);
 
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "x" })).unwrap_err();
+        let err =
+            drop_entry(&daemon, serde_json::json!({ "id": "109", "reason": "x" })).unwrap_err();
         assert!(
-            err.1.starts_with("running:") && err.1.contains("cannot say whether a session holds it"),
+            err.1.starts_with("running:")
+                && err.1.contains("cannot say whether a session holds it"),
             "{err:?}"
         );
-        let err = update_entry(&daemon, serde_json::json!({ "id": "109", "status": "done" })).unwrap_err();
-        assert!(err.1.starts_with("running:") && err.1.contains("growlightd"), "{err:?}");
+        let err = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "109", "status": "done" }),
+        )
+        .unwrap_err();
+        assert!(
+            err.1.starts_with("running:") && err.1.contains("growlightd"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -5467,12 +6431,25 @@ mod tests {
         seed_queue(&daemon, vec![project()], vec![stranded()], None);
         live_growlightd(&daemon, sock.path(), &[]);
 
-        let r = update_entry(&daemon, serde_json::json!({ "id": "109", "status": "queued" })).expect("status");
+        let r = update_entry(
+            &daemon,
+            serde_json::json!({ "id": "109", "status": "queued" }),
+        )
+        .expect("status");
         assert!(!r.view.contains("pending"), "{}", r.view);
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        let row = load_queue_state(&wt, &inner).unwrap().unwrap().queue.model.entries.remove(0);
-        assert_eq!((row.status, row.pending_status), (EntryStatus::Queued, None));
+        let row = load_queue_state(&wt, &inner)
+            .unwrap()
+            .unwrap()
+            .queue
+            .model
+            .entries
+            .remove(0);
+        assert_eq!(
+            (row.status, row.pending_status),
+            (EntryStatus::Queued, None)
+        );
     }
 
     #[test]
@@ -5485,11 +6462,24 @@ mod tests {
         seed_queue(&daemon, vec![project()], vec![e], None);
         live_growlightd(&daemon, sock.path(), &["109"]);
 
-        update_entry(&daemon, serde_json::json!({ "id": "109", "status": "deferred" })).expect("status");
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "109", "status": "deferred" }),
+        )
+        .expect("status");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        let row = load_queue_state(&wt, &inner).unwrap().unwrap().queue.model.entries.remove(0);
-        assert_eq!((row.status, row.pending_status), (EntryStatus::Active, Some(EntryStatus::Deferred)));
+        let row = load_queue_state(&wt, &inner)
+            .unwrap()
+            .unwrap()
+            .queue
+            .model
+            .entries
+            .remove(0);
+        assert_eq!(
+            (row.status, row.pending_status),
+            (EntryStatus::Active, Some(EntryStatus::Deferred))
+        );
     }
 
     #[test]
@@ -5501,9 +6491,21 @@ mod tests {
         live_growlightd(&daemon, sock.path(), &[]);
 
         // Holder-less: the repair fields and the project's repo are editable.
-        update_entry(&daemon, serde_json::json!({ "id": "109", "branch": "feat/fixed" })).expect("repair");
-        set_repo(&daemon, serde_json::json!({ "name": "softfig", "repo": "~/new" })).expect("set repo");
-        update_entry(&daemon, serde_json::json!({ "id": "109", "status": "done" })).expect("done");
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "109", "branch": "feat/fixed" }),
+        )
+        .expect("repair");
+        set_repo(
+            &daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/new" }),
+        )
+        .expect("set repo");
+        update_entry(
+            &daemon,
+            serde_json::json!({ "id": "109", "status": "done" }),
+        )
+        .expect("done");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
@@ -5530,20 +6532,29 @@ mod tests {
         let before = commit_count(&daemon);
 
         // Unknown id.
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "ghost", "reason": "x" }))
-            .unwrap_err();
+        let err =
+            drop_entry(&daemon, serde_json::json!({ "id": "ghost", "reason": "x" })).unwrap_err();
         assert!(err.1.starts_with("unknown_id:"), "{err:?}");
         // A live after-link still names the id → linked_from.
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "victim", "reason": "x" }))
-            .unwrap_err();
+        let err = drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "victim", "reason": "x" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("linked_from:"), "{err:?}");
         // An active entry's session is never killed → running.
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "running", "reason": "x" }))
-            .unwrap_err();
+        let err = drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "running", "reason": "x" }),
+        )
+        .unwrap_err();
         assert!(err.1.starts_with("running:"), "{err:?}");
         // An empty reason is a shape error.
-        let err = drop_entry(&daemon, serde_json::json!({ "id": "victim", "reason": "   " }))
-            .unwrap_err();
+        let err = drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "victim", "reason": "   " }),
+        )
+        .unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
 
         assert_eq!(commit_count(&daemon), before, "refusals mint no commit");
@@ -5566,9 +6577,15 @@ mod tests {
         )
         .expect("dry run computes");
         assert_eq!(commit_count(&daemon), before, "no commit on a dry run");
-        assert!(!garden.path().join(QUEUE_ARCHIVE_FILE).exists(), "no archive written");
         assert!(
-            !garden.path().join("growlight/backlog/tasks/001-restack-softfig.md").exists(),
+            !garden.path().join(QUEUE_ARCHIVE_FILE).exists(),
+            "no archive written"
+        );
+        assert!(
+            !garden
+                .path()
+                .join("growlight/backlog/tasks/001-restack-softfig.md")
+                .exists(),
             "no restack doc staged"
         );
         // The would-be list: a is gone, the restack row shows.
@@ -5578,7 +6595,13 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        let ids: Vec<&str> = qs.queue.model.entries.iter().map(|e| e.id.as_str()).collect();
+        let ids: Vec<&str> = qs
+            .queue
+            .model
+            .entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(ids, ["a", "b"], "nothing landed");
         assert!(qs.archive.model.entries.is_empty());
     }
@@ -5592,7 +6615,9 @@ mod tests {
 
     impl StackRepo {
         fn new() -> Self {
-            let repo = StackRepo { dir: tempfile::tempdir().unwrap() };
+            let repo = StackRepo {
+                dir: tempfile::tempdir().unwrap(),
+            };
             repo.git(&["init", "-q", "-b", "main"]);
             // The doc's own commands run through `sh`, in every worktree.
             repo.git(&["config", "user.name", "t"]);
@@ -5604,7 +6629,14 @@ mod tests {
 
         fn git(&self, args: &[&str]) -> String {
             let out = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .args(args)
                 .current_dir(self.dir.path())
                 .output()
@@ -5631,7 +6663,11 @@ mod tests {
                 .current_dir(self.dir.path())
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         }
 
@@ -5692,7 +6728,12 @@ mod tests {
     /// Whether the worktree at `path` has a rebase in progress.
     fn is_mid_rebase(path: &std::path::Path) -> bool {
         let git_dir = std::process::Command::new("git")
-            .args(["rev-parse", "--path-format=absolute", "--git-path", "rebase-merge"])
+            .args([
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "rebase-merge",
+            ])
             .current_dir(path)
             .output()
             .unwrap();
@@ -5729,8 +6770,15 @@ mod tests {
         }
         let scratch = scratch_of(repo, doc);
         let listed = format!("worktree {scratch}");
-        if repo.git(&["worktree", "list", "--porcelain"]).lines().any(|l| l == listed) {
-            assert!(doc.contains("`git worktree remove --force <scratch>`"), "{doc}");
+        if repo
+            .git(&["worktree", "list", "--porcelain"])
+            .lines()
+            .any(|l| l == listed)
+        {
+            assert!(
+                doc.contains("`git worktree remove --force <scratch>`"),
+                "{doc}"
+            );
             repo.git(&["worktree", "remove", "--force", &scratch]);
         }
     }
@@ -5743,7 +6791,11 @@ mod tests {
             .iter()
             .map(|(id, parent)| {
                 let mut row = entry(id);
-                let from = if parent.is_empty() { "main".to_string() } else { format!("feat/{parent}") };
+                let from = if parent.is_empty() {
+                    "main".to_string()
+                } else {
+                    format!("feat/{parent}")
+                };
                 row.parent = parent.to_string();
                 row.base = repo.tip(&from);
                 row.claimed = "2026-10-11T12:00:00Z".to_string();
@@ -5759,7 +6811,11 @@ mod tests {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         seed_queue(&daemon, vec![project()], entries, None);
-        drop_entry(&daemon, serde_json::json!({ "id": id, "reason": "abandoned" })).expect("drop");
+        drop_entry(
+            &daemon,
+            serde_json::json!({ "id": id, "reason": "abandoned" }),
+        )
+        .expect("drop");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.read_to_string("growlight/backlog/tasks/001-restack-softfig.md")
@@ -5779,7 +6835,9 @@ mod tests {
             .filter(|span| span.starts_with("git "))
             .map(|span| span.replace("<branch>", branch))
             .collect();
-        let [exists, merged] = &tests[..] else { panic!("bad merged rule\n{doc}") };
+        let [exists, merged] = &tests[..] else {
+            panic!("bad merged rule\n{doc}")
+        };
         !repo.sh(exists) || repo.sh(merged)
     }
 
@@ -5803,16 +6861,27 @@ mod tests {
             .collect();
         assert!(!tests.is_empty(), "the skip rule names no test\n{doc}");
         let steps = &doc[doc.find("## Steps").expect("steps")..];
-        let steps = steps.lines().filter_map(|l| l.strip_prefix("- `git rebase --onto "));
+        let steps = steps
+            .lines()
+            .filter_map(|l| l.strip_prefix("- `git rebase --onto "));
         for step in steps.take(limit) {
             let operands: Vec<&str> = step.trim_end_matches('`').split(' ').collect();
-            let [onto, base, branch] = operands[..] else { panic!("bad step {step}\n{doc}") };
+            let [onto, base, branch] = operands[..] else {
+                panic!("bad step {step}\n{doc}")
+            };
             if merged_by_doc(repo, doc, branch) {
                 continue;
             }
-            let onto = if merged_by_doc(repo, doc, onto) { "main" } else { onto };
+            let onto = if merged_by_doc(repo, doc, onto) {
+                "main"
+            } else {
+                onto
+            };
             let done = tests.iter().all(|test| {
-                repo.sh(&test.replace("<onto>", onto).replace("<base>", base).replace("<branch>", branch))
+                repo.sh(&test
+                    .replace("<onto>", onto)
+                    .replace("<base>", base)
+                    .replace("<branch>", branch))
             });
             if done {
                 continue;
@@ -5830,7 +6899,10 @@ mod tests {
                 .replace("<branch>", branch)
                 .replace('\n', " && ");
             assert!(repo.sh(&run), "{run}\n{doc}");
-            assert!(doc.contains("`git worktree remove --force <scratch>`"), "{doc}");
+            assert!(
+                doc.contains("`git worktree remove --force <scratch>`"),
+                "{doc}"
+            );
             repo.git(&["worktree", "remove", "--force", &scratch]);
         }
     }
@@ -5878,11 +6950,19 @@ mod tests {
         // The first session dies after the child's step ...
         follow_restack_doc(&repo, &doc, 1);
         let child = repo.tip("feat/g");
-        assert_eq!(repo.subjects("feat/h"), ["root", "r", "m", "g", "h"], "{doc}");
+        assert_eq!(
+            repo.subjects("feat/h"),
+            ["root", "r", "m", "g", "h"],
+            "{doc}"
+        );
 
         // ... so the next skips that step and still moves the grandchild.
         follow_restack_doc(&repo, &doc, usize::MAX);
-        assert_eq!(repo.tip("feat/g"), child, "a finished step is not re-run\n{doc}");
+        assert_eq!(
+            repo.tip("feat/g"),
+            child,
+            "a finished step is not re-run\n{doc}"
+        );
         assert_eq!(repo.subjects("feat/h"), ["root", "r", "g", "h"], "{doc}");
 
         // A third pass finds nothing left to do.
@@ -5937,7 +7017,11 @@ mod tests {
         let doc = list_doc(entries);
 
         follow_restack_doc(&repo, &doc, usize::MAX);
-        assert_eq!(repo.tip("feat/a"), merged_tip, "a merged branch stays put\n{doc}");
+        assert_eq!(
+            repo.tip("feat/a"),
+            merged_tip,
+            "a merged branch stays put\n{doc}"
+        );
         assert_eq!(repo.subjects("feat/b"), ["root", "a", "fix", "b"], "{doc}");
     }
 
@@ -5973,7 +7057,10 @@ mod tests {
     fn the_merged_rule_names_the_projects_own_main() {
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
-        let trunk = Project { main: "trunk".to_string(), ..project() };
+        let trunk = Project {
+            main: "trunk".to_string(),
+            ..project()
+        };
         let mut one = entry("one");
         one.claimed = "2026-10-11T12:00:00Z".to_string();
         one.base = "abc123".to_string();
@@ -5986,9 +7073,15 @@ mod tests {
         let doc = wt
             .read_to_string("growlight/backlog/tasks/001-restack-softfig.md")
             .expect("restack doc");
-        assert!(doc.contains("git merge-base --is-ancestor <branch> trunk"), "{doc}");
+        assert!(
+            doc.contains("git merge-base --is-ancestor <branch> trunk"),
+            "{doc}"
+        );
         assert!(doc.contains("use `trunk` as `<onto>`"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto trunk abc123 feat/one`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto trunk abc123 feat/one`"),
+            "{doc}"
+        );
     }
 
     #[test]
@@ -5996,10 +7089,18 @@ mod tests {
         // Merged and pushed is the ordinary end of a branch. Blocking on it
         // would hold the whole restack for a branch nothing rewrites.
         for doc in [
-            restack_doc("softfig", "main", "2026-11-07", &[rb("feat/one", "", "abc", "main")]),
+            restack_doc(
+                "softfig",
+                "main",
+                "2026-11-07",
+                &[rb("feat/one", "", "abc", "main")],
+            ),
             restack_doc("softfig", "main", "2026-11-07", &[]),
         ] {
-            let rule = doc.lines().find(|l| l.starts_with("Never rewrite")).expect("rule");
+            let rule = doc
+                .lines()
+                .find(|l| l.starts_with("Never rewrite"))
+                .expect("rule");
             assert!(rule.contains("leaving out one already merged"), "{doc}");
         }
     }
@@ -6014,12 +7115,23 @@ mod tests {
         let resolution = theirs.path().join("clash");
         std::fs::write(&resolution, "half-resolved").unwrap();
         repo.git(&["branch", "feat/x", &start]);
-        let doc = restack_doc("softfig", "main", "2026-11-07", &[rb("feat/x", "", &start, "main")]);
+        let doc = restack_doc(
+            "softfig",
+            "main",
+            "2026-11-07",
+            &[rb("feat/x", "", &start, "main")],
+        );
 
         resume_restack_doc(&repo, &doc);
 
-        assert!(is_mid_rebase(theirs.path()), "someone else's rebase was aborted\n{doc}");
-        assert_eq!(std::fs::read_to_string(&resolution).unwrap(), "half-resolved");
+        assert!(
+            is_mid_rebase(theirs.path()),
+            "someone else's rebase was aborted\n{doc}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&resolution).unwrap(),
+            "half-resolved"
+        );
     }
 
     #[test]
@@ -6033,11 +7145,19 @@ mod tests {
         assert!(!repo.sh(&format!("git -C {path} rebase -q human-onto")));
         assert!(is_mid_rebase(theirs.path()), "{path}");
         repo.git(&["branch", "feat/x", &start]);
-        let doc = restack_doc("softfig", "main", "2026-11-07", &[rb("feat/x", "", &start, "main")]);
+        let doc = restack_doc(
+            "softfig",
+            "main",
+            "2026-11-07",
+            &[rb("feat/x", "", &start, "main")],
+        );
 
         resume_restack_doc(&repo, &doc);
 
-        assert!(is_mid_rebase(theirs.path()), "a detached rebase was aborted\n{doc}");
+        assert!(
+            is_mid_rebase(theirs.path()),
+            "a detached rebase was aborted\n{doc}"
+        );
     }
 
     #[test]
@@ -6046,7 +7166,12 @@ mod tests {
         let start = repo.tip("main");
         let dead = repo.linked_mid_rebase("feat/x");
         let tip = repo.tip("feat/x");
-        let doc = restack_doc("softfig", "main", "2026-11-07", &[rb("feat/x", "", &start, "main")]);
+        let doc = restack_doc(
+            "softfig",
+            "main",
+            "2026-11-07",
+            &[rb("feat/x", "", &start, "main")],
+        );
 
         resume_restack_doc(&repo, &doc);
 
@@ -6077,7 +7202,11 @@ mod tests {
         let listing = repo.git(&["worktree", "list", "--porcelain"]);
         assert!(!listing.contains("refs/heads/feat/"), "{listing}\n{doc}");
         assert_eq!(listing.matches("worktree ").count(), 1, "{listing}\n{doc}");
-        assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]), "main", "{doc}");
+        assert_eq!(
+            repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]),
+            "main",
+            "{doc}"
+        );
         let wip = std::fs::read_to_string(repo.dir.path().join("wip")).unwrap();
         assert_eq!(wip, "uncommitted", "{doc}");
     }
@@ -6092,7 +7221,12 @@ mod tests {
         let path = linked.path().to_str().unwrap();
         repo.git(&["worktree", "add", "-q", "--force", path, "feat/a"]);
         let holder = repo.holder("feat/a").expect("held");
-        let doc = restack_doc("softfig", "main", "2026-11-07", &[rb("feat/a", "", &rows[0].base, "main")]);
+        let doc = restack_doc(
+            "softfig",
+            "main",
+            "2026-11-07",
+            &[rb("feat/a", "", &rows[0].base, "main")],
+        );
 
         follow_restack_doc(&repo, &doc, usize::MAX);
 
@@ -6109,12 +7243,20 @@ mod tests {
         repo.git(&["add", "a"]);
         repo.git(&["commit", "-qm", "fix"]);
         let tip = repo.tip("feat/a");
-        let doc = restack_doc("softfig", "main", "2026-11-07", &[rb("feat/a", "", &rows[0].base, "main")]);
+        let doc = restack_doc(
+            "softfig",
+            "main",
+            "2026-11-07",
+            &[rb("feat/a", "", &rows[0].base, "main")],
+        );
 
         // The first session stops on the conflict and dies there.
         let scratch = scratch_of(&repo, &doc);
         repo.git(&["worktree", "add", "-q", "--detach", &scratch, "feat/a"]);
-        let rebase = format!("git -C {scratch} rebase -q --onto main {} feat/a", rows[0].base);
+        let rebase = format!(
+            "git -C {scratch} rebase -q --onto main {} feat/a",
+            rows[0].base
+        );
         assert!(!repo.sh(&rebase), "the rebase must stop on its conflict");
 
         resume_restack_doc(&repo, &doc);
@@ -6132,7 +7274,12 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(daemon, &inner);
         let qs = load_queue_state(&wt, &inner).unwrap().unwrap();
-        qs.queue.model.entries.into_iter().filter(|e| e.kind == EntryKind::Restack).collect()
+        qs.queue
+            .model
+            .entries
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::Restack)
+            .collect()
     }
 
     /// The doc of the project's first restack, numbered `001`.
@@ -6144,12 +7291,17 @@ mod tests {
     }
 
     fn add_hand_restack(daemon: &Daemon) -> Result<QueueAddEntryReply, (ErrorKind, String)> {
-        add_entry(daemon, serde_json::json!({ "kind": "restack", "project": "softfig" }))
+        add_entry(
+            daemon,
+            serde_json::json!({ "kind": "restack", "project": "softfig" }),
+        )
     }
 
     fn step_count(doc: &str, branch: &str) -> usize {
         let tail = format!(" {branch}`");
-        doc.lines().filter(|l| l.starts_with("- `git rebase") && l.ends_with(&tail)).count()
+        doc.lines()
+            .filter(|l| l.starts_with("- `git rebase") && l.ends_with(&tail))
+            .count()
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -6161,9 +7313,12 @@ mod tests {
     fn run_enqueue(daemon: &Daemon, how: Enqueue) {
         match how {
             Enqueue::Drop(id) => {
-                drop_entry(daemon, serde_json::json!({ "id": id, "reason": "abandoned" }))
-                    .map(|_| ())
-                    .expect("drop");
+                drop_entry(
+                    daemon,
+                    serde_json::json!({ "id": id, "reason": "abandoned" }),
+                )
+                .map(|_| ())
+                .expect("drop");
             }
             Enqueue::Hand => {
                 add_hand_restack(daemon).expect("hand restack");
@@ -6197,8 +7352,16 @@ mod tests {
             let doc = first_restack_doc(&daemon);
             assert_eq!(step_count(&doc, "feat/c"), 1, "{order:?}\n{doc}");
             assert_eq!(step_count(&doc, "feat/d"), 1, "{order:?}\n{doc}");
-            assert_eq!(step_count(&doc, "feat/m"), 0, "dropped work is not rebased\n{doc}");
-            assert_eq!(step_count(&doc, "feat/n"), 0, "dropped work is not rebased\n{doc}");
+            assert_eq!(
+                step_count(&doc, "feat/m"),
+                0,
+                "dropped work is not rebased\n{doc}"
+            );
+            assert_eq!(
+                step_count(&doc, "feat/n"),
+                0,
+                "dropped work is not rebased\n{doc}"
+            );
 
             follow_restack_doc(&repo, &doc, usize::MAX);
             assert_eq!(repo.subjects("feat/c"), ["root", "c"], "{order:?}\n{doc}");
@@ -6222,7 +7385,11 @@ mod tests {
             let doc = first_restack_doc(&daemon);
             follow_restack_doc(&repo, &doc, usize::MAX);
             assert_eq!(repo.subjects("feat/c"), ["root", "c"], "{order:?}\n{doc}");
-            assert_eq!(repo.subjects("feat/d"), ["root", "c", "d"], "{order:?}\n{doc}");
+            assert_eq!(
+                repo.subjects("feat/d"),
+                ["root", "c", "d"],
+                "{order:?}\n{doc}"
+            );
         }
     }
 
@@ -6271,8 +7438,8 @@ mod tests {
 
             // A drop's steps exist only in this write: it cannot land and leave
             // them out, so it is refused and the human drops again afterwards.
-            let err = drop_entry(&daemon, serde_json::json!({ "id": "m", "reason": "x" }))
-                .unwrap_err();
+            let err =
+                drop_entry(&daemon, serde_json::json!({ "id": "m", "reason": "x" })).unwrap_err();
             assert!(err.1.starts_with("started: '001'"), "{status:?}: {err:?}");
             let err = add_hand_restack(&daemon).unwrap_err();
             assert!(err.1.starts_with("started: '001'"), "{status:?}: {err:?}");
@@ -6296,13 +7463,20 @@ mod tests {
             let daemon = unlocked(garden.path());
             seed_queue(&daemon, vec![project()], rows, None);
             run_enqueue(&daemon, Enqueue::Drop("m"));
-            queue_update_entry(&daemon, serde_json::json!({ "id": "001", "status": status }))
-                .expect("park the row");
+            queue_update_entry(
+                &daemon,
+                serde_json::json!({ "id": "001", "status": status }),
+            )
+            .expect("park the row");
 
             run_enqueue(&daemon, Enqueue::Drop("n"));
             let restacks = restack_rows(&daemon);
             assert_eq!(restacks.len(), 1, "{status}: {restacks:?}");
-            assert_eq!(restacks[0].status.to_string(), status, "the merge keeps the status");
+            assert_eq!(
+                restacks[0].status.to_string(),
+                status,
+                "the merge keeps the status"
+            );
             let doc = first_restack_doc(&daemon);
             assert_eq!(step_count(&doc, "feat/c"), 1, "{doc}");
             assert_eq!(step_count(&doc, "feat/d"), 1, "{doc}");
@@ -6336,7 +7510,10 @@ mod tests {
         run_enqueue(&daemon, Enqueue::Drop("n"));
         let doc = first_restack_doc(&daemon);
         assert_eq!(step_count(&doc, "feat/d"), 1, "{doc}");
-        assert!(doc.contains("## Sessions\n\n- 2026-11-07 stamped by keeperd"), "{doc}");
+        assert!(
+            doc.contains("## Sessions\n\n- 2026-11-07 stamped by keeperd"),
+            "{doc}"
+        );
         assert_eq!(doc.matches("## Gate").count(), 1, "{doc}");
     }
 
@@ -6355,12 +7532,22 @@ mod tests {
         assert_eq!(commit_count(&daemon), before);
 
         let merged = enqueue_restack(&daemon, "softfig", vec![one, two]).expect("merge");
-        assert_eq!(merged.id.as_deref(), Some("001"), "the live row, not a sibling");
+        assert_eq!(
+            merged.id.as_deref(),
+            Some("001"),
+            "the live row, not a sibling"
+        );
         assert_eq!(commit_count(&daemon), before + 1);
         assert_eq!(restack_rows(&daemon).len(), 1);
         let doc = first_restack_doc(&daemon);
-        assert!(doc.contains("- `git rebase --onto main abc123 feat/one`"), "{doc}");
-        assert!(doc.contains("- `git rebase --onto feat/one def456 feat/two`"), "{doc}");
+        assert!(
+            doc.contains("- `git rebase --onto main abc123 feat/one`"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("- `git rebase --onto feat/one def456 feat/two`"),
+            "{doc}"
+        );
     }
 
     #[test]
@@ -6425,11 +7612,16 @@ mod tests {
         for id in dropped {
             run_enqueue(&daemon, Enqueue::Drop(id));
         }
-        drop_entry(&daemon, serde_json::json!({ "id": "001", "reason": "not now" }))
-            .expect("drop the restack row");
+        drop_entry(
+            &daemon,
+            serde_json::json!({ "id": "001", "reason": "not now" }),
+        )
+        .expect("drop the restack row");
         let path = add_hand_restack(&daemon).expect("hand restack").path;
         let inner = daemon.inner.lock().unwrap();
-        WorkTree::new(&daemon, &inner).read_to_string(&path).expect("restack doc")
+        WorkTree::new(&daemon, &inner)
+            .read_to_string(&path)
+            .expect("restack doc")
     }
 
     #[test]
@@ -6461,7 +7653,11 @@ mod tests {
             let doc = hand_restack_with_the_drops_row_gone(rows, &order);
             follow_restack_doc(&repo, &doc, usize::MAX);
             assert_eq!(repo.subjects("feat/c"), ["root", "c"], "{order:?}\n{doc}");
-            assert_eq!(repo.subjects("feat/d"), ["root", "c", "d"], "{order:?}\n{doc}");
+            assert_eq!(
+                repo.subjects("feat/d"),
+                ["root", "c", "d"],
+                "{order:?}\n{doc}"
+            );
         }
     }
 
@@ -6495,7 +7691,10 @@ mod tests {
         let stack = [rb("feat/g", "", "feat/m", "")];
         let doc = restack_doc("softfig", "main", "2026-11-07", &stack);
         assert!(!doc.contains("--onto  "), "{doc}");
-        assert!(doc.contains("- `feat/g`: nothing is recorded to rebase it onto"), "{doc}");
+        assert!(
+            doc.contains("- `feat/g`: nothing is recorded to rebase it onto"),
+            "{doc}"
+        );
 
         let read = stack_of_doc(&doc);
         assert_eq!(read, [rb("feat/g", "main", "feat/m", "")], "{doc}");

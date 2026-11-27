@@ -79,9 +79,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use softfig_ipc::agents;
 use softfig_ipc::depth::{DepthConfig, Harness, Switches};
-use softfig_ipc::opencode::{context, file_ref, floor, Context, Floor, MemoryPolicy, Posture};
+use softfig_ipc::opencode::{Context, Floor, MemoryPolicy, Posture, context, file_ref, floor};
 
-use crate::preapproval::{agent_paths, validate_agent_id, write_file, AgentPaths, GenError};
+use crate::preapproval::{AgentPaths, GenError, agent_paths, validate_agent_id, write_file};
 
 /// opencode's agent `mode` for a fleet member: `primary`, the same mode the
 /// interactive `softfig-loop` agent uses — the member IS the session, not a
@@ -340,7 +340,11 @@ mod tests {
         let agents = tmp.path().join("softfig/growlight/agents");
         let paths = pre(&agents).generate(agent, None).expect("generates");
         let raw = fs::read_to_string(&paths.opencode_config).unwrap();
-        (serde_json::from_str(&raw).expect("emitted JSON parses"), paths, tmp)
+        (
+            serde_json::from_str(&raw).expect("emitted JSON parses"),
+            paths,
+            tmp,
+        )
     }
 
     fn agent_block<'a>(v: &'a Value, agent: &str) -> &'a Value {
@@ -353,7 +357,14 @@ mod tests {
             .as_array()
             .expect("top-level permissions is an array")
             .iter()
-            .map(|r| format!("{} {} {}", r["action"].as_str().unwrap(), r["resource"].as_str().unwrap(), r["effect"].as_str().unwrap()))
+            .map(|r| {
+                format!(
+                    "{} {} {}",
+                    r["action"].as_str().unwrap(),
+                    r["resource"].as_str().unwrap(),
+                    r["effect"].as_str().unwrap()
+                )
+            })
             .collect()
     }
 
@@ -417,7 +428,10 @@ mod tests {
             assert!(agent.get(v1).is_none(), "v1 agent key `{v1}`: {agent}");
         }
         assert!(v["mcp"]["softfig-mcp"].is_null(), "v1 mcp shape: {v}");
-        assert!(v["mcp"]["servers"]["softfig-mcp"].get("enabled").is_none(), "v1 `enabled`: {v}");
+        assert!(
+            v["mcp"]["servers"]["softfig-mcp"].get("enabled").is_none(),
+            "v1 `enabled`: {v}"
+        );
     }
 
     #[test]
@@ -457,14 +471,24 @@ mod tests {
 
     impl Garden {
         fn new(with_files: bool) -> Self {
-            let g = Self { tmp: tempfile::tempdir().unwrap() };
+            let g = Self {
+                tmp: tempfile::tempdir().unwrap(),
+            };
             fs::create_dir_all(g.root().join("growlight")).unwrap();
             if with_files {
-                for f in ["CLAUDE.md", "growlight/memory-read.md", "growlight/memory-write.md"] {
+                for f in [
+                    "CLAUDE.md",
+                    "growlight/memory-read.md",
+                    "growlight/memory-write.md",
+                ] {
                     fs::write(g.root().join(f), "x\n").unwrap();
                 }
                 fs::create_dir_all(g.memory_dir()).unwrap();
-                fs::write(g.memory_dir().join("MEMORY.md"), "- [a](a.md) — index-line-marker\n").unwrap();
+                fs::write(
+                    g.memory_dir().join("MEMORY.md"),
+                    "- [a](a.md) — index-line-marker\n",
+                )
+                .unwrap();
             }
             g
         }
@@ -502,20 +526,31 @@ mod tests {
         let g = Garden::new(true);
         let system = g.system("a");
         let at = |needle: &str| {
-            system.find(needle).unwrap_or_else(|| panic!("missing {needle:?} in {system}"))
+            system
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in {system}"))
         };
         let refs = [
-            format!("{{file:{}}}", g.root().join("growlight/protocol-fleet.md").display()),
+            format!(
+                "{{file:{}}}",
+                g.root().join("growlight/protocol-fleet.md").display()
+            ),
             "STEP 0".to_string(),
             format!("{{file:{}}}", g.root().join("CLAUDE.md").display()),
-            format!("{{file:{}}}", g.root().join("growlight/memory-read.md").display()),
+            format!(
+                "{{file:{}}}",
+                g.root().join("growlight/memory-read.md").display()
+            ),
             format!("{{file:{}}}", g.memory_dir().join("MEMORY.md").display()),
         ];
         // All by reference (house rule 1), in boot order: the protocol and step 0
         // stay first, then the map, the memory rules, and the index.
         let order: Vec<usize> = refs.iter().map(|r| at(r)).collect();
         assert!(order.is_sorted(), "{order:?} in {system}");
-        assert!(!system.contains("index-line-marker"), "the index is referenced, never copied: {system}");
+        assert!(
+            !system.contains("index-line-marker"),
+            "the index is referenced, never copied: {system}"
+        );
         // The memory dir is the one Claude Code itself uses for this garden.
         assert!(g.memory_dir().ends_with(format!(
             "projects/{}/memory",
@@ -549,13 +584,21 @@ mod tests {
         assert!(!reads_denied(&qwen));
         // Another model, or none, keeps the compiled defaults.
         for other in [config(Some("deepseek/deepseek-flash")), config(None)] {
-            assert!(other["mcp"]["servers"]["softfig-mcp"].get("codemode").is_none());
+            assert!(
+                other["mcp"]["servers"]["softfig-mcp"]
+                    .get("codemode")
+                    .is_none()
+            );
             assert!(reads_denied(&other));
         }
 
         // A typo falls back to the defaults, every guard on, rather than hold the
         // fleet.
-        fs::write(g.root().join("config/growlight.toml"), "[depth]\nwrite_gaurd = 1\n").unwrap();
+        fs::write(
+            g.root().join("config/growlight.toml"),
+            "[depth]\nwrite_gaurd = 1\n",
+        )
+        .unwrap();
         let v = config(Some("llm-router/qwen3.6-mtp-96k"));
         assert!(reads_denied(&v));
         assert_eq!(v["compaction"]["auto"], false);
@@ -596,9 +639,15 @@ mod tests {
             "/home/u/.claude",
             "/home/u/.local/share/opencode",
         );
-        let err = g.generate("a1", None).expect_err("a `}` would cut the {file:} short");
+        let err = g
+            .generate("a1", None)
+            .expect_err("a `}` would cut the {file:} short");
         assert!(matches!(err, GenError::Context(_)), "{err}");
-        assert!(err.to_string().starts_with("opencode session context: protocol "), "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("opencode session context: protocol "),
+            "{err}"
+        );
         assert!(!agents.exists(), "no member dir is left behind");
     }
 
@@ -633,7 +682,11 @@ mod tests {
             // The rest of the config keeps its shape: the same top-level keys.
             let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
             keys.sort_unstable();
-            assert_eq!(keys, ["$schema", "agents", "compaction", "mcp", "permissions"], "{agent}");
+            assert_eq!(
+                keys,
+                ["$schema", "agents", "compaction", "mcp", "permissions"],
+                "{agent}"
+            );
         }
     }
 
@@ -643,8 +696,14 @@ mod tests {
         // key here would be dead config that reads as if it pinned the member.
         // The model is argv's job (`opencode_backend::ModelSelection`).
         let (v, _paths, _tmp) = generated("a");
-        assert!(agent_block(&v, "a").get("model").is_none(), "no agent model: {v}");
-        assert!(agent_block(&v, "a").get("variant").is_none(), "no agent variant: {v}");
+        assert!(
+            agent_block(&v, "a").get("model").is_none(),
+            "no agent model: {v}"
+        );
+        assert!(
+            agent_block(&v, "a").get("variant").is_none(),
+            "no agent variant: {v}"
+        );
         assert!(v.get("model").is_none(), "no top-level model either: {v}");
     }
 
@@ -652,9 +711,7 @@ mod tests {
     fn generate_writes_into_the_runtime_namespace_under_the_member_id() {
         let tmp = tempfile::tempdir().unwrap();
         let agents = tmp.path().join("softfig/growlight/agents");
-        let paths = pre(&agents)
-            .generate("builder", None)
-            .expect("generates");
+        let paths = pre(&agents).generate("builder", None).expect("generates");
 
         assert_eq!(paths.dir, agents.join("builder"));
         assert_eq!(paths.opencode_config, agents.join("builder/opencode.json"));
@@ -663,7 +720,10 @@ mod tests {
         // baton, and the `--agent` the argv passes.
         let v: Value =
             serde_json::from_str(&fs::read_to_string(&paths.opencode_config).unwrap()).unwrap();
-        assert!(v["agents"]["builder"].is_object(), "agents.<id> is the member id");
+        assert!(
+            v["agents"]["builder"].is_object(),
+            "agents.<id> is the member id"
+        );
         assert_eq!(v["agents"]["builder"]["mode"], AGENT_MODE);
         // The claude files are a different generator's job — this one writes one file.
         assert!(!paths.loop_settings.exists(), "no claude loop.json");
@@ -687,10 +747,7 @@ mod tests {
         let g = pre(&tmp.path().join("agents"));
         for bad in ["", ".", "..", "a/b", "../escape", "x\0y"] {
             assert!(
-                matches!(
-                    g.generate(bad, None),
-                    Err(GenError::BadAgentId(_))
-                ),
+                matches!(g.generate(bad, None), Err(GenError::BadAgentId(_))),
                 "an unsafe id {bad:?} is rejected, not written",
             );
         }
@@ -711,10 +768,7 @@ mod tests {
             "/home/u/.local/share/opencode",
         );
         assert!(
-            matches!(
-                g.generate("a1", None),
-                Err(GenError::ClaudeDir(_))
-            ),
+            matches!(g.generate("a1", None), Err(GenError::ClaudeDir(_))),
             "a target under ~/.claude is refused, not written",
         );
         assert!(!claude.exists(), "nothing was created under ~/.claude");
@@ -736,10 +790,13 @@ mod tests {
             "/home/u/.claude",
             "/home/u/.local/share/opencode",
         );
-        let err = g.generate("a1", None).expect_err("a relative floor root is refused");
+        let err = g
+            .generate("a1", None)
+            .expect_err("a relative floor root is refused");
         assert!(matches!(err, GenError::Floor(_)), "{err}");
         assert!(
-            err.to_string().starts_with("opencode permission floor: runtime_root growlight is not absolute"),
+            err.to_string()
+                .starts_with("opencode permission floor: runtime_root growlight is not absolute"),
             "the operator alert names the field and the reason: {err}",
         );
         assert!(!agents.exists(), "no member dir is left behind");
@@ -753,10 +810,7 @@ mod tests {
         fs::write(&blocker, b"x").unwrap();
         let g = pre(&blocker);
         assert!(
-            matches!(
-                g.generate("a1", None),
-                Err(GenError::Io { .. })
-            ),
+            matches!(g.generate("a1", None), Err(GenError::Io { .. })),
             "an un-creatable dir fails closed",
         );
     }

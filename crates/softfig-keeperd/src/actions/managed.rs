@@ -76,7 +76,11 @@ pub fn spans_of(lines: &[&str]) -> Vec<Span> {
             i += 1;
             continue;
         };
-        out.push(Span { tag, open: i, close: j });
+        out.push(Span {
+            tag,
+            open: i,
+            close: j,
+        });
         i = j + 1;
     }
     out
@@ -98,7 +102,12 @@ pub fn prose_len(content: &str) -> usize {
     let lines: Vec<&str> = content.split('\n').collect();
     let managed: usize = spans_of(&lines)
         .iter()
-        .map(|s| lines[s.open..=s.close].iter().map(|l| l.len() + 1).sum::<usize>())
+        .map(|s| {
+            lines[s.open..=s.close]
+                .iter()
+                .map(|l| l.len() + 1)
+                .sum::<usize>()
+        })
         .sum();
     content.len().saturating_sub(managed)
 }
@@ -355,8 +364,14 @@ mod tests {
 
     #[test]
     fn open_tag_matches_open_markers_only() {
-        assert_eq!(open_tag("<!-- softfig:index notes -->").as_deref(), Some("index notes"));
-        assert_eq!(open_tag("  <!-- softfig:queue -->  ").as_deref(), Some("queue"));
+        assert_eq!(
+            open_tag("<!-- softfig:index notes -->").as_deref(),
+            Some("index notes")
+        );
+        assert_eq!(
+            open_tag("  <!-- softfig:queue -->  ").as_deref(),
+            Some("queue")
+        );
         assert_eq!(open_tag("<!-- /softfig:index notes -->"), None);
         assert_eq!(open_tag("<!-- softfig: -->"), None);
         assert_eq!(open_tag("prose <!-- softfig:index notes --> inline"), None);
@@ -368,11 +383,20 @@ mod tests {
         //        7 "", 8 close, 9 ""
         let doc = "# T\n\nbody\n\n<!-- softfig:index notes -->\n\n| # |\n\n<!-- /softfig:index notes -->\n";
         // Full containment of the region.
-        assert_eq!(overlapping_region(doc, 3, 9).as_deref(), Some("index notes"));
+        assert_eq!(
+            overlapping_region(doc, 3, 9).as_deref(),
+            Some("index notes")
+        );
         // Top-edge partial overlap.
-        assert_eq!(overlapping_region(doc, 2, 5).as_deref(), Some("index notes"));
+        assert_eq!(
+            overlapping_region(doc, 2, 5).as_deref(),
+            Some("index notes")
+        );
         // Bottom-edge partial overlap (deletes the close marker line).
-        assert_eq!(overlapping_region(doc, 8, 10).as_deref(), Some("index notes"));
+        assert_eq!(
+            overlapping_region(doc, 8, 10).as_deref(),
+            Some("index notes")
+        );
         // Clear of the region.
         assert_eq!(overlapping_region(doc, 0, 3), None);
         // Adjacent-but-disjoint ranges don't count.

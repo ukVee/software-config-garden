@@ -4,13 +4,13 @@
 //! passphrase-derived keys (the self-path and the recovery path). Bulk blob
 //! crypto uses M directly, not K.
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use rand::RngCore;
-use zeroize::{Zeroizing, ZeroizeOnDrop};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, VaultError};
-use crate::params::{Argon2Params, AEAD_NONCE_LEN, AEAD_TAG_LEN, KEK_SALT_LEN, KEY_LEN};
+use crate::params::{AEAD_NONCE_LEN, AEAD_TAG_LEN, Argon2Params, KEK_SALT_LEN, KEY_LEN};
 use crate::rewrap::MAX_CALIBRATED_M_COST;
 
 /// Key-encryption-key. Owned by an unlocked session; zeroed on drop.
@@ -204,12 +204,13 @@ pub struct WrappingParams {
 /// Reads the header only. Opens nothing, so it stays usable on a locked vault.
 pub fn wrapping_params(wrapped: &[u8], fallback: &Argon2Params) -> WrappingParams {
     if is_v2(wrapped)
-        && let Ok(params) = decode_v2_header(wrapped) {
-            return WrappingParams {
-                params,
-                embedded: true,
-            };
-        }
+        && let Ok(params) = decode_v2_header(wrapped)
+    {
+        return WrappingParams {
+            params,
+            embedded: true,
+        };
+    }
     WrappingParams {
         params: *fallback,
         embedded: false,
@@ -450,7 +451,10 @@ mod tests {
         let kek = Kek::generate();
         for _ in 0..8 {
             let blob = v1_blob(b"pw", &kek, &fast());
-            assert_eq!(blob.len(), KEK_SALT_LEN + AEAD_NONCE_LEN + KEY_LEN + AEAD_TAG_LEN);
+            assert_eq!(
+                blob.len(),
+                KEK_SALT_LEN + AEAD_NONCE_LEN + KEY_LEN + AEAD_TAG_LEN
+            );
             assert!(!is_v2(&blob));
         }
     }
@@ -483,7 +487,8 @@ mod tests {
     #[test]
     fn editing_the_embedded_costs_is_an_authentication_failure() {
         let kek = Kek::generate();
-        let mut blob = wrap_kek_under_passphrase(b"pw", &kek, &fast(), aad::KEK_SELF).expect("wrap");
+        let mut blob =
+            wrap_kek_under_passphrase(b"pw", &kek, &fast(), aad::KEK_SELF).expect("wrap");
         // Rewrite m_cost in the header to the same value the derivation would
         // have used anyway if the header were not authenticated...
         blob[5..9].copy_from_slice(&16u32.to_be_bytes());
@@ -496,7 +501,8 @@ mod tests {
     #[test]
     fn an_unknown_wrapping_version_is_refused_rather_than_read_as_v1() {
         let kek = Kek::generate();
-        let mut blob = wrap_kek_under_passphrase(b"pw", &kek, &fast(), aad::KEK_SELF).expect("wrap");
+        let mut blob =
+            wrap_kek_under_passphrase(b"pw", &kek, &fast(), aad::KEK_SELF).expect("wrap");
         blob[4] = 9;
         // A blob from a newer soft-fig must say so, not masquerade as a bad
         // passphrase and send someone re-typing a passphrase that was right.

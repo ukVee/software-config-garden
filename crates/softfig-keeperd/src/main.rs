@@ -83,9 +83,7 @@ fn main() -> anyhow::Result<()> {
         .name("keeperd-signal".into())
         .spawn(move || {
             if let Some(sig) = signals.forever().next() {
-                eprintln!(
-                    "softfig-keeperd: caught signal {sig}; unmounting + shutting down"
-                );
+                eprintln!("softfig-keeperd: caught signal {sig}; unmounting + shutting down");
                 shutdown_daemon.request_shutdown();
             }
         })?;

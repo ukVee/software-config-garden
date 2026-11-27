@@ -46,8 +46,8 @@
 //! bit set only for master ids ≥ 128 (unreachable in practice — ids are
 //! small rotation counters).
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -114,7 +114,14 @@ pub fn read_key_id(blob_file: &[u8]) -> Result<String> {
 pub fn encrypt_blob(key_id: &str, s: &[u8; KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>> {
     let nonce = keyed_nonce(s, plaintext);
     let per_blob_key = derive_per_blob_key(s, &nonce);
-    seal(SHARED_BLOB_MARKER, key_id, &nonce, &per_blob_key, SHARED_BLOB_AAD, plaintext)
+    seal(
+        SHARED_BLOB_MARKER,
+        key_id,
+        &nonce,
+        &per_blob_key,
+        SHARED_BLOB_AAD,
+        plaintext,
+    )
 }
 
 /// Decrypt a shared-chain blob under the supplied `S`. The caller resolves
@@ -207,7 +214,9 @@ fn decrypt_under_subkey(subkey: &LayerBKey, blob_file: &[u8]) -> Result<Vec<u8>>
 
 /// Validate + split a `len(u8) || key_id || rest` header (after the marker).
 fn split_key_id(after_marker: &[u8]) -> Result<(&str, &[u8])> {
-    let (&len, rest) = after_marker.split_first().ok_or(VaultError::MalformedBlob)?;
+    let (&len, rest) = after_marker
+        .split_first()
+        .ok_or(VaultError::MalformedBlob)?;
     let len = len as usize;
     if len == 0 || len > MAX_KEY_ID_LEN || rest.len() < len {
         return Err(VaultError::MalformedBlob);
@@ -276,10 +285,7 @@ fn unseal(
 ) -> Result<Vec<u8>> {
     let cipher = XChaCha20Poly1305::new(key.as_ref().into());
     cipher
-        .decrypt(
-            nonce.into(),
-            Payload { msg: body, aad },
-        )
+        .decrypt(nonce.into(), Payload { msg: body, aad })
         .map_err(|_| VaultError::AuthFailed)
 }
 
@@ -351,7 +357,10 @@ mod tests {
         // byte-identical blob_files → identical BLAKE3 addresses.
         let s = s_a();
         let pt = b"identical on every member";
-        assert_eq!(encrypt_blob(ID, &s, pt).unwrap(), encrypt_blob(ID, &s, pt).unwrap());
+        assert_eq!(
+            encrypt_blob(ID, &s, pt).unwrap(),
+            encrypt_blob(ID, &s, pt).unwrap()
+        );
         let lb1 = encrypt_layer_b(ID, &s, "proj/secrets.toml", pt).unwrap();
         let lb2 = encrypt_layer_b(ID, &s, "proj/secrets.toml", pt).unwrap();
         assert_eq!(lb1, lb2);
@@ -363,7 +372,10 @@ mod tests {
         let ct_a = encrypt_blob(ID, &s_a(), pt).unwrap();
         let ct_b = encrypt_blob(ID, &s_b(), pt).unwrap();
         assert_ne!(ct_a, ct_b);
-        assert!(matches!(decrypt_blob(&s_b(), &ct_a), Err(VaultError::AuthFailed)));
+        assert!(matches!(
+            decrypt_blob(&s_b(), &ct_a),
+            Err(VaultError::AuthFailed)
+        ));
     }
 
     #[test]
@@ -386,7 +398,10 @@ mod tests {
         let s = s_a();
         let pt = b"region secret";
         let ct = encrypt_region(ID, &s, "proj/notes.md", "alpha", pt).unwrap();
-        assert_eq!(decrypt_region(&s, "proj/notes.md", "alpha", &ct).unwrap(), pt);
+        assert_eq!(
+            decrypt_region(&s, "proj/notes.md", "alpha", &ct).unwrap(),
+            pt
+        );
         // Wrong id, wrong path, or the whole-file subkey all fail.
         assert!(decrypt_region(&s, "proj/notes.md", "beta", &ct).is_err());
         assert!(decrypt_region(&s, "proj/x.md", "alpha", &ct).is_err());
@@ -415,8 +430,14 @@ mod tests {
     fn malformed_headers_are_rejected() {
         let s = s_a();
         // Not a shared marker at all.
-        assert!(matches!(read_key_id(b"\x01\x00"), Err(VaultError::MalformedBlob)));
-        assert!(matches!(decrypt_blob(&s, b""), Err(VaultError::MalformedBlob)));
+        assert!(matches!(
+            read_key_id(b"\x01\x00"),
+            Err(VaultError::MalformedBlob)
+        ));
+        assert!(matches!(
+            decrypt_blob(&s, b""),
+            Err(VaultError::MalformedBlob)
+        ));
         // Marker but truncated before/inside the id.
         assert!(matches!(
             read_key_id(&[SHARED_BLOB_MARKER]),
@@ -439,7 +460,10 @@ mod tests {
         // Truncated nonce after a valid id.
         let mut short = vec![SHARED_BLOB_MARKER, 1, b'x', 0, 0];
         short.truncate(4);
-        assert!(matches!(decrypt_blob(&s, &short), Err(VaultError::MalformedBlob)));
+        assert!(matches!(
+            decrypt_blob(&s, &short),
+            Err(VaultError::MalformedBlob)
+        ));
         // Oversized key_id refused at seal time too.
         let long_id = "x".repeat(65);
         assert!(encrypt_blob(&long_id, &s, b"p").is_err());

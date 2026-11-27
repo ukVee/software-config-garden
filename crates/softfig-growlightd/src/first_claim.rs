@@ -58,7 +58,11 @@ pub enum FirstClaimError {
          set-repo {project} <repo>`), or move the entry to a project whose repo \
          is one (`softfig growlight queue repair {entry} --project <project>`)"
     )]
-    NotARepo { entry: String, project: String, repo: std::path::PathBuf },
+    NotARepo {
+        entry: String,
+        project: String,
+        repo: std::path::PathBuf,
+    },
     #[error(transparent)]
     Git(#[from] git_stack::GitError),
 }
@@ -144,7 +148,9 @@ pub fn first_claim(
                 return Err(git_stack::GitError::NotARepo { repo: path.clone() });
             }
             let parent = parent.as_ref().map(|(id, b)| (id.as_str(), b.as_str()));
-            if let Some(found) = git_stack::existing_branch_base(&repo, &main, &branch, parent, git)? {
+            if let Some(found) =
+                git_stack::existing_branch_base(&repo, &main, &branch, parent, git)?
+            {
                 return Ok(found);
             }
             let stack = if lane == Lane::Urgent {
@@ -298,15 +304,29 @@ mod tests {
         let two_tip = rev_parse(dir.path(), "feat/two");
 
         let entries = vec![
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
-            entry("two", "feat/two", Lane::Normal, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
+            entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
+            entry(
+                "two",
+                "feat/two",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
             // the entry being claimed — never claimed, so not its own candidate
             entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
         ];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.iter().find(|e| e.id == "three").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.branch, "feat/three");
         assert_eq!(fc.parent, "two", "cut from the newest-claimed candidate");
         assert_eq!(fc.base, two_tip, "local base is the cut-from commit");
@@ -320,11 +340,21 @@ mod tests {
         let (elsewhere, _) = seeded_repo();
         let one_tip = rev_parse(dir.path(), "feat/one");
         let repo = dir.path().display().to_string();
-        let mut one =
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z");
+        let mut one = entry(
+            "one",
+            "feat/one",
+            Lane::Normal,
+            EntryStatus::Blocked,
+            "2026-10-01T00:00:00Z",
+        );
         one.project = "mirror".into();
-        let mut other =
-            entry("two", "feat/two", Lane::Normal, EntryStatus::Blocked, "2026-10-02T00:00:00Z");
+        let mut other = entry(
+            "two",
+            "feat/two",
+            Lane::Normal,
+            EntryStatus::Blocked,
+            "2026-10-02T00:00:00Z",
+        );
         other.project = "elsewhere".into();
         let project = |name: &str, repo: &str| ProjectView {
             name: name.into(),
@@ -338,12 +368,21 @@ mod tests {
                 project("mirror", &repo),
                 project("elsewhere", &elsewhere.path().display().to_string()),
             ],
-            vec![one, other, entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, "")],
+            vec![
+                one,
+                other,
+                entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
+            ],
         );
         let claiming = snapshot.entries.iter().find(|e| e.id == "three").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
-        assert_eq!(fc.parent, "one", "the sibling project's branch is the stack top");
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fc.parent, "one",
+            "the sibling project's branch is the stack top"
+        );
         assert_eq!(fc.base, one_tip);
     }
 
@@ -354,14 +393,28 @@ mod tests {
         let (dir, _main) = seeded_repo();
         let one_tip = rev_parse(dir.path(), "feat/one");
         let entries = vec![
-            entry("two", "feat/two", Lane::Urgent, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
+            entry(
+                "two",
+                "feat/two",
+                Lane::Urgent,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
+            entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
             entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
         ];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.iter().find(|e| e.id == "three").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.parent, "one", "the urgent branch is never a parent");
         assert_eq!(fc.base, one_tip);
     }
@@ -370,13 +423,21 @@ mod tests {
     fn a_normal_claim_with_only_an_urgent_branch_live_cuts_from_main() {
         let (dir, main_tip) = seeded_repo();
         let entries = vec![
-            entry("two", "feat/two", Lane::Urgent, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
+            entry(
+                "two",
+                "feat/two",
+                Lane::Urgent,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
             entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
         ];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.iter().find(|e| e.id == "three").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.parent, "", "records no parent");
         assert_eq!(fc.base, main_tip);
     }
@@ -384,8 +445,20 @@ mod tests {
     #[test]
     fn a_remote_normal_claim_skips_an_urgent_branch_too() {
         let entries = vec![
-            entry("two", "feat/two", Lane::Urgent, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
+            entry(
+                "two",
+                "feat/two",
+                Lane::Urgent,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
+            entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
             entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
         ];
         let snapshot = snap(
@@ -399,7 +472,9 @@ mod tests {
         );
         let claiming = snapshot.entries.iter().find(|e| e.id == "three").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.parent, "one");
         assert_eq!(fc.base, "feat/one");
     }
@@ -407,11 +482,19 @@ mod tests {
     #[test]
     fn empty_stack_branches_from_main() {
         let (dir, main_tip) = seeded_repo();
-        let entries = vec![entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, "")];
+        let entries = vec![entry(
+            "three",
+            "feat/three",
+            Lane::Normal,
+            EntryStatus::Queued,
+            "",
+        )];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.first().unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.parent, "", "main has no parent entry");
         assert_eq!(fc.base, main_tip, "branches from main's tip");
         assert!(!fc.existing, "a branch that is not there yet is created");
@@ -424,16 +507,30 @@ mod tests {
     fn an_existing_branch_is_resumed_with_its_real_base() {
         let (dir, main_tip) = seeded_repo();
         // `main` moves on after `feat/one` was cut, as it does for a long-lived branch.
-        sh_git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "main moved"]);
+        sh_git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "main moved"],
+        );
         assert_ne!(rev_parse(dir.path(), "main"), main_tip);
-        let entries = vec![entry("one", "feat/one", Lane::Normal, EntryStatus::Queued, "")];
+        let entries = vec![entry(
+            "one",
+            "feat/one",
+            Lane::Normal,
+            EntryStatus::Queued,
+            "",
+        )];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.first().unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert!(fc.existing);
         assert_eq!(fc.branch, "feat/one");
-        assert_eq!(fc.base, main_tip, "the merge-base with main, not main's moved tip");
+        assert_eq!(
+            fc.base, main_tip,
+            "the merge-base with main, not main's moved tip"
+        );
         assert_eq!(fc.parent, "");
     }
 
@@ -443,7 +540,10 @@ mod tests {
     fn an_existing_branch_with_a_live_parent_is_based_on_the_parent() {
         let (dir, _main) = seeded_repo();
         let one_tip = rev_parse(dir.path(), "feat/one");
-        sh_git(dir.path(), &["checkout", "-q", "-b", "feat/child", "feat/one"]);
+        sh_git(
+            dir.path(),
+            &["checkout", "-q", "-b", "feat/child", "feat/one"],
+        );
         fs::write(dir.path().join("child.txt"), "child\n").unwrap();
         sh_git(dir.path(), &["add", "."]);
         sh_git(dir.path(), &["commit", "-q", "-m", "child"]);
@@ -451,13 +551,21 @@ mod tests {
         let mut child = entry("child", "feat/child", Lane::Normal, EntryStatus::Queued, "");
         child.parent = "one".into();
         let entries = vec![
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
+            entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
             child,
         ];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.iter().find(|e| e.id == "child").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert!(fc.existing);
         assert_eq!(fc.parent, "one");
         assert_eq!(fc.base, one_tip);
@@ -471,15 +579,26 @@ mod tests {
         let mut two = entry("two", "feat/two", Lane::Normal, EntryStatus::Queued, "");
         two.parent = "ghost".into();
         let entries = vec![
-            entry("ghost", "feat/ghost", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
+            entry(
+                "ghost",
+                "feat/ghost",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
             two,
         ];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.iter().find(|e| e.id == "two").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert!(fc.existing);
-        assert_eq!((fc.parent.as_str(), fc.base.as_str()), ("", main_tip.as_str()));
+        assert_eq!(
+            (fc.parent.as_str(), fc.base.as_str()),
+            ("", main_tip.as_str())
+        );
     }
 
     /// A remote project runs no git, so it cannot see an existing branch: its
@@ -493,10 +612,18 @@ mod tests {
                 locality: RepoLocality::Remote,
                 main: "main".into(),
             }],
-            vec![entry("one", "feat/one", Lane::Normal, EntryStatus::Queued, "")],
+            vec![entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Queued,
+                "",
+            )],
         );
         let claiming = snapshot.entries.first().unwrap();
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert!(!fc.existing);
     }
 
@@ -506,7 +633,13 @@ mod tests {
     #[test]
     fn a_project_repo_that_is_not_a_git_repo_is_named() {
         let dir = tempfile::tempdir().unwrap();
-        let entries = vec![entry("089", "fix/089", Lane::Normal, EntryStatus::Queued, "")];
+        let entries = vec![entry(
+            "089",
+            "fix/089",
+            Lane::Normal,
+            EntryStatus::Queued,
+            "",
+        )];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.first().unwrap();
 
@@ -517,11 +650,19 @@ mod tests {
             "{err:?}",
         );
         let text = err.to_string();
-        for want in ["089", "softfig", &dir.path().display().to_string(), "not a git repository"] {
+        for want in [
+            "089",
+            "softfig",
+            &dir.path().display().to_string(),
+            "not a git repository",
+        ] {
             assert!(text.contains(want), "{want:?} missing from {text:?}");
         }
         // Report 171: the text names the two human verbs that repair the row.
-        for want in ["queue project set-repo softfig", "queue repair 089 --project"] {
+        for want in [
+            "queue project set-repo softfig",
+            "queue repair 089 --project",
+        ] {
             assert!(text.contains(want), "{want:?} missing from {text:?}");
         }
     }
@@ -540,14 +681,23 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let entries = vec![entry("089", "fix/089", Lane::Normal, EntryStatus::Queued, "")];
+        let entries = vec![entry(
+            "089",
+            "fix/089",
+            Lane::Normal,
+            EntryStatus::Queued,
+            "",
+        )];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.first().unwrap();
         let probes = ProbeCache::with(std::time::Duration::from_secs(10), &fake);
 
         let err = first_claim(&snapshot, claiming, None, None, &probes).unwrap_err();
         assert!(
-            matches!(&err, FirstClaimError::Git(git_stack::GitError::DubiousOwnership { .. })),
+            matches!(
+                &err,
+                FirstClaimError::Git(git_stack::GitError::DubiousOwnership { .. })
+            ),
             "{err:?}",
         );
         let text = err.to_string();
@@ -563,8 +713,20 @@ mod tests {
         let (dir, _main) = seeded_repo();
         let one_tip = rev_parse(dir.path(), "feat/one");
         let entries = vec![
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
-            entry("ghost", "feat/ghost", Lane::Normal, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
+            entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
+            entry(
+                "ghost",
+                "feat/ghost",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
             entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
         ];
         let snapshot = local_snap(dir.path(), entries);
@@ -584,13 +746,27 @@ mod tests {
         // not cut the branch): urgent skips the stack entirely, so the missing
         // `feat/ghost` is never probed.
         let entries = vec![
-            entry("one", "feat/ghost", Lane::Normal, EntryStatus::Active, "2026-10-01T00:00:00Z"),
-            entry("hotfix", "feat/hotfix", Lane::Urgent, EntryStatus::Queued, ""),
+            entry(
+                "one",
+                "feat/ghost",
+                Lane::Normal,
+                EntryStatus::Active,
+                "2026-10-01T00:00:00Z",
+            ),
+            entry(
+                "hotfix",
+                "feat/hotfix",
+                Lane::Urgent,
+                EntryStatus::Queued,
+                "",
+            ),
         ];
         let snapshot = local_snap(dir.path(), entries);
         let claiming = snapshot.entries.iter().find(|e| e.id == "hotfix").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.parent, "", "urgent branches from main");
         assert_eq!(fc.base, main_tip);
     }
@@ -598,8 +774,20 @@ mod tests {
     #[test]
     fn remote_resolves_by_list_state_and_never_runs_git() {
         let entries = vec![
-            entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z"),
-            entry("two", "feat/two", Lane::Normal, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
+            entry(
+                "one",
+                "feat/one",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-01T00:00:00Z",
+            ),
+            entry(
+                "two",
+                "feat/two",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
             entry("three", "feat/three", Lane::Normal, EntryStatus::Queued, ""),
         ];
         // A remote `host:path` project — `first_claim` must never touch git.
@@ -614,9 +802,14 @@ mod tests {
         );
         let claiming = snapshot.entries.iter().find(|e| e.id == "three").unwrap();
 
-        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap().unwrap();
+        let fc = first_claim(&snapshot, claiming, None, None, &ProbeCache::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(fc.parent, "two", "newest claimed by list state");
-        assert_eq!(fc.base, "feat/two", "remote base is the branch name, not a commit");
+        assert_eq!(
+            fc.base, "feat/two",
+            "remote base is the branch name, not a commit"
+        );
     }
 
     #[test]
@@ -633,6 +826,9 @@ mod tests {
         );
         let claiming = snapshot.entries.first().unwrap();
 
-        assert_eq!(first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap(), None);
+        assert_eq!(
+            first_claim(&snapshot, claiming, None, None, &ProbeCache::new()).unwrap(),
+            None
+        );
     }
 }

@@ -181,7 +181,11 @@ mod tests {
             assert!(agent());
             {
                 let _inner = enter(None, false);
-                assert_eq!(member(), None, "a non-member request inside is a non-member");
+                assert_eq!(
+                    member(),
+                    None,
+                    "a non-member request inside is a non-member"
+                );
                 assert!(!agent(), "a human request inside is not an agent");
             }
             assert_eq!(member().as_deref(), Some("a"));
@@ -195,7 +199,11 @@ mod tests {
     fn the_scope_is_per_thread() {
         let _scope = enter(Some("a".into()), true);
         let other = std::thread::spawn(|| (member(), agent())).join().unwrap();
-        assert_eq!(other, (None, false), "another thread's writes are not this request's");
+        assert_eq!(
+            other,
+            (None, false),
+            "another thread's writes are not this request's"
+        );
     }
 
     const APP: &str = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";
@@ -212,7 +220,10 @@ mod tests {
             Some("oc-1")
         );
         let human = body("wayfire.service");
-        assert_eq!(connection_member(human, body("softfig-keeperd.service")), None);
+        assert_eq!(
+            connection_member(human, body("softfig-keeperd.service")),
+            None
+        );
     }
 
     /// A member running keeperd's own suite starts daemons in its scope: their
@@ -231,15 +242,25 @@ mod tests {
     #[test]
     fn an_unreadable_proc_serves_a_non_member() {
         let gone = || Err(io::Error::from(io::ErrorKind::NotFound));
-        assert_eq!(connection_member(gone(), body("softfig-keeperd.service")), None);
-        assert_eq!(connection_member(body("growlight-agent-qa-1.scope"), gone()), None);
+        assert_eq!(
+            connection_member(gone(), body("softfig-keeperd.service")),
+            None
+        );
+        assert_eq!(
+            connection_member(body("growlight-agent-qa-1.scope"), gone()),
+            None
+        );
     }
 
     #[test]
     fn a_stamp_must_agree_with_the_scope() {
         assert_eq!(resolve(None, None), Ok(None));
         assert_eq!(resolve(Some("a"), None), Ok(Some("a".into())));
-        assert_eq!(resolve(None, Some("qa")), Ok(Some("qa".into())), "an unstamped CLI call");
+        assert_eq!(
+            resolve(None, Some("qa")),
+            Ok(Some("qa".into())),
+            "an unstamped CLI call"
+        );
         assert_eq!(resolve(Some("qa"), Some("qa")), Ok(Some("qa".into())));
         let refused = resolve(Some("other"), Some("qa")).unwrap_err();
         assert!(refused.contains("disagrees"), "{refused}");

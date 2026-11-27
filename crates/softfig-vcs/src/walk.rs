@@ -214,9 +214,7 @@ where
     {
         let entry = entry?;
         let path = entry.path();
-        let relative = path
-            .strip_prefix(root)
-            .expect("walkdir starts under root");
+        let relative = path.strip_prefix(root).expect("walkdir starts under root");
 
         let file_type = entry.file_type();
         if file_type.is_symlink() {
@@ -361,12 +359,16 @@ mod tests {
         // The in-memory plaintext lookup the daemon uses instead of an
         // fs::read(garden_root.join(rel)) of the mount it serves.
         let mut snap = WalkSnapshot::empty();
-        snap.insert_file(Path::new("a.md"), 0o644, b"top".to_vec()).unwrap();
+        snap.insert_file(Path::new("a.md"), 0o644, b"top".to_vec())
+            .unwrap();
         snap.insert_file(Path::new("d/nested.md"), 0o644, b"deep".to_vec())
             .unwrap();
 
         assert_eq!(snap.file_content(Path::new("a.md")), Some(&b"top"[..]));
-        assert_eq!(snap.file_content(Path::new("d/nested.md")), Some(&b"deep"[..]));
+        assert_eq!(
+            snap.file_content(Path::new("d/nested.md")),
+            Some(&b"deep"[..])
+        );
         // A directory node and an absent path both yield None (no panic).
         assert_eq!(snap.file_content(Path::new("d")), None);
         assert_eq!(snap.file_content(Path::new("missing.md")), None);

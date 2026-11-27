@@ -17,7 +17,9 @@
 //! its TOML file exists (§3.4), so nothing v2-shaped appears in a garden
 //! before the first v2 verb creates a file (§11).
 
-use softfig_ipc::queue_v2::{slices_view_file, Entry, Lane, SlicesToml, QueueToml, QUEUE_VIEW_FILE};
+use softfig_ipc::queue_v2::{
+    Entry, Lane, QUEUE_VIEW_FILE, QueueToml, SlicesToml, slices_view_file,
+};
 
 use crate::actions::growlight::queue;
 
@@ -73,9 +75,15 @@ pub fn view_host_stub(tag: &str) -> String {
 pub fn queue_view(queue: &QueueToml) -> String {
     let mut out = String::from(QUEUE_VIEW_NOTE);
     out.push_str("\n\n### Urgent\n\n");
-    lane(&mut out, queue.entries.iter().filter(|e| e.lane == Lane::Urgent));
+    lane(
+        &mut out,
+        queue.entries.iter().filter(|e| e.lane == Lane::Urgent),
+    );
     out.push_str("### Normal\n\n");
-    lane(&mut out, queue.entries.iter().filter(|e| e.lane == Lane::Normal));
+    lane(
+        &mut out,
+        queue.entries.iter().filter(|e| e.lane == Lane::Normal),
+    );
     out
 }
 
@@ -216,7 +224,10 @@ mod tests {
         assert!(body.contains("| x, y |"), "{body}");
         assert!(body.contains("| fix/012 |"), "{body}");
         // A restack has no branch of its own → an em-dash cell.
-        assert!(body.contains("| — | — |"), "empty after + branch render dashes, {body}");
+        assert!(
+            body.contains("| — | — |"),
+            "empty after + branch render dashes, {body}"
+        );
         assert!(body.contains("restack"), "{body}");
         assert!(body.contains("task"), "{body}");
     }
@@ -283,7 +294,10 @@ mod tests {
         let sub = body.find("fid-pam").expect("fid-pam");
         assert!(two < one && one < sub, "rows keep file order: {body}");
         assert!(body.contains("| 1 | slice | 002 | queued | 1 |"), "{body}");
-        assert!(body.contains("| 3 | sub | fid-pam | queued | — |"), "{body}");
+        assert!(
+            body.contains("| 3 | sub | fid-pam | queued | — |"),
+            "{body}"
+        );
         assert!(body.contains("derived from `slices.toml`"));
     }
 

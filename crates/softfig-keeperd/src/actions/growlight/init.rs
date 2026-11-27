@@ -16,22 +16,24 @@
 //! commits) — only the missing pieces are filled, so the action is also
 //! self-healing for a partially-built pillar.
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{GrowlightInitArgs, GrowlightInitReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{GrowlightInitArgs, GrowlightInitReply};
+use softfig_vcs::Intent;
 
-use super::super::{commit_now, WorkTree};
+use super::super::{WorkTree, commit_now};
 use super::paths;
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 use crate::server::err_to_response;
 
 // ---- embedded templates (spec §11: "from embedded templates") ----------
 
 /// The fixed operating contract, injected into every single-agent loop session
 /// (spec §7).
-const PROTOCOL_MD: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/growlight/protocol.md"));
+const PROTOCOL_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../templates/growlight/protocol.md"
+));
 /// The fleet-member variant of the contract — identical through step 6, step 7
 /// does NOT self-pull (the orchestrator owns the queue). growlightd injects this
 /// into every fleet member; the single-agent loop keeps [`PROTOCOL_MD`]
@@ -124,17 +126,32 @@ pub fn growlight_init(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             (paths::pillar_claude(), paths::pillar_claude_stub()),
             (paths::protocol_md(), PROTOCOL_MD.to_string()),
             (paths::protocol_fleet_md(), PROTOCOL_FLEET_MD.to_string()),
-            (paths::protocol_fleet_v2_md(), PROTOCOL_FLEET_V2_MD.to_string()),
+            (
+                paths::protocol_fleet_v2_md(),
+                PROTOCOL_FLEET_V2_MD.to_string(),
+            ),
             (paths::memory_read_md(), MEMORY_READ_MD.to_string()),
             (paths::memory_write_md(), MEMORY_WRITE_MD.to_string()),
             (paths::session_policy_md(), SESSION_POLICY_MD.to_string()),
             (paths::backlog_claude(), paths::backlog_claude_stub()),
             (format!("{}/.seq", paths::tasks_dir()), "0\n".to_string()),
             (paths::baton_log_claude(), paths::baton_log_claude_stub()),
-            (format!("{}/.seq", paths::baton_log_dir()), "0\n".to_string()),
-            (super::reports::reports_claude(), super::reports::reports_claude_stub()),
-            (super::reports::reports_index(), super::reports::reports_index_stub()),
-            (format!("{}/.seq", super::reports::reports_dir()), "0\n".to_string()),
+            (
+                format!("{}/.seq", paths::baton_log_dir()),
+                "0\n".to_string(),
+            ),
+            (
+                super::reports::reports_claude(),
+                super::reports::reports_claude_stub(),
+            ),
+            (
+                super::reports::reports_index(),
+                super::reports::reports_index_stub(),
+            ),
+            (
+                format!("{}/.seq", super::reports::reports_dir()),
+                "0\n".to_string(),
+            ),
         ];
         for (rel, content) in &pillar {
             create_if_absent(&wt, rel, content, &mut created, &mut skipped)?;
@@ -149,16 +166,26 @@ pub fn growlight_init(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             softfig_ipc::GARDEN_CONFIG_DIR,
             softfig_ipc::GROWLIGHT_CONFIG_FILE
         );
-        create_if_absent(&wt, &growlight_toml, GROWLIGHT_TOML, &mut created, &mut skipped)?;
+        create_if_absent(
+            &wt,
+            &growlight_toml,
+            GROWLIGHT_TOML,
+            &mut created,
+            &mut skipped,
+        )?;
 
         // §14 nav wiring — best-effort + idempotent. Each edit is skipped when
         // the doc is absent (a minimal garden), sealed, or already wired.
         wire_nav_doc(&wt, &inner, "CLAUDE.md", &mut nav_wired, |content| {
             let mut doc = content.to_string();
             let mut changed = false;
-            if let Some(new) =
-                nav::insert_after_last_prefixed(&doc, "Top-level map", "- ", "growlight/", MAP_BULLET)
-            {
+            if let Some(new) = nav::insert_after_last_prefixed(
+                &doc,
+                "Top-level map",
+                "- ",
+                "growlight/",
+                MAP_BULLET,
+            ) {
                 doc = new;
                 changed = true;
             }
@@ -357,7 +384,10 @@ mod template_tests {
             );
         }
         // The legacy fleet protocol keeps the `## Branch policy` wording.
-        let legacy = PROTOCOL_FLEET_MD.split_whitespace().collect::<Vec<_>>().join(" ");
+        let legacy = PROTOCOL_FLEET_MD
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(legacy.contains("commit on main only when the item declares no branch policy"));
     }
 
@@ -422,9 +452,7 @@ mod template_tests {
         ] {
             assert!(v.contains(verb), "v2 protocol must name {verb}");
         }
-        assert!(v.contains(
-            "Never edit a `> Model:`, `> Grants:` or `> Worktree:` line"
-        ));
+        assert!(v.contains("Never edit a `> Model:`, `> Grants:` or `> Worktree:` line"));
         assert!(v.contains("Do NOT call `set_item_status`"));
         // V1: a restack never rewrites a branch that tracks an upstream.
         let restack = v
@@ -435,7 +463,10 @@ mod template_tests {
         assert!(restack.contains("git for-each-ref --format='%(upstream)' refs/heads/<branch>"));
         assert!(restack.contains("`growlight_block`, `kind = human`"));
         // The legacy endings §10 replaces are gone from the v2 text.
-        assert!(!v.contains("log_baton"), "v2 protocol must not keep log_baton");
+        assert!(
+            !v.contains("log_baton"),
+            "v2 protocol must not keep log_baton"
+        );
         assert!(
             !v.contains("set status STUCK"),
             "v2 protocol must not keep the legacy STUCK ending"
@@ -484,7 +515,8 @@ mod template_tests {
             );
             // Halting is gated on a vouchable reading, and only on that.
             assert!(
-                step.contains("vouchable 5h reading is >= 85%") && step.contains("vouchable 7d >= 90%"),
+                step.contains("vouchable 5h reading is >= 85%")
+                    && step.contains("vouchable 7d >= 90%"),
                 "{name} §2b must gate the halt thresholds on a vouchable reading",
             );
             assert!(
@@ -564,10 +596,11 @@ mod nav {
                 continue;
             }
             if let Some((level, text)) = atx(line)
-                && text == heading {
-                    start = Some((i, level));
-                    break;
-                }
+                && text == heading
+            {
+                start = Some((i, level));
+                break;
+            }
         }
         let (hline, hlevel) = start?;
         let mut in_fence = false;
@@ -582,10 +615,11 @@ mod nav {
                 continue;
             }
             if let Some((level, _)) = atx(line)
-                && level <= hlevel {
-                    end = i;
-                    break;
-                }
+                && level <= hlevel
+            {
+                end = i;
+                break;
+            }
         }
         Some((hline, end))
     }
@@ -651,7 +685,8 @@ mod nav {
 
         #[test]
         fn table_row_lands_after_last_row_not_after_the_prose() {
-            let out = insert_after_last_prefixed(DOC, BOUNDARY, "|", "growlight/", "| R |").unwrap();
+            let out =
+                insert_after_last_prefixed(DOC, BOUNDARY, "|", "growlight/", "| R |").unwrap();
             assert!(out.contains("| how the garden works | `meta/` | — |\n| R |\n"));
             assert!(out.contains("| R |\n\nBoundary rule:"));
         }
@@ -660,12 +695,23 @@ mod nav {
 
         #[test]
         fn idempotent_when_marker_present() {
-            let once =
-                insert_after_last_prefixed(DOC, "Top-level map", "- ", "growlight/", "- `growlight/` x")
-                    .unwrap();
+            let once = insert_after_last_prefixed(
+                DOC,
+                "Top-level map",
+                "- ",
+                "growlight/",
+                "- `growlight/` x",
+            )
+            .unwrap();
             assert!(
-                insert_after_last_prefixed(&once, "Top-level map", "- ", "growlight/", "- `growlight/` x")
-                    .is_none()
+                insert_after_last_prefixed(
+                    &once,
+                    "Top-level map",
+                    "- ",
+                    "growlight/",
+                    "- `growlight/` x"
+                )
+                .is_none()
             );
         }
 
@@ -679,8 +725,7 @@ mod nav {
         #[test]
         fn headings_inside_a_fence_do_not_end_the_section() {
             let doc = "## Top-level map\n\n- a\n\n```\n## fake\n```\n\n- b\n\n## Real\n\nx\n";
-            let out =
-                insert_after_last_prefixed(doc, "Top-level map", "- ", "zz", "- c").unwrap();
+            let out = insert_after_last_prefixed(doc, "Top-level map", "- ", "zz", "- c").unwrap();
             // The fenced `## fake` is not a heading, so `- b` is still in-section.
             assert!(out.contains("- b\n- c\n"));
         }

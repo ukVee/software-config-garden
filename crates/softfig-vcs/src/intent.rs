@@ -136,8 +136,7 @@ impl Intent {
     }
 }
 
-const KNOWN_INTENTS_LIST: &str =
-    "init, memory_edit, manual_edit, snapshot_refresh, decision_logged, \
+const KNOWN_INTENTS_LIST: &str = "init, memory_edit, manual_edit, snapshot_refresh, decision_logged, \
      incident_logged, note_added, note_revised, code_review_added, \
      code_review_revised, monolith_split, index_reindexed, section_added, \
      section_edited, section_appended, reviewed_stamped, text_patched, section_removed, file_unlinked, batch_applied, archive_move, \
@@ -175,7 +174,10 @@ mod tests {
     fn known_intents_list_names_every_intent() {
         let listed: Vec<&str> = KNOWN_INTENTS_LIST.split(", ").map(str::trim).collect();
         for name in KNOWN_INTENTS {
-            assert!(listed.contains(name), "{name} missing from KNOWN_INTENTS_LIST");
+            assert!(
+                listed.contains(name),
+                "{name} missing from KNOWN_INTENTS_LIST"
+            );
         }
         assert_eq!(listed.len(), KNOWN_INTENTS.len());
     }

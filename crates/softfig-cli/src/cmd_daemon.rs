@@ -9,14 +9,14 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use serde_json::json;
 use softfig_ipc::{
-    compat::{binary_version, SetReport, SWAP_IN_PROGRESS_MARKER},
-    runtime_socket_path,
-    verbs::{op, RelockMintReply, StatusReply, UnlockArgs, UnlockReply},
     ClientError, ErrorKind, Request,
+    compat::{SWAP_IN_PROGRESS_MARKER, SetReport, binary_version},
+    runtime_socket_path,
+    verbs::{RelockMintReply, StatusReply, UnlockArgs, UnlockReply, op},
 };
 
 /// How long `cycle` waits for systemd to respawn the daemon Locked.
@@ -213,7 +213,9 @@ fn report_status(socket: &Path, set: std::io::Result<SetReport>) -> Result<()> {
             }
             match &reply.axes {
                 Some(axes) => println!("versions        {axes}"),
-                None => println!("versions        (not reported: the daemon predates version stamping)"),
+                None => {
+                    println!("versions        (not reported: the daemon predates version stamping)")
+                }
             }
             if let Some(exe) = &reply.exe {
                 let exe_path = match exe.strip_suffix(" (deleted)") {
@@ -309,26 +311,24 @@ pub(crate) fn cycle(args: CycleArgs) -> Result<()> {
     //    the token is still armed and `softfig daemon relock` finishes the unlock
     //    — no cold passphrase, no strand. The daemon writes the token bytes
     //    itself; they never enter this process or the model's context.
-    let mint: RelockMintReply = match try_daemon_call(
-        &socket,
-        op::RELOCK_MINT,
-        json!({ "persist": true }),
-    ) {
-        Ok(Some(v)) => serde_json::from_value(v)?,
-        Ok(None) => bail!(
-            "no running daemon at {} to cycle",
-            socket.display()
-        ),
-        Err(ClientError::Daemon { kind: ErrorKind::RelockDisabled, .. }) => bail!(
-            "relock is disabled. Enable it by hand (security-relevant, human-only):\n  \
+    let mint: RelockMintReply =
+        match try_daemon_call(&socket, op::RELOCK_MINT, json!({ "persist": true })) {
+            Ok(Some(v)) => serde_json::from_value(v)?,
+            Ok(None) => bail!("no running daemon at {} to cycle", socket.display()),
+            Err(ClientError::Daemon {
+                kind: ErrorKind::RelockDisabled,
+                ..
+            }) => bail!(
+                "relock is disabled. Enable it by hand (security-relevant, human-only):\n  \
              set `[growlight] allow_relock = true` in .softfig/keeper.toml, then re-run.\n  \
              An autonomous loop must instead set BLOCKED_ON_HUMAN and stop."
-        ),
-        Err(ClientError::Daemon { kind: ErrorKind::VaultLocked, .. }) => bail!(
-            "the daemon is locked — cycle can only resume an already-unlocked session"
-        ),
-        Err(e) => bail!("relock mint failed: {e}"),
-    };
+            ),
+            Err(ClientError::Daemon {
+                kind: ErrorKind::VaultLocked,
+                ..
+            }) => bail!("the daemon is locked — cycle can only resume an already-unlocked session"),
+            Err(e) => bail!("relock mint failed: {e}"),
+        };
     let expires_at = mint.expires_at;
     println!("cycle: relock token armed (expires_at {expires_at}); stopping daemon…");
 
@@ -344,9 +344,10 @@ pub(crate) fn cycle(args: CycleArgs) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
         if let Ok(Some(v)) = try_daemon_call(&socket, op::STATUS, json!({}))
             && let Ok(s) = serde_json::from_value::<StatusReply>(v)
-                && s.state == "locked" {
-                    break;
-                }
+            && s.state == "locked"
+        {
+            break;
+        }
         if Instant::now() >= deadline {
             bail!(
                 "daemon did not come back Locked within {}s. Is the \
@@ -364,13 +365,12 @@ pub(crate) fn cycle(args: CycleArgs) -> Result<()> {
     //    rebuilds the session → Unlocked. Single-use: blob + token deleted on
     //    success. If this step fails the token stays armed for a manual
     //    `softfig daemon relock` retry.
-    let data = call_simple(&socket, op::RELOCK_REDEEM, json!({}))
-        .map_err(|e| {
-            anyhow!(
-                "relock redeem failed: {e}. The token is still armed on tmpfs; \
+    let data = call_simple(&socket, op::RELOCK_REDEEM, json!({})).map_err(|e| {
+        anyhow!(
+            "relock redeem failed: {e}. The token is still armed on tmpfs; \
                  retry `softfig daemon relock`, or re-unlock with `softfig daemon unlock`."
-            )
-        })?;
+        )
+    })?;
     let state = data
         .get("state")
         .and_then(|s| s.as_str())
@@ -384,18 +384,25 @@ pub(crate) fn cycle(args: CycleArgs) -> Result<()> {
 /// sees the token bytes — the daemon writes them and we only relay the path.
 fn relock_arm(args: BasicArgs) -> Result<()> {
     let socket = args.socket.map_or_else(runtime_socket_path, Ok)?;
-    let mint: RelockMintReply = match try_daemon_call(&socket, op::RELOCK_MINT, json!({ "persist": true })) {
-        Ok(Some(v)) => serde_json::from_value(v)?,
-        Ok(None) => bail!("no running daemon at {} to arm", socket.display()),
-        Err(ClientError::Daemon { kind: ErrorKind::RelockDisabled, .. }) => bail!(
-            "relock is disabled. Set `[growlight] allow_relock = true` in \
+    let mint: RelockMintReply =
+        match try_daemon_call(&socket, op::RELOCK_MINT, json!({ "persist": true })) {
+            Ok(Some(v)) => serde_json::from_value(v)?,
+            Ok(None) => bail!("no running daemon at {} to arm", socket.display()),
+            Err(ClientError::Daemon {
+                kind: ErrorKind::RelockDisabled,
+                ..
+            }) => bail!(
+                "relock is disabled. Set `[growlight] allow_relock = true` in \
              .softfig/keeper.toml by hand (human-only), then re-run."
-        ),
-        Err(ClientError::Daemon { kind: ErrorKind::VaultLocked, .. }) => {
-            bail!("the daemon is locked — relock can only resume an already-unlocked session")
-        }
-        Err(e) => bail!("relock arm failed: {e}"),
-    };
+            ),
+            Err(ClientError::Daemon {
+                kind: ErrorKind::VaultLocked,
+                ..
+            }) => {
+                bail!("the daemon is locked — relock can only resume an already-unlocked session")
+            }
+            Err(e) => bail!("relock arm failed: {e}"),
+        };
     println!("relock: armed (expires_at {})", mint.expires_at);
     if let Some(tp) = &mint.token_path {
         println!("token   {tp}");
@@ -412,7 +419,10 @@ fn relock(args: BasicArgs) -> Result<()> {
     let data = match try_daemon_call(&socket, op::RELOCK_REDEEM, json!({})) {
         Ok(Some(v)) => v,
         Ok(None) => bail!("no running daemon at {} to relock", socket.display()),
-        Err(ClientError::Daemon { kind: ErrorKind::NotFound, message }) => bail!(
+        Err(ClientError::Daemon {
+            kind: ErrorKind::NotFound,
+            message,
+        }) => bail!(
             "nothing to redeem: {message}. Did you `softfig daemon relock-arm` first \
              (and has the token not expired)?"
         ),
@@ -421,7 +431,10 @@ fn relock(args: BasicArgs) -> Result<()> {
              `softfig daemon unlock`."
         ),
     };
-    let state = data.get("state").and_then(|s| s.as_str()).unwrap_or("unlocked");
+    let state = data
+        .get("state")
+        .and_then(|s| s.as_str())
+        .unwrap_or("unlocked");
     println!("relock: daemon resumed ({state})");
     Ok(())
 }
@@ -469,12 +482,13 @@ fn which_keeperd() -> Result<PathBuf> {
     // Prefer a sibling binary in the same directory as the running CLI
     // (cargo target dir or installed prefix). Fall back to PATH.
     if let Ok(self_path) = std::env::current_exe()
-        && let Some(dir) = self_path.parent() {
-            let cand = dir.join("softfig-keeperd");
-            if cand.exists() {
-                return Ok(cand);
-            }
+        && let Some(dir) = self_path.parent()
+    {
+        let cand = dir.join("softfig-keeperd");
+        if cand.exists() {
+            return Ok(cand);
         }
+    }
     Ok(PathBuf::from("softfig-keeperd"))
 }
 
@@ -483,11 +497,11 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::JoinHandle;
 
-    use softfig_ipc::{Response, PROTOCOL_VERSION};
+    use softfig_ipc::{PROTOCOL_VERSION, Response};
 
     /// A scripted mock keeperd reproducing incident 20260622: its `shutdown`
     /// drops the connection **without** an ack. It then answers `status=locked`
@@ -531,9 +545,10 @@ mod tests {
                     }
                     // The bug under repair: the stop closes the socket with NO reply.
                     op::SHUTDOWN => None,
-                    other => {
-                        Some(Response::err(ErrorKind::BadArgs, format!("unexpected op {other}")))
-                    }
+                    other => Some(Response::err(
+                        ErrorKind::BadArgs,
+                        format!("unexpected op {other}"),
+                    )),
                 };
                 if let Some(resp) = resp {
                     let mut bytes = serde_json::to_vec(&resp).unwrap();
@@ -555,7 +570,9 @@ mod tests {
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
             let req: Request = serde_json::from_str(line.trim_end()).unwrap();
             assert_eq!(req.op, op::STATUS);
             let mut bytes = serde_json::to_vec(&Response::ok(reply)).unwrap();
@@ -586,10 +603,16 @@ mod tests {
 
     /// An installed set in a tempdir: every binary stamped `version`, except
     /// the overrides (`None` = an unstamped, pre-stamp build).
-    fn fake_set(versions: &[(&str, Option<&str>)], version: &str) -> (tempfile::TempDir, SetReport) {
+    fn fake_set(
+        versions: &[(&str, Option<&str>)],
+        version: &str,
+    ) -> (tempfile::TempDir, SetReport) {
         let dir = tempfile::tempdir().unwrap();
         for name in softfig_ipc::compat::INSTALLED_SET {
-            let stamp = versions.iter().find(|(n, _)| *n == name).map_or(Some(version), |(_, v)| *v);
+            let stamp = versions
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(Some(version), |(_, v)| *v);
             let bytes = stamp.map_or_else(|| b"old build".to_vec(), softfig_ipc::compat::stamp_for);
             std::fs::write(dir.path().join(name), bytes).unwrap();
         }
@@ -624,8 +647,10 @@ mod tests {
     fn status_names_a_partial_install() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("keeperd.sock");
-        let (_set_dir, set) =
-            fake_set(&[("softfig-tui", Some("0.0.1")), ("softfig-growlightd", None)], binary_version());
+        let (_set_dir, set) = fake_set(
+            &[("softfig-tui", Some("0.0.1")), ("softfig-growlightd", None)],
+            binary_version(),
+        );
         let exe = set.dir.join("softfig-keeperd");
         let mock = spawn_status_daemon(
             socket.clone(),
@@ -635,8 +660,10 @@ mod tests {
         mock.join().unwrap();
         assert!(err.starts_with("partial install: PARTIAL in "), "{err}");
         assert!(
-            err.contains(&format!("3 at {} (softfig, softfig-keeperd, softfig-mcp)", binary_version()))
-                && err.contains("1 at 0.0.1 (softfig-tui)")
+            err.contains(&format!(
+                "3 at {} (softfig, softfig-keeperd, softfig-mcp)",
+                binary_version()
+            )) && err.contains("1 at 0.0.1 (softfig-tui)")
                 && err.contains("1 unstamped, older than version stamping (softfig-growlightd)"),
             "{err}"
         );
@@ -671,8 +698,14 @@ mod tests {
         assert_eq!(set.consistent_version(), Some(binary_version()));
         let err = report_status(&socket, Ok(set)).unwrap_err().to_string();
         assert!(err.starts_with("partial install: PARTIAL in "), "{err}");
-        assert!(err.contains(&format!("at {} build aaa", binary_version())), "{err}");
-        assert!(err.contains(&format!("at {} build bbb", binary_version())), "{err}");
+        assert!(
+            err.contains(&format!("at {} build aaa", binary_version())),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!("at {} build bbb", binary_version())),
+            "{err}"
+        );
     }
 
     #[test]
@@ -727,8 +760,7 @@ mod tests {
     /// the daemon — `cycle` tolerates the close and still reaches the redeem.
     #[test]
     fn cycle_redeems_even_when_stop_closes_without_ack() {
-        let dir =
-            std::env::temp_dir().join(format!("softfig-cycle-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("softfig-cycle-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("keeperd.sock");
         let _ = std::fs::remove_file(&socket);
@@ -742,8 +774,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        let res = cycle(CycleArgs { socket: Some(socket.clone()), timeout: 5 });
-        assert!(res.is_ok(), "cycle should redeem despite a missing stop-ack: {res:?}");
+        let res = cycle(CycleArgs {
+            socket: Some(socket.clone()),
+            timeout: 5,
+        });
+        assert!(
+            res.is_ok(),
+            "cycle should redeem despite a missing stop-ack: {res:?}"
+        );
         assert!(
             redeemed.load(Ordering::SeqCst),
             "cycle must reach the redeem (no strand) after a stop that closed without acking"
@@ -758,8 +796,12 @@ mod tests {
     fn is_connection_drop_classifies_eof_and_resets() {
         use std::io::{Error, ErrorKind as Io};
         assert!(is_connection_drop(&ClientError::UnexpectedEof));
-        assert!(is_connection_drop(&ClientError::Io(Error::from(Io::ConnectionReset))));
-        assert!(is_connection_drop(&ClientError::Io(Error::from(Io::BrokenPipe))));
+        assert!(is_connection_drop(&ClientError::Io(Error::from(
+            Io::ConnectionReset
+        ))));
+        assert!(is_connection_drop(&ClientError::Io(Error::from(
+            Io::BrokenPipe
+        ))));
         // A daemon-side error is NOT a connection drop — it must still surface.
         assert!(!is_connection_drop(&ClientError::Daemon {
             kind: ErrorKind::Internal,

@@ -36,14 +36,14 @@
 //! `text_patched` intent, and thrash registration with the editor identity
 //! (whole-file target — `heading` is `None`, distinct from section targets).
 
-use softfig_ipc::verbs::{PatchFileArgs, PatchFileReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{PatchFileArgs, PatchFileReply};
 use softfig_vcs::Intent;
 
 use super::sections::{edit, load_unprotected, note_edit_for_thrash, resolve};
-use super::{commit_now, WorkTree};
+use super::{WorkTree, commit_now};
 use crate::daemon::Daemon;
-use crate::handlers::{cas_check_whole_file, require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, cas_check_whole_file, require_unlocked};
 
 pub fn patch_file(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: PatchFileArgs = serde_json::from_value(args)
@@ -93,8 +93,8 @@ pub fn patch_file(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     if let Some(summary) = preview(&args.new) {
         payload["summary"] = serde_json::json!(summary);
     }
-    let intent = Intent::new("text_patched", payload)
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        Intent::new("text_patched", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let inner = &mut *inner;
     let hash = commit_now(inner, intent)?;
 
@@ -135,7 +135,10 @@ pub(crate) fn patch_err(
         ),
         AnchorNotFound => (
             ErrorKind::TextNotFound,
-            format!("{rel}: anchor text {:?} not found in the file", snippet(anchor.unwrap_or(""))),
+            format!(
+                "{rel}: anchor text {:?} not found in the file",
+                snippet(anchor.unwrap_or(""))
+            ),
         ),
         AnchorAmbiguous => (
             ErrorKind::TextAmbiguous,
@@ -258,8 +261,14 @@ mod tests {
     fn managed_regions_are_refused_but_surroundings_patch() {
         let doc = "# H\n\nprose\n\n<!-- softfig:index notes -->\n\n| 001 | 2026-09-06 |\n\n\
                    <!-- /softfig:index notes -->\n";
-        assert_eq!(patch(doc, "2026-09-06", "2000-01-01", None), Err(ManagedRegion));
-        assert_eq!(patch(doc, "<!-- /softfig:index notes -->\n", "", None), Err(ManagedRegion));
+        assert_eq!(
+            patch(doc, "2026-09-06", "2000-01-01", None),
+            Err(ManagedRegion)
+        );
+        assert_eq!(
+            patch(doc, "<!-- /softfig:index notes -->\n", "", None),
+            Err(ManagedRegion)
+        );
         assert!(patch(doc, "prose", "better prose", None).is_ok());
         let whole_new = doc.replace("prose", "edited");
         assert_eq!(patch(doc, doc, &whole_new, None).unwrap(), whole_new);
@@ -268,8 +277,10 @@ mod tests {
     #[test]
     fn replaces_a_unique_single_line_occurrence() {
         let doc = "# T\n\nold line\n\nkeep me\n";
-        assert_eq!(patch(doc, "old line", "new line", None).unwrap(),
-                   "# T\n\nnew line\n\nkeep me\n");
+        assert_eq!(
+            patch(doc, "old line", "new line", None).unwrap(),
+            "# T\n\nnew line\n\nkeep me\n"
+        );
     }
 
     #[test]

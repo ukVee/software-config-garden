@@ -154,7 +154,8 @@ impl PreApproval {
         if paths.dir.starts_with(&self.claude_dir) {
             return Err(GenError::ClaudeDir(paths.dir.clone()));
         }
-        fs::create_dir_all(&paths.dir).map_err(|e| GenError::io("create agent dir", &paths.dir, e))?;
+        fs::create_dir_all(&paths.dir)
+            .map_err(|e| GenError::io("create agent dir", &paths.dir, e))?;
         // inject.sh first (0755), then the settings that reference it.
         write_script(&paths.inject, &inject_script(&self.protocol, &paths.baton))?;
         write_file(
@@ -411,8 +412,14 @@ mod tests {
             .iter()
             .map(|x| x.as_str().unwrap())
             .collect();
-        assert!(deny.contains(&"Edit(//garden/**)"), "garden Edit denied: {deny:?}");
-        assert!(deny.contains(&"Write(//garden/**)"), "garden Write denied: {deny:?}");
+        assert!(
+            deny.contains(&"Edit(//garden/**)"),
+            "garden Edit denied: {deny:?}"
+        );
+        assert!(
+            deny.contains(&"Write(//garden/**)"),
+            "garden Write denied: {deny:?}"
+        );
 
         // The SessionStart hook fires on startup AND /clear, running this agent's
         // own inject.sh; a headless `-p` agent needs no statusLine.
@@ -421,14 +428,20 @@ mod tests {
         assert_eq!(ss[0]["matcher"], "startup");
         assert_eq!(ss[1]["matcher"], "clear");
         assert_eq!(ss[0]["hooks"][0]["command"], "/cfg/agents/a1/inject.sh");
-        assert!(v.get("statusLine").is_none(), "headless agents carry no statusLine");
+        assert!(
+            v.get("statusLine").is_none(),
+            "headless agents carry no statusLine"
+        );
     }
 
     #[test]
     fn mcp_json_attaches_softfig_mcp() {
         let s = mcp_json(Path::new("/usr/bin/softfig-mcp"), "a1");
         let v: Value = serde_json::from_str(&s).unwrap();
-        assert_eq!(v["mcpServers"]["softfig-mcp"]["command"], "/usr/bin/softfig-mcp");
+        assert_eq!(
+            v["mcpServers"]["softfig-mcp"]["command"],
+            "/usr/bin/softfig-mcp"
+        );
         assert_eq!(v["mcpServers"]["softfig-mcp"]["type"], "stdio");
     }
 
@@ -491,12 +504,22 @@ mod tests {
 
         // The settings carry the pre-approval + a hook pointing at THIS agent's
         // inject.sh, which in turn references the per-agent baton + the protocol.
-        let loop_v: Value = serde_json::from_str(&fs::read_to_string(&paths.loop_settings).unwrap()).unwrap();
+        let loop_v: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.loop_settings).unwrap()).unwrap();
         assert_eq!(loop_v["permissions"]["allow"][0], "mcp__softfig-mcp");
-        assert_eq!(loop_v["hooks"]["SessionStart"][0]["hooks"][0]["command"], paths.inject.display().to_string());
+        assert_eq!(
+            loop_v["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            paths.inject.display().to_string()
+        );
         let inject = fs::read_to_string(&paths.inject).unwrap();
-        assert!(inject.contains(&paths.baton.display().to_string()), "hook injects the per-agent baton");
-        assert!(inject.contains("/garden/growlight/protocol.md"), "hook injects the protocol");
+        assert!(
+            inject.contains(&paths.baton.display().to_string()),
+            "hook injects the per-agent baton"
+        );
+        assert!(
+            inject.contains("/garden/growlight/protocol.md"),
+            "hook injects the protocol"
+        );
         // task 035: the injected prompt names the baton's own path in English so the
         // member can't misroute its handoff to the legacy root baton.md.
         assert!(

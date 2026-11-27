@@ -282,7 +282,8 @@ pub const HANDOFF_MARKER: &str = "HANDOFF";
 
 /// The budget messages for `kind` under `sw`.
 pub fn budget_templates(sw: &Switches, kind: SessionKind) -> BudgetTemplates {
-    let handoff = "`growlight_add_follow_up_session` with a NEXT ACTION precise enough to resume from";
+    let handoff =
+        "`growlight_add_follow_up_session` with a NEXT ACTION precise enough to resume from";
     let roll_how = match (kind.is_loop(), sw.auto_roll) {
         (true, _) => format!("Hand off at the next natural break: {handoff}."),
         (false, true) => format!(
@@ -296,7 +297,9 @@ pub fn budget_templates(sw: &Switches, kind: SessionKind) -> BudgetTemplates {
             .to_string(),
     };
     let warn_how = if kind.is_loop() {
-        format!("finish the current atomic step, then hand off: {handoff}. At {{stop}} every tool except the handoff verbs is refused.")
+        format!(
+            "finish the current atomic step, then hand off: {handoff}. At {{stop}} every tool except the handoff verbs is refused."
+        )
     } else {
         "finish the current atomic step and wrap up. At {stop} every tool is refused and you write \
          a handoff note as your reply."
@@ -320,9 +323,11 @@ pub fn budget_templates(sw: &Switches, kind: SessionKind) -> BudgetTemplates {
              item is finished, call `growlight_complete_slice` or `growlight_complete_entry` \
              instead; if it is blocked, `growlight_block`. Every other tool is refused. {}",
             match (kind, sw.auto_roll) {
-                (SessionKind::Fleet, _) => "Then end your turn; growlightd starts the next session on your baton.",
+                (SessionKind::Fleet, _) =>
+                    "Then end your turn; growlightd starts the next session on your baton.",
                 (_, true) => "Then end your turn; softfig starts the next session on your baton.",
-                (_, false) => "Then end your turn; the human starts the next session on your baton.",
+                (_, false) =>
+                    "Then end your turn; the human starts the next session on your baton.",
             }
         ),
     };
@@ -468,9 +473,18 @@ pub fn opencode_plugin(garden_root: &Path, softfig_bin: &Path) -> String {
     OPENCODE_PLUGIN_TEMPLATE
         .replace("@@GARDEN_ROOT@@", &lit(garden_root))
         .replace("@@SOFTFIG_BIN@@", &lit(softfig_bin))
-        .replace("@@DEFAULT_POLICY@@", &serde_json::to_string(&policy).unwrap())
-        .replace("@@SESSION_KIND_ENV@@", &serde_json::to_string(SESSION_KIND_ENV).unwrap())
-        .replace("@@ROLL_PROMPT_ENV@@", &serde_json::to_string(ROLL_PROMPT_ENV).unwrap())
+        .replace(
+            "@@DEFAULT_POLICY@@",
+            &serde_json::to_string(&policy).unwrap(),
+        )
+        .replace(
+            "@@SESSION_KIND_ENV@@",
+            &serde_json::to_string(SESSION_KIND_ENV).unwrap(),
+        )
+        .replace(
+            "@@ROLL_PROMPT_ENV@@",
+            &serde_json::to_string(ROLL_PROMPT_ENV).unwrap(),
+        )
 }
 
 /// What identifies softfig's own entry among a settings file's `PostToolUse`
@@ -536,7 +550,11 @@ pub fn claude_gate_entry(softfig_bin: &Path, garden_root: &Path) -> Value {
 /// `(event, entry)`: the depth hook when it injects anything or the session
 /// has a token budget (it carries the budget notices), and the gate under a
 /// token budget.
-pub fn claude_hook_entries(softfig_bin: &Path, garden_root: &Path, sw: &Switches) -> Vec<(&'static str, Value)> {
+pub fn claude_hook_entries(
+    softfig_bin: &Path,
+    garden_root: &Path,
+    sw: &Switches,
+) -> Vec<(&'static str, Value)> {
     let budget = sw.enabled && sw.context_budget == ContextBudget::Tokens;
     let mut out = Vec::new();
     if budget {
@@ -562,9 +580,9 @@ pub enum HookState {
 fn is_softfig_entry(entry: &Value) -> bool {
     entry["hooks"].as_array().is_some_and(|hs| {
         hs.iter().any(|h| {
-            h["command"].as_str().is_some_and(|c| {
-                c.contains(CLAUDE_HOOK_MARKER) || c.contains(CLAUDE_GATE_MARKER)
-            })
+            h["command"]
+                .as_str()
+                .is_some_and(|c| c.contains(CLAUDE_HOOK_MARKER) || c.contains(CLAUDE_GATE_MARKER))
         })
     })
 }
@@ -581,7 +599,11 @@ pub fn claude_hook_state(settings: &Value, wanted: &[(&str, Value)]) -> HookStat
             .map(|a| a.iter().filter(|e| is_softfig_entry(e)).collect())
             .unwrap_or_default();
         any |= !ours.is_empty();
-        let want: Vec<&Value> = wanted.iter().filter(|(e, _)| *e == event).map(|(_, v)| v).collect();
+        let want: Vec<&Value> = wanted
+            .iter()
+            .filter(|(e, _)| *e == event)
+            .map(|(_, v)| v)
+            .collect();
         current &= ours == want;
     }
     match (any, current) {
@@ -597,7 +619,11 @@ pub fn claude_hook_state(settings: &Value, wanted: &[(&str, Value)]) -> HookStat
 /// an event of the wrong type), rather than overwrite what the human wrote;
 /// nothing is changed then.
 pub fn apply_claude_hook(settings: &mut Value, wanted: &[(&str, Value)]) -> Result<(), String> {
-    let mut next = if settings.is_null() { json!({}) } else { settings.clone() };
+    let mut next = if settings.is_null() {
+        json!({})
+    } else {
+        settings.clone()
+    };
     let root = next
         .as_object_mut()
         .ok_or("the settings file is not a JSON object")?;
@@ -607,7 +633,11 @@ pub fn apply_claude_hook(settings: &mut Value, wanted: &[(&str, Value)]) -> Resu
         .as_object_mut()
         .ok_or("`hooks` is not an object")?;
     for event in CLAUDE_HOOK_EVENTS {
-        let want: Vec<&Value> = wanted.iter().filter(|(e, _)| *e == event).map(|(_, v)| v).collect();
+        let want: Vec<&Value> = wanted
+            .iter()
+            .filter(|(e, _)| *e == event)
+            .map(|(_, v)| v)
+            .collect();
         if want.is_empty() && !hooks.contains_key(event) {
             continue;
         }
@@ -676,8 +706,14 @@ pub const MEMORY_WRITE_MD: &str = include_str!(concat!(
 pub fn garden_files(opencode: &Switches) -> Vec<(&'static str, String)> {
     vec![
         (GARDEN_OPENCODE_JSON, garden_opencode_json(opencode)),
-        (crate::opencode::MEMORY_READ_RULES, MEMORY_READ_MD.to_string()),
-        (crate::opencode::MEMORY_WRITE_RULES, MEMORY_WRITE_MD.to_string()),
+        (
+            crate::opencode::MEMORY_READ_RULES,
+            MEMORY_READ_MD.to_string(),
+        ),
+        (
+            crate::opencode::MEMORY_WRITE_RULES,
+            MEMORY_WRITE_MD.to_string(),
+        ),
     ]
 }
 
@@ -744,8 +780,7 @@ pub fn digest(text: &str) -> String {
 /// POSIX single-quote `s` for a shell command line.
 fn sh_quote(s: &str) -> String {
     if !s.is_empty()
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b))
     {
         return s.to_string();
@@ -841,9 +876,19 @@ mod tests {
         let cfg = DepthConfig::parse("[depth.harness.opencode]\ncodemode = false\n").unwrap();
         let sw = cfg.resolve(Harness::Opencode, None).switches;
         let v: Value = serde_json::from_str(&garden_opencode_json(&sw)).unwrap();
-        assert_eq!(v["mcp"], json!({"servers": {"softfig-mcp": {"codemode": false}}}));
+        assert_eq!(
+            v["mcp"],
+            json!({"servers": {"softfig-mcp": {"codemode": false}}})
+        );
         // Nothing that starts code or grants anything, whatever the switches.
-        for key in ["plugins", "plugin", "permissions", "permission", "agents", "model"] {
+        for key in [
+            "plugins",
+            "plugin",
+            "permissions",
+            "permission",
+            "agents",
+            "model",
+        ] {
             assert!(v.get(key).is_none(), "{key}: {v}");
         }
         assert!(v["mcp"]["servers"]["softfig-mcp"].get("command").is_none());
@@ -859,17 +904,30 @@ mod tests {
     fn the_plugin_renders_both_paths_as_json_literals_and_nothing_else_moves() {
         let a = opencode_plugin(Path::new("/g"), Path::new("/usr/bin/softfig"));
         assert!(a.contains("const GARDEN_ROOT = \"/g\";"), "{a}");
-        assert!(a.contains("const SOFTFIG_BIN = \"/usr/bin/softfig\";"), "{a}");
+        assert!(
+            a.contains("const SOFTFIG_BIN = \"/usr/bin/softfig\";"),
+            "{a}"
+        );
         assert!(!a.contains("@@"), "{a}");
         // A quote in a path can't escape its literal.
         let b = opencode_plugin(Path::new("/g\"; evil(); \""), Path::new("/b"));
-        assert!(b.contains(r#"const GARDEN_ROOT = "/g\"; evil(); \"";"#), "{b}");
-        assert_eq!(a, opencode_plugin(Path::new("/g"), Path::new("/usr/bin/softfig")));
+        assert!(
+            b.contains(r#"const GARDEN_ROOT = "/g\"; evil(); \"";"#),
+            "{b}"
+        );
+        assert_eq!(
+            a,
+            opencode_plugin(Path::new("/g"), Path::new("/usr/bin/softfig"))
+        );
         assert_eq!(digest(&a).len(), 64);
         // The fallback policy is the compiled defaults, embedded as one JSON value.
-        let line = a.lines().find(|l| l.starts_with("const DEFAULT_POLICY = ")).unwrap();
+        let line = a
+            .lines()
+            .find(|l| l.starts_with("const DEFAULT_POLICY = "))
+            .unwrap();
         let v: Value = serde_json::from_str(
-            line.trim_start_matches("const DEFAULT_POLICY = ").trim_end_matches(';'),
+            line.trim_start_matches("const DEFAULT_POLICY = ")
+                .trim_end_matches(';'),
         )
         .unwrap();
         assert_eq!(v, opencode_policy(&oc()));
@@ -883,12 +941,23 @@ mod tests {
         assert_eq!(v["stop"], 100_000);
         assert_eq!(v["warn"], 90_000);
         assert_eq!(v["window"], Value::Null);
-        for k in ["inject", "write_guard", "secret_guard", "repeat_nudge", "auto_roll"] {
+        for k in [
+            "inject",
+            "write_guard",
+            "secret_guard",
+            "repeat_nudge",
+            "auto_roll",
+        ] {
             assert_eq!(v[k], true, "{k}");
         }
         assert_eq!(v["handoff_verbs"].as_array().unwrap().len(), 5);
         assert_eq!(v["roll_verbs"], json!(ROLL_VERBS));
-        assert!(v["write_tools"].as_array().unwrap().contains(&json!("patch")));
+        assert!(
+            v["write_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("patch"))
+        );
 
         let mut sw = oc();
         sw.window = Some(65_536);
@@ -899,18 +968,33 @@ mod tests {
         let mut off = oc();
         off.enabled = false;
         let v = opencode_policy(&off);
-        for k in ["inject", "write_guard", "secret_guard", "repeat_nudge", "auto_roll"] {
+        for k in [
+            "inject",
+            "write_guard",
+            "secret_guard",
+            "repeat_nudge",
+            "auto_roll",
+        ] {
             assert_eq!(v[k], false, "{k}");
         }
         assert_eq!(v["stop"], Value::Null);
         let v = opencode_policy(&Switches::defaults_for(Harness::Claude));
-        assert_eq!((v["stop"].clone(), v["auto_roll"].clone()), (json!(100_000), json!(false)));
+        assert_eq!(
+            (v["stop"].clone(), v["auto_roll"].clone()),
+            (json!(100_000), json!(false))
+        );
         // Under 200k there is no early roll point; the messages cover every kind.
         let v = opencode_policy(&oc());
-        assert_eq!((v["roll"].clone(), v["notify_percent"].clone()), (Value::Null, json!(5)));
+        assert_eq!(
+            (v["roll"].clone(), v["notify_percent"].clone()),
+            (Value::Null, json!(5))
+        );
         for k in ["plain", "semi", "fleet"] {
             for m in ["progress", "roll", "warn", "stop"] {
-                assert!(v["messages"][k][m].as_str().is_some_and(|t| !t.is_empty()), "{k} {m}");
+                assert!(
+                    v["messages"][k][m].as_str().is_some_and(|t| !t.is_empty()),
+                    "{k} {m}"
+                );
             }
         }
         let mut big = oc();
@@ -935,7 +1019,11 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let plugin = dir.path().join("softfig-depth.mjs");
-        std::fs::write(&plugin, opencode_plugin(Path::new("/g"), Path::new("/nonexistent/softfig"))).unwrap();
+        std::fs::write(
+            &plugin,
+            opencode_plugin(Path::new("/g"), Path::new("/nonexistent/softfig")),
+        )
+        .unwrap();
         let tests = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../templates/agents/opencode/softfig-depth.test.mjs");
         let out = std::process::Command::new(node)
@@ -973,7 +1061,10 @@ mod tests {
     #[test]
     fn the_hook_command_quotes_only_what_needs_it() {
         assert_eq!(
-            claude_hook_command(Path::new("/usr/bin/softfig"), Path::new("/home/u/soft-fig_garden")),
+            claude_hook_command(
+                Path::new("/usr/bin/softfig"),
+                Path::new("/home/u/soft-fig_garden")
+            ),
             "/usr/bin/softfig depth hook --harness claude --format claude --garden-root /home/u/soft-fig_garden"
         );
         assert_eq!(
@@ -992,8 +1083,10 @@ mod tests {
             ["PreToolUse", "PostToolUse"],
             "a token budget brings the gate"
         );
-        let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
-        let mut s = json!({"model": "opus", "hooks": {"PostToolUse": [theirs.clone()], "Stop": []}});
+        let theirs =
+            json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
+        let mut s =
+            json!({"model": "opus", "hooks": {"PostToolUse": [theirs.clone()], "Stop": []}});
         assert_eq!(claude_hook_state(&s, &want), HookState::Missing);
         apply_claude_hook(&mut s, &want).unwrap();
         assert_eq!(claude_hook_state(&s, &want), HookState::Current);
@@ -1003,7 +1096,12 @@ mod tests {
         assert_eq!(s["model"], "opus");
         assert_eq!(s["hooks"]["Stop"], json!([]));
         assert_eq!(s["hooks"]["PostToolUse"][0], theirs);
-        assert!(s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains(CLAUDE_GATE_MARKER));
+        assert!(
+            s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains(CLAUDE_GATE_MARKER)
+        );
 
         // Entries rendered for another binary are stale and replaced.
         let moved = claude_hook_entries(Path::new("/new/softfig"), Path::new("/g"), &claude);
@@ -1036,13 +1134,22 @@ mod tests {
     #[test]
     fn removing_the_hook_takes_only_ours() {
         let entry = claude_hook_entry(Path::new("/b/softfig"), Path::new("/g"));
-        let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
+        let theirs =
+            json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]});
         let gate = claude_gate_entry(Path::new("/b/softfig"), Path::new("/g"));
-        let mut s = json!({"hooks": {"PostToolUse": [theirs.clone(), entry], "PreToolUse": [gate]}});
+        let mut s =
+            json!({"hooks": {"PostToolUse": [theirs.clone(), entry], "PreToolUse": [gate]}});
         assert!(remove_claude_hook(&mut s));
-        assert_eq!(s, json!({"hooks": {"PostToolUse": [theirs], "PreToolUse": []}}));
+        assert_eq!(
+            s,
+            json!({"hooks": {"PostToolUse": [theirs], "PreToolUse": []}})
+        );
         assert!(!remove_claude_hook(&mut s), "nothing left of ours");
-        for mut bare in [json!({}), Value::Null, json!({"hooks": {"PostToolUse": {}}})] {
+        for mut bare in [
+            json!({}),
+            Value::Null,
+            json!({"hooks": {"PostToolUse": {}}}),
+        ] {
             assert!(!remove_claude_hook(&mut bare));
         }
     }
@@ -1068,7 +1175,11 @@ mod tests {
         let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
         assert_eq!(
             paths,
-            ["opencode.json", "growlight/memory-read.md", "growlight/memory-write.md"]
+            [
+                "opencode.json",
+                "growlight/memory-read.md",
+                "growlight/memory-write.md"
+            ]
         );
         assert_eq!(files[0].1, garden_opencode_json(&oc()));
         assert!(!files[1].1.is_empty() && !files[2].1.is_empty());
@@ -1126,7 +1237,11 @@ mod tests {
 
     #[test]
     fn a_settings_shape_that_cannot_hold_a_hook_is_refused_not_overwritten() {
-        let want = claude_hook_entries(Path::new("/b"), Path::new("/g"), &Switches::defaults_for(Harness::Claude));
+        let want = claude_hook_entries(
+            Path::new("/b"),
+            Path::new("/g"),
+            &Switches::defaults_for(Harness::Claude),
+        );
         for bad in [
             json!([]),
             json!({"hooks": []}),
@@ -1141,7 +1256,10 @@ mod tests {
 
     #[test]
     fn session_kinds_come_from_the_env_value() {
-        assert_eq!(SessionKind::from_env_value(Some("fleet")), SessionKind::Fleet);
+        assert_eq!(
+            SessionKind::from_env_value(Some("fleet")),
+            SessionKind::Fleet
+        );
         assert_eq!(SessionKind::from_env_value(Some("semi")), SessionKind::Semi);
         assert_eq!(SessionKind::from_env_value(Some("x")), SessionKind::Plain);
         assert_eq!(SessionKind::from_env_value(None), SessionKind::Plain);
@@ -1152,21 +1270,44 @@ mod tests {
     fn budget_messages_fill_and_differ_by_kind_and_harness() {
         let sw = oc();
         let semi = budget_templates(&sw, SessionKind::Semi);
-        assert_eq!(fill(&semi.progress, &sw, 47_300), "Context 47300 / 100000 tokens: 47% of your stop used, 52700 left.");
-        assert!(fill(&semi.stop, &sw, 101_000).starts_with("CONTEXT STOP (101000 / 100000 tokens). Stop in place"));
-        assert!(semi.stop.contains("`growlight_add_follow_up_session` with reason `context_limit`"));
+        assert_eq!(
+            fill(&semi.progress, &sw, 47_300),
+            "Context 47300 / 100000 tokens: 47% of your stop used, 52700 left."
+        );
+        assert!(
+            fill(&semi.stop, &sw, 101_000)
+                .starts_with("CONTEXT STOP (101000 / 100000 tokens). Stop in place")
+        );
+        assert!(
+            semi.stop
+                .contains("`growlight_add_follow_up_session` with reason `context_limit`")
+        );
         assert!(semi.stop.contains("softfig starts the next session"));
         assert!(semi.stop.contains("take the tokens you need"));
-        assert!(budget_templates(&sw, SessionKind::Fleet).stop.contains("growlightd starts the next session"));
+        assert!(
+            budget_templates(&sw, SessionKind::Fleet)
+                .stop
+                .contains("growlightd starts the next session")
+        );
         let plain = budget_templates(&sw, SessionKind::Plain);
-        assert!(plain.stop.contains("Every tool is refused") && !plain.stop.contains("growlight_add_follow_up_session"));
+        assert!(
+            plain.stop.contains("Every tool is refused")
+                && !plain.stop.contains("growlight_add_follow_up_session")
+        );
         assert!(plain.stop.contains("softfig then opens a new session"));
         assert!(plain.roll.contains("first line is `HANDOFF`"));
         // Claude Code can't start a session: the human does.
         let claude = Switches::defaults_for(Harness::Claude);
         let cp = budget_templates(&claude, SessionKind::Plain);
-        assert!(cp.stop.contains("The human then starts a new session") && !cp.roll.contains("HANDOFF`"));
-        assert!(budget_templates(&claude, SessionKind::Semi).stop.contains("the human starts the next session"));
+        assert!(
+            cp.stop.contains("The human then starts a new session")
+                && !cp.roll.contains("HANDOFF`")
+        );
+        assert!(
+            budget_templates(&claude, SessionKind::Semi)
+                .stop
+                .contains("the human starts the next session")
+        );
         let mut big = oc();
         big.stop_tokens = 400_000;
         let t = budget_templates(&big, SessionKind::Semi);
@@ -1174,7 +1315,10 @@ mod tests {
             fill(&t.roll, &big, 200_000),
             "You have reached your roll point (200000 tokens, half your stop). Hand off at the next natural break: `growlight_add_follow_up_session` with a NEXT ACTION precise enough to resume from. Go past it only if the current task needs the context; the hard stop is 400000."
         );
-        assert!(fill(&t.warn, &big, 390_000).starts_with("Past the warn mark (390000): finish the current atomic step"));
+        assert!(
+            fill(&t.warn, &big, 390_000)
+                .starts_with("Past the warn mark (390000): finish the current atomic step")
+        );
     }
 
     #[test]
@@ -1184,42 +1328,77 @@ mod tests {
         let mut m = BudgetMarks::default();
         let n = |m: &mut BudgetMarks, x| budget_notice(&sw, SessionKind::Semi, x, m);
         let first = n(&mut m, 10_500).unwrap();
-        assert!(first.starts_with("Context 10500 / 400000 tokens: 2% of your stop used"), "{first}");
+        assert!(
+            first.starts_with("Context 10500 / 400000 tokens: 2% of your stop used"),
+            "{first}"
+        );
         assert_eq!(n(&mut m, 12_000), None, "same 0% step");
-        assert!(n(&mut m, 20_000).unwrap().contains(": 5% of your stop used"));
+        assert!(
+            n(&mut m, 20_000)
+                .unwrap()
+                .contains(": 5% of your stop used")
+        );
         assert_eq!(n(&mut m, 21_000), None);
         // One jump across several steps: one notice for the latest step.
         assert!(n(&mut m, 95_000).unwrap().contains(": 23% of"));
         let roll = n(&mut m, 200_100).unwrap();
-        assert!(roll.contains(": 50% of") && roll.contains("roll point"), "{roll}");
+        assert!(
+            roll.contains(": 50% of") && roll.contains("roll point"),
+            "{roll}"
+        );
         assert_eq!(n(&mut m, 200_200), None, "the roll point is told once");
         let warn = n(&mut m, 390_000).unwrap();
-        assert!(warn.contains("Past the warn mark") && !warn.contains("roll point"), "{warn}");
+        assert!(
+            warn.contains("Past the warn mark") && !warn.contains("roll point"),
+            "{warn}"
+        );
         let stop = n(&mut m, 400_001).unwrap();
-        assert!(stop.contains(": 100% of") && stop.contains("CONTEXT STOP"), "{stop}");
+        assert!(
+            stop.contains(": 100% of") && stop.contains("CONTEXT STOP"),
+            "{stop}"
+        );
         assert_eq!(n(&mut m, 401_000), None);
 
         // Straight past the stop: the stop message only.
         let mut m = BudgetMarks::default();
         let s = budget_notice(&sw, SessionKind::Plain, 450_000, &mut m).unwrap();
-        assert!(s.contains("CONTEXT STOP") && !s.contains("warn mark") && !s.contains("roll point"));
+        assert!(
+            s.contains("CONTEXT STOP") && !s.contains("warn mark") && !s.contains("roll point")
+        );
         assert!(m.roll && m.warn && m.stop);
 
         // A mark between steps still brings the line: 82,304's warn is 72,304 (87 %).
         let mut small = oc();
         small.window = Some(98_304);
-        let mut m = BudgetMarks { band: Some(85), ..Default::default() };
+        let mut m = BudgetMarks {
+            band: Some(85),
+            ..Default::default()
+        };
         let w = budget_notice(&small, SessionKind::Fleet, 72_400, &mut m).unwrap();
-        assert!(w.contains(": 87% of") && w.contains("Past the warn mark (72304)"), "{w}");
+        assert!(
+            w.contains(": 87% of") && w.contains("Past the warn mark (72304)"),
+            "{w}"
+        );
 
         // No notices when off, or under a percentage budget.
         let mut off = oc();
         off.notify_percent = 0;
         let mut m = BudgetMarks::default();
-        assert_eq!(budget_notice(&off, SessionKind::Plain, 50_000, &mut m), None);
+        assert_eq!(
+            budget_notice(&off, SessionKind::Plain, 50_000, &mut m),
+            None
+        );
         let mut pct = oc();
         pct.context_budget = ContextBudget::Percent;
-        assert_eq!(budget_notice(&pct, SessionKind::Plain, 500_000, &mut BudgetMarks::default()), None);
+        assert_eq!(
+            budget_notice(
+                &pct,
+                SessionKind::Plain,
+                500_000,
+                &mut BudgetMarks::default()
+            ),
+            None
+        );
     }
 
     #[test]
@@ -1230,7 +1409,12 @@ mod tests {
             assert!(claude_allowed_at_stop(&tool, SessionKind::Fleet));
             assert!(!claude_allowed_at_stop(&tool, SessionKind::Plain));
         }
-        for t in ["Read", "Bash", "mcp__softfig-mcp__add_note", "softfig-mcp_growlight_block"] {
+        for t in [
+            "Read",
+            "Bash",
+            "mcp__softfig-mcp__add_note",
+            "softfig-mcp_growlight_block",
+        ] {
             assert!(!claude_allowed_at_stop(t, SessionKind::Semi), "{t}");
         }
     }

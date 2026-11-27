@@ -15,17 +15,17 @@
 //! the scaffold never writes (a planted `.opencode/`, `.claude/`, …), without
 //! touching them.
 
+use softfig_ipc::ErrorKind;
 use softfig_ipc::agents::{self, is_agent_config_rel};
 use softfig_ipc::depth::{DepthConfig, Harness};
 use softfig_ipc::verbs::{
     AgentsScaffoldArgs, AgentsScaffoldFile, AgentsScaffoldReply, ScaffoldFileState,
 };
-use softfig_ipc::ErrorKind;
 use softfig_vcs::Intent;
 
-use super::{commit_now, WorkTree};
+use super::{WorkTree, commit_now};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 use crate::server::err_to_response;
 
 /// Root entries a harness reads as config that the scaffold never writes.
@@ -140,7 +140,7 @@ fn current_tip(inner: &crate::daemon::DaemonInner) -> Result<String, (ErrorKind,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use softfig_ipc::agents::{garden_opencode_json, MEMORY_READ_MD};
+    use softfig_ipc::agents::{MEMORY_READ_MD, garden_opencode_json};
     use softfig_ipc::depth::Switches;
     use softfig_ipc::opencode::MEMORY_READ_RULES;
 
@@ -160,14 +160,21 @@ mod tests {
 
         let r = reply(&daemon, true);
         assert!(!r.committed);
-        assert!(r.files.iter().all(|f| f.state == ScaffoldFileState::Missing && !f.written));
+        assert!(
+            r.files
+                .iter()
+                .all(|f| f.state == ScaffoldFileState::Missing && !f.written)
+        );
         assert!(!garden.path().join("opencode.json").exists());
 
         let r = reply(&daemon, false);
         assert!(r.committed, "{r:?}");
         assert!(r.files.iter().all(|f| f.written));
         let on_disk = std::fs::read_to_string(garden.path().join("opencode.json")).unwrap();
-        assert_eq!(on_disk, garden_opencode_json(&Switches::defaults_for(Harness::Opencode)));
+        assert_eq!(
+            on_disk,
+            garden_opencode_json(&Switches::defaults_for(Harness::Opencode))
+        );
         assert_eq!(
             std::fs::read_to_string(garden.path().join(MEMORY_READ_RULES)).unwrap(),
             MEMORY_READ_MD
@@ -176,7 +183,11 @@ mod tests {
         for check in [true, false] {
             let r = reply(&daemon, check);
             assert!(!r.committed, "a second run is a no-op (check={check})");
-            assert!(r.files.iter().all(|f| f.state == ScaffoldFileState::Current && !f.written));
+            assert!(
+                r.files
+                    .iter()
+                    .all(|f| f.state == ScaffoldFileState::Current && !f.written)
+            );
         }
     }
 
@@ -190,7 +201,11 @@ mod tests {
 
         let r = reply(&daemon, true);
         assert!(states(&r).contains(&(MEMORY_READ_RULES.to_string(), ScaffoldFileState::Drifted)));
-        assert_eq!(std::fs::read_to_string(&mem).unwrap(), "edited by hand\n", "check left it");
+        assert_eq!(
+            std::fs::read_to_string(&mem).unwrap(),
+            "edited by hand\n",
+            "check left it"
+        );
 
         let r = reply(&daemon, false);
         assert!(r.committed);
@@ -209,15 +224,25 @@ mod tests {
         .unwrap();
         let r = reply(&daemon, false);
         assert!(r.config_warning.is_none());
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(garden.path().join("opencode.json")).unwrap())
-                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(garden.path().join("opencode.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(v["mcp"]["servers"]["softfig-mcp"]["codemode"], false);
 
         // A `[depth]` that doesn't parse renders the defaults and says so.
-        std::fs::write(garden.path().join("config/growlight.toml"), "[depth]\nenabled = 3\n").unwrap();
+        std::fs::write(
+            garden.path().join("config/growlight.toml"),
+            "[depth]\nenabled = 3\n",
+        )
+        .unwrap();
         let r = reply(&daemon, true);
-        assert!(r.config_warning.as_deref().is_some_and(|w| w.contains("compiled defaults")), "{r:?}");
+        assert!(
+            r.config_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("compiled defaults")),
+            "{r:?}"
+        );
         assert!(states(&r).contains(&("opencode.json".to_string(), ScaffoldFileState::Drifted)));
     }
 
@@ -251,7 +276,12 @@ mod tests {
         reply(&daemon, false);
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        for rel in ["opencode.json", "projects/x/.opencode/plugins/p.ts", ".claude/settings.json", "a/.mcp.json"] {
+        for rel in [
+            "opencode.json",
+            "projects/x/.opencode/plugins/p.ts",
+            ".claude/settings.json",
+            "a/.mcp.json",
+        ] {
             let (_, msg) = wt.write(rel, b"{}").unwrap_err();
             assert!(msg.starts_with("agent_config_protected:"), "{rel}: {msg}");
         }
@@ -264,7 +294,10 @@ mod tests {
         std::fs::create_dir_all(garden.path().join("inbox/.opencode")).unwrap();
         std::fs::write(garden.path().join("inbox/.opencode/p.ts"), "x").unwrap();
         let (_, msg) = wt.rename("inbox", "journal/archive/inbox").unwrap_err();
-        assert!(msg.contains("journal/archive/inbox/.opencode/p.ts"), "{msg}");
+        assert!(
+            msg.contains("journal/archive/inbox/.opencode/p.ts"),
+            "{msg}"
+        );
 
         // Ordinary neighbours are untouched by the refusal.
         wt.write("notes/opencode-json.md", b"x\n").unwrap();

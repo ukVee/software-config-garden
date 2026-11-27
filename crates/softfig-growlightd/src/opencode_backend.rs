@@ -110,7 +110,7 @@ use crate::opencode_preapproval::OpencodePreApproval;
 use crate::preapproval::AgentPaths;
 use crate::supervisor::{AgentBackend, AgentHealth, AgentSpec, SpawnError, SpawnKind};
 use crate::telemetry_capture::{
-    opencode_ledger_row, opencode_step_row, CaptureContext, StepTokens, TelemetrySink,
+    CaptureContext, StepTokens, TelemetrySink, opencode_ledger_row, opencode_step_row,
 };
 
 // Imports for the test-only opencode-shaped `pump` seam below, which wires
@@ -190,14 +190,16 @@ impl AgentSpendState {
 
     /// Fold one `step_finish`'s USD cost into the accumulator.
     pub(crate) fn record_cost(&self, cost_usd: f64) {
-        self.nano_usd.fetch_add(nano_usd(cost_usd), Ordering::SeqCst);
+        self.nano_usd
+            .fetch_add(nano_usd(cost_usd), Ordering::SeqCst);
     }
 
     /// Raise the accumulator to `total_usd`, the run's total from opencode's
     /// session record. Never lowers it: the streamed sum is a floor the record can
     /// only confirm or exceed, so a stale read changes nothing.
     pub(crate) fn settle(&self, total_usd: f64) {
-        self.nano_usd.fetch_max(nano_usd(total_usd), Ordering::SeqCst);
+        self.nano_usd
+            .fetch_max(nano_usd(total_usd), Ordering::SeqCst);
     }
 
     /// The current reading.
@@ -451,7 +453,10 @@ impl LineObserver for Fold<'_> {
         }
         let mut run = self.run.lock().unwrap();
         if run.session_id.is_none() {
-            run.session_id = ev.get("sessionID").and_then(Value::as_str).map(str::to_string);
+            run.session_id = ev
+                .get("sessionID")
+                .and_then(Value::as_str)
+                .map(str::to_string);
         }
         if ev.get("type").and_then(Value::as_str) == Some("step_start") {
             self.member.spend.record_step();
@@ -802,13 +807,11 @@ impl BackendFlavor for OpencodeFlavor {
         choice: Option<&softfig_ipc::model_choice::ModelChoice>,
     ) -> Result<AgentPaths, SpawnError> {
         let model = self.selection(choice).model;
-        self.preapproval
-            .generate(agent, Some(&model))
-            .map_err(|e| {
-                SpawnError(format!(
-                    "opencode pre-approval generation failed for agent {agent}: {e}"
-                ))
-            })
+        self.preapproval.generate(agent, Some(&model)).map_err(|e| {
+            SpawnError(format!(
+                "opencode pre-approval generation failed for agent {agent}: {e}"
+            ))
+        })
     }
 
     fn command_argv(
@@ -827,11 +830,7 @@ impl BackendFlavor for OpencodeFlavor {
         opencode_command_argv(&self.launch.bin, &self.launch.prompt, agent, &sel)
     }
 
-    fn child_env(
-        &self,
-        _agent: &str,
-        paths: &AgentPaths,
-    ) -> Result<Vec<EnvChange>, SpawnKind> {
+    fn child_env(&self, _agent: &str, paths: &AgentPaths) -> Result<Vec<EnvChange>, SpawnKind> {
         // The session kind (`SOFTFIG_SESSION_KIND=fleet`) is set by the
         // harness for every backend's member spawn.
         Ok(vec![(
@@ -1073,10 +1072,26 @@ mod tests {
     /// What opencode's `session_v2` recorded for each 2.x fixture run, read back
     /// from the device's store on 2026-10-10 (`tests/fixtures/README.md`, "Session
     /// records"): `(sessionID, cost USD, input + output + reasoning + cache)`.
-    const TEXT_RECORD: (&str, f64, u64) = ("ses_edb4e6137ffevobqsOjPLb2ShB", 0.000118278, 141 + 2 + 133 + 5376);
-    const TOOL_RECORD: (&str, f64, u64) = ("ses_edb507527ffeDOLsUIum3cdXE1", 0.000429444, 594 + 355 + 154 + 11648);
-    const DENIED_RECORD: (&str, f64, u64) = ("ses_edb4f3774ffeeZNTSGtzwiLk1s", 0.001026492, 1438 + 904 + 263 + 36864);
-    const ASK_RECORD: (&str, f64, u64) = ("ses_edb4ed3e5ffe1zQESYhNhl1VlN", 0.000221442, 515 + 136 + 48 + 11264);
+    const TEXT_RECORD: (&str, f64, u64) = (
+        "ses_edb4e6137ffevobqsOjPLb2ShB",
+        0.000118278,
+        141 + 2 + 133 + 5376,
+    );
+    const TOOL_RECORD: (&str, f64, u64) = (
+        "ses_edb507527ffeDOLsUIum3cdXE1",
+        0.000429444,
+        594 + 355 + 154 + 11648,
+    );
+    const DENIED_RECORD: (&str, f64, u64) = (
+        "ses_edb4f3774ffeeZNTSGtzwiLk1s",
+        0.001026492,
+        1438 + 904 + 263 + 36864,
+    );
+    const ASK_RECORD: (&str, f64, u64) = (
+        "ses_edb4ed3e5ffe1zQESYhNhl1VlN",
+        0.000221442,
+        515 + 136 + 48 + 11264,
+    );
     const ERROR_RECORD: (&str, f64, u64) = ("ses_edb4eb51cffeuHdYNxtm7br913", 0.0, 0);
 
     /// A [`SessionLedger`] holding scripted records, counting its reads. An id it
@@ -1186,12 +1201,16 @@ mod tests {
     }
 
     fn step_finish_for_line(line: &str) -> Option<StepFinish> {
-        serde_json::from_str(line).ok().as_ref().and_then(step_finish_of)
+        serde_json::from_str(line)
+            .ok()
+            .as_ref()
+            .and_then(step_finish_of)
     }
 
     #[test]
     fn deltas_for_line_maps_each_event_type_it_carries() {
-        let text = r#"{"type":"text","timestamp":1786641917492,"part":{"type":"text","text":"pong"}}"#;
+        let text =
+            r#"{"type":"text","timestamp":1786641917492,"part":{"type":"text","text":"pong"}}"#;
         assert_eq!(
             deltas_for_line(text),
             vec![(AgentDeltaKind::Assistant, "pong".to_string())]
@@ -1200,7 +1219,10 @@ mod tests {
         let tool = r#"{"type":"tool_use","part":{"tool":"read","state":{"status":"completed","title":"garden/hello.txt","input":{"filePath":"/garden/hello.txt"}}}}"#;
         assert_eq!(
             deltas_for_line(tool),
-            vec![(AgentDeltaKind::ToolCall, "read(garden/hello.txt)".to_string())]
+            vec![(
+                AgentDeltaKind::ToolCall,
+                "read(garden/hello.txt)".to_string()
+            )]
         );
 
         // Source-read from 2.0.24 (see `deltas_for`): emitted only under
@@ -1224,7 +1246,10 @@ mod tests {
             "not json at all",
             "",
         ] {
-            assert!(deltas_for_line(quiet).is_empty(), "unexpected delta: {quiet}");
+            assert!(
+                deltas_for_line(quiet).is_empty(),
+                "unexpected delta: {quiet}"
+            );
         }
     }
 
@@ -1299,7 +1324,9 @@ mod tests {
         let mut checked = 0;
         for line in TEXT_RUN.lines().chain(TOOL_RUN.lines()) {
             let ev: Value = serde_json::from_str(line).unwrap();
-            let Some(step) = step_finish_of(&ev) else { continue };
+            let Some(step) = step_finish_of(&ev) else {
+                continue;
+            };
             let total = ev["part"]["tokens"]["total"].as_u64().unwrap();
             assert_eq!(step.tokens.total(), total, "sum ≠ 1.18 total on {line}");
             checked += 1;
@@ -1464,7 +1491,11 @@ mod tests {
         );
         // The open step meters at EOF (clock 3) with every token the record holds.
         assert_eq!(ran.rate.window(3), (TEXT_RECORD.2, 1));
-        assert_eq!(ran.health.last_active(), 2, "the EOF read is not a heartbeat");
+        assert_eq!(
+            ran.health.last_active(),
+            2,
+            "the EOF read is not a heartbeat"
+        );
     }
 
     #[test]
@@ -1477,8 +1508,16 @@ mod tests {
         assert_eq!(
             ran.deltas[..3],
             [
-                Event::agent_delta("a", AgentDeltaKind::Assistant, "I'll perform both write operations."),
-                Event::agent_delta("a", AgentDeltaKind::ToolCall, "write(/tmp/oc-probe-other/r1.txt)"),
+                Event::agent_delta(
+                    "a",
+                    AgentDeltaKind::Assistant,
+                    "I'll perform both write operations."
+                ),
+                Event::agent_delta(
+                    "a",
+                    AgentDeltaKind::ToolCall,
+                    "write(/tmp/oc-probe-other/r1.txt)"
+                ),
                 Event::agent_delta("a", AgentDeltaKind::ToolCall, "write(/runtime/r1.txt)"),
             ]
         );
@@ -1507,7 +1546,11 @@ mod tests {
             .deltas
             .iter()
             .filter_map(|e| match e {
-                Event::AgentDelta { kind: AgentDeltaKind::ToolCall, text, .. } => Some(text.clone()),
+                Event::AgentDelta {
+                    kind: AgentDeltaKind::ToolCall,
+                    text,
+                    ..
+                } => Some(text.clone()),
                 _ => None,
             })
             .collect();
@@ -1572,7 +1615,8 @@ mod tests {
         assert_eq!(ran.member.spend.observe(), AgentSpend::default());
 
         // An error with no message keeps its raw JSON.
-        let bare: Value = serde_json::from_str(r#"{"type":"error","error":{"type":"aborted"}}"#).unwrap();
+        let bare: Value =
+            serde_json::from_str(r#"{"type":"error","error":{"type":"aborted"}}"#).unwrap();
         assert_eq!(
             error_of(&bare).unwrap(),
             r#"opencode error [aborted]: {"type":"aborted"}"#
@@ -1615,7 +1659,11 @@ mod tests {
 
         assert_eq!(ledger.reads(), 0, "no session to look up");
         assert_eq!(ran.rate.window(2), (0, 0));
-        assert_eq!(ran.health.last_active(), 1, "the stray line was still a heartbeat");
+        assert_eq!(
+            ran.health.last_active(),
+            1,
+            "the stray line was still a heartbeat"
+        );
     }
 
     #[test]
@@ -1631,7 +1679,11 @@ mod tests {
         let ran = run(&lines.join("\n"), &FakeLedger::with(TOOL_RECORD));
 
         assert_eq!(ran.deltas.len(), 4, "the same four deltas");
-        assert_eq!(ran.health.last_active(), 9, "seven fixture lines + two unknown");
+        assert_eq!(
+            ran.health.last_active(),
+            9,
+            "seven fixture lines + two unknown"
+        );
         assert_eq!(ran.rate.window(11), (TOOL_RECORD.2, 2));
         assert_eq!(ran.member.spend.observe().micro_usd, 429);
         assert!(ran.member.errors.lines().is_empty());
@@ -1738,9 +1790,10 @@ mod tests {
             slice_id: Some("004".into()),
             queue: Some("default".into()),
         };
-        let observer = backend
-            .flavor
-            .new_observer(&spec("a1").with_telemetry(tags.clone()), Arc::new(AgentRateState::default()));
+        let observer = backend.flavor.new_observer(
+            &spec("a1").with_telemetry(tags.clone()),
+            Arc::new(AgentRateState::default()),
+        );
         for line in TOOL_RUN_2.lines() {
             observer.observe(line, 1);
         }
@@ -1752,8 +1805,15 @@ mod tests {
         let streamed = 251 + 167 + 66 + 5376;
         assert_eq!(step.request_id, "msg_124af916b001IxaLkREseMIBHv");
         assert_eq!(step.session_id, TOOL_RECORD.0);
-        assert_eq!((step.provider.as_str(), step.model.as_str()), ("deepseek", "deepseek-flash"));
-        assert_eq!(step.effort.as_deref(), Some("high"), "the roster variant is the effort");
+        assert_eq!(
+            (step.provider.as_str(), step.model.as_str()),
+            ("deepseek", "deepseek-flash")
+        );
+        assert_eq!(
+            step.effort.as_deref(),
+            Some("high"),
+            "the roster variant is the effort"
+        );
         assert_eq!(step.item_id, tags.item_id);
         assert_eq!(step.slice_id, tags.slice_id);
         assert_eq!(step.queue, tags.queue);
@@ -1768,13 +1828,21 @@ mod tests {
         assert_eq!(ledger.settled_from, softfig_telemetry::SettledFrom::Ledger);
         assert_eq!(ledger.tokens.total(), TOOL_RECORD.2 - streamed);
         assert_eq!(
-            (ledger.tokens.input, ledger.tokens.output, ledger.tokens.thinking, ledger.tokens.cache_read),
+            (
+                ledger.tokens.input,
+                ledger.tokens.output,
+                ledger.tokens.thinking,
+                ledger.tokens.cache_read
+            ),
             (594 - 251, 355 - 167, Some(154 - 66), 11648 - 5376),
             "the remainder is the ledger's per-class difference"
         );
         assert_eq!(ledger.cost_usd, None, "unpriced: null");
         let rest = ledger.vendor_cost_usd.unwrap();
-        assert!((rest - (TOOL_RECORD.1 - 0.00019357799999999997)).abs() < 1e-12, "{rest}");
+        assert!(
+            (rest - (TOOL_RECORD.1 - 0.00019357799999999997)).abs() < 1e-12,
+            "{rest}"
+        );
     }
 
     fn backend(tmp: &Path, garden: &Path) -> Arc<OpencodeBackend> {
@@ -1803,7 +1871,10 @@ mod tests {
             &BuildCaps::default(),
             f.command_argv("a1", &paths, None),
         );
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
 
         // The wrapper half is the harness's, shared byte-for-byte with claude.
         assert_eq!(s[0], "systemd-run");
@@ -1813,7 +1884,10 @@ mod tests {
         assert!(s.contains(&"--unit=growlight-agent-a1-7".to_string()));
 
         // The command half is opencode's, after the `--`.
-        let sep = s.iter().position(|a| a == "--").expect("a `--` separates wrapper from command");
+        let sep = s
+            .iter()
+            .position(|a| a == "--")
+            .expect("a `--` separates wrapper from command");
         // The test-thread cap is a scope option too, so opencode's tests get it.
         assert!(s[..sep].contains(&"--setenv=RUST_TEST_THREADS=2".to_string()));
         assert_eq!(
@@ -1845,7 +1919,10 @@ mod tests {
         let paths = crate::preapproval::agent_paths(&tmp.path().join("agents"), "a1");
         let argv = f.command_argv("a1", &paths, None);
         assert_eq!(argv[1], "run");
-        assert_eq!(argv[2], "--standalone", "the flag sits right after the subcommand");
+        assert_eq!(
+            argv[2], "--standalone",
+            "the flag sits right after the subcommand"
+        );
         assert_eq!(
             argv.iter().filter(|a| *a == "--server").count(),
             0,
@@ -1866,9 +1943,19 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let at = argv.iter().position(|a| a == "--model").expect("--model on argv");
-        assert_eq!(argv[at + 1], "deepseek/deepseek-flash#high", "variant rides the # suffix");
-        assert!(!argv.contains(&"--variant".to_string()), "2.x has no --variant flag");
+        let at = argv
+            .iter()
+            .position(|a| a == "--model")
+            .expect("--model on argv");
+        assert_eq!(
+            argv[at + 1],
+            "deepseek/deepseek-flash#high",
+            "variant rides the # suffix"
+        );
+        assert!(
+            !argv.contains(&"--variant".to_string()),
+            "2.x has no --variant flag"
+        );
 
         // A selection with no variant passes the bare id: no trailing `#`.
         assert_eq!(
@@ -1890,12 +1977,17 @@ mod tests {
             .command_argv(
                 "a1",
                 &paths,
-                Some(&softfig_ipc::model_choice::ModelChoice::opencode("deepseek/deepseek-v4-pro")),
+                Some(&softfig_ipc::model_choice::ModelChoice::opencode(
+                    "deepseek/deepseek-v4-pro",
+                )),
             )
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let at = argv.iter().position(|a| a == "--model").expect("--model on argv");
+        let at = argv
+            .iter()
+            .position(|a| a == "--model")
+            .expect("--model on argv");
         assert_eq!(
             argv[at + 1],
             "deepseek/deepseek-v4-pro",
@@ -1913,10 +2005,15 @@ mod tests {
         // OPENCODE_CONFIG names THIS member's generated file — opencode's analog of
         // claude's `--settings`, and an env var rather than a flag, which is why
         // the harness seam carries an env at all.
-        let env = f.child_env("a1", &paths).expect("opencode child_env never fails");
+        let env = f
+            .child_env("a1", &paths)
+            .expect("opencode child_env never fails");
         assert_eq!(env.len(), 1, "one variable, nothing incidental: {env:?}");
         assert_eq!(env[0].0, OsString::from("OPENCODE_CONFIG"));
-        assert_eq!(env[0].1, Some(paths.opencode_config.clone().into_os_string()));
+        assert_eq!(
+            env[0].1,
+            Some(paths.opencode_config.clone().into_os_string())
+        );
         assert!(
             paths.opencode_config.ends_with("agents/a1/opencode.json"),
             "the per-member config, not a shared one: {}",
@@ -1960,9 +2057,15 @@ mod tests {
             Arc::new(Mutex::new(BTreeMap::new())),
             Arc::new(Mutex::new(BTreeMap::new())),
         ));
-        let spec = AgentSpec::new("a1", blocker.join("a1/loop.json"), blocker.join("a1/mcp.json"));
+        let spec = AgentSpec::new(
+            "a1",
+            blocker.join("a1/loop.json"),
+            blocker.join("a1/mcp.json"),
+        );
 
-        let err = backend.spawn(&spec).expect_err("generation failure ⇒ no spawn");
+        let err = backend
+            .spawn(&spec)
+            .expect_err("generation failure ⇒ no spawn");
         let SpawnKind::Failed(err) = err else {
             panic!("preapproval generation failure must fail hard, never Hold: {err:?}");
         };
@@ -1971,7 +2074,10 @@ mod tests {
             "fail-closed spawn error names its own generator: {err}",
         );
         // Nothing was registered — the member never entered the fleet.
-        assert!(backend.health("a1").is_none(), "no doomed member registered");
+        assert!(
+            backend.health("a1").is_none(),
+            "no doomed member registered"
+        );
         assert!(
             backend.spend("a1") == AgentSpend::default(),
             "a fail-closed spawn accrues no spend",

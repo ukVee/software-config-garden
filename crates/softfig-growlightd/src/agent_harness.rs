@@ -284,12 +284,12 @@ pub enum StreamErrorKind {
 }
 
 /// One latched stdout stream error: its kind, the human-readable text, and —
-    /// for a [`StreamErrorKind::RateLimit`] error — the concrete reopen instant
-    /// (unix secs) the drive loop's timed hold should wait until: the wire's
-    /// `resetsAt` when it gave one, else a pinned fail-safe the backend derives
-    /// at record time (the [`WindowTrip`](crate::claude_backend) policy, task 037
-    /// fix ①). Always concrete for a rate-limit error, so a member killed by the
-    /// quota wall is held to a REAL future instant, never re-rolled blind.
+/// for a [`StreamErrorKind::RateLimit`] error — the concrete reopen instant
+/// (unix secs) the drive loop's timed hold should wait until: the wire's
+/// `resetsAt` when it gave one, else a pinned fail-safe the backend derives
+/// at record time (the [`WindowTrip`](crate::claude_backend) policy, task 037
+/// fix ①). Always concrete for a rate-limit error, so a member killed by the
+/// quota wall is held to a REAL future instant, never re-rolled blind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamError {
     /// Which class of failure this was.
@@ -1157,7 +1157,6 @@ impl AgentBackend for Harness {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,7 +1188,11 @@ mod tests {
             last.text.chars().count() <= STDERR_LINE_MAX_CHARS + 1,
             "the text is char-truncated, never ballooning",
         );
-        assert!(last.text.ends_with('…'), "truncation is visible: {}", last.text);
+        assert!(
+            last.text.ends_with('…'),
+            "truncation is visible: {}",
+            last.text
+        );
     }
 
     #[test]
@@ -1203,7 +1206,10 @@ mod tests {
         // Bounded: only the last STDERR_RING_MAX_LINES survive (oldest dropped).
         let all = ring.tail(usize::MAX);
         assert_eq!(all.len(), STDERR_RING_MAX_LINES, "ring is bounded");
-        assert_eq!(all.first().unwrap(), &format!("line {}", total - STDERR_RING_MAX_LINES));
+        assert_eq!(
+            all.first().unwrap(),
+            &format!("line {}", total - STDERR_RING_MAX_LINES)
+        );
         assert_eq!(all.last().unwrap(), &format!("line {}", total - 1));
 
         // The alert tail is the last N, oldest→newest.
@@ -1252,7 +1258,11 @@ mod tests {
         // Two turns inside the same minute: tokens sum, two requests.
         m.record(100, 40_000);
         m.record(130, 60_000);
-        assert_eq!(m.window(150), (100_000, 2), "both samples within the minute");
+        assert_eq!(
+            m.window(150),
+            (100_000, 2),
+            "both samples within the minute"
+        );
         // At now=180 the trailing minute is (120, 180]: the t=100 sample has aged
         // out, only the t=130 one remains.
         assert_eq!(m.window(180), (60_000, 1), "the t=100 sample expired");
@@ -1320,7 +1330,10 @@ mod tests {
             vec![OsString::from("--property=MemoryHigh=70%")]
         );
         // The thermal cap rides the same scope as a CPUQuota property.
-        let quota = BuildCaps { cpu_quota: Some("50%".to_string()), ..BuildCaps::default() };
+        let quota = BuildCaps {
+            cpu_quota: Some("50%".to_string()),
+            ..BuildCaps::default()
+        };
         assert_eq!(
             build_cap_args(&quota).last(),
             Some(&OsString::from("--property=CPUQuota=50%"))
@@ -1351,7 +1364,10 @@ mod tests {
             "two generations of the same agent never collide",
         );
         // The agent portion is still sanitized (the defensive belt under the suffix).
-        assert_eq!(scope_base_name_gen("two agents/x", 3), "growlight-agent-two-agents-x-3");
+        assert_eq!(
+            scope_base_name_gen("two agents/x", 3),
+            "growlight-agent-two-agents-x-3"
+        );
     }
 
     #[test]
@@ -1418,7 +1434,10 @@ mod tests {
         // a `--collect`ed transient USER scope named for this spawn's generation,
         // then the gentle caps (scope options, so BEFORE the `--`), then the `--`.
         let argv = scope_wrapper_argv(&scope_base_name_gen("a1", 7), &BuildCaps::default());
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
             s,
             vec![
@@ -1446,7 +1465,10 @@ mod tests {
             &BuildCaps::default(),
             vec![OsString::from("some-agent"), OsString::from("--flag")],
         );
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         let sep = s.iter().position(|a| a == "--").expect("a `--` separator");
         assert_eq!(&s[sep + 1..], &["some-agent", "--flag"]);
         assert_eq!(
@@ -1507,7 +1529,11 @@ mod tests {
             fn spawned(&self, _agent: &str) {
                 self.spawned.fetch_add(1, Ordering::Relaxed);
             }
-            fn new_observer(&self, _spec: &AgentSpec, _rate: Arc<AgentRateState>) -> Box<dyn LineObserver> {
+            fn new_observer(
+                &self,
+                _spec: &AgentSpec,
+                _rate: Arc<AgentRateState>,
+            ) -> Box<dyn LineObserver> {
                 Box::new(Quiet)
             }
         }
@@ -1531,7 +1557,14 @@ mod tests {
             .expect_err("a missing cwd fails the launch")
             .into_failed();
         assert!(err.0.contains("failed to launch agent a1"), "{err}");
-        assert_eq!(flavor.spawned.load(Ordering::Relaxed), 0, "no session, no commit");
-        assert!(live.lock().unwrap().is_empty(), "no live scope recorded either");
+        assert_eq!(
+            flavor.spawned.load(Ordering::Relaxed),
+            0,
+            "no session, no commit"
+        );
+        assert!(
+            live.lock().unwrap().is_empty(),
+            "no live scope recorded either"
+        );
     }
 }

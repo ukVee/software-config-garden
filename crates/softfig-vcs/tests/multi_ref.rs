@@ -9,11 +9,9 @@
 
 use std::path::Path;
 
-use softfig_store::{set_ref_cas, Hash, StoreError};
-use softfig_vcs::{
-    fsck, live_blobs, reachable_from, walk, Intent, Repo, TIP_REF,
-};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_store::{Hash, StoreError, set_ref_cas};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
+use softfig_vcs::{Intent, Repo, TIP_REF, fsck, live_blobs, reachable_from, walk};
 
 const PASS: &[u8] = b"correct horse battery staple";
 const CHAIN_B_REF: &str = "chain-b";
@@ -66,7 +64,13 @@ fn two_chains() -> TwoChains {
     let (mut repo, genesis) = Repo::init(garden.path(), &session).unwrap();
 
     // chain-b: two commits, distinct blob content from the device chain.
-    commit_to_chain(&mut repo, &session, CHAIN_B_REF, "only-in-b.md", "chain B content v1");
+    commit_to_chain(
+        &mut repo,
+        &session,
+        CHAIN_B_REF,
+        "only-in-b.md",
+        "chain B content v1",
+    );
     let b_tip = commit_to_chain(
         &mut repo,
         &session,
@@ -104,15 +108,25 @@ fn two_chains_advance_independently() {
 
     // Advance chain-b: device ref must not move, hashes distinct.
     let b1 = commit_to_chain(&mut repo, &session, CHAIN_B_REF, "only-in-b.md", "B one");
-    assert_eq!(repo.tip().unwrap(), Some(genesis), "device tip must not move");
+    assert_eq!(
+        repo.tip().unwrap(),
+        Some(genesis),
+        "device tip must not move"
+    );
     assert_eq!(repo.tip_of(CHAIN_B_REF).unwrap(), Some(b1));
     assert_ne!(genesis, b1);
 
     // Advance the device chain: chain-b must not move.
     std::fs::write(garden.path().join("device.md"), "device v2").unwrap();
-    let d2 = repo.commit_workdir(&session, Intent::init("device v2")).unwrap();
+    let d2 = repo
+        .commit_workdir(&session, Intent::init("device v2"))
+        .unwrap();
     assert_eq!(repo.tip().unwrap(), Some(d2));
-    assert_eq!(repo.tip_of(CHAIN_B_REF).unwrap(), Some(b1), "chain-b tip must not move");
+    assert_eq!(
+        repo.tip_of(CHAIN_B_REF).unwrap(),
+        Some(b1),
+        "chain-b tip must not move"
+    );
 
     // Advance chain-b again: device unchanged; per-chain parent linkage holds
     // (b2→b1, d2→genesis) — the two histories don't cross-link.
@@ -134,7 +148,10 @@ fn per_chain_fsck_is_clean_and_scoped() {
 
     let b = tc.repo.fsck_chain(CHAIN_B_REF).unwrap();
     assert!(b.ok(), "chain-b fsck problems: {:?}", b.problems);
-    assert_eq!(b.commits_checked, 2, "chain-b closure is exactly its two commits");
+    assert_eq!(
+        b.commits_checked, 2,
+        "chain-b closure is exactly its two commits"
+    );
 
     // The two closures are disjoint in commit count vs the whole store: the
     // per-chain report never mixes in the other chain's commits.
@@ -177,7 +194,10 @@ fn gc_never_collects_another_chains_objects() {
     // Retention is keyed on ref existence (Repo::live_tips over db.list_refs), so
     // no registry is consulted.
     let report = tc.repo.gc().unwrap();
-    assert!(report.collected.contains(&orphan), "orphan must be collected");
+    assert!(
+        report.collected.contains(&orphan),
+        "orphan must be collected"
+    );
     assert!(!tc.repo.objects().contains(&orphan));
     for h in dev_blobs.iter().chain(b_blobs.iter()) {
         assert!(
@@ -214,7 +234,11 @@ fn gc_keeps_a_disabled_chains_exclusive_blobs() {
     assert!(!b_exclusive.is_empty(), "chain-b must own exclusive blobs");
 
     // A genuinely-orphan object proves gc still collects the truly-dead.
-    let orphan = tc.repo.objects().put(b"orphan referenced by nobody").unwrap();
+    let orphan = tc
+        .repo
+        .objects()
+        .put(b"orphan referenced by nobody")
+        .unwrap();
 
     // chain-b's ref exists but the chain would be DISABLED in the registry (the
     // local mount/compose toggle). Retention is keyed on ref existence, not the
@@ -324,8 +348,11 @@ fn fsck_reports_a_deleted_tree_row_instead_of_erroring() {
         .db_mut()
         .with_tx(|conn| {
             // Drop the entries first (FK enforcement is on), then the tree row.
-            conn.execute(&format!("DELETE FROM tree_entries WHERE tree_hash = X'{hex}'"), ())
-                .expect("delete tree entries");
+            conn.execute(
+                &format!("DELETE FROM tree_entries WHERE tree_hash = X'{hex}'"),
+                (),
+            )
+            .expect("delete tree entries");
             conn.execute(&format!("DELETE FROM trees WHERE hash = X'{hex}'"), ())
                 .expect("delete tree row");
             Ok(())
@@ -339,7 +366,10 @@ fn fsck_reports_a_deleted_tree_row_instead_of_erroring() {
         .expect("fsck of a damaged chain must return a report, not Err");
     assert!(!report.ok(), "a deleted tree row must surface as a problem");
     assert!(
-        report.problems.iter().any(|p| p.contains(&root_tree.to_hex())),
+        report
+            .problems
+            .iter()
+            .any(|p| p.contains(&root_tree.to_hex())),
         "the report must name the missing tree {root_tree}: {:?}",
         report.problems
     );
@@ -400,7 +430,11 @@ fn shared_chain_ref_advance_is_compare_and_swap() {
         .with_tx(|conn| set_ref_cas(conn, CHAIN_B_REF, Some(&stale), &intruder))
         .expect_err("stale expected-tip must lose the CAS");
     match err {
-        StoreError::RefCasMismatch { name, expected, actual } => {
+        StoreError::RefCasMismatch {
+            name,
+            expected,
+            actual,
+        } => {
             assert_eq!(name, CHAIN_B_REF);
             assert_eq!(expected, Some(stale));
             assert_eq!(actual, Some(b_next));

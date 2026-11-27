@@ -34,7 +34,7 @@ use std::path::Path;
 use crate::error::{Result, VaultError};
 use crate::escrow::{self, VerificationRecord};
 use crate::kek::{self, WrappingParams};
-use crate::params::{aad, Argon2Params};
+use crate::params::{Argon2Params, aad};
 use crate::recovery::RecoveryPhrase;
 use crate::recovery_policy::{
     self, DeclaredPolicy, RecoveryPath, RecoveryPolicy, RecoveryStatus, Wrappings,

@@ -184,7 +184,8 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
         }
         DepthCmd::Policy(args) => {
             let garden = garden_root(args.garden_root);
-            let sw = switches(garden.as_deref(), args.harness, args.model.as_deref(), None).switches;
+            let sw =
+                switches(garden.as_deref(), args.harness, args.model.as_deref(), None).switches;
             println!("{}", softfig_ipc::agents::opencode_policy(&sw));
             Ok(())
         }
@@ -248,7 +249,8 @@ fn claude_gauge(transcript: &Path) -> Option<(u64, String)> {
     use std::io::{Seek, SeekFrom};
     let mut f = fs::File::open(transcript).ok()?;
     let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL_BYTES))).ok()?;
+    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL_BYTES)))
+        .ok()?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
@@ -259,8 +261,12 @@ fn claude_gauge(transcript: &Path) -> Option<(u64, String)> {
         }
         let u = v["message"].get("usage")?;
         let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let gauge = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
-        let model = v["message"]["model"].as_str().unwrap_or_default().to_string();
+        let gauge =
+            n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+        let model = v["message"]["model"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         (gauge > 0).then_some((gauge, model))
     })
 }
@@ -319,7 +325,10 @@ const BUDGET_BAND: &str = "budget::band::";
 /// The budget marks a session's ledger holds.
 fn budget_marks(ledger: &Ledger) -> agents::BudgetMarks {
     agents::BudgetMarks {
-        band: ledger.with_prefix(BUDGET_BAND).filter_map(|b| b.parse().ok()).max(),
+        band: ledger
+            .with_prefix(BUDGET_BAND)
+            .filter_map(|b| b.parse().ok())
+            .max(),
         roll: ledger.has("budget::roll"),
         warn: ledger.has("budget::warn"),
         stop: ledger.has("budget::stop"),
@@ -330,7 +339,11 @@ fn store_budget_marks(ledger: &mut Ledger, m: &agents::BudgetMarks) {
     if let Some(b) = m.band {
         ledger.mark(&format!("{BUDGET_BAND}{b}"));
     }
-    for (on, key) in [(m.roll, "budget::roll"), (m.warn, "budget::warn"), (m.stop, "budget::stop")] {
+    for (on, key) in [
+        (m.roll, "budget::roll"),
+        (m.warn, "budget::warn"),
+        (m.stop, "budget::stop"),
+    ] {
         if on {
             ledger.mark(key);
         }
@@ -345,7 +358,10 @@ fn guard(garden: Option<&Path>, stdin: &str) -> Result<Value> {
         return Ok(json!({}));
     };
     let tool = str_field(&call, &["tool_name", "tool"]).unwrap_or_default();
-    let input = call.get("tool_input").or_else(|| call.get("input")).unwrap_or(&Value::Null);
+    let input = call
+        .get("tool_input")
+        .or_else(|| call.get("input"))
+        .unwrap_or(&Value::Null);
     let cwd = match str_field(&call, &["cwd"]) {
         Some(c) => PathBuf::from(c),
         None => std::env::current_dir().context("reading the current directory")?,
@@ -540,7 +556,8 @@ fn hook(args: &HookArgs, stdin: &str) -> Result<Option<String>> {
     }
     if let Some((sw, gauge)) = &budget {
         let mut marks = budget_marks(&ledger);
-        if let Some(notice) = agents::budget_notice(sw, SessionKind::from_env(), *gauge, &mut marks) {
+        if let Some(notice) = agents::budget_notice(sw, SessionKind::from_env(), *gauge, &mut marks)
+        {
             store_budget_marks(&mut ledger, &marks);
             if !text.is_empty() {
                 text.push('\n');
@@ -614,30 +631,64 @@ mod tests {
         )
         .unwrap();
         let t = tempfile::tempdir().unwrap();
-        let under = transcript(t.path(), &[assistant("claude-opus-5-5", 1, 149_000, 0, false)]);
+        let under = transcript(
+            t.path(),
+            &[assistant("claude-opus-5-5", 1, 149_000, 0, false)],
+        );
         let over = t.path().join("over.jsonl");
-        fs::write(&over, format!("{}\n", assistant("claude-opus-5-5", 1, 150_500, 0, false))).unwrap();
-        let call = |tool: &str, tp: &Path| json!({"tool_name": tool, "cwd": g, "transcript_path": tp});
+        fs::write(
+            &over,
+            format!("{}\n", assistant("claude-opus-5-5", 1, 150_500, 0, false)),
+        )
+        .unwrap();
+        let call =
+            |tool: &str, tp: &Path| json!({"tool_name": tool, "cwd": g, "transcript_path": tp});
 
-        assert_eq!(claude_gate(&call("Read", &under), Some(g), None, SessionKind::Plain), None);
+        assert_eq!(
+            claude_gate(&call("Read", &under), Some(g), None, SessionKind::Plain),
+            None
+        );
         let deny = claude_gate(&call("Read", &over), Some(g), None, SessionKind::Plain).unwrap();
         assert_eq!(deny["hookSpecificOutput"]["permissionDecision"], "deny");
-        let why = deny["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-        assert!(why.starts_with("CONTEXT STOP (150501 / 150000 tokens)"), "{why}");
+        let why = deny["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(
+            why.starts_with("CONTEXT STOP (150501 / 150000 tokens)"),
+            "{why}"
+        );
         assert!(why.contains("Write your handoff as your reply"), "{why}");
         // A loop keeps its handoff verbs, a plain session nothing.
         let verb = "mcp__softfig-mcp__growlight_add_follow_up_session";
-        assert_eq!(claude_gate(&call(verb, &over), Some(g), None, SessionKind::Semi), None);
+        assert_eq!(
+            claude_gate(&call(verb, &over), Some(g), None, SessionKind::Semi),
+            None
+        );
         assert!(claude_gate(&call(verb, &over), Some(g), None, SessionKind::Plain).is_some());
         assert!(claude_gate(&call("Bash", &over), Some(g), None, SessionKind::Fleet).is_some());
         // Outside the garden, nothing; the project dir wins over the cwd.
         let elsewhere = json!({"tool_name": "Read", "cwd": "/tmp", "transcript_path": over});
-        assert_eq!(claude_gate(&elsewhere, Some(g), None, SessionKind::Plain), None);
+        assert_eq!(
+            claude_gate(&elsewhere, Some(g), None, SessionKind::Plain),
+            None
+        );
         assert!(claude_gate(&elsewhere, Some(g), Some(g), SessionKind::Plain).is_some());
-        assert_eq!(claude_gate(&call("Read", &over), Some(g), Some(Path::new("/tmp")), SessionKind::Plain), None);
+        assert_eq!(
+            claude_gate(
+                &call("Read", &over),
+                Some(g),
+                Some(Path::new("/tmp")),
+                SessionKind::Plain
+            ),
+            None
+        );
         // A model with no entry gets the compiled 100k stop.
         let sonnet = t.path().join("s.jsonl");
-        fs::write(&sonnet, format!("{}\n", assistant("claude-sonnet-5-5", 1, 120_000, 0, false))).unwrap();
+        fs::write(
+            &sonnet,
+            format!("{}\n", assistant("claude-sonnet-5-5", 1, 120_000, 0, false)),
+        )
+        .unwrap();
         assert!(claude_gate(&call("Read", &sonnet), Some(g), None, SessionKind::Plain).is_some());
     }
 
@@ -645,9 +696,20 @@ mod tests {
     fn budget_marks_round_trip_through_the_ledger() {
         let mut l = Ledger::default();
         assert_eq!(budget_marks(&l), agents::BudgetMarks::default());
-        let m = agents::BudgetMarks { band: Some(45), roll: true, warn: false, stop: false };
+        let m = agents::BudgetMarks {
+            band: Some(45),
+            roll: true,
+            warn: false,
+            stop: false,
+        };
         store_budget_marks(&mut l, &m);
-        store_budget_marks(&mut l, &agents::BudgetMarks { band: Some(10), ..m.clone() });
+        store_budget_marks(
+            &mut l,
+            &agents::BudgetMarks {
+                band: Some(10),
+                ..m.clone()
+            },
+        );
         assert_eq!(budget_marks(&Ledger::parse(&l.serialize())), m);
     }
 
@@ -655,13 +717,19 @@ mod tests {
     fn guard_refuses_a_garden_edit_and_passes_everything_else() {
         let t = garden();
         let g = t.path();
-        let call = json!({"tool": "edit", "cwd": g, "input": {"path": "growlight/queue.toml"}}).to_string();
+        let call = json!({"tool": "edit", "cwd": g, "input": {"path": "growlight/queue.toml"}})
+            .to_string();
         let v = guard(Some(g), &call).unwrap();
         let msg = v["refuse"].as_str().unwrap();
         assert!(msg.contains("Use `queue_update_entry`"), "{msg}");
-        let read = json!({"tool": "read", "cwd": g, "input": {"path": "growlight/queue.toml"}}).to_string();
+        let read = json!({"tool": "read", "cwd": g, "input": {"path": "growlight/queue.toml"}})
+            .to_string();
         assert_eq!(guard(Some(g), &read).unwrap(), json!({}));
-        assert_eq!(guard(None, &call).unwrap(), json!({}), "no garden, nothing to guard");
+        assert_eq!(
+            guard(None, &call).unwrap(),
+            json!({}),
+            "no garden, nothing to guard"
+        );
         assert!(guard(Some(g), "not json").is_err());
     }
 

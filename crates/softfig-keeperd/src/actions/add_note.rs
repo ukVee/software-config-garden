@@ -17,14 +17,14 @@
 
 use std::path::Path;
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{AddNoteArgs, AddNoteReply, ReviseNoteArgs, ReviseNoteReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{AddNoteArgs, AddNoteReply, ReviseNoteArgs, ReviseNoteReply};
+use softfig_vcs::Intent;
 
-use super::{commit_now, conventions, numbering, WorkTree};
+use super::{WorkTree, commit_now, conventions, numbering};
 use crate::daemon::Daemon;
 use crate::handlers::{
-    path_to_repo_rel_string, require_unlocked, validate_repo_path, HandlerResult,
+    HandlerResult, path_to_repo_rel_string, require_unlocked, validate_repo_path,
 };
 
 /// The genre-specific knobs of the shared accretive-write core: which
@@ -114,7 +114,10 @@ pub(super) fn add_numbered_doc(
         let wt = WorkTree::new(daemon, &inner);
         // The concept dir must already exist — the add verbs materialize the
         // accretive folder on demand, but won't fabricate an arbitrary tree.
-        let parent_rel = Path::new(&dir_rel).parent().and_then(|p| p.to_str()).unwrap_or("");
+        let parent_rel = Path::new(&dir_rel)
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or("");
         if !wt.is_dir(parent_rel) {
             return Err((
                 ErrorKind::NotFound,
@@ -126,11 +129,7 @@ pub(super) fn add_numbered_doc(
         let filename = conventions::note_filename(number, slug);
         let note_rel = format!("{dir_rel}/{filename}");
 
-        let content = (genre.doc)(
-            title.unwrap_or(slug),
-            &conventions::today_hyphen(),
-            body,
-        );
+        let content = (genre.doc)(title.unwrap_or(slug), &conventions::today_hyphen(), body);
 
         // Bump the high-water mark in the same commit as the new doc.
         numbering::write_numbered(&wt, &dir_rel, number, &note_rel, &content)?;
@@ -178,7 +177,8 @@ pub fn revise_note(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     require_unlocked(&inner)?;
     let garden_root = inner.config.garden_root.clone();
 
-    let dir_abs = validate_repo_path(&garden_root, &args.dir).map_err(|m| (ErrorKind::BadArgs, m))?;
+    let dir_abs =
+        validate_repo_path(&garden_root, &args.dir).map_err(|m| (ErrorKind::BadArgs, m))?;
     let dir_rel = path_to_repo_rel_string(&garden_root, &dir_abs)
         .ok_or((ErrorKind::BadArgs, "dir outside garden root".into()))?;
     // Derive the genre from the folder (same allowed-folders logic the add
@@ -234,4 +234,3 @@ pub fn revise_note(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     })
     .unwrap())
 }
-

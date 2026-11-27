@@ -21,10 +21,10 @@
 use std::path::{Path, PathBuf};
 
 use softfig_client::{
-    call_reconnecting, growlightd_runtime_socket_path, runtime_socket_path, NoRuntimeDir,
-    ReconnectError, RetryPolicy,
+    NoRuntimeDir, ReconnectError, RetryPolicy, call_reconnecting, growlightd_runtime_socket_path,
+    runtime_socket_path,
 };
-use softfig_protocol_growlightd::{op as gop, FleetStatusReply};
+use softfig_protocol_growlightd::{FleetStatusReply, op as gop};
 use softfig_protocol_keeperd::{ErrorKind, Request, Response};
 
 use crate::command::{Daemon, WireRequest};
@@ -204,7 +204,10 @@ mod tests {
         // through its own client resolver, and without the variable both
         // refuse (no `/tmp` guess, report 174).
         assert_eq!(socket_for(Daemon::Keeperd), runtime_socket_path());
-        assert_eq!(socket_for(Daemon::Growlightd), growlightd_runtime_socket_path());
+        assert_eq!(
+            socket_for(Daemon::Growlightd),
+            growlightd_runtime_socket_path()
+        );
         match (socket_for(Daemon::Keeperd), socket_for(Daemon::Growlightd)) {
             (Ok(k), Ok(g)) => assert_ne!(k, g, "keeperd and growlightd bind separate sockets"),
             (Err(_), Err(_)) => {}
@@ -219,7 +222,11 @@ mod tests {
             kind: "info".into(),
             body: "hi".into(),
         });
-        assert_eq!(socket, pinned(Daemon::Keeperd), "human post → keeperd socket");
+        assert_eq!(
+            socket,
+            pinned(Daemon::Keeperd),
+            "human post → keeperd socket"
+        );
         assert_eq!(req.op, "post_message");
         assert_eq!(req.args["from"], "@human", "sender forced to the human");
         assert_eq!(req.args["to"], "@all");
@@ -277,7 +284,10 @@ mod tests {
         assert_eq!(req.op, "set_resources");
         assert_eq!(req.args["build_jobs"], 1);
         assert_eq!(req.args["memory_high"], "3G");
-        assert!(req.args.get("cpu_weight").is_none(), "untouched knob omitted");
+        assert!(
+            req.args.get("cpu_weight").is_none(),
+            "untouched knob omitted"
+        );
     }
 
     #[test]
@@ -371,7 +381,10 @@ mod tests {
                 Ok(pinned(daemon))
             }
             fn send(&mut self, _: &Path, _: &Request) -> Result<Response, ReconnectError> {
-                Ok(Response::err(softfig_protocol_keeperd::ErrorKind::BadArgs, "nope"))
+                Ok(Response::err(
+                    softfig_protocol_keeperd::ErrorKind::BadArgs,
+                    "nope",
+                ))
             }
         }
         let req = Command::Pause.to_request().unwrap();

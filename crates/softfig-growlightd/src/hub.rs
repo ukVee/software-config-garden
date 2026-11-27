@@ -12,7 +12,9 @@
 //! is no async runtime in this workspace, so this is plain threads + channels.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
+};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,13 +61,15 @@ impl EventHub {
     /// consumer.
     pub fn publish(&self, event: Event) {
         let mut inner = self.inner.lock().unwrap();
-        inner.subscribers.retain(|s| match s.tx.try_send(event.clone()) {
-            Ok(()) => true,
-            // Slow consumer: drop this event for it, but keep the subscription.
-            Err(TrySendError::Full(_)) => true,
-            // Receiver gone: prune it.
-            Err(TrySendError::Disconnected(_)) => false,
-        });
+        inner
+            .subscribers
+            .retain(|s| match s.tx.try_send(event.clone()) {
+                Ok(()) => true,
+                // Slow consumer: drop this event for it, but keep the subscription.
+                Err(TrySendError::Full(_)) => true,
+                // Receiver gone: prune it.
+                Err(TrySendError::Disconnected(_)) => false,
+            });
     }
 
     /// Register a new subscriber and return its [`Subscription`]. Dropping the
@@ -201,7 +205,10 @@ mod tests {
             got += 1;
         }
         assert!(got > 0, "slow subscriber still received some events");
-        assert!(got <= SUBSCRIBER_CAPACITY, "slow buffer stays bounded ({got})");
+        assert!(
+            got <= SUBSCRIBER_CAPACITY,
+            "slow buffer stays bounded ({got})"
+        );
         assert!(got < total, "slow subscriber dropped the overflow ({got})");
     }
 

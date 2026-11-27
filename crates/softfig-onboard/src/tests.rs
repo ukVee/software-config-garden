@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use softfig_vcs::Repo;
 use softfig_store::TreeEntryKind;
 use softfig_vault::params::{Argon2Params, VaultParams};
+use softfig_vcs::Repo;
 
 use super::*;
 
@@ -46,9 +46,15 @@ fn plan_default_includes_skeleton_and_excludes_program_meta() {
     assert!(plan.contains("journal/decisions/.keep"));
     // Config-in-garden: every fresh garden is born with an editable in-garden
     // daemon config.
-    assert!(plan.contains("config/keeper.toml"), "in-garden config scaffolded");
+    assert!(
+        plan.contains("config/keeper.toml"),
+        "in-garden config scaffolded"
+    );
     // config-in-garden: and the (gate-off) growlight fleet config.
-    assert!(plan.contains("config/growlight.toml"), "in-garden fleet config scaffolded");
+    assert!(
+        plan.contains("config/growlight.toml"),
+        "in-garden fleet config scaffolded"
+    );
 
     // At least one stub per always-on dir and a sampling of concept dirs.
     assert!(plan.contains("inbox/CLAUDE.md"));
@@ -56,7 +62,10 @@ fn plan_default_includes_skeleton_and_excludes_program_meta() {
     assert!(plan.contains("services/CLAUDE.md"));
 
     // Program-meta MUST NOT ship in a user's scaffold.
-    assert!(!plan.contains("meta/program-vision.md"), "program-meta leaked");
+    assert!(
+        !plan.contains("meta/program-vision.md"),
+        "program-meta leaked"
+    );
     for f in &plan.files {
         let p = f.path.to_string_lossy();
         assert!(
@@ -68,7 +77,11 @@ fn plan_default_includes_skeleton_and_excludes_program_meta() {
 
 #[test]
 fn substitution_leaves_no_placeholders() {
-    let plan = plan(&opts(Path::new("/home/me/soft-fig_garden"), Path::new("/s"))).unwrap();
+    let plan = plan(&opts(
+        Path::new("/home/me/soft-fig_garden"),
+        Path::new("/s"),
+    ))
+    .unwrap();
     let top = plan
         .files
         .iter()
@@ -98,14 +111,20 @@ fn customize_drops_toggled_off_concept_dir_keeps_always_on() {
     assert!(plan.contains("packages/CLAUDE.md"), "selected dir kept");
 
     // Unselected concept dir is gone.
-    assert!(!plan.contains("services/CLAUDE.md"), "unselected dir dropped");
+    assert!(
+        !plan.contains("services/CLAUDE.md"),
+        "unselected dir dropped"
+    );
     assert!(!plan.contains("audio/CLAUDE.md"), "unselected dir dropped");
 
     // Always-on dirs + top-level files survive regardless.
     assert!(plan.contains("CLAUDE.md"), "top file kept");
     assert!(plan.contains("meta/conventions.md"), "always-on meta kept");
     assert!(plan.contains("inbox/CLAUDE.md"), "always-on inbox kept");
-    assert!(plan.contains("journal/decisions/.keep"), "always-on journal kept");
+    assert!(
+        plan.contains("journal/decisions/.keep"),
+        "always-on journal kept"
+    );
 }
 
 #[test]
@@ -153,7 +172,10 @@ fn onboard_born_in_fuse_creates_state_without_plaintext() {
     let row = repo.db().get_commit(&tip).unwrap();
     let entries = repo.db().get_tree(&row.root_tree).unwrap();
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-    assert!(names.contains(&"CLAUDE.md"), "tree has CLAUDE.md: {names:?}");
+    assert!(
+        names.contains(&"CLAUDE.md"),
+        "tree has CLAUDE.md: {names:?}"
+    );
     assert!(names.contains(&"meta"), "tree has meta/: {names:?}");
     let meta = entries.iter().find(|e| e.name == "meta").unwrap();
     assert_eq!(meta.kind, TreeEntryKind::Tree, "meta is a subtree");
@@ -168,7 +190,10 @@ fn onboard_refuses_existing_state() {
     onboard_with_params(&o, PASSPHRASE, fast_params()).unwrap();
     let again = onboard_with_params(&o, PASSPHRASE, fast_params());
     assert!(
-        matches!(again, Err(OnboardError::AlreadyExists(_)) | Err(OnboardError::Vault(_))),
+        matches!(
+            again,
+            Err(OnboardError::AlreadyExists(_)) | Err(OnboardError::Vault(_))
+        ),
         "second onboard must refuse to clobber, got {again:?}"
     );
 }

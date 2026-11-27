@@ -328,7 +328,9 @@ pub fn file_ref(what: &'static str, path: &Path) -> Result<String, ContextError>
     if !path.is_absolute() {
         return Err(err("is not absolute"));
     }
-    if s.chars().any(|c| matches!(c, '{' | '}' | '"' | '\\') || c.is_control()) {
+    if s.chars()
+        .any(|c| matches!(c, '{' | '}' | '"' | '\\') || c.is_control())
+    {
         return Err(err("contains a character opencode's {file:} cannot carry"));
     }
     Ok(format!("{{file:{s}}}"))
@@ -485,8 +487,16 @@ mod tests {
                 rule("external_directory", "*", Deny),
                 rule("external_directory", "/home/u/.config/softfig/**", Allow),
                 rule("external_directory", "/home/u/.claude/projects/**", Allow),
-                rule("external_directory", "/home/u/.local/share/opencode/shell/*/*", Allow),
-                rule("external_directory", "/home/u/.local/share/opencode/tool-output/*", Allow),
+                rule(
+                    "external_directory",
+                    "/home/u/.local/share/opencode/shell/*/*",
+                    Allow
+                ),
+                rule(
+                    "external_directory",
+                    "/home/u/.local/share/opencode/tool-output/*",
+                    Allow
+                ),
                 rule("read", "*", Allow),
                 rule("read", "*.env", Deny),
                 rule("read", "*.env.*", Deny),
@@ -515,8 +525,16 @@ mod tests {
                 rule("external_directory", "*", Ask),
                 rule("external_directory", "/home/u/.config/softfig/**", Allow),
                 rule("external_directory", "/home/u/.claude/projects/**", Allow),
-                rule("external_directory", "/home/u/.local/share/opencode/shell/*/*", Allow),
-                rule("external_directory", "/home/u/.local/share/opencode/tool-output/*", Allow),
+                rule(
+                    "external_directory",
+                    "/home/u/.local/share/opencode/shell/*/*",
+                    Allow
+                ),
+                rule(
+                    "external_directory",
+                    "/home/u/.local/share/opencode/tool-output/*",
+                    Allow
+                ),
                 rule("read", "*", Allow),
                 rule("read", "*.env", Ask),
                 rule("read", "*.env.*", Ask),
@@ -542,12 +560,19 @@ mod tests {
         let i = floor(Posture::Interactive, &dirs()).unwrap();
         // Drop the one interactive-only rule; what remains lines up rule for rule,
         // and every difference is headless `deny` against interactive `ask`.
-        let i: Vec<_> = i.into_iter().filter(|r| !(r.action == "edit" && r.resource == "/*")).collect();
+        let i: Vec<_> = i
+            .into_iter()
+            .filter(|r| !(r.action == "edit" && r.resource == "/*"))
+            .collect();
         assert_eq!(h.len(), i.len());
         for (h, i) in h.iter().zip(&i) {
             assert_eq!((&h.action, &h.resource), (&i.action, &i.resource));
             if h.effect != i.effect {
-                assert_eq!((h.effect, i.effect), (Effect::Deny, Effect::Ask), "{h:?} vs {i:?}");
+                assert_eq!(
+                    (h.effect, i.effect),
+                    (Effect::Deny, Effect::Ask),
+                    "{h:?} vs {i:?}"
+                );
             }
         }
     }
@@ -556,14 +581,20 @@ mod tests {
     fn the_reset_comes_first_and_the_guard_precedes_every_edit_allow() {
         for posture in [Posture::Headless, Posture::Interactive] {
             let rules = floor(posture, &dirs()).unwrap();
-            assert_eq!((rules[0].action.as_str(), rules[0].resource.as_str()), ("external_directory", "*"));
+            assert_eq!(
+                (rules[0].action.as_str(), rules[0].resource.as_str()),
+                ("external_directory", "*")
+            );
             let guard = rules
                 .iter()
                 .position(|r| r.action == "edit" && r.resource == "*" && r.effect == Effect::Deny)
                 .expect("the garden write guard is emitted");
             for (n, r) in rules.iter().enumerate().filter(|(_, r)| r.action == "edit") {
                 if r.effect != Effect::Deny {
-                    assert!(n > guard, "{posture:?}: edit allow/ask before the guard: {r:?}");
+                    assert!(
+                        n > guard,
+                        "{posture:?}: edit allow/ask before the guard: {r:?}"
+                    );
                 }
             }
             // The last edit rule is never a bare `* deny`, or opencode hides the
@@ -580,10 +611,19 @@ mod tests {
                 if r.effect == Effect::Deny {
                     continue;
                 }
-                assert!(!r.resource.contains("/.config/opencode"), "{posture:?}: {r:?}");
-                assert_ne!(r.resource, "/home/u/.local/share/opencode/**", "auth.json lives there");
+                assert!(
+                    !r.resource.contains("/.config/opencode"),
+                    "{posture:?}: {r:?}"
+                );
+                assert_ne!(
+                    r.resource, "/home/u/.local/share/opencode/**",
+                    "auth.json lives there"
+                );
                 assert!(!r.resource.starts_with("/tmp"), "{posture:?}: {r:?}");
-                assert!(!r.resource.starts_with("/home/u/.claude/*"), "{posture:?}: {r:?}");
+                assert!(
+                    !r.resource.starts_with("/home/u/.claude/*"),
+                    "{posture:?}: {r:?}"
+                );
             }
         }
     }
@@ -628,7 +668,10 @@ mod tests {
             opencode_data: Path::new("rel/opencode"),
             ..dirs()
         };
-        assert_eq!(floor(Posture::Interactive, &d).unwrap_err().what, "opencode_data");
+        assert_eq!(
+            floor(Posture::Interactive, &d).unwrap_err().what,
+            "opencode_data"
+        );
     }
 
     #[test]
@@ -649,13 +692,19 @@ mod tests {
             let diffs: Vec<_> = rw.iter().zip(&ro).filter(|(a, b)| a != b).collect();
             assert_eq!(diffs.len(), 1, "{posture:?}: {diffs:?}");
             let (a, b) = diffs[0];
-            assert_eq!((a.action.as_str(), a.resource.as_str()), ("edit", "/home/u/.claude/projects/**"));
+            assert_eq!(
+                (a.action.as_str(), a.resource.as_str()),
+                ("edit", "/home/u/.claude/projects/**")
+            );
             assert_eq!((a.effect, b.effect), (Effect::Allow, Effect::Deny));
             // The memory write rule is the last one that matches a memory path, so
             // under read-only even the interactive `edit /* ask` can't reopen it,
             // while the reach (and `read *`) stay, so the index stays readable.
             let last = ro.last().unwrap();
-            assert_eq!((last.resource.as_str(), last.effect), ("/home/u/.claude/projects/**", Effect::Deny));
+            assert_eq!(
+                (last.resource.as_str(), last.effect),
+                ("/home/u/.claude/projects/**", Effect::Deny)
+            );
             assert!(ro.iter().any(|r| r.action == "external_directory"
                 && r.resource == "/home/u/.claude/projects/**"
                 && r.effect == Effect::Allow));
@@ -676,8 +725,15 @@ mod tests {
             dir("/home/ukv/projects/software-config_garden").unwrap(),
             Path::new("/home/u/.claude/projects/-home-ukv-projects-software-config-garden/memory"),
         );
-        assert_eq!(dir("/g/").unwrap(), dir("/g").unwrap(), "a trailing slash is not part of the cwd");
-        assert_eq!(dir("/").unwrap(), Path::new("/home/u/.claude/projects/-/memory"));
+        assert_eq!(
+            dir("/g/").unwrap(),
+            dir("/g").unwrap(),
+            "a trailing slash is not part of the cwd"
+        );
+        assert_eq!(
+            dir("/").unwrap(),
+            Path::new("/home/u/.claude/projects/-/memory")
+        );
         // Per UTF-16 unit, as JavaScript's replace sees the string: one `-` for a
         // BMP character, two for a surrogate pair.
         assert!(dir("/g/caf\u{e9}").unwrap().ends_with("-g-caf-/memory"));
@@ -690,8 +746,14 @@ mod tests {
 
     #[test]
     fn a_file_ref_refuses_what_opencodes_raw_text_scan_would_mangle() {
-        assert_eq!(file_ref("x", Path::new("/g/CLAUDE.md")).unwrap(), "{file:/g/CLAUDE.md}");
-        assert_eq!(file_ref("x", Path::new("/g/caf\u{e9} x.md")).unwrap(), "{file:/g/caf\u{e9} x.md}");
+        assert_eq!(
+            file_ref("x", Path::new("/g/CLAUDE.md")).unwrap(),
+            "{file:/g/CLAUDE.md}"
+        );
+        assert_eq!(
+            file_ref("x", Path::new("/g/caf\u{e9} x.md")).unwrap(),
+            "{file:/g/caf\u{e9} x.md}"
+        );
         for (bad, why) in [
             ("CLAUDE.md", "not absolute"),
             ("/g}/x.md", "cannot carry"),
@@ -706,7 +768,12 @@ mod tests {
         }
         use std::os::unix::ffi::OsStrExt;
         let non_utf8 = Path::new(OsStr::from_bytes(b"/g/\xff.md"));
-        assert!(file_ref("x", non_utf8).unwrap_err().reason.contains("UTF-8"));
+        assert!(
+            file_ref("x", non_utf8)
+                .unwrap_err()
+                .reason
+                .contains("UTF-8")
+        );
     }
 
     /// A temporary garden + claude-projects tree for [`context`].
@@ -722,7 +789,11 @@ mod tests {
             let garden = tmp.path().join("garden");
             let projects = tmp.path().join("claude/projects");
             std::fs::create_dir_all(garden.join("growlight")).unwrap();
-            Self { _tmp: tmp, garden, projects }
+            Self {
+                _tmp: tmp,
+                garden,
+                projects,
+            }
         }
         fn memory_dir(&self) -> PathBuf {
             claude_memory_dir(&self.projects, &self.garden).unwrap()
@@ -774,10 +845,16 @@ mod tests {
         let ro = t.render(MemoryPolicy::ReadOnly);
         assert!(ro.contains(MEMORY_READ_RULES), "{ro}");
         assert!(!ro.contains(MEMORY_WRITE_RULES), "{ro}");
-        assert!(ro.contains("/MEMORY.md}"), "a read-only session still sees the index: {ro}");
+        assert!(
+            ro.contains("/MEMORY.md}"),
+            "a read-only session still sees the index: {ro}"
+        );
         // Nothing else moves.
         let rw = t.render(MemoryPolicy::ReadWrite);
-        let write_ref = format!("\n\n{{file:{}}}", t.garden.join(MEMORY_WRITE_RULES).display());
+        let write_ref = format!(
+            "\n\n{{file:{}}}",
+            t.garden.join(MEMORY_WRITE_RULES).display()
+        );
         assert_eq!(rw.replacen(&write_ref, "", 1), ro);
     }
 
@@ -814,13 +891,20 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err.what, "garden map");
-        assert!(err.to_string().starts_with("opencode session context: garden map "), "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("opencode session context: garden map "),
+            "{err}"
+        );
     }
 
     #[test]
     fn opencode_data_dir_follows_xdg_then_home() {
         let home = Path::new("/home/u");
-        assert_eq!(opencode_data_dir(None, home), Path::new("/home/u/.local/share/opencode"));
+        assert_eq!(
+            opencode_data_dir(None, home),
+            Path::new("/home/u/.local/share/opencode")
+        );
         assert_eq!(
             opencode_data_dir(Some(OsStr::new("")), home),
             Path::new("/home/u/.local/share/opencode"),

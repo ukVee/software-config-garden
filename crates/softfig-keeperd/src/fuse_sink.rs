@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use softfig_fuse::DirtyEventSink;
 
-use crate::watcher::{DirtyEvent, DirtySetAccumulator, DEBOUNCE_MS};
+use crate::watcher::{DEBOUNCE_MS, DirtyEvent, DirtySetAccumulator};
 
 /// Pushes [`DirtyEvent`]s into the accumulator and arranges for a
 /// `flush()` after the M1d 200 ms quiet window. The flush is driven by

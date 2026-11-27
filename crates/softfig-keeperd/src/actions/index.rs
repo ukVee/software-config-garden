@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use softfig_fuse::SealedQuery;
 use softfig_ipc::verbs::{ReindexRegion, ReindexSkip};
 
-use crate::actions::{conventions, managed, WorkTree};
+use crate::actions::{WorkTree, conventions, managed};
 use crate::daemon::DaemonInner;
 
 struct Row {
@@ -418,11 +418,14 @@ fn collect_rows(wt: &WorkTree, inner: &DaemonInner, folder_rel: &str) -> Vec<Row
             (SEALED_TITLE.to_string(), String::new())
         } else {
             let bytes = wt.read(&note_rel).unwrap_or_default();
-            let content =
-                String::from_utf8(inner.layer_b.redact_regions(&note_rel, bytes)).unwrap_or_default();
+            let content = String::from_utf8(inner.layer_b.redact_regions(&note_rel, bytes))
+                .unwrap_or_default();
             let title = conventions::note_title(&content)
                 .unwrap_or_else(|| conventions::slug_from_note_name(&entry.name));
-            (title, conventions::note_reviewed(&content).unwrap_or_default())
+            (
+                title,
+                conventions::note_reviewed(&content).unwrap_or_default(),
+            )
         };
         rows.push(Row {
             number,
@@ -656,7 +659,10 @@ mod tests {
     #[test]
     fn mentions_requires_path_shaped_boundaries() {
         // Link-target form (index rows) and backtick form (backlink rows).
-        assert!(mentions("| 001 | [A](notes/002-gpu.md) | 2026 |", "notes/002-gpu.md"));
+        assert!(mentions(
+            "| 001 | [A](notes/002-gpu.md) | 2026 |",
+            "notes/002-gpu.md"
+        ));
         assert!(mentions("- `notes/002-gpu.md`", "notes/002-gpu.md"));
         // A bare token at the start / end of the body counts too.
         assert!(mentions("notes/002-gpu.md\n", "notes/002-gpu.md"));

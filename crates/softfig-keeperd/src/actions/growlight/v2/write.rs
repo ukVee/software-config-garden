@@ -25,7 +25,7 @@ use softfig_store::Hash;
 use softfig_vcs::Intent;
 
 use crate::actions::growlight::v2::views;
-use crate::actions::{backlinks, managed, sections, WorkTree};
+use crate::actions::{WorkTree, backlinks, managed, sections};
 use crate::daemon::{Daemon, DaemonInner};
 
 /// One v2 file to write: the path, the CAS token from the load, and the
@@ -134,7 +134,12 @@ pub fn apply(
                 prior.push((rel.to_string(), bytes));
             }
         };
-        for rel in files.iter().chain(extras.writes).map(|f| f.rel.as_str()).chain(views.iter().map(|v| v.host.as_str())) {
+        for rel in files
+            .iter()
+            .chain(extras.writes)
+            .map(|f| f.rel.as_str())
+            .chain(views.iter().map(|v| v.host.as_str()))
+        {
             touch(rel, wt.read(rel));
         }
         if let Err(e) = stage(&wt, inner, files, views, hosts, extras, &mut touch) {
@@ -211,8 +216,17 @@ fn rolled_back(
         .filter_map(|(rel, bytes)| wt.unstage(rel, bytes.as_deref()).err().map(|(_, e)| e))
         .collect();
     match stuck.is_empty() {
-        true => (kind, format!("{msg}; nothing was committed and the staged files were put back")),
-        false => (kind, format!("{msg}; nothing was committed, and these stay staged: {}", stuck.join("; "))),
+        true => (
+            kind,
+            format!("{msg}; nothing was committed and the staged files were put back"),
+        ),
+        false => (
+            kind,
+            format!(
+                "{msg}; nothing was committed, and these stay staged: {}",
+                stuck.join("; ")
+            ),
+        ),
     }
 }
 
@@ -237,7 +251,12 @@ fn read_view_host(
     if let Some(extra) = staged(host) {
         return String::from_utf8(extra.bytes.clone())
             .map(Some)
-            .map_err(|_| (ErrorKind::Internal, format!("{host}: staged bytes are not UTF-8")));
+            .map_err(|_| {
+                (
+                    ErrorKind::Internal,
+                    format!("{host}: staged bytes are not UTF-8"),
+                )
+            });
     }
     if wt.exists(host) {
         return Err((
@@ -254,7 +273,9 @@ fn read_view_host(
         if !wt.exists(&doc) && staged(&doc).is_none() {
             return Err((
                 ErrorKind::NotFound,
-                format!("{host}: no milestone doc {doc} — the verb must create the milestone first"),
+                format!(
+                    "{host}: no milestone doc {doc} — the verb must create the milestone first"
+                ),
             ));
         }
     }
@@ -264,16 +285,16 @@ fn read_view_host(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::actions::WorkTree;
     use crate::actions::growlight::paths;
     use crate::actions::growlight::v2::{state, views};
-    use crate::actions::WorkTree;
     use crate::config::KeeperConfig;
     use crate::handlers;
     use softfig_ipc::queue_v2::{
-        Entry, EntryKind, EntryStatus, Lane, Project, QueueArchiveToml, QueueToml, SlicesToml,
-        SliceItem, SliceKind, SliceStatus, QUEUE_FILE,
+        Entry, EntryKind, EntryStatus, Lane, Project, QUEUE_FILE, QueueArchiveToml, QueueToml,
+        SliceItem, SliceKind, SliceStatus, SlicesToml,
     };
-    use softfig_vault::{params::VaultParams, Vault};
+    use softfig_vault::{Vault, params::VaultParams};
     use softfig_vcs::TIP_REF;
 
     const PASS: &[u8] = b"pw-test-12345";
@@ -339,11 +360,7 @@ pub(crate) mod tests {
 
     /// Serialize + write a fresh queue via `apply` and hand back the model +
     /// its CAS token for later writes.
-    fn create_queue(
-        daemon: &Daemon,
-        queue: &QueueToml,
-        archive: Option<&QueueArchiveToml>,
-    ) {
+    fn create_queue(daemon: &Daemon, queue: &QueueToml, archive: Option<&QueueArchiveToml>) {
         let mut inner = daemon.inner.lock().unwrap();
         let mut files = vec![FileWrite {
             rel: state::QUEUE_FILE.to_string(),
@@ -404,7 +421,10 @@ pub(crate) mod tests {
                 .expect("queue exists");
             assert_eq!(loaded.queue.model, q, "read-back is exact");
             assert!(loaded.queue.version.is_some());
-            assert!(loaded.archive.version.is_none(), "archive was never created");
+            assert!(
+                loaded.archive.version.is_none(),
+                "archive was never created"
+            );
             assert!(loaded.archive.model.entries.is_empty());
 
             // The view rendered into the backlog doc, inside the managed region.
@@ -484,7 +504,11 @@ pub(crate) mod tests {
         let q = QueueToml::new(vec![project()], vec![entry("a", Lane::Normal)]);
         let before = commit_count(&daemon);
         create_queue(&daemon, &q, None);
-        assert_eq!(commit_count(&daemon), before + 1, "exactly one commit per write");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "exactly one commit per write"
+        );
 
         // Re-apply identical bytes under the real CAS token: same tree, no
         // commit minted (no churn).
@@ -544,10 +568,18 @@ pub(crate) mod tests {
                 &mut inner,
                 "queue_v2_updated",
                 serde_json::json!({ "test": true }),
-                &[FileWrite { rel, expected: None, bytes: b"schema = 1\n".to_vec() }],
+                &[FileWrite {
+                    rel,
+                    expected: None,
+                    bytes: b"schema = 1\n".to_vec(),
+                }],
                 &[],
                 &ExtraWrites {
-                    writes: &[FileWrite { rel: doc.into(), expected: None, bytes: b"# b\n".to_vec() }],
+                    writes: &[FileWrite {
+                        rel: doc.into(),
+                        expected: None,
+                        bytes: b"# b\n".to_vec(),
+                    }],
                     refresh_backlinks: false,
                 },
             )
@@ -563,9 +595,15 @@ pub(crate) mod tests {
             for rel in state_files.clone() {
                 let err = write_one(&daemon, rel.clone(), doc).unwrap_err();
                 assert_eq!(err.0, ErrorKind::BadArgs, "{rel}: {err:?}");
-                assert!(err.1.starts_with("member_not_allowed:") && err.1.contains(&rel), "{err:?}");
+                assert!(
+                    err.1.starts_with("member_not_allowed:") && err.1.contains(&rel),
+                    "{err:?}"
+                );
             }
-            assert!(!garden.path().join(doc).exists(), "nothing staged beside the refusal");
+            assert!(
+                !garden.path().join(doc).exists(),
+                "nothing staged beside the refusal"
+            );
             assert_eq!(commit_count(&daemon), before, "a refusal commits nothing");
 
             let _vouch = crate::caller::vouch_for_state("queue_add_entry");
@@ -575,8 +613,12 @@ pub(crate) mod tests {
         assert!(garden.path().join(doc).exists());
         assert_eq!(commit_count(&daemon), before + 1);
         // A human's request needs no vouch.
-        write_one(&daemon, state::QUEUE_ARCHIVE_FILE.to_string(), "growlight/backlog/milestones/c/CLAUDE.md")
-            .expect("a human's verb");
+        write_one(
+            &daemon,
+            state::QUEUE_ARCHIVE_FILE.to_string(),
+            "growlight/backlog/milestones/c/CLAUDE.md",
+        )
+        .expect("a human's verb");
     }
 
     #[test]
@@ -592,7 +634,10 @@ pub(crate) mod tests {
         let (version, mutated) = {
             let wt = WorkTree::new(&daemon, &inner);
             let loaded = state::load_queue_state(&wt, &inner).unwrap().unwrap();
-            (loaded.queue.version.unwrap(), entry("stale-wins", Lane::Urgent))
+            (
+                loaded.queue.version.unwrap(),
+                entry("stale-wins", Lane::Urgent),
+            )
         };
         hand_write(garden.path(), QUEUE_FILE, "schema = 1\n[[entry]]\n");
 
@@ -714,7 +759,11 @@ pub(crate) mod tests {
             )
             .expect("apply");
         }
-        assert_eq!(commit_count(&daemon), before + 1, "both files in one commit");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "both files in one commit"
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
@@ -733,9 +782,11 @@ pub(crate) mod tests {
             &wt.read_to_string(milestone_doc_rel).unwrap(),
             views::SLICES_V2_TAG
         ));
-        assert!(state::load_slices(&wt, &inner, "m")
-            .expect("load slices")
-            .is_some());
+        assert!(
+            state::load_slices(&wt, &inner, "m")
+                .expect("load slices")
+                .is_some()
+        );
     }
 
     #[test]
@@ -772,7 +823,10 @@ pub(crate) mod tests {
                 "region removed: {backlog}"
             );
             // The doc still exists and kept its stub prose.
-            assert!(backlog.starts_with(&views::view_host_stub(views::QUEUE_V2_TAG)), "{backlog}");
+            assert!(
+                backlog.starts_with(&views::view_host_stub(views::QUEUE_V2_TAG)),
+                "{backlog}"
+            );
         }
 
         // A missing milestone host with an upsert is refused, not fabricated.
@@ -968,10 +1022,13 @@ pub(crate) mod tests {
             &[FileWrite {
                 rel: state::QUEUE_FILE.to_string(),
                 expected: Some(version),
-                bytes: QueueToml::new(vec![project()], vec![entry("a", Lane::Normal), entry("b", Lane::Urgent)])
-                    .to_toml()
-                    .unwrap()
-                    .into_bytes(),
+                bytes: QueueToml::new(
+                    vec![project()],
+                    vec![entry("a", Lane::Normal), entry("b", Lane::Urgent)],
+                )
+                .to_toml()
+                .unwrap()
+                .into_bytes(),
             }],
             &[],
             &ExtraWrites {
@@ -1045,7 +1102,12 @@ pub(crate) mod tests {
             before + 1,
             "one commit carries files, extras and the backlink refresh"
         );
-        assert!(garden.path().join("growlight/backlog/tasks/001-x.md").is_file());
+        assert!(
+            garden
+                .path()
+                .join("growlight/backlog/tasks/001-x.md")
+                .is_file()
+        );
         assert_eq!(
             std::fs::read_to_string(garden.path().join("growlight/backlog/tasks/.seq")).unwrap(),
             "1\n"
@@ -1063,7 +1125,10 @@ pub(crate) mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let view = wt.read_to_string(&views::queue_view_host()).unwrap();
-        assert!(view.starts_with(&views::view_host_stub(views::QUEUE_V2_TAG)), "{view}");
+        assert!(
+            view.starts_with(&views::view_host_stub(views::QUEUE_V2_TAG)),
+            "{view}"
+        );
         assert!(managed::has_region(&view, views::QUEUE_V2_TAG));
         assert!(!wt.exists(&paths::backlog_claude()));
     }

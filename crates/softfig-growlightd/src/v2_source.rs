@@ -90,11 +90,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use softfig_ipc::model_choice::{
-    item_doc_candidates_listed, read_dir_names, resolve_item_models, ModelList,
+    ModelList, item_doc_candidates_listed, read_dir_names, resolve_item_models,
 };
 use softfig_ipc::queue_v2::{
-    slices_file, sub_depth, EntryKind, FinalStatus, QueueArchiveToml, QueueRefusal, QueueToml,
-    QueueV2Error, SliceKind, SlicesToml, QUEUE_ARCHIVE_FILE, QUEUE_FILE,
+    EntryKind, FinalStatus, QUEUE_ARCHIVE_FILE, QUEUE_FILE, QueueArchiveToml, QueueRefusal,
+    QueueToml, QueueV2Error, SliceKind, SlicesToml, slices_file, sub_depth,
 };
 
 use crate::scheduler_v2::{EntryView, ItemView, ProjectView, TreeView, V2Snapshot};
@@ -167,7 +167,10 @@ impl V2SourceError {
         }
         .map(|before| {
             let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-            (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
+            (
+                before.matches('\n').count() + 1,
+                before[line_start..].chars().count() + 1,
+            )
         });
         Self::InvalidToml {
             rel: rel.to_string(),
@@ -447,12 +450,14 @@ fn load_tree(
     let Some(raw) = read_v2_file(reads, garden_root, &rel)? else {
         return Ok(());
     };
-    let slices =
-        SlicesToml::parse(&raw).map_err(|source| V2SourceError::invalid_toml(&rel, &raw, source))?;
-    slices.validate(milestone).map_err(|refusal| V2SourceError::InvalidState {
-        rel: rel.clone(),
-        refusal,
-    })?;
+    let slices = SlicesToml::parse(&raw)
+        .map_err(|source| V2SourceError::invalid_toml(&rel, &raw, source))?;
+    slices
+        .validate(milestone)
+        .map_err(|refusal| V2SourceError::InvalidState {
+            rel: rel.clone(),
+            refusal,
+        })?;
 
     let mut items: Vec<ItemView> = Vec::with_capacity(slices.items.len());
     for item in &slices.items {
@@ -508,11 +513,12 @@ fn resolve_chain(
         None => format!("entry \"{item}\""),
     };
     let candidates =
-        item_doc_candidates_listed(garden_root, item, slice, &mut |dir| reads.list(dir))
-            .map_err(|message| V2SourceError::InvalidModelDecl {
+        item_doc_candidates_listed(garden_root, item, slice, &mut |dir| reads.list(dir)).map_err(
+            |message| V2SourceError::InvalidModelDecl {
                 context: context.clone(),
                 message,
-            })?;
+            },
+        )?;
     let docs: Vec<(String, Option<String>)> = candidates
         .into_iter()
         .map(|path| {
@@ -614,10 +620,8 @@ impl<'r> Reads<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use softfig_ipc::model_choice::{parse_declaration, Declaration};
-    use softfig_ipc::queue_v2::{
-        Entry, EntryStatus, Lane, Project, SliceItem, SliceStatus,
-    };
+    use softfig_ipc::model_choice::{Declaration, parse_declaration};
+    use softfig_ipc::queue_v2::{Entry, EntryStatus, Lane, Project, SliceItem, SliceStatus};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A throwaway on-disk garden: `growlight/backlog/…` plus slice docs, as
@@ -632,7 +636,8 @@ mod tests {
     impl TempGarden {
         fn new() -> Self {
             let n = NEXT.fetch_add(1, Ordering::SeqCst);
-            let root = std::env::temp_dir().join(format!("sf-v2-source-{}-{n}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("sf-v2-source-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).expect("create temp garden");
             Self { root }
@@ -766,7 +771,10 @@ mod tests {
         // slices.toml. The snapshot carries the entry but no tree — the unit
         // walk reports NoUnit for it, never a guessed close-out.
         let garden = TempGarden::new();
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         let snapshot = assemble(garden.root()).unwrap().unwrap();
         assert_eq!(snapshot.entries.len(), 1);
         assert!(
@@ -791,7 +799,10 @@ mod tests {
         let mut due = archive_done("072");
         due.re_record_due = true;
         let archive = softfig_ipc::queue_v2::QueueArchiveToml::new(vec![due, archive_done("071")]);
-        garden.write(QUEUE_ARCHIVE_FILE, &archive.to_toml().expect("serialize archive"));
+        garden.write(
+            QUEUE_ARCHIVE_FILE,
+            &archive.to_toml().expect("serialize archive"),
+        );
 
         let snapshot = assemble(garden.root()).unwrap().unwrap();
 
@@ -878,7 +889,10 @@ mod tests {
         // mixed list.
         garden.write(
             &slices_file("m/s1/s2"),
-            &slices_toml("m/s1/s2", vec![item(SliceKind::Slice, "001", SliceStatus::Done)]),
+            &slices_toml(
+                "m/s1/s2",
+                vec![item(SliceKind::Slice, "001", SliceStatus::Done)],
+            ),
         );
         garden.write(
             "growlight/backlog/milestones/m/subs/s1/subs/s2/slices/001-only.md",
@@ -886,10 +900,7 @@ mod tests {
         );
 
         // The task's own doc declares flash.
-        garden.write(
-            "growlight/backlog/tasks/047-a-task.md",
-            "> Model: flash\n",
-        );
+        garden.write("growlight/backlog/tasks/047-a-task.md", "> Model: flash\n");
 
         let snapshot = assemble(garden.root()).unwrap().unwrap();
 
@@ -903,7 +914,11 @@ mod tests {
             vec!["softfig", "other"]
         );
         assert_eq!(
-            snapshot.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            snapshot
+                .entries
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["urgent", "m", "047"],
             "file order is list order"
         );
@@ -911,7 +926,10 @@ mod tests {
         assert_eq!(urgent_view.lane, Lane::Urgent);
         assert_eq!(urgent_view.after, vec!["done-one".to_string()]);
         assert_eq!(urgent_view.holder, None, "holder is runtime, not TOML");
-        assert_eq!(urgent_view.models, None, "a milestone entry carries no list");
+        assert_eq!(
+            urgent_view.models, None,
+            "a milestone entry carries no list"
+        );
         assert_eq!(snapshot.entries[1].models, None);
         let task_view = &snapshot.entries[2];
         assert_eq!(task_view.kind, EntryKind::Task);
@@ -942,13 +960,20 @@ mod tests {
         assert_eq!(m.items[0].id, "001");
         assert_eq!(m.items[0].models, Some(list("reasoning")), "slice doc wins");
         assert_eq!(m.items[1].kind, SliceKind::Sub);
-        assert_eq!(m.items[1].models, None, "a sub resolves inside its own tree");
+        assert_eq!(
+            m.items[1].models, None,
+            "a sub resolves inside its own tree"
+        );
         assert_eq!(
             m.items[2].models,
             Some(list("claude")),
             "an undeclared slice falls to the milestone CLAUDE.md"
         );
-        assert_eq!(m.models, Some(list("claude")), "close-out = the milestone chain");
+        assert_eq!(
+            m.models,
+            Some(list("claude")),
+            "close-out = the milestone chain"
+        );
 
         let s1 = &snapshot.trees["m/s1"];
         assert_eq!(
@@ -998,25 +1023,36 @@ mod tests {
         held.fleet = false;
         let text = queue_toml(vec![softfig_project()], vec![held])
             .replace("fleet = false", "fleet = \"no\"");
-        assert!(text.contains("fleet = \"no\""), "the fixture writes the hold: {text}");
+        assert!(
+            text.contains("fleet = \"no\""),
+            "the fixture writes the hold: {text}"
+        );
         let line = text.lines().position(|l| l == "fleet = \"no\"").unwrap() + 1;
         garden.write(QUEUE_FILE, &text);
         let error = assemble(garden.root()).unwrap_err();
         let rendered = error.to_string();
         assert!(!rendered.contains('\n'), "one journal line: {rendered:?}");
         assert!(
-            rendered.starts_with(&format!("{QUEUE_FILE}: invalid TOML at line {line}, column ")),
+            rendered.starts_with(&format!(
+                "{QUEUE_FILE}: invalid TOML at line {line}, column "
+            )),
             "{rendered:?}"
         );
         assert!(rendered.contains("expected a boolean"), "{rendered:?}");
 
         // A slices.toml names itself the same way.
         let garden = TempGarden::new();
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(&slices_file("m"), "schema = 1\n\nbroken = = 1\n");
         let rendered = assemble(garden.root()).unwrap_err().to_string();
         assert!(
-            rendered.starts_with(&format!("{}: invalid TOML at line 3, column ", slices_file("m"))),
+            rendered.starts_with(&format!(
+                "{}: invalid TOML at line 3, column ",
+                slices_file("m")
+            )),
             "{rendered:?}"
         );
         assert!(!rendered.contains('\n'), "{rendered:?}");
@@ -1049,7 +1085,10 @@ mod tests {
             &archive.to_toml().expect("serialize archive"),
         );
         assert!(
-            assemble(garden.root()).unwrap_err().to_string().contains("exists"),
+            assemble(garden.root())
+                .unwrap_err()
+                .to_string()
+                .contains("exists"),
             "the Exists refusal reaches the error text"
         );
     }
@@ -1058,10 +1097,16 @@ mod tests {
     fn a_slices_invariant_violation_fails_closed() {
         // The file claims a different milestone than its folder.
         let garden = TempGarden::new();
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(
             &slices_file("m"),
-            &slices_toml("other", vec![item(SliceKind::Slice, "001", SliceStatus::Queued)]),
+            &slices_toml(
+                "other",
+                vec![item(SliceKind::Slice, "001", SliceStatus::Queued)],
+            ),
         );
         assert!(matches!(
             assemble(garden.root()),
@@ -1075,7 +1120,10 @@ mod tests {
     #[test]
     fn bad_slices_toml_fails_closed() {
         let garden = TempGarden::new();
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(&slices_file("m"), "schema = 1\n[[item]\nkind = \"slice\"\n");
         assert!(matches!(
             assemble(garden.root()),
@@ -1100,18 +1148,27 @@ mod tests {
         // m/s1/s2's tree contains a sub item → identity "m/s1/s2/x" is three
         // deep; §3.3's bound refuses it.
         let garden = TempGarden::new();
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(
             &slices_file("m"),
             &slices_toml("m", vec![item(SliceKind::Sub, "s1", SliceStatus::Queued)]),
         );
         garden.write(
             &slices_file("m/s1"),
-            &slices_toml("m/s1", vec![item(SliceKind::Sub, "s2", SliceStatus::Queued)]),
+            &slices_toml(
+                "m/s1",
+                vec![item(SliceKind::Sub, "s2", SliceStatus::Queued)],
+            ),
         );
         garden.write(
             &slices_file("m/s1/s2"),
-            &slices_toml("m/s1/s2", vec![item(SliceKind::Sub, "x", SliceStatus::Queued)]),
+            &slices_toml(
+                "m/s1/s2",
+                vec![item(SliceKind::Sub, "x", SliceStatus::Queued)],
+            ),
         );
         assert!(matches!(
             assemble(garden.root()),
@@ -1127,10 +1184,16 @@ mod tests {
         // The declaration gates which backend may run the unit; treating a
         // broken one as "undeclared" would drop the gate, so it is an error.
         let garden = TempGarden::new();
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(
             &slices_file("m"),
-            &slices_toml("m", vec![item(SliceKind::Slice, "001", SliceStatus::Queued)]),
+            &slices_toml(
+                "m",
+                vec![item(SliceKind::Slice, "001", SliceStatus::Queued)],
+            ),
         );
         garden.write(
             "growlight/backlog/milestones/m/slices/001-first.md",
@@ -1142,7 +1205,10 @@ mod tests {
                     context.contains("\"m\"") && context.contains("\"001\""),
                     "the context names the unit: {context}"
                 );
-                assert!(message.contains("001-first.md"), "the message names the doc");
+                assert!(
+                    message.contains("001-first.md"),
+                    "the message names the doc"
+                );
             }
             other => panic!("must be InvalidModelDecl, got {other:?}"),
         }
@@ -1161,7 +1227,10 @@ mod tests {
 
         // Fix the queue, break the slices instead: a new incident, so a new
         // alert.
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(&slices_file("m"), "also not toml {{{");
         assert!(matches!(src.load(), V2Load::Failed { alert: true, .. }));
         assert!(matches!(src.load(), V2Load::Failed { alert: false, .. }));
@@ -1169,7 +1238,10 @@ mod tests {
         // Fully fixed: the snapshot flows, and the memory is clear.
         garden.write(
             &slices_file("m"),
-            &slices_toml("m", vec![item(SliceKind::Slice, "001", SliceStatus::Queued)]),
+            &slices_toml(
+                "m",
+                vec![item(SliceKind::Slice, "001", SliceStatus::Queued)],
+            ),
         );
         assert!(matches!(src.load(), V2Load::Snapshot(_)));
         // Breaking again later alerts again.
@@ -1182,7 +1254,10 @@ mod tests {
     /// A milestone of three undeclared slices: each slice's chain and the
     /// close-out's all end at the milestone's `CLAUDE.md`.
     fn three_undeclared_slices(garden: &TempGarden, model: &str, first: SliceStatus) {
-        garden.write(QUEUE_FILE, &queue_toml(vec![softfig_project()], vec![entry("m")]));
+        garden.write(
+            QUEUE_FILE,
+            &queue_toml(vec![softfig_project()], vec![entry("m")]),
+        );
         garden.write(
             &slices_file("m"),
             &slices_toml(
@@ -1210,13 +1285,22 @@ mod tests {
             *asked.entry(path.to_path_buf()).or_default() += 1;
             std::fs::read_to_string(path)
         };
-        let snapshot = assemble_with(garden.root(), &mut Reads::new(&mut read, &mut read_dir_names))
-            .unwrap()
-            .unwrap();
+        let snapshot = assemble_with(
+            garden.root(),
+            &mut Reads::new(&mut read, &mut read_dir_names),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(snapshot.trees["m"].items[2].models, Some(list("claude")));
 
-        let doc = garden.root().join("growlight/backlog/milestones/m/CLAUDE.md");
-        assert_eq!(asked.get(&doc), Some(&1), "four chains, one read: {asked:?}");
+        let doc = garden
+            .root()
+            .join("growlight/backlog/milestones/m/CLAUDE.md");
+        assert_eq!(
+            asked.get(&doc),
+            Some(&1),
+            "four chains, one read: {asked:?}"
+        );
         assert!(
             asked.values().all(|&n| n == 1),
             "every file read once, the absent archive too: {asked:?}"
@@ -1251,7 +1335,10 @@ mod tests {
         let garden = TempGarden::new();
         three_undeclared_slices(&garden, "claude", SliceStatus::Queued);
         for n in ["001-a", "002-b", "003-c"] {
-            garden.write(&format!("growlight/backlog/milestones/m/slices/{n}.md"), "# slice\n");
+            garden.write(
+                &format!("growlight/backlog/milestones/m/slices/{n}.md"),
+                "# slice\n",
+            );
         }
 
         let mut read = |path: &Path| std::fs::read_to_string(path);
@@ -1266,8 +1353,15 @@ mod tests {
         assert_eq!(snapshot.trees["m"].items[2].models, Some(list("claude")));
 
         let slices = garden.root().join("growlight/backlog/milestones/m/slices");
-        assert_eq!(listed.get(&slices), Some(&1), "three slices, one listing: {listed:?}");
-        assert!(listed.values().all(|&n| n == 1), "every folder listed once: {listed:?}");
+        assert_eq!(
+            listed.get(&slices),
+            Some(&1),
+            "three slices, one listing: {listed:?}"
+        );
+        assert!(
+            listed.values().all(|&n| n == 1),
+            "every folder listed once: {listed:?}"
+        );
     }
 
     /// A tip the test moves by hand, standing in for keeperd's `status`.
@@ -1306,7 +1400,11 @@ mod tests {
         assert_eq!(first_status(src.load()), SliceStatus::Queued);
 
         tip.set(Some("t2"));
-        assert_eq!(first_status(src.load()), SliceStatus::Active, "a moved tip re-reads");
+        assert_eq!(
+            first_status(src.load()),
+            SliceStatus::Active,
+            "a moved tip re-reads"
+        );
     }
 
     #[test]

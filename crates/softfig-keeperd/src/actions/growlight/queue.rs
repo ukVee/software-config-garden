@@ -228,9 +228,15 @@ mod tests {
     fn reorder_to_top_and_bottom() {
         let rows = sample();
         // c -> top
-        assert_eq!(ids(&reordered(&rows, 2, &Position::Top).unwrap()), ["c", "a", "b", "d"]);
+        assert_eq!(
+            ids(&reordered(&rows, 2, &Position::Top).unwrap()),
+            ["c", "a", "b", "d"]
+        );
         // b -> bottom
-        assert_eq!(ids(&reordered(&rows, 1, &Position::Bottom).unwrap()), ["a", "c", "d", "b"]);
+        assert_eq!(
+            ids(&reordered(&rows, 1, &Position::Bottom).unwrap()),
+            ["a", "c", "d", "b"]
+        );
     }
 
     #[test]
@@ -252,7 +258,10 @@ mod tests {
     fn reorder_can_move_past_a_done_row() {
         // 'a' is done and first; floating 'd' to the top jumps past it.
         let rows = sample();
-        assert_eq!(ids(&reordered(&rows, 3, &Position::Top).unwrap()), ["d", "a", "b", "c"]);
+        assert_eq!(
+            ids(&reordered(&rows, 3, &Position::Top).unwrap()),
+            ["d", "a", "b", "c"]
+        );
     }
 
     #[test]
@@ -262,7 +271,10 @@ mod tests {
         // which the action treats as a no-op (no commit).
         assert_eq!(reordered(&rows, 0, &Position::Top).unwrap(), rows);
         // 'd' is already last; before/after its neighbour back to the same gap.
-        assert_eq!(reordered(&rows, 3, &Position::After("c".into())).unwrap(), rows);
+        assert_eq!(
+            reordered(&rows, 3, &Position::After("c".into())).unwrap(),
+            rows
+        );
     }
 
     #[test]

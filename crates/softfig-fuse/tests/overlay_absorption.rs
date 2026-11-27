@@ -24,8 +24,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use softfig_fuse::{DirtyEventSink, FuseMount, MountHandle};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
-use softfig_vcs::{Chain, ChainRegistry, Intent, Repo, WalkSnapshot, TIP_REF};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
+use softfig_vcs::{Chain, ChainRegistry, Intent, Repo, TIP_REF, WalkSnapshot};
 
 const PASS: &[u8] = b"correct horse battery staple";
 const SHARED_REF: &str = "chain/proj";
@@ -67,8 +67,13 @@ fn fixture() -> Fixture {
     let (mut repo, _genesis) = Repo::init(garden.path(), &session).expect("repo init");
     // Shared-chain genesis: an empty snapshot on its own ref (the slice-003
     // add shape), so the union can compose it.
-    repo.commit_snapshot_to(SHARED_REF, &session, WalkSnapshot::empty(), Intent::init("genesis"))
-        .expect("shared genesis");
+    repo.commit_snapshot_to(
+        SHARED_REF,
+        &session,
+        WalkSnapshot::empty(),
+        Intent::init("genesis"),
+    )
+    .expect("shared genesis");
 
     let registry = ChainRegistry::new(
         Chain::device(),
@@ -141,10 +146,18 @@ fn shared_write_survives_device_rotation_and_is_absorbed_by_its_own_chain() {
         .expect("shared chain snapshot");
     assert!(shared_snap.file_content(Path::new("x.md")).is_some());
     fx.repo
-        .commit_snapshot_to(SHARED_REF, &fx.session, shared_snap, Intent::init("shared commit"))
+        .commit_snapshot_to(
+            SHARED_REF,
+            &fx.session,
+            shared_snap,
+            Intent::init("shared commit"),
+        )
         .unwrap();
 
-    assert!(fx.handle.pending_chain_refs().is_empty(), "overlay fully absorbed");
+    assert!(
+        fx.handle.pending_chain_refs().is_empty(),
+        "overlay fully absorbed"
+    );
     assert_eq!(
         read(&fx.handle, "proj/x.md").unwrap(),
         b"shared body",

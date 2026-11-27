@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::queue_v2::{migrate, EntryKind, Lane, RestackBranch, SliceStatus};
+use crate::queue_v2::{EntryKind, Lane, RestackBranch, SliceStatus, migrate};
 
 pub mod op {
     pub const STATUS: &str = "status";
@@ -769,7 +769,8 @@ pub struct ReplaceFileReply {
     /// (managed regions re-derived included) — feed it back as the next
     /// `expected_version` to chain CAS-guarded rewrites without re-reading.
     #[serde(default)]
-    pub version: String,    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
+    pub version: String,
+    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
     /// under this write, so the bytes on disk differ from what the caller
     /// wrote in exactly these regions. `version` already hashes the on-disk
     /// bytes; a caller holding its own copy of the file re-reads before its
@@ -1088,7 +1089,8 @@ pub struct DocEditReply {
     /// the whole-file version. `#[serde(default)]` keeps older clients
     /// wire-compatible.
     #[serde(default)]
-    pub version: String,    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
+    pub version: String,
+    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
     /// under this write, so the bytes on disk differ from what the caller
     /// wrote in exactly these regions. `version` already hashes the on-disk
     /// bytes; a caller holding its own copy of the file re-reads before its
@@ -1306,7 +1308,8 @@ pub struct PatchFileReply {
     /// the patch and the daemon's region upkeep — feed it back as the next
     /// `expected_version` to chain patches without re-reading.
     #[serde(default)]
-    pub version: String,    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
+    pub version: String,
+    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
     /// under this write, so the bytes on disk differ from what the caller
     /// wrote in exactly these regions. `version` already hashes the on-disk
     /// bytes; a caller holding its own copy of the file re-reads before its
@@ -1417,7 +1420,6 @@ pub struct BatchReply {
     /// multi-op change to one file lists it once).
     pub paths: Vec<String>,
 }
-
 
 /// `growlight_queue() -> {rows}` (020 slice 002, finding #5). The default
 /// backlog queue parsed daemon-side with the authoritative table parser that

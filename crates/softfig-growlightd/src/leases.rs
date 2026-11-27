@@ -184,9 +184,16 @@ impl LeaseTable {
     /// target then queuing indefinitely). A drain by a non-holder is a no-op
     /// ([`DrainOutcome::NotHolder`]).
     pub fn drain(&mut self, key: &str, agent: &str) -> DrainOutcome {
-        let is_holder = self.held.get(key).map(|l| l.holder == agent).unwrap_or(false);
+        let is_holder = self
+            .held
+            .get(key)
+            .map(|l| l.holder == agent)
+            .unwrap_or(false);
         if is_holder {
-            let lease = self.held.remove(key).expect("holder implies the key is present");
+            let lease = self
+                .held
+                .remove(key)
+                .expect("holder implies the key is present");
             DrainOutcome::Drained {
                 discarded: lease.waiters.into(),
             }
@@ -232,7 +239,11 @@ mod tests {
         assert_eq!(t.request(KEY, "a"), LeaseDecision::Granted);
         // The holder asking again still holds it — no self-queue.
         assert_eq!(t.request(KEY, "a"), LeaseDecision::Granted);
-        assert_eq!(t.waiter_count(KEY), 0, "the holder never queues behind itself");
+        assert_eq!(
+            t.waiter_count(KEY),
+            0,
+            "the holder never queues behind itself"
+        );
     }
 
     #[test]
@@ -315,7 +326,11 @@ mod tests {
         assert_eq!(t.holder("one"), Some("a"));
         assert_eq!(t.holder("two"), Some("b"));
         assert_eq!(t.request("two", "a"), LeaseDecision::Queued { position: 1 });
-        assert_eq!(t.request("one", "a"), LeaseDecision::Granted, "still holds one");
+        assert_eq!(
+            t.request("one", "a"),
+            LeaseDecision::Granted,
+            "still holds one"
+        );
     }
 
     #[test]
@@ -363,7 +378,10 @@ mod tests {
     fn drain_with_no_waiters_frees_the_key() {
         let mut t = LeaseTable::new();
         t.request(KEY, "a");
-        assert_eq!(t.drain(KEY, "a"), DrainOutcome::Drained { discarded: vec![] });
+        assert_eq!(
+            t.drain(KEY, "a"),
+            DrainOutcome::Drained { discarded: vec![] }
+        );
         assert!(!t.is_held(KEY));
     }
 

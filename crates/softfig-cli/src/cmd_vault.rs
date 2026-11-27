@@ -1,22 +1,22 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::Subcommand;
 use softfig_ipc::{
     runtime_socket_path,
     verbs::{
-        op, VaultListSealedReply, VaultSealArgs, VaultSealReply, VaultUnsealArgs, VaultUnsealReply,
+        VaultListSealedReply, VaultSealArgs, VaultSealReply, VaultUnsealArgs, VaultUnsealReply, op,
     },
 };
 use softfig_store::StorePaths;
 use softfig_vault::escrow::{self, ExportSummary};
-use softfig_vault::recovery_policy::{self, RecoveryPath, RecoveryStatus, Wrappings};
 use softfig_vault::params::{Argon2Params, OWASP_BASELINE};
+use softfig_vault::recovery_policy::{self, RecoveryPath, RecoveryStatus, Wrappings};
 use softfig_vault::rewrap;
-use softfig_vault::wrappings;
 use softfig_vault::storage;
+use softfig_vault::wrappings;
 use softfig_vault::{
-    discover_garden, DeclaredPolicy, RecoveryPhrase, RecoveryPolicy, Vault, VaultError,
+    DeclaredPolicy, RecoveryPhrase, RecoveryPolicy, Vault, VaultError, discover_garden,
 };
 
 use zeroize::Zeroizing;
@@ -237,9 +237,7 @@ pub fn run(cmd: VaultCmd) -> Result<()> {
             RecoveryCmd::Drop { path, garden } => recovery_drop(resolve(garden)?, &path),
         },
         VaultCmd::Escrow { cmd } => match cmd {
-            EscrowCmd::Export { garden, out, force } => {
-                escrow_export(resolve(garden)?, out, force)
-            }
+            EscrowCmd::Export { garden, out, force } => escrow_export(resolve(garden)?, out, force),
             EscrowCmd::Verify {
                 path,
                 garden,
@@ -494,7 +492,10 @@ fn recovery_drop(garden: PathBuf, path: &str) -> Result<()> {
 
     println!("Vault: {}", vault.paths().root.display());
     println!();
-    println!("  removing              : '{}' ({})", plan.removing, plan.location);
+    println!(
+        "  removing              : '{}' ({})",
+        plan.removing, plan.location
+    );
     println!(
         "  remaining afterwards  : {}",
         plan.remaining
@@ -516,7 +517,10 @@ fn recovery_drop(garden: PathBuf, path: &str) -> Result<()> {
     println!("  This removes a way into your garden. It cannot be undone from this side:");
     println!("  re-adding a door mints a NEW secret, it does not restore the old one.");
     println!();
-    print!("  Type '{}' to remove that door, anything else to cancel: ", plan.removing);
+    print!(
+        "  Type '{}' to remove that door, anything else to cancel: ",
+        plan.removing
+    );
     std::io::Write::flush(&mut std::io::stdout()).ok();
 
     // Specific consent, not a blanket yes: the user names the door. A prompt
@@ -561,10 +565,7 @@ fn print_recovery_status(st: &RecoveryStatus) {
     // The reason gets its own line: a TOML parse error is long, and burying it
     // in a parenthetical is how an operator ends up not reading it.
     if let DeclaredPolicy::Unreadable(reason) = &st.declared {
-        println!(
-            "    ! {}: {reason}",
-            storage::RECOVERY_POLICY_FILE
-        );
+        println!("    ! {}: {reason}", storage::RECOVERY_POLICY_FILE);
     }
     println!(
         "  wrappings on disk    : {}",
@@ -594,9 +595,9 @@ fn print_recovery_status(st: &RecoveryStatus) {
             DeclaredPolicy::Unreadable(_) => println!(
                 "  The declaration above could not be read, so the shape was taken from the"
             ),
-            _ => println!(
-                "  No recovery policy is declared, so the shape above was taken from the"
-            ),
+            _ => {
+                println!("  No recovery policy is declared, so the shape above was taken from the")
+            }
         }
         println!("  disk rather than from you — which means nothing here can tell you a door");
         println!("  is missing. State what you intend:");
@@ -660,7 +661,10 @@ fn print_export(s: &ExportSummary) {
     } else {
         println!("  garden id            : {}", s.garden_id);
     }
-    println!("  recovery policy      : {}  ({})", s.policy, s.policy_source);
+    println!(
+        "  recovery policy      : {}  ({})",
+        s.policy, s.policy_source
+    );
     if !s.policy_note.is_empty() {
         println!("    ! {}", s.policy_note);
     }
@@ -694,8 +698,7 @@ fn escrow_verify(
     integrity_only: bool,
     no_record: bool,
 ) -> Result<()> {
-    let raw = std::fs::read(&path)
-        .with_context(|| format!("could not read {}", path.display()))?;
+    let raw = std::fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
     let digest = escrow::bundle_blake3(&raw);
     // A bundle is text by construction, so bytes that are not UTF-8 are a
     // damaged copy or the wrong file — worth saying plainly rather than
@@ -741,7 +744,7 @@ fn escrow_verify(
                  passphrase.\nThe bytes are fine; the passphrase is wrong, or this bundle is an \
                  escrow of a vault with a different one.\nNothing was recorded and nothing was \
                  changed."
-            ))
+            ));
         }
         Err(e) => return Err(anyhow::Error::new(e).context("openability proof failed")),
     };
@@ -799,7 +802,10 @@ fn record_verification(
         }
         (b, Some(l)) if b != l => {
             println!("  not recorded          : this bundle escrows garden {b},");
-            println!("                          but {} is garden {l}", garden.display());
+            println!(
+                "                          but {} is garden {l}",
+                garden.display()
+            );
             return Ok(());
         }
         _ => {}
@@ -883,9 +889,7 @@ fn print_proof(p: &escrow::OpenProof) {
     println!();
     println!("  VERIFIED — this bundle opens.");
     println!();
-    println!(
-        "  K unwrapped from the bundle's own k.self under its own Argon2 parameters, and"
-    );
+    println!("  K unwrapped from the bundle's own k.self under its own Argon2 parameters, and");
     let generations: Vec<String> = p
         .generations_proved
         .iter()
@@ -941,7 +945,10 @@ fn print_escrow_status(paths: &softfig_vault::VaultPaths) {
             "    ! the newest verified copy predates the current {} — re-export and re-verify",
             storage::KEK_SELF_FILE
         ),
-        Err(e) => println!("    ! could not read {} to compare: {e}", storage::KEK_SELF_FILE),
+        Err(e) => println!(
+            "    ! could not read {} to compare: {e}",
+            storage::KEK_SELF_FILE
+        ),
     }
 }
 
@@ -960,7 +967,10 @@ fn print_kdf_status(paths: &softfig_vault::VaultPaths) {
         }
     };
     let Ok(self_bytes) = std::fs::read(paths.kek_self()) else {
-        println!("  key derivation       : (no {} to read)", storage::KEK_SELF_FILE);
+        println!(
+            "  key derivation       : (no {} to read)",
+            storage::KEK_SELF_FILE
+        );
         return;
     };
     let current = softfig_vault::kek::wrapping_params(&self_bytes, &fallback);
@@ -1096,7 +1106,10 @@ fn rewrap(garden: PathBuf, args: RewrapArgs) -> Result<()> {
         println!("  the master passphrase will also be replaced");
     }
     println!();
-    println!("  This rewrites {} only — about a hundred bytes.", storage::KEK_SELF_FILE);
+    println!(
+        "  This rewrites {} only — about a hundred bytes.",
+        storage::KEK_SELF_FILE
+    );
     println!("  M, every blob, and every commit hash are untouched, and no replica resyncs.");
 
     // Two consequences that must be announced rather than discovered. The
@@ -1104,10 +1117,11 @@ fn rewrap(garden: PathBuf, args: RewrapArgs) -> Result<()> {
     // surfaces the next time a door is dropped. Both are bad moments.
     println!();
     println!("  Afterwards:");
+    println!("    - any outstanding growlight relock token becomes invalid (the vault fingerprint");
     println!(
-        "    - any outstanding growlight relock token becomes invalid (the vault fingerprint"
+        "      is a hash of {}), so the next daemon restart needs the passphrase",
+        storage::KEK_SELF_FILE
     );
-    println!("      is a hash of {}), so the next daemon restart needs the passphrase", storage::KEK_SELF_FILE);
     if plan.invalidates_escrow_proof {
         println!("    - your verified escrow copy becomes HISTORICAL: it proves the old");
         println!("      wrapping. Re-run 'vault escrow export' + 'vault escrow verify', or");
@@ -1144,7 +1158,11 @@ fn rewrap(garden: PathBuf, args: RewrapArgs) -> Result<()> {
     )?;
 
     println!();
-    println!("Rewrapped. {} now derives at {}.", storage::KEK_SELF_FILE, plan.target);
+    println!(
+        "Rewrapped. {} now derives at {}.",
+        storage::KEK_SELF_FILE,
+        plan.target
+    );
     println!();
     print_kdf_status(paths);
     Ok(())
@@ -1195,7 +1213,8 @@ fn recover(garden: PathBuf) -> Result<()> {
     match wrappings::self_wrapping_params(vault.paths()) {
         Ok(current) => println!(
             "The replacement {} will derive at {} — the cost it uses today.",
-            storage::KEK_SELF_FILE, current.params
+            storage::KEK_SELF_FILE,
+            current.params
         ),
         Err(_) => println!(
             "{} cannot be read, so the replacement will derive at the {} cost.",
@@ -1203,12 +1222,8 @@ fn recover(garden: PathBuf) -> Result<()> {
             softfig_vault::storage::PARAMS_FILE
         ),
     }
-    println!(
-        "Replacing it invalidates every outstanding relock blob, and turns a current"
-    );
-    println!(
-        "escrow proof into a historical one — `recovery drop` refuses to act on a"
-    );
+    println!("Replacing it invalidates every outstanding relock blob, and turns a current");
+    println!("escrow proof into a historical one — `recovery drop` refuses to act on a");
     println!("stale proof, so re-export and re-verify afterwards.");
     println!();
     println!("Enter your 12-word recovery phrase (single line, words separated by spaces):");
@@ -1230,7 +1245,8 @@ fn recover(garden: PathBuf) -> Result<()> {
 /// it leaves the heap deterministically the moment the caller drops it — a
 /// prompted passphrase is key material and must not linger in freed pages.
 fn prompt_passphrase(prompt: &str) -> Result<Zeroizing<String>> {
-    let secret = rpassword::prompt_password(prompt).context("could not read passphrase from tty")?;
+    let secret =
+        rpassword::prompt_password(prompt).context("could not read passphrase from tty")?;
     Ok(Zeroizing::new(secret))
 }
 

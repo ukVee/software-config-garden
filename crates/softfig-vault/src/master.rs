@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use rand::RngCore;
-use zeroize::{Zeroizing, ZeroizeOnDrop};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, VaultError};
-use crate::kek::{unwrap_under_kek, wrap_under_kek, Kek};
-use crate::params::{aad, KEY_LEN};
+use crate::kek::{Kek, unwrap_under_kek, wrap_under_kek};
+use crate::params::{KEY_LEN, aad};
 use crate::storage::{self, VaultPaths};
 
 #[derive(Debug, ZeroizeOnDrop)]

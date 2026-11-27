@@ -27,7 +27,11 @@ pub enum Message {
     /// sent by the live binding via [`crate::command::Command::PostHuman`], and
     /// the bus echo later reconciles the line. `to`/`kind` are wire-token forms
     /// (`@all`/`@human`/slug; a bus kind token).
-    HumanPosted { to: String, kind: String, body: String },
+    HumanPosted {
+        to: String,
+        kind: String,
+        body: String,
+    },
 }
 
 impl From<ClientEvent> for Message {
@@ -55,9 +59,7 @@ fn apply_client_event(app: &mut App, ev: ClientEvent) {
         // A drop is always immediately followed by `Reconnecting`/`GaveUp`, which
         // carry the real next state — so this needs no transition of its own.
         ClientEvent::Disconnected => {}
-        ClientEvent::Reconnecting { attempt, .. } => {
-            app.conn = ConnState::Reconnecting { attempt }
-        }
+        ClientEvent::Reconnecting { attempt, .. } => app.conn = ConnState::Reconnecting { attempt },
         ClientEvent::GaveUp => app.conn = ConnState::Lost,
         // A frame this build can't decode is tolerated (the shared decoder already
         // logged it); it never corrupts the model.
@@ -178,7 +180,11 @@ mod tests {
             }),
         );
         assert_eq!(
-            app.agents.iter().find(|a| a.id == "loop-1").unwrap().ctx_pct,
+            app.agents
+                .iter()
+                .find(|a| a.id == "loop-1")
+                .unwrap()
+                .ctx_pct,
             Some(42)
         );
         assert_eq!(app.budgets.session_5h_pct, None);
@@ -239,17 +245,28 @@ mod tests {
             },
         );
         assert_eq!(app.chat.len(), 1);
-        assert!(app.chat.back().unwrap().pending, "optimistic line is pending");
+        assert!(
+            app.chat.back().unwrap().pending,
+            "optimistic line is pending"
+        );
         assert_eq!(app.chat.back().unwrap().from, "human");
         assert_eq!(app.chat.back().unwrap().to, "all", "echo address form");
 
         // The bus echoes it back (from human, @-stripped addrs).
         fold(
             &mut app,
-            ClientEvent::Event(Event::bus_message("human", "all", "info", "deploy starting")),
+            ClientEvent::Event(Event::bus_message(
+                "human",
+                "all",
+                "info",
+                "deploy starting",
+            )),
         );
         assert_eq!(app.chat.len(), 1, "echo reconciles, does not duplicate");
-        assert!(!app.chat.back().unwrap().pending, "reconciled line is confirmed");
+        assert!(
+            !app.chat.back().unwrap().pending,
+            "reconciled line is confirmed"
+        );
     }
 
     #[test]
@@ -270,7 +287,10 @@ mod tests {
             ClientEvent::Event(Event::bus_message("loop-1", "all", "info", "hi")),
         );
         assert_eq!(app.chat.len(), 2);
-        assert!(app.chat.front().unwrap().pending, "human line still pending");
+        assert!(
+            app.chat.front().unwrap().pending,
+            "human line still pending"
+        );
         assert!(!app.chat.back().unwrap().pending);
     }
 

@@ -60,7 +60,9 @@ pub const SCOPE_SUFFIX: &str = ".scope";
 /// are what come off. A roster id is `[a-z0-9-]` (growlightd refuses any
 /// other), so what is left is the id exactly.
 pub fn scope_member(unit: &str) -> Option<&str> {
-    let base = unit.strip_prefix(SCOPE_PREFIX)?.strip_suffix(SCOPE_SUFFIX)?;
+    let base = unit
+        .strip_prefix(SCOPE_PREFIX)?
+        .strip_suffix(SCOPE_SUFFIX)?;
     let (id, generation) = base.rsplit_once('-')?;
     let numbered = !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit());
     (!id.is_empty() && numbered).then_some(id)
@@ -151,7 +153,10 @@ mod tests {
 
     #[test]
     fn unset_is_not_a_member() {
-        assert_eq!(MemberIdentity::from_env_value(None), MemberIdentity::NotAMember);
+        assert_eq!(
+            MemberIdentity::from_env_value(None),
+            MemberIdentity::NotAMember
+        );
         assert_eq!(MemberIdentity::NotAMember.member(), None);
     }
 
@@ -166,7 +171,10 @@ mod tests {
     fn a_set_but_unusable_value_is_invalid_never_not_a_member() {
         for bad in ["", ".", "..", "a/b", "../escape", "a\\b"] {
             let id = MemberIdentity::from_env_value(Some(OsStr::new(bad)));
-            assert!(matches!(id, MemberIdentity::Invalid(_)), "{bad:?} -> {id:?}");
+            assert!(
+                matches!(id, MemberIdentity::Invalid(_)),
+                "{bad:?} -> {id:?}"
+            );
             assert_eq!(id.member(), None, "{bad:?}");
         }
         let not_utf8 = OsString::from_vec(vec![b'a', 0xff]);
@@ -190,7 +198,10 @@ mod tests {
     fn a_scope_unit_names_its_member_hyphens_and_all() {
         assert_eq!(scope_member("growlight-agent-qa-33.scope"), Some("qa"));
         assert_eq!(scope_member("growlight-agent-oc-1-7.scope"), Some("oc-1"));
-        assert_eq!(scope_member("growlight-agent-two-agents-x-0.scope"), Some("two-agents-x"));
+        assert_eq!(
+            scope_member("growlight-agent-two-agents-x-0.scope"),
+            Some("two-agents-x")
+        );
         for not_a_member in [
             "growlight-agent-qa.scope",
             "growlight-agent--3.scope",
@@ -213,7 +224,11 @@ mod tests {
         assert_eq!(cgroup_scope(&nested), Some("growlight-agent-oc-1-2.scope"));
         let human = format!("{base}/wayfire.service\n");
         assert_eq!(cgroup_scope(&human), None);
-        assert_eq!(cgroup_scope("12:pids:/growlight-agent-qa-1.scope\n"), None, "v1 lines are not read");
+        assert_eq!(
+            cgroup_scope("12:pids:/growlight-agent-qa-1.scope\n"),
+            None,
+            "v1 lines are not read"
+        );
         assert_eq!(cgroup_scope(""), None);
     }
 }

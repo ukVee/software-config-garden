@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use softfig_protocol_growlightd::{QueueShowEntry, QueueShowReply, QueueShowTree};
 use softfig_protocol_keeperd::queue_v2::{Lane, SliceStatus};
 use softfig_protocol_keeperd::verbs::{
-    op, QueueDropArgs, QueueDropReply, QueueMoveSpec, QueueStatusArg, QueueUpdateEntryArgs,
-    QueueUpdateEntryReply, SliceUpdateArgs, SliceUpdateReply,
+    QueueDropArgs, QueueDropReply, QueueMoveSpec, QueueStatusArg, QueueUpdateEntryArgs,
+    QueueUpdateEntryReply, SliceUpdateArgs, SliceUpdateReply, op,
 };
 
 /// The §6.9 action set — the CLI verbs minus `add` (which stays CLI/MCP). Each
@@ -250,11 +250,7 @@ fn wrapping_step(selected: usize, len: usize, forward: bool) -> usize {
         return 0;
     }
     if forward {
-        if selected + 1 >= len {
-            0
-        } else {
-            selected + 1
-        }
+        if selected + 1 >= len { 0 } else { selected + 1 }
     } else if selected == 0 {
         len - 1
     } else {
@@ -266,7 +262,9 @@ fn wrapping_step(selected: usize, len: usize, forward: bool) -> usize {
 /// included (for [`QueueV2View::retain`]).
 pub fn live_entry_ids(reply: &QueueShowReply) -> HashSet<String> {
     let entries = reply.entries.iter().map(|e| e.id.clone());
-    entries.chain(reply.trees.iter().map(|t| t.milestone.clone())).collect()
+    entries
+        .chain(reply.trees.iter().map(|t| t.milestone.clone()))
+        .collect()
 }
 
 /// The slice tree for a top-level milestone entry, if any.
@@ -378,7 +376,11 @@ fn push_tree(
             kind: V2RowKind::Slice,
             key: key.clone(),
             entry_id: entry_id.to_string(),
-            label: if is_sub { format!("{} (sub)", s.id) } else { s.id.clone() },
+            label: if is_sub {
+                format!("{} (sub)", s.id)
+            } else {
+                s.id.clone()
+            },
             status: s.status.clone(),
             depth,
             expandable: sub_tree.is_some(),
@@ -408,7 +410,11 @@ pub fn entry_move(reply: &QueueShowReply, view: &QueueV2View, up: bool) -> Optio
     if !matches!(row.kind, V2RowKind::Urgent | V2RowKind::Normal) {
         return None;
     }
-    let lane = if row.kind == V2RowKind::Urgent { "urgent" } else { "normal" };
+    let lane = if row.kind == V2RowKind::Urgent {
+        "urgent"
+    } else {
+        "normal"
+    };
     let siblings: Vec<&softfig_protocol_growlightd::QueueShowEntry> =
         reply.entries.iter().filter(|e| e.lane == lane).collect();
     let pos = siblings.iter().position(|e| e.id == row.entry_id)?;
@@ -445,7 +451,11 @@ pub fn lane_toggle(reply: &QueueShowReply, view: &QueueV2View) -> Option<V2Actio
     if !matches!(row.kind, V2RowKind::Urgent | V2RowKind::Normal) {
         return None;
     }
-    let lane = if row.kind == V2RowKind::Urgent { Lane::Normal } else { Lane::Urgent };
+    let lane = if row.kind == V2RowKind::Urgent {
+        Lane::Normal
+    } else {
+        Lane::Urgent
+    };
     Some(V2Action::EntryUpdate(QueueUpdateEntryArgs {
         id: row.entry_id.clone(),
         lane: Some(lane),
@@ -528,9 +538,10 @@ impl StatusTarget {
 pub fn status_pick(reply: &QueueShowReply, view: &QueueV2View) -> Option<(StatusTarget, String)> {
     let row = selected_entry(reply, view)?;
     match row.kind {
-        V2RowKind::Urgent | V2RowKind::Normal => {
-            Some((StatusTarget::Entry(row.entry_id.clone()), row.status.clone()))
-        }
+        V2RowKind::Urgent | V2RowKind::Normal => Some((
+            StatusTarget::Entry(row.entry_id.clone()),
+            row.status.clone(),
+        )),
         V2RowKind::Slice => {
             let (milestone, id) = selected_slice(reply, view)?;
             Some((StatusTarget::Slice { milestone, id }, row.status.clone()))
@@ -665,7 +676,10 @@ pub fn slice_move(reply: &QueueShowReply, view: &QueueV2View, up: bool) -> Optio
     Some(V2Action::SliceUpdate(SliceUpdateArgs {
         milestone,
         id,
-        move_spec: Some(QueueMoveSpec { to, ref_id: Some(ref_id) }),
+        move_spec: Some(QueueMoveSpec {
+            to,
+            ref_id: Some(ref_id),
+        }),
         status: None,
         dry_run: false,
     }))
@@ -693,7 +707,11 @@ mod tests {
             lane: lane.into(),
             status: status.into(),
             after: after.iter().map(|s| s.to_string()).collect(),
-            branch: if open { format!("feat/{id}") } else { String::new() },
+            branch: if open {
+                format!("feat/{id}")
+            } else {
+                String::new()
+            },
             base: String::new(),
             claimed: String::new(),
             pending_status: None,
@@ -724,7 +742,11 @@ mod tests {
             sessions: Vec::new(),
             trees: vec![QueueShowTree {
                 milestone: "m".into(),
-                slices: vec![slice("001", "slice", "done"), slice("002", "slice", "queued"), slice("sub-a", "sub", "queued")],
+                slices: vec![
+                    slice("001", "slice", "done"),
+                    slice("002", "slice", "queued"),
+                    slice("sub-a", "sub", "queued"),
+                ],
             }],
         }
     }
@@ -736,7 +758,11 @@ mod tests {
         wedged.open_unknown = true;
         let r = reply(vec![wedged], vec![]);
         let rows = QueueV2View::new().rows(&r);
-        assert!(rows[0].label.contains("(stack unknown)"), "{:?}", rows[0].label);
+        assert!(
+            rows[0].label.contains("(stack unknown)"),
+            "{:?}",
+            rows[0].label
+        );
     }
 
     /// A v2 hold shows on the entry's row, worded as `queue show` words it;
@@ -752,10 +778,22 @@ mod tests {
         let r = reply(vec![timed, held, plain], vec![]);
         let rows = QueueV2View::new().rows(&r);
         let label = |id: &str| rows.iter().find(|x| x.key == id).unwrap().label.clone();
-        assert!(label("h").ends_with(" (human-only) (not before 2026-11-08 09:00Z)"), "{:?}", label("h"));
-        assert!(label("t").ends_with(" (not before 2026-11-09 09:00Z)"), "{:?}", label("t"));
+        assert!(
+            label("h").ends_with(" (human-only) (not before 2026-11-08 09:00Z)"),
+            "{:?}",
+            label("h")
+        );
+        assert!(
+            label("t").ends_with(" (not before 2026-11-09 09:00Z)"),
+            "{:?}",
+            label("t")
+        );
         assert!(!label("t").contains("human-only"), "{:?}", label("t"));
-        assert!(!label("p").contains("human-only") && !label("p").contains("not before"), "{:?}", label("p"));
+        assert!(
+            !label("p").contains("human-only") && !label("p").contains("not before"),
+            "{:?}",
+            label("p")
+        );
     }
 
     #[test]
@@ -775,9 +813,17 @@ mod tests {
         assert_eq!(rows[0].key, "u1");
         assert_eq!(rows[0].kind, V2RowKind::Urgent);
         assert!(rows[0].label.contains("(open)"), "{:?}", rows[0].label);
-        assert!(!rows[0].label.contains("stack unknown"), "{:?}", rows[0].label);
+        assert!(
+            !rows[0].label.contains("stack unknown"),
+            "{:?}",
+            rows[0].label
+        );
         assert_eq!(rows[1].key, "m");
-        assert!(rows[1].label.contains("after: done-x"), "{:?}", rows[1].label);
+        assert!(
+            rows[1].label.contains("after: done-x"),
+            "{:?}",
+            rows[1].label
+        );
         assert!(rows[1].expandable, "m is a milestone");
         assert_eq!(rows[2].kind, V2RowKind::Archive);
         assert_eq!(rows[2].label, "archive — 1 row(s)");
@@ -790,7 +836,10 @@ mod tests {
         // Expanding a milestone reveals its slice list.
         view.expand("m");
         let rows = view.rows(&r);
-        assert!(rows.iter().any(|x| x.key == "m/001" && x.kind == V2RowKind::Slice));
+        assert!(
+            rows.iter()
+                .any(|x| x.key == "m/001" && x.kind == V2RowKind::Slice)
+        );
         assert!(rows.iter().any(|x| x.key == "m/002"));
         assert!(rows.iter().any(|x| x.key == "m/sub-a"));
     }
@@ -824,18 +873,26 @@ mod tests {
         view.select(0, 3); // u1 — first in urgent lane
         assert!(entry_move(&r, &view, true).is_none(), "first → no up-move");
         let down = entry_move(&r, &view, false).unwrap();
-        let V2Action::EntryUpdate(args) = down else { panic!("expected entry update") };
+        let V2Action::EntryUpdate(args) = down else {
+            panic!("expected entry update")
+        };
         assert_eq!(args.id, "u1");
         let m = args.move_spec.unwrap();
         assert_eq!(m.to, "after");
-        assert_eq!(m.ref_id.as_deref(), Some("u2"), "stays within the urgent lane");
+        assert_eq!(
+            m.ref_id.as_deref(),
+            Some("u2"),
+            "stays within the urgent lane"
+        );
     }
 
     #[test]
     fn lane_toggle_flips_the_lane() {
         let r = reply(vec![entry("u1", "urgent", "queued", &[], false)], vec![]);
         let view = QueueV2View::new();
-        let V2Action::EntryUpdate(args) = lane_toggle(&r, &view).unwrap() else { panic!() };
+        let V2Action::EntryUpdate(args) = lane_toggle(&r, &view).unwrap() else {
+            panic!()
+        };
         assert_eq!(args.lane, Some(Lane::Normal));
     }
 
@@ -851,7 +908,10 @@ mod tests {
         let V2Action::EntryUpdate(args) = status_action(&target, HumanStatus::Queued) else {
             panic!()
         };
-        assert_eq!((args.id.as_str(), args.status), ("u1", Some(QueueStatusArg::Queued)));
+        assert_eq!(
+            (args.id.as_str(), args.status),
+            ("u1", Some(QueueStatusArg::Queued))
+        );
         // Every offered status maps to its own wire word.
         for s in HumanStatus::ALL {
             let a = status_action(&target, s);
@@ -866,7 +926,10 @@ mod tests {
 
     #[test]
     fn the_status_picker_addresses_slices_and_refuses_sub_items_and_archive_rows() {
-        let r = reply(vec![entry("m", "normal", "active", &[], false)], vec![entry("done1", "", "done", &[], false)]);
+        let r = reply(
+            vec![entry("m", "normal", "active", &[], false)],
+            vec![entry("done1", "", "done", &[], false)],
+        );
         let mut view = QueueV2View::new();
         view.expand("m");
         view.toggle_archive();
@@ -875,16 +938,28 @@ mod tests {
         view.select(at("m/002"), rows.len());
         let (target, current) = status_pick(&r, &view).unwrap();
         assert_eq!(current, "queued");
-        assert_eq!(target, StatusTarget::Slice { milestone: "m".into(), id: "002".into() });
+        assert_eq!(
+            target,
+            StatusTarget::Slice {
+                milestone: "m".into(),
+                id: "002".into()
+            }
+        );
         let V2Action::SliceUpdate(args) = status_action(&target, HumanStatus::Deferred) else {
             panic!()
         };
         assert_eq!((args.milestone.as_str(), args.id.as_str()), ("m", "002"));
         assert_eq!(args.status, Some(SliceStatus::Deferred));
         view.select(at("m/sub-a"), rows.len());
-        assert!(status_pick(&r, &view).is_none(), "a sub item has no slice verb");
+        assert!(
+            status_pick(&r, &view).is_none(),
+            "a sub item has no slice verb"
+        );
         view.select(at("archive:done1"), rows.len());
-        assert!(status_pick(&r, &view).is_none(), "an archive row is not editable");
+        assert!(
+            status_pick(&r, &view).is_none(),
+            "an archive row is not editable"
+        );
     }
 
     /// A reply whose `m` holds a sub `m/sub-a`, which repeats slice `001`.
@@ -892,7 +967,10 @@ mod tests {
         let mut r = reply(vec![entry("m", "normal", "active", &[], false)], vec![]);
         r.trees.push(QueueShowTree {
             milestone: "m/sub-a".into(),
-            slices: vec![slice("001", "slice", "queued"), slice("002", "slice", "queued")],
+            slices: vec![
+                slice("001", "slice", "queued"),
+                slice("002", "slice", "queued"),
+            ],
         });
         r
     }
@@ -916,8 +994,13 @@ mod tests {
         assert_eq!(child.milestone.as_deref(), Some("m/sub-a"));
 
         view.select(at("m/sub-a/002"), rows.len());
-        let V2Action::SliceUpdate(args) = slice_move(&r, &view, true).unwrap() else { panic!() };
-        assert_eq!((args.milestone.as_str(), args.id.as_str()), ("m/sub-a", "002"));
+        let V2Action::SliceUpdate(args) = slice_move(&r, &view, true).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (args.milestone.as_str(), args.id.as_str()),
+            ("m/sub-a", "002")
+        );
     }
 
     #[test]
@@ -948,21 +1031,43 @@ mod tests {
         let at = |key: &str| rows.iter().position(|x| x.key == key).unwrap();
         // The fixture's slices are 001, 002 (sub-a is not a sibling).
         view.select(at("m/002"), rows.len());
-        let V2Action::SliceUpdate(args) = slice_move(&r, &view, true).unwrap() else { panic!() };
+        let V2Action::SliceUpdate(args) = slice_move(&r, &view, true).unwrap() else {
+            panic!()
+        };
         assert_eq!((args.milestone.as_str(), args.id.as_str()), ("m", "002"));
         let mv = args.move_spec.unwrap();
-        assert_eq!((mv.to.as_str(), mv.ref_id.as_deref()), ("before", Some("001")));
-        assert!(slice_move(&r, &view, false).is_none(), "last slice has no down-move");
+        assert_eq!(
+            (mv.to.as_str(), mv.ref_id.as_deref()),
+            ("before", Some("001"))
+        );
+        assert!(
+            slice_move(&r, &view, false).is_none(),
+            "last slice has no down-move"
+        );
         view.select(at("m/001"), rows.len());
-        assert!(slice_move(&r, &view, true).is_none(), "first slice has no up-move");
-        let V2Action::SliceUpdate(args) = slice_move(&r, &view, false).unwrap() else { panic!() };
+        assert!(
+            slice_move(&r, &view, true).is_none(),
+            "first slice has no up-move"
+        );
+        let V2Action::SliceUpdate(args) = slice_move(&r, &view, false).unwrap() else {
+            panic!()
+        };
         assert_eq!(args.id, "001");
         let mv = args.move_spec.unwrap();
-        assert_eq!((mv.to.as_str(), mv.ref_id.as_deref()), ("after", Some("002")));
+        assert_eq!(
+            (mv.to.as_str(), mv.ref_id.as_deref()),
+            ("after", Some("002"))
+        );
         // K/J on a slice row routes to the slice verb, not the entry one.
-        assert!(matches!(move_selected(&r, &view, false), Some(V2Action::SliceUpdate(_))));
+        assert!(matches!(
+            move_selected(&r, &view, false),
+            Some(V2Action::SliceUpdate(_))
+        ));
         view.select(at("m"), rows.len());
-        assert!(move_selected(&r, &view, false).is_none(), "a lone entry has no sibling");
+        assert!(
+            move_selected(&r, &view, false).is_none(),
+            "a lone entry has no sibling"
+        );
     }
 
     #[test]
@@ -971,7 +1076,11 @@ mod tests {
         e.pending_status = Some("blocked".into());
         let r = reply(vec![e], vec![]);
         let rows = QueueV2View::new().rows(&r);
-        assert!(rows[0].label.contains("→ blocked pending"), "{:?}", rows[0].label);
+        assert!(
+            rows[0].label.contains("→ blocked pending"),
+            "{:?}",
+            rows[0].label
+        );
     }
 
     #[test]
@@ -988,7 +1097,18 @@ mod tests {
         assert_eq!(drop.change(), "reason: obsolete");
         let after = entry_after(&r, "u1", vec!["x".into(), "y".into()]).unwrap();
         assert_eq!(after.change(), "after → [x, y]");
-        let mv = entry_move(&reply(vec![entry("a", "normal", "queued", &[], false), entry("b", "normal", "queued", &[], false)], vec![]), &view, false).unwrap();
+        let mv = entry_move(
+            &reply(
+                vec![
+                    entry("a", "normal", "queued", &[], false),
+                    entry("b", "normal", "queued", &[], false),
+                ],
+                vec![],
+            ),
+            &view,
+            false,
+        )
+        .unwrap();
         assert_eq!(mv.change(), "move after b");
     }
 
