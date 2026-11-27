@@ -139,6 +139,13 @@ decision record or crate that owns it, rather than at every internal change.
   exclusively created temp file renamed into place (a crashed run's leftover is
   never reused), and a symlinked target is resolved before the rename, so the link
   survives. (`softfig-cli` `cmd_agents`)
+- **An agent config's name is matched however it is spelled** (review 064 D30):
+  the §8a refusal compared `opencode.json`, `.opencode/`, `.claude/` and
+  `.mcp.json` byte for byte, so on APFS — where `OpenCode.json` and
+  `opencode.json` are the same file — a differently-cased or trailing-dot
+  spelling wrote a harness config past the refusal, and it reached every device
+  the garden syncs to. Components are now compared case-insensitively with
+  trailing dots ignored. (keeperd `actions/worktree.rs`, `softfig-ipc` `agents`)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 
