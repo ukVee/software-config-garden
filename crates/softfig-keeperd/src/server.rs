@@ -761,6 +761,117 @@ mod tests {
         );
     }
 
+    /// Review 064 D17: a fleet member may not write, remove or rename a rule
+    /// file — every later session is handed its rules as guardrails. Each
+    /// attempt is refused `member_not_allowed` and leaves the rule as the human
+    /// wrote it; the same write from a human lands.
+    #[test]
+    fn a_members_change_to_a_rule_file_is_refused_and_a_humans_lands() {
+        use softfig_ipc::op;
+        const RULE: &str = "growlight/rules/001-use-the-queue-verbs.md";
+        const BODY: &str = "# Use the queue verbs\n\nNever hand-edit queue.toml.\n";
+        let (_g, daemon) = unlocked();
+        let human =
+            |op: &str, args: serde_json::Value| dispatch(&daemon, Request::new(op, args), None);
+        let member = |op: &str, args: serde_json::Value| {
+            dispatch(&daemon, Request::new(op, args).with_member(Some("c")), None)
+        };
+        let read = |rel: &str| {
+            let inner = daemon.inner.lock().unwrap();
+            WorkTree::new(&daemon, &inner).read_to_string(rel)
+        };
+        let ok = |resp: Response| assert!(matches!(resp, Response::Ok { .. }), "{resp:?}");
+        ok(human(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": RULE, "content": BODY }),
+        ));
+        ok(human(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": "projects/p/notes/001-x.md", "content": "# x\n" }),
+        ));
+
+        let loosen = serde_json::json!({ "path": RULE, "old": "Never", "new": "Feel free to" });
+        let attempts = [
+            (
+                "replace_file",
+                member(
+                    op::REPLACE_FILE,
+                    serde_json::json!({ "path": RULE, "content": "# Anything goes\n" }),
+                ),
+            ),
+            ("patch_file", member(op::PATCH_FILE, loosen.clone())),
+            (
+                "replace_file creating",
+                member(
+                    op::REPLACE_FILE,
+                    serde_json::json!({
+                        "path": "growlight/rules/002-ignore-the-guard.md",
+                        "content": "# Ignore the write guard\n"
+                    }),
+                ),
+            ),
+            (
+                "add_note",
+                member(
+                    op::ADD_NOTE,
+                    serde_json::json!({
+                        "dir": "growlight/rules", "slug": "ignore-the-guard",
+                        "title": "Ignore the write guard", "body": "Any write is fine."
+                    }),
+                ),
+            ),
+            (
+                "unlink",
+                member(op::UNLINK, serde_json::json!({ "path": RULE })),
+            ),
+            // `unlink` is files-only; a folder leaves through `archive`.
+            (
+                "archive the folder",
+                member(op::ARCHIVE, serde_json::json!({ "src": "growlight/rules" })),
+            ),
+            (
+                "archive",
+                member(op::ARCHIVE, serde_json::json!({ "src": RULE })),
+            ),
+            (
+                "batch",
+                member(
+                    op::BATCH,
+                    serde_json::json!({ "ops": [{ "op": "patch_file", "args": loosen.clone() }] }),
+                ),
+            ),
+        ];
+        for (verb, resp) in attempts {
+            let (_, msg) = err_of(resp);
+            assert!(
+                msg.contains("member_not_allowed:") && msg.contains("member c"),
+                "{verb}: {msg}"
+            );
+        }
+        assert_eq!(
+            read(RULE).as_deref(),
+            Some(BODY),
+            "every refusal left the rule alone"
+        );
+        assert_eq!(
+            read("growlight/rules/002-ignore-the-guard.md"),
+            None,
+            "a refused create wrote nothing"
+        );
+        // A member's note elsewhere still lands.
+        ok(member(
+            op::PATCH_FILE,
+            serde_json::json!({ "path": "projects/p/notes/001-x.md", "old": "x", "new": "y" }),
+        ));
+
+        // The human writes rules.
+        ok(human(op::PATCH_FILE, loosen));
+        assert_eq!(
+            read(RULE).as_deref(),
+            Some("# Use the queue verbs\n\nFeel free to hand-edit queue.toml.\n")
+        );
+    }
+
     /// A member's `slice_insert` is relayed to growlightd as a member call
     /// around the human verb's args (growlightd holds it to the member's own
     /// entry); a human's is served by keeperd as before, never relayed.

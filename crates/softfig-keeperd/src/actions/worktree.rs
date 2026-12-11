@@ -174,6 +174,12 @@ impl<'a> WorkTree<'a> {
                 member_config_refusal(&member, rel, "removes"),
             ));
         }
+        if let Some(rule) = self.first_rule_file(rel) {
+            return Err((
+                ErrorKind::BadArgs,
+                member_rule_refusal(&member, &rule, "removes"),
+            ));
+        }
         let scope = if spans_backlog(rel) {
             super::growlight::paths::backlog_dir()
         } else if is_backlog_rel(rel) {
@@ -262,6 +268,16 @@ impl<'a> WorkTree<'a> {
                 member_config_refusal(&member, to, "renames onto"),
             ));
         }
+        if let Some(landing) = self
+            .landings(from, to)
+            .into_iter()
+            .find(|l| is_rule_file(l))
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                member_rule_refusal(&member, &landing, "rename lands on"),
+            ));
+        }
         self.guard_member_removal(to)
     }
 
@@ -294,6 +310,14 @@ impl<'a> WorkTree<'a> {
             return Err((
                 ErrorKind::BadArgs,
                 member_config_refusal(&member, rel, "writes"),
+            ));
+        }
+        // keeperd's own upkeep of a rule file (its backlinks region) is
+        // `Bytes::Derived` and stays open; the member's own bytes are refused.
+        if old != new && bytes == Bytes::Caller && is_rule_file(rel) {
+            return Err((
+                ErrorKind::BadArgs,
+                member_rule_refusal(&member, rel, "write changes"),
             ));
         }
         let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned());
@@ -528,6 +552,14 @@ impl<'a> WorkTree<'a> {
     /// its text.
     fn first_fleet_doc(&self, rel: &str) -> Option<(String, String)> {
         self.first_doc_with(rel, softfig_ipc::fleet::held)
+    }
+
+    /// The first rule file ([`is_rule_file`]) at or under `rel`: `rel` itself
+    /// when it names one, else one inside the directory `rel` names.
+    fn first_rule_file(&self, rel: &str) -> Option<String> {
+        self.landings(rel, rel)
+            .into_iter()
+            .find(|f| is_rule_file(f))
     }
 
     /// The first queue v2 state file ([`is_queue_state_path`]) present at or
@@ -986,6 +1018,23 @@ fn member_config_refusal(member: &str, rel: &str, what: &str) -> String {
          under config/ — growlightd and keeperd read their settings from there, so a member's \
          edit would be its own admission control. The human edits config/; if a setting is \
          wrong, file_report it or post_message @human. (spec-growlight-queue §6.7)"
+    )
+}
+
+/// Review 064 D17: a fleet member may not write, remove or rename a rule file
+/// (`<dir>/rules/NNN-slug.md`, [`is_rule_file`]). Rules are injected into every
+/// later session on every synced device as guardrails it is told to follow, so
+/// a member that could edit one could loosen the guard for the sessions after
+/// it (garden `meta/spec-depth.md` §3, §8a). The human writes rules
+/// (`add_note`, `revise_note`, `archive`); keeperd's own upkeep of a rule
+/// file's managed regions stays open. The refusal text leads with the wire
+/// code, `member_not_allowed`.
+fn member_rule_refusal(member: &str, rel: &str, what: &str) -> String {
+    format!(
+        "member_not_allowed: this {what} {rel}, a rule file, and fleet member {member} may not \
+         change a rules/ folder — every later session is given its rules as guardrails, so a \
+         member's edit would set the rules for the sessions after it. The human writes rules; if \
+         a rule is wrong, file_report it or post_message @human. (meta/spec-depth.md §3)"
     )
 }
 

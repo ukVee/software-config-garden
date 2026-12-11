@@ -146,6 +146,25 @@ decision record or crate that owns it, rather than at every internal change.
   spelling wrote a harness config past the refusal, and it reached every device
   the garden syncs to. Components are now compared case-insensitively with
   trailing dots ignored. (keeperd `actions/worktree.rs`, `softfig-ipc` `agents`)
+- **One injection cap per call, and switches from the session's model** (review
+  064 D15, D16): the 12 KB cap applied per touched path, so a patch naming n
+  folders appended up to n × 12 KB to one result. A call's fresh levels are now
+  grouped per root and share one cap; later folders become pointers. Claude Code's
+  hook gets no `--model`, so its injection ignored `[depth.model."claude:*"]`
+  while the budget honoured it; the transcript's model now picks the switches for
+  both, and an explicit `--model` still wins. (`softfig-cli` `cmd_depth`)
+- **Rules load only from trusted roots, and inside one escaped frame** (review 064
+  D18): any directory holding `.git` was a depth root whose `rules/` were injected
+  as house rules, and a rule containing `</depth-context>` closed the frame. Rules
+  now load only from the garden and the session's own work tree; any other repo
+  gives its router only, labelled `trust="untrusted"`. Fence tags inside injected
+  text are neutralised, the root label is attribute-escaped, and `add_note`
+  refuses a title with a line break. (`softfig-ipc` `depth`, keeperd `add_note`)
+- **A fleet member may not change a rule** (review 064 D17): every later session
+  is handed a folder's `rules/` as guardrails, so a member's `add_note`,
+  `replace_file`, `patch_file`, `unlink`, `archive` or rename of a rule file is
+  refused `member_not_allowed`. The human writes rules. (keeperd
+  `actions/worktree.rs`)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 
