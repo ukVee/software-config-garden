@@ -548,6 +548,14 @@ fn add_note_refuses_a_multi_line_title() {
             }),
         );
         assert_eq!(err_kind(resp), ErrorKind::BadArgs, "{title:?}");
+        // `batch` stages its adds on its own path; it refuses the same title.
+        let resp = fx.call(
+            op::BATCH,
+            serde_json::json!({ "ops": [{ "op": "add_note", "args": {
+                "dir": "growlight/rules", "slug": "use-the-verbs", "title": title, "body": "b"
+            } }] }),
+        );
+        assert_eq!(err_kind(resp), ErrorKind::BadArgs, "batch {title:?}");
     }
     assert!(!fx.garden.join("growlight/rules").exists());
 }

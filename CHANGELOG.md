@@ -183,6 +183,13 @@ decision record or crate that owns it, rather than at every internal change.
   `replace_file`, `patch_file`, `unlink`, `archive` or rename of a rule file is
   refused `member_not_allowed`. The human writes rules. (keeperd
   `actions/worktree.rs`)
+- **The command-doc genre: `add_command` / `update_command`.** A fourth
+  accretive-folder genre beside notes, troubleshooting and code reviews: a short,
+  copy-pasteable how-to stored as `NNN-slug.md` in a `commands/` folder (primary
+  home `os/commands/`). The daemon numbers it from the folder's `.seq`, stamps
+  the header, refreshes the parent index and backlinks, and records
+  `command_added` / `command_updated`; both verbs are allowed in `batch`.
+  (keeperd `actions/add_command.rs`, softfig-mcp)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 
