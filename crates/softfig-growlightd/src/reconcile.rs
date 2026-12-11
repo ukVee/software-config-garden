@@ -49,14 +49,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::claim::write_item_status;
 use crate::agent_harness::scope_kill_argv;
+use crate::claim::write_item_status;
 use crate::fleet::QueueMode;
-use crate::queue_source::{parse_snapshot, BacklogReader, KeeperdBacklogReader};
+use crate::queue_source::{BacklogReader, KeeperdBacklogReader, parse_snapshot};
 use crate::scheduler::{PartStatus, Snapshot};
 use softfig_ipc::queue_v2::EntryStatus;
-use softfig_ipc::verbs::{op, DaemonStatusArg, QueueV2SetStatusArgs, QueueV2SetStatusReply};
-use softfig_ipc::{call_reconnecting, Request, RetryPolicy};
+use softfig_ipc::verbs::{DaemonStatusArg, QueueV2SetStatusArgs, QueueV2SetStatusReply, op};
+use softfig_ipc::{Request, RetryPolicy, call_reconnecting};
 
 /// The status the reap writes: a dead `active` claim goes back to the ready pool.
 const REAP_STATUS: &str = "queued";
@@ -200,7 +200,15 @@ impl StatusResetter for KeeperdStatusResetter {
         // No holder: a reset OUT of `active` is not a write TO `active`, so keeperd's
         // holder-identity CAS never guards it (and the dead holder is unknowable
         // anyway). keeperd flips any status to the target, so `active → queued` lands.
-        write_item_status(&self.keeperd_socket, "reap", queue, item, REAP_STATUS, None, None)
+        write_item_status(
+            &self.keeperd_socket,
+            "reap",
+            queue,
+            item,
+            REAP_STATUS,
+            None,
+            None,
+        )
     }
 }
 
@@ -378,13 +386,17 @@ fn log_report(report: &ReconcileReport) {
         );
     }
     for (queue, item) in &report.items_reset {
-        eprintln!("softfig-growlightd: boot reconcile reset orphaned-active {item} ({queue}) -> queued");
+        eprintln!(
+            "softfig-growlightd: boot reconcile reset orphaned-active {item} ({queue}) -> queued"
+        );
     }
     for (queue, item, reason) in &report.reset_failures {
         eprintln!("softfig-growlightd: boot reconcile FAILED to reset {item} ({queue}): {reason}");
     }
     for (entry, status) in &report.v2_reset {
-        eprintln!("softfig-growlightd: boot reconcile reset orphaned-active v2 entry {entry} -> {status}");
+        eprintln!(
+            "softfig-growlightd: boot reconcile reset orphaned-active v2 entry {entry} -> {status}"
+        );
     }
     for (entry, reason) in &report.v2_failures {
         eprintln!("softfig-growlightd: boot reconcile FAILED to reset v2 entry {entry}: {reason}");
@@ -422,7 +434,11 @@ mod tests {
         // No legend/dot, so the parse sees clean unit tokens.
         assert!(argv.contains(&"--no-legend".to_string()));
         assert!(argv.contains(&"--plain".to_string()));
-        assert_eq!(argv.last().unwrap(), SCOPE_GLOB, "the glob narrows to our units");
+        assert_eq!(
+            argv.last().unwrap(),
+            SCOPE_GLOB,
+            "the glob narrows to our units"
+        );
     }
 
     #[test]
@@ -483,7 +499,10 @@ some-other.scope            loaded active running   unrelated
     #[test]
     fn orphaned_active_selects_every_active_item_across_queues_in_order() {
         let s = snap(vec![
-            ("default", vec![("m5b", "active"), ("t2", "queued"), ("t3", "blocked")]),
+            (
+                "default",
+                vec![("m5b", "active"), ("t2", "queued"), ("t3", "blocked")],
+            ),
             ("smoke-a", vec![("s1", "done"), ("s2", "active")]),
         ]);
         assert_eq!(
@@ -498,8 +517,14 @@ some-other.scope            loaded active running   unrelated
 
     #[test]
     fn orphaned_active_of_a_queue_with_no_active_is_empty() {
-        let s = snap(vec![("default", vec![("t1", "queued"), ("t2", "done"), ("t3", "blocked")])]);
-        assert!(orphaned_active(&s).is_empty(), "nothing active ⇒ nothing to reap");
+        let s = snap(vec![(
+            "default",
+            vec![("t1", "queued"), ("t2", "done"), ("t3", "blocked")],
+        )]);
+        assert!(
+            orphaned_active(&s).is_empty(),
+            "nothing active ⇒ nothing to reap"
+        );
     }
 
     // ---- the full reconcile over faked seams -------------------------------
@@ -575,11 +600,17 @@ some-other.scope            loaded active running   unrelated
         // The core acceptance shape: an `active` head, no live holder, resets to
         // `queued` (mirroring the on-device m5b-hardening case).
         let rec = Arc::new(Recorder::default());
-        let scopes = FakeScopeKiller { units: vec![], rec: Arc::clone(&rec) };
+        let scopes = FakeScopeKiller {
+            units: vec![],
+            rec: Arc::clone(&rec),
+        };
         let reader = FakeReader {
             result: Ok(backlog_doc(&[("m5b", "active"), ("t2", "queued")])),
         };
-        let resetter = SpyResetter { rec: Arc::clone(&rec), fail_ids: vec![] };
+        let resetter = SpyResetter {
+            rec: Arc::clone(&rec),
+            fail_ids: vec![],
+        };
 
         let report = reconcile(&scopes, &reader, &resetter, None);
         assert_eq!(
@@ -604,8 +635,13 @@ some-other.scope            loaded active running   unrelated
             ],
             rec: Arc::clone(&rec),
         };
-        let reader = FakeReader { result: Ok(backlog_doc(&[("m5b", "active")])) };
-        let resetter = SpyResetter { rec: Arc::clone(&rec), fail_ids: vec![] };
+        let reader = FakeReader {
+            result: Ok(backlog_doc(&[("m5b", "active")])),
+        };
+        let resetter = SpyResetter {
+            rec: Arc::clone(&rec),
+            fail_ids: vec![],
+        };
 
         let report = reconcile(&scopes, &reader, &resetter, None);
         assert_eq!(
@@ -633,21 +669,35 @@ some-other.scope            loaded active running   unrelated
             units: vec!["growlight-agent-a-0.scope".to_string()],
             rec: Arc::clone(&rec),
         };
-        let reader = FakeReader { result: Err("keeperd Locked".to_string()) };
-        let resetter = SpyResetter { rec: Arc::clone(&rec), fail_ids: vec![] };
+        let reader = FakeReader {
+            result: Err("keeperd Locked".to_string()),
+        };
+        let resetter = SpyResetter {
+            rec: Arc::clone(&rec),
+            fail_ids: vec![],
+        };
 
         let report = reconcile(&scopes, &reader, &resetter, None);
         assert_eq!(report.scopes_killed.len(), 1, "the stray is still killed");
-        assert!(report.items_reset.is_empty(), "no reap on a read failure — fail-closed");
+        assert!(
+            report.items_reset.is_empty(),
+            "no reap on a read failure — fail-closed"
+        );
         assert_eq!(report.read_error.as_deref(), Some("keeperd Locked"));
         // Only the kill happened; nothing was reset.
-        assert_eq!(rec.events(), vec!["kill:growlight-agent-a-0.scope".to_string()]);
+        assert_eq!(
+            rec.events(),
+            vec!["kill:growlight-agent-a-0.scope".to_string()]
+        );
     }
 
     #[test]
     fn a_refused_reset_is_recorded_as_a_failure_not_a_success() {
         let rec = Arc::new(Recorder::default());
-        let scopes = FakeScopeKiller { units: vec![], rec: Arc::clone(&rec) };
+        let scopes = FakeScopeKiller {
+            units: vec![],
+            rec: Arc::clone(&rec),
+        };
         let reader = FakeReader {
             result: Ok(backlog_doc(&[("m5b", "active"), ("other", "active")])),
         };
@@ -672,14 +722,24 @@ some-other.scope            loaded active running   unrelated
     #[test]
     fn a_clean_queue_with_no_strays_reconciles_to_an_empty_report() {
         let rec = Arc::new(Recorder::default());
-        let scopes = FakeScopeKiller { units: vec![], rec: Arc::clone(&rec) };
+        let scopes = FakeScopeKiller {
+            units: vec![],
+            rec: Arc::clone(&rec),
+        };
         let reader = FakeReader {
             result: Ok(backlog_doc(&[("t1", "queued"), ("t2", "done")])),
         };
-        let resetter = SpyResetter { rec: Arc::clone(&rec), fail_ids: vec![] };
+        let resetter = SpyResetter {
+            rec: Arc::clone(&rec),
+            fail_ids: vec![],
+        };
 
         let report = reconcile(&scopes, &reader, &resetter, None);
-        assert_eq!(report, ReconcileReport::default(), "nothing to do ⇒ empty report");
+        assert_eq!(
+            report,
+            ReconcileReport::default(),
+            "nothing to do ⇒ empty report"
+        );
         assert!(rec.events().is_empty());
     }
 
@@ -725,9 +785,17 @@ some-other.scope            loaded active running   unrelated
 
     fn quiet_legacy(rec: &Arc<Recorder>) -> (FakeScopeKiller, FakeReader, SpyResetter) {
         (
-            FakeScopeKiller { units: vec![], rec: Arc::clone(rec) },
-            FakeReader { result: Ok(backlog_doc(&[])) },
-            SpyResetter { rec: Arc::clone(rec), fail_ids: vec![] },
+            FakeScopeKiller {
+                units: vec![],
+                rec: Arc::clone(rec),
+            },
+            FakeReader {
+                result: Ok(backlog_doc(&[])),
+            },
+            SpyResetter {
+                rec: Arc::clone(rec),
+                fail_ids: vec![],
+            },
         )
     }
 
@@ -738,7 +806,10 @@ some-other.scope            loaded active running   unrelated
         let v2 = v2_fixture(&rec, Ok(vec!["109"]));
 
         let report = reconcile(&scopes, &reader, &resetter, Some(&v2));
-        assert_eq!(report.v2_reset, vec![("109".to_string(), "queued".to_string())]);
+        assert_eq!(
+            report.v2_reset,
+            vec![("109".to_string(), "queued".to_string())]
+        );
         assert!(report.v2_failures.is_empty() && report.v2_read_error.is_none());
         assert_eq!(rec.events(), vec!["v2:109".to_string()]);
     }
@@ -768,14 +839,22 @@ some-other.scope            loaded active running   unrelated
             units: vec!["growlight-agent-a-0.scope".to_string()],
             rec: Arc::clone(&rec),
         };
-        let reader = FakeReader { result: Ok(backlog_doc(&[])) };
-        let resetter = SpyResetter { rec: Arc::clone(&rec), fail_ids: vec![] };
+        let reader = FakeReader {
+            result: Ok(backlog_doc(&[])),
+        };
+        let resetter = SpyResetter {
+            rec: Arc::clone(&rec),
+            fail_ids: vec![],
+        };
         let v2 = v2_fixture(&rec, Ok(vec!["109"]));
 
         reconcile(&scopes, &reader, &resetter, Some(&v2));
         assert_eq!(
             rec.events(),
-            vec!["kill:growlight-agent-a-0.scope".to_string(), "v2:109".to_string()],
+            vec![
+                "kill:growlight-agent-a-0.scope".to_string(),
+                "v2:109".to_string()
+            ],
         );
     }
 
@@ -802,7 +881,10 @@ some-other.scope            loaded active running   unrelated
         v2.refuse = vec!["109".to_string()];
 
         let report = reconcile(&scopes, &reader, &resetter, Some(&v2));
-        assert_eq!(report.v2_reset, vec![("110".to_string(), "queued".to_string())]);
+        assert_eq!(
+            report.v2_reset,
+            vec![("110".to_string(), "queued".to_string())]
+        );
         assert_eq!(report.v2_failures.len(), 1);
         assert_eq!(report.v2_failures[0].0, "109");
     }
@@ -812,7 +894,10 @@ some-other.scope            loaded active running   unrelated
         // The legacy queue mode hands `reconcile` no reaper.
         let rec = Arc::new(Recorder::default());
         let (scopes, reader, resetter) = quiet_legacy(&rec);
-        assert_eq!(reconcile(&scopes, &reader, &resetter, None), ReconcileReport::default());
+        assert_eq!(
+            reconcile(&scopes, &reader, &resetter, None),
+            ReconcileReport::default()
+        );
     }
 
     /// The production reader over a real on-disk v2 list: only `active` rows,
@@ -830,7 +915,11 @@ some-other.scope            loaded active running   unrelated
             garden_root: root.clone(),
             keeperd_socket: root.join("no-keeperd.sock"),
         };
-        assert_eq!(reaper.active_entries(), Ok(vec![]), "no queue.toml: nothing to reap");
+        assert_eq!(
+            reaper.active_entries(),
+            Ok(vec![]),
+            "no queue.toml: nothing to reap"
+        );
 
         let entry = |id: &str, status| Entry {
             id: id.into(),
@@ -851,10 +940,17 @@ some-other.scope            loaded active running   unrelated
             fleet: false,
             not_before: None,
         };
-        let project = Project { name: "softfig".into(), repo: "~/p".into(), main: "main".into() };
+        let project = Project {
+            name: "softfig".into(),
+            repo: "~/p".into(),
+            main: "main".into(),
+        };
         let queue = QueueToml::new(
             vec![project],
-            vec![entry("a", EntryStatus::Active), entry("b", EntryStatus::Queued)],
+            vec![
+                entry("a", EntryStatus::Active),
+                entry("b", EntryStatus::Queued),
+            ],
         )
         .to_toml()
         .unwrap();

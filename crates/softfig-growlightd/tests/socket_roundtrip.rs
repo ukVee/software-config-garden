@@ -9,9 +9,9 @@ use std::path::PathBuf;
 
 use softfig_growlightd::{BuildCaps, Daemon, GrowlightdConfig, Policy};
 use softfig_ipc::growlightd::{
-    op, FleetStatusReply, PolicySummary, SetPolicyArgs, SetResourcesArgs, SetResourcesReply,
+    FleetStatusReply, PolicySummary, SetPolicyArgs, SetResourcesArgs, SetResourcesReply, op,
 };
-use softfig_ipc::{connect, Request};
+use softfig_ipc::{Request, connect};
 
 fn boot(socket: PathBuf, garden_root: PathBuf) -> softfig_growlightd::DaemonHandle {
     let config = GrowlightdConfig::new(socket, garden_root);
@@ -65,8 +65,11 @@ fn boots_serves_status_and_shuts_down_cleanly() {
 
     // shutdown over IPC: ack arrives, then the daemon winds down on its own.
     let mut stream = connect(&socket).expect("client connects");
-    let resp = softfig_ipc::call(&mut stream, &Request::new(op::SHUTDOWN, serde_json::Value::Null))
-        .expect("shutdown ack");
+    let resp = softfig_ipc::call(
+        &mut stream,
+        &Request::new(op::SHUTDOWN, serde_json::Value::Null),
+    )
+    .expect("shutdown ack");
     assert!(resp.into_result().is_ok(), "shutdown acked before teardown");
 
     handle.join().expect("accept loop exits cleanly");
@@ -190,7 +193,10 @@ fn set_resources_updates_the_next_spawn_default_and_status_disarmed() {
     let handle = boot(socket.clone(), dir.path().join("garden"));
 
     // The daemon boots on the conservative default caps.
-    assert_eq!(call_status(&socket).build_caps, BuildCaps::default().summary());
+    assert_eq!(
+        call_status(&socket).build_caps,
+        BuildCaps::default().summary()
+    );
 
     // A partial update: bump MemoryHigh + CPUWeight, leave build_jobs untouched.
     let reply = call_set_resources(
@@ -204,12 +210,19 @@ fn set_resources_updates_the_next_spawn_default_and_status_disarmed() {
     .expect("a valid update is accepted");
     assert_eq!(reply.build_caps.memory_high.as_deref(), Some("6G"));
     assert_eq!(reply.build_caps.cpu_weight, Some(70));
-    assert_eq!(reply.build_caps.cargo_build_jobs, Some(2), "untouched knob kept");
+    assert_eq!(
+        reply.build_caps.cargo_build_jobs,
+        Some(2),
+        "untouched knob kept"
+    );
     // Disarmed fleet ⇒ no running scopes ⇒ nothing applied live; the surface is
     // shaped from the DELTA (slice 004), so the two CHANGED live props fall to
     // next-spawn and the UNTOUCHED build_jobs reports NOTHING (the old code wrongly
     // reported CARGO_BUILD_JOBS off the always-Some merged caps).
-    assert!(reply.scopes_targeted.is_empty(), "no running scopes to push to");
+    assert!(
+        reply.scopes_targeted.is_empty(),
+        "no running scopes to push to"
+    );
     assert_eq!(reply.scopes_applied, 0, "no scope took the update");
     assert!(reply.applied_live.is_empty(), "nothing live with no scopes");
     assert_eq!(
@@ -236,7 +249,10 @@ fn set_resources_rejects_a_hard_cap_style_value_and_leaves_the_caps_unchanged() 
     // A 0 parallel-rustc cap (would stall the build) is rejected, not clamped.
     let err = call_set_resources(
         &socket,
-        SetResourcesArgs { build_jobs: Some(0), ..Default::default() },
+        SetResourcesArgs {
+            build_jobs: Some(0),
+            ..Default::default()
+        },
     )
     .expect_err("a 0 build_jobs is rejected");
     assert_eq!(err.0, softfig_ipc::ErrorKind::BadArgs);
@@ -245,7 +261,10 @@ fn set_resources_rejects_a_hard_cap_style_value_and_leaves_the_caps_unchanged() 
     assert!(
         call_set_resources(
             &socket,
-            SetResourcesArgs { cpu_weight: Some(50_000), ..Default::default() },
+            SetResourcesArgs {
+                cpu_weight: Some(50_000),
+                ..Default::default()
+            },
         )
         .is_err(),
         "an out-of-range cpu_weight is rejected",
@@ -256,7 +275,10 @@ fn set_resources_rejects_a_hard_cap_style_value_and_leaves_the_caps_unchanged() 
     // so it can't poison the config and fail-close every later spawn.
     let err = call_set_resources(
         &socket,
-        SetResourcesArgs { memory_high: Some("3GB".into()), ..Default::default() },
+        SetResourcesArgs {
+            memory_high: Some("3GB".into()),
+            ..Default::default()
+        },
     )
     .expect_err("a malformed memory_high is rejected");
     assert_eq!(err.0, softfig_ipc::ErrorKind::BadArgs);
@@ -266,7 +288,10 @@ fn set_resources_rejects_a_hard_cap_style_value_and_leaves_the_caps_unchanged() 
     // of the same reject-not-clamp guard as the `0` cap above.
     let err = call_set_resources(
         &socket,
-        SetResourcesArgs { build_jobs: Some(9999), ..Default::default() },
+        SetResourcesArgs {
+            build_jobs: Some(9999),
+            ..Default::default()
+        },
     )
     .expect_err("an over-large build_jobs is rejected");
     assert_eq!(err.0, softfig_ipc::ErrorKind::BadArgs);

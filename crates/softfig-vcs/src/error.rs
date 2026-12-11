@@ -1,5 +1,5 @@
-use thiserror::Error;
 use softfig_store::Hash;
+use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -16,10 +16,7 @@ pub enum CoreError {
     UnknownIntent(String, &'static str),
 
     #[error("intent {intent} payload must be a JSON object, got {got}")]
-    PayloadNotObject {
-        intent: String,
-        got: &'static str,
-    },
+    PayloadNotObject { intent: String, got: &'static str },
 
     #[error("commit signature invalid for {0}")]
     BadSignature(Hash),

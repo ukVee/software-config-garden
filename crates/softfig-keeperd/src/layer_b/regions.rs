@@ -35,8 +35,8 @@
 use std::ops::Range;
 use std::path::Path;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use softfig_vault::VaultSession;
 use thiserror::Error;
 
@@ -201,8 +201,10 @@ pub(crate) fn scan_region_bounds(
 /// earlier replacements don't shift later byte indices. Substituted
 /// bytes do not have to match the original range's length.
 pub fn with_substitutions(content: Vec<u8>, subs: &[(Range<usize>, Vec<u8>)]) -> Vec<u8> {
-    let mut ordered: Vec<(Range<usize>, &[u8])> =
-        subs.iter().map(|(r, v)| (r.clone(), v.as_slice())).collect();
+    let mut ordered: Vec<(Range<usize>, &[u8])> = subs
+        .iter()
+        .map(|(r, v)| (r.clone(), v.as_slice()))
+        .collect();
     ordered.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
     let mut out = content;
     for (range, repl) in ordered {
@@ -313,9 +315,10 @@ fn scan_regions(
         }
         // No nested open tag inside this region's body.
         if let Some(inner) = next_open_tag(content, open.body_start)
-            && inner.open_start < close.start {
-                return Err(RegionParseError::Nested(inner.id));
-            }
+            && inner.open_start < close.start
+        {
+            return Err(RegionParseError::Nested(inner.id));
+        }
         let body_range = open.body_start..close.start;
         let kind = classify_body(&content[body_range.clone()], session, path, &open.id);
         spans.push(RegionSpan {
@@ -351,19 +354,18 @@ fn next_open_tag(content: &[u8], from: usize) -> Option<OpenTag> {
             // Whitespace tolerance / attribute reorder is a future polish.
             if content.get(attr_start..attr_start + 4) == Some(b"id=\"") {
                 let id_start = attr_start + 4;
-                if let Some(end_quote_rel) =
-                    content[id_start..].iter().position(|&b| b == b'"')
-                {
+                if let Some(end_quote_rel) = content[id_start..].iter().position(|&b| b == b'"') {
                     let id_bytes = &content[id_start..id_start + end_quote_rel];
                     let after_quote = id_start + end_quote_rel + 1;
                     if content.get(after_quote) == Some(&b'>')
-                        && let Ok(id) = std::str::from_utf8(id_bytes) {
-                            return Some(OpenTag {
-                                open_start: i,
-                                body_start: after_quote + 1,
-                                id: id.to_string(),
-                            });
-                        }
+                        && let Ok(id) = std::str::from_utf8(id_bytes)
+                    {
+                        return Some(OpenTag {
+                            open_start: i,
+                            body_start: after_quote + 1,
+                            id: id.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -617,7 +619,7 @@ fn strip_leading_spaces(line: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use softfig_vault::{params::VaultParams, Vault};
+    use softfig_vault::{Vault, params::VaultParams};
 
     const PASS: &str = "test-pass";
 
@@ -664,7 +666,11 @@ mod tests {
         let session = fresh_session();
         let body = b"prose\n\n```\n<vault id=\"foo\">SECRET</vault>\n```\n\n<vault id=\"bar\">OPEN</vault>\n";
         let spans = parse(RegionParser::Markdown, body, &session, "x.md").unwrap();
-        assert_eq!(spans.len(), 1, "fenced tag should be skipped; got {spans:?}");
+        assert_eq!(
+            spans.len(),
+            1,
+            "fenced tag should be skipped; got {spans:?}"
+        );
         assert_eq!(spans[0].id, "bar");
     }
 
@@ -673,9 +679,14 @@ mod tests {
         let session = fresh_session();
         // A tag inside an inline backtick span is documentation, not a
         // region; a bare tag on the same line still parses.
-        let body = b"docs: `<vault id=\"foo\">SECRET</vault>` then <vault id=\"bar\">OPEN</vault>\n";
+        let body =
+            b"docs: `<vault id=\"foo\">SECRET</vault>` then <vault id=\"bar\">OPEN</vault>\n";
         let spans = parse(RegionParser::Markdown, body, &session, "x.md").unwrap();
-        assert_eq!(spans.len(), 1, "inline-code tag should be skipped; got {spans:?}");
+        assert_eq!(
+            spans.len(),
+            1,
+            "inline-code tag should be skipped; got {spans:?}"
+        );
         assert_eq!(spans[0].id, "bar");
     }
 
@@ -686,12 +697,14 @@ mod tests {
         // inline-code masking this poisoned `validate_id` and failed the
         // whole file closed to `[malformed vault tag in …]`.
         let session = fresh_session();
-        let body =
-            "5. **No secrets in plaintext.** … inline `<vault id=\"…\">…</vault>` tags).\n"
-                .as_bytes();
+        let body = "5. **No secrets in plaintext.** … inline `<vault id=\"…\">…</vault>` tags).\n"
+            .as_bytes();
         let spans = parse(RegionParser::Markdown, body, &session, "CLAUDE.md")
             .expect("inline-code vault docs must not error");
-        assert!(spans.is_empty(), "documentation mention must yield no regions; got {spans:?}");
+        assert!(
+            spans.is_empty(),
+            "documentation mention must yield no regions; got {spans:?}"
+        );
     }
 
     #[test]
@@ -708,9 +721,14 @@ mod tests {
         let session = fresh_session();
         // A `<vault>` tag inside a `#` comment is documentation, not a
         // region; a real region in a string value still parses.
-        let body = b"# docs: <vault id=\"doc\">x</vault>\napi = '''<vault id=\"real\">SECRET</vault>'''\n";
+        let body =
+            b"# docs: <vault id=\"doc\">x</vault>\napi = '''<vault id=\"real\">SECRET</vault>'''\n";
         let spans = parse(RegionParser::Toml, body, &session, "x.toml").unwrap();
-        assert_eq!(spans.len(), 1, "comment tag should be skipped; got {spans:?}");
+        assert_eq!(
+            spans.len(),
+            1,
+            "comment tag should be skipped; got {spans:?}"
+        );
         assert_eq!(spans[0].id, "real");
     }
 
@@ -721,7 +739,11 @@ mod tests {
         // comment — the region embedded after it must still be found.
         let body = b"note = 'see # <vault id=\"x\">SECRET</vault> here'\n";
         let spans = parse(RegionParser::Toml, body, &session, "x.toml").unwrap();
-        assert_eq!(spans.len(), 1, "in-string `#` must not mask the region; got {spans:?}");
+        assert_eq!(
+            spans.len(),
+            1,
+            "in-string `#` must not mask the region; got {spans:?}"
+        );
         assert_eq!(spans[0].id, "x");
     }
 
@@ -736,7 +758,10 @@ mod tests {
                 .as_bytes();
         let spans = parse(RegionParser::Toml, body, &session, "secrets.toml")
             .expect("commented vault docs must not error");
-        assert!(spans.is_empty(), "comment mention must yield no regions; got {spans:?}");
+        assert!(
+            spans.is_empty(),
+            "comment mention must yield no regions; got {spans:?}"
+        );
     }
 
     #[test]
@@ -797,8 +822,13 @@ mod tests {
             .unwrap();
         let b64 = B64.encode(&ct);
         let body = format!("hello <vault id=\"k\">{b64}</vault> world");
-        let spans =
-            parse(RegionParser::Markdown, body.as_bytes(), &session, "notes/x.md").unwrap();
+        let spans = parse(
+            RegionParser::Markdown,
+            body.as_bytes(),
+            &session,
+            "notes/x.md",
+        )
+        .unwrap();
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].kind, RegionKind::Ciphertext);
     }
@@ -806,10 +836,7 @@ mod tests {
     #[test]
     fn with_substitutions_handles_descending_order() {
         let content = b"AAAA__BBBB__CCCC".to_vec();
-        let subs = vec![
-            (4..6, b"xx".to_vec()),
-            (10..12, b"yy".to_vec()),
-        ];
+        let subs = vec![(4..6, b"xx".to_vec()), (10..12, b"yy".to_vec())];
         let out = with_substitutions(content, &subs);
         assert_eq!(out, b"AAAAxxBBBByyCCCC");
     }
@@ -830,15 +857,21 @@ mod tests {
     #[test]
     fn apply_write_path_re_embeds_placeholder_from_prior() {
         let session = fresh_session();
-        let ct = session.encrypt_layer_b_region("x.md", "k", b"secret").unwrap();
+        let ct = session
+            .encrypt_layer_b_region("x.md", "k", b"secret")
+            .unwrap();
         let b64 = B64.encode(&ct);
         let prior_text = format!("<vault id=\"k\">{b64}</vault>");
         let new_text = b"<vault id=\"k\">[encrypted]</vault>";
 
-        let prior_spans =
-            parse(RegionParser::PlainText, prior_text.as_bytes(), &session, "x.md").unwrap();
-        let new_spans =
-            parse(RegionParser::PlainText, new_text, &session, "x.md").unwrap();
+        let prior_spans = parse(
+            RegionParser::PlainText,
+            prior_text.as_bytes(),
+            &session,
+            "x.md",
+        )
+        .unwrap();
+        let new_spans = parse(RegionParser::PlainText, new_text, &session, "x.md").unwrap();
 
         let out = apply_write_path(
             new_text,
@@ -856,8 +889,7 @@ mod tests {
     fn apply_write_path_encrypts_fresh_plaintext() {
         let session = fresh_session();
         let new_text = b"<vault id=\"k\">SECRET</vault>";
-        let new_spans =
-            parse(RegionParser::PlainText, new_text, &session, "x.md").unwrap();
+        let new_spans = parse(RegionParser::PlainText, new_text, &session, "x.md").unwrap();
         let out = apply_write_path(new_text, &new_spans, "x.md", &session, None, &[]).unwrap();
         // The body should now be base64 of a layer_b blob.
         let s = std::str::from_utf8(&out).unwrap();
@@ -873,10 +905,8 @@ mod tests {
     fn apply_write_path_rejects_unknown_id_placeholder() {
         let session = fresh_session();
         let new_text = b"<vault id=\"k\">[encrypted]</vault>";
-        let new_spans =
-            parse(RegionParser::PlainText, new_text, &session, "x.md").unwrap();
-        let err = apply_write_path(new_text, &new_spans, "x.md", &session, None, &[])
-            .unwrap_err();
+        let new_spans = parse(RegionParser::PlainText, new_text, &session, "x.md").unwrap();
+        let err = apply_write_path(new_text, &new_spans, "x.md", &session, None, &[]).unwrap_err();
         assert!(matches!(
             err,
             RegionParseError::PlaceholderForUnknownId(ref s) if s == "k"

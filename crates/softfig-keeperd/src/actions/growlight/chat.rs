@@ -23,7 +23,7 @@
 
 use softfig_ipc::ErrorKind;
 
-use super::super::{conventions, numbering, Tree};
+use super::super::{Tree, conventions, numbering};
 use super::paths;
 
 type StoreResult<T> = Result<T, (ErrorKind, String)>;
@@ -202,7 +202,14 @@ fn parse_message(number: u32, content: &str) -> Option<Message> {
     }
     let body = lines[b..].join("\n").trim_end().to_string();
 
-    Some(Message { number, from, to, kind, body, ts })
+    Some(Message {
+        number,
+        from,
+        to,
+        kind,
+        body,
+        ts,
+    })
 }
 
 /// Whether `msg` belongs in `agent`'s lane: a direct message to the agent or a
@@ -253,11 +260,7 @@ pub fn append<T: Tree>(tree: &T, draft: &Draft, ts: &str) -> StoreResult<Message
 
 /// A sender's slug-safe label (`@human` → `human`, else the slug as-is).
 fn sender_label(from: &str) -> &str {
-    if from == HUMAN {
-        "human"
-    } else {
-        from
-    }
+    if from == HUMAN { "human" } else { from }
 }
 
 /// The garden-relative path a message with this `number` and `draft` is stored
@@ -375,13 +378,20 @@ mod tests {
             f.contains_key(rel) || f.keys().any(|k| k.starts_with(&format!("{rel}/")))
         }
         fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), (ErrorKind, String)> {
-            self.files.borrow_mut().insert(rel.to_string(), bytes.to_vec());
+            self.files
+                .borrow_mut()
+                .insert(rel.to_string(), bytes.to_vec());
             Ok(())
         }
     }
 
     fn draft(from: &str, to: Recipient, body: &str) -> Draft {
-        Draft { from: from.into(), to, kind: MessageKind::Info, body: body.into() }
+        Draft {
+            from: from.into(),
+            to,
+            kind: MessageKind::Info,
+            body: body.into(),
+        }
     }
 
     #[test]
@@ -400,7 +410,10 @@ mod tests {
         assert_eq!(got.to, Recipient::Agent("agent-b".into()));
         assert_eq!(got.kind, MessageKind::CoordRequest);
         assert_eq!(got.ts, "2026-06-22T10:00:00Z");
-        assert_eq!(got.body, "please rebase\n- from: not-a-field\n- to: also-not");
+        assert_eq!(
+            got.body,
+            "please rebase\n- from: not-a-field\n- to: also-not"
+        );
     }
 
     #[test]
@@ -411,7 +424,12 @@ mod tests {
                 Recipient::Human,
                 Recipient::Agent("roudy".into()),
             ] {
-                let d = Draft { from: "src".into(), to: to.clone(), kind, body: "b".into() };
+                let d = Draft {
+                    from: "src".into(),
+                    to: to.clone(),
+                    kind,
+                    body: "b".into(),
+                };
                 let doc = message_doc(1, &d, "ts", "2026-06-22");
                 let got = parse_message(1, &doc).expect("parses");
                 assert_eq!(got.kind, kind);
@@ -429,7 +447,8 @@ mod tests {
         assert_eq!((m1.number, m2.number, m3.number), (1, 2, 3));
         // Stored under the channel's messages dir with a bumped `.seq`.
         assert_eq!(
-            t.read_to_string(&format!("{}/.seq", paths::chat_messages_dir())).as_deref(),
+            t.read_to_string(&format!("{}/.seq", paths::chat_messages_dir()))
+                .as_deref(),
             Some("3\n")
         );
     }
@@ -478,17 +497,26 @@ mod tests {
             append(&t, &draft("a", Recipient::All, &format!("m{i}")), "t").unwrap();
         }
         // b has read nothing → all three are unread.
-        assert_eq!(unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(
+            unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
 
         advance_cursor(&t, "b", 2).unwrap();
         assert_eq!(cursor(&t, "b"), 2);
-        assert_eq!(unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(), vec![3]);
+        assert_eq!(
+            unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(),
+            vec![3]
+        );
 
         // A new message lands after the cursor; a stale (lower) advance is a no-op.
         append(&t, &draft("a", Recipient::All, "m3"), "t").unwrap();
         advance_cursor(&t, "b", 1).unwrap(); // ignored — cursor must not rewind
         assert_eq!(cursor(&t, "b"), 2);
-        assert_eq!(unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(), vec![3, 4]);
+        assert_eq!(
+            unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
     }
 
     #[test]
@@ -501,7 +529,10 @@ mod tests {
         // c's cursor is independent of b's.
         assert_eq!(cursor(&t, "c"), 0);
         assert_eq!(unread(&t, "c").len(), 4);
-        assert_eq!(unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(), vec![4]);
+        assert_eq!(
+            unread(&t, "b").iter().map(|m| m.number).collect::<Vec<_>>(),
+            vec![4]
+        );
     }
 
     #[test]

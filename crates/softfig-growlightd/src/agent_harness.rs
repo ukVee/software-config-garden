@@ -284,12 +284,12 @@ pub enum StreamErrorKind {
 }
 
 /// One latched stdout stream error: its kind, the human-readable text, and —
-    /// for a [`StreamErrorKind::RateLimit`] error — the concrete reopen instant
-    /// (unix secs) the drive loop's timed hold should wait until: the wire's
-    /// `resetsAt` when it gave one, else a pinned fail-safe the backend derives
-    /// at record time (the [`WindowTrip`](crate::claude_backend) policy, task 037
-    /// fix ①). Always concrete for a rate-limit error, so a member killed by the
-    /// quota wall is held to a REAL future instant, never re-rolled blind.
+/// for a [`StreamErrorKind::RateLimit`] error — the concrete reopen instant
+/// (unix secs) the drive loop's timed hold should wait until: the wire's
+/// `resetsAt` when it gave one, else a pinned fail-safe the backend derives
+/// at record time (the [`WindowTrip`](crate::claude_backend) policy, task 037
+/// fix ①). Always concrete for a rate-limit error, so a member killed by the
+/// quota wall is held to a REAL future instant, never re-rolled blind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamError {
     /// Which class of failure this was.
@@ -409,8 +409,15 @@ pub trait BackendFlavor: std::fmt::Debug + Send + Sync {
     /// headless agent errors out on the first un-approved tool, so an agent whose
     /// pre-approval can't be written must NOT be spawned. The `Err` becomes the
     /// [`SpawnError`] the drive loop surfaces as an operator alert — the flavor
-    /// owns the message so it can name its own generator.
-    fn generate_preapproval(&self, agent: &str) -> Result<AgentPaths, SpawnError>;
+    /// owns the message so it can name its own generator. `choice` is the same
+    /// per-spawn model [`command_argv`](Self::command_argv) gets, so a config
+    /// that depends on the model (opencode's `[depth.model."…"]` switches) is
+    /// generated for the model the member actually runs.
+    fn generate_preapproval(
+        &self,
+        agent: &str,
+        choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+    ) -> Result<AgentPaths, SpawnError>;
 
     /// The command argv (program first) that goes AFTER `systemd-run … --`, given
     /// the agent being launched and the paths this spawn's pre-approval just
@@ -786,6 +793,26 @@ impl AgentChild for ScopedChild {
     }
 }
 
+/// The launch-time guard verification (review 064 D3) a [`Harness`] runs before
+/// every member spawn: the installed opencode plugin and the garden-root
+/// `opencode.json`, byte-compared against a fresh render. Any drifted path
+/// refuses the spawn (naming `softfig agents scaffold`), because a shell-capable
+/// session that wrote the mount directly is answered by the next launch, not the
+/// next tool call (spec-depth §8a).
+#[derive(Debug, Clone)]
+pub struct GuardCheck {
+    /// The garden root — where `opencode.json` lives and what the plugin scopes to.
+    pub garden_root: PathBuf,
+    /// The `softfig` binary the scaffold rendered the plugin with.
+    pub softfig_bin: PathBuf,
+    /// opencode's global config dir (`$XDG_CONFIG_HOME/opencode`), whose
+    /// `plugins/softfig-depth.ts` the scaffold wrote.
+    pub opencode_dir: PathBuf,
+    /// Whether the plugin is expected here (opencode installed + supported).
+    /// `false` on a claude-only device, which has no plugin and must still launch.
+    pub expect_plugin: bool,
+}
+
 /// The backend-agnostic supervision harness: spawns a [`BackendFlavor`]'s child
 /// inside its own transient systemd user scope, tracks the per-agent health /
 /// stderr / rate cells the drive loop reads, and owns the live scope + kill
@@ -799,6 +826,12 @@ pub struct Harness {
     /// The backend-specific half of every spawn, shared by `Arc` with each
     /// spawn's reader thread.
     flavor: Arc<dyn BackendFlavor>,
+    /// The launch-time guard verification (review 064 D3): what [`spawn`]
+    /// byte-checks before it generates a member's pre-approval, so a tampered or
+    /// absent depth guard refuses to spawn rather than run the member unguarded.
+    /// `None` (the default for every construction that does not opt in) runs no
+    /// check; the fleet assembly installs it via [`Harness::with_guard`].
+    guard: Option<GuardCheck>,
     /// The GENTLE per-agent build-resource caps (peer-isolation slice 002) spliced
     /// into every spawn's transient scope: a low `CARGO_BUILD_JOBS` + a SOFT
     /// `MemoryHigh` + a deprioritizing `CPUWeight`. They THROTTLE a building agent,
@@ -860,6 +893,7 @@ impl Harness {
         Self {
             flavor,
             build_caps,
+            guard: None,
             agents: Mutex::new(BTreeMap::new()),
             rates: Mutex::new(BTreeMap::new()),
             stderrs: Mutex::new(BTreeMap::new()),
@@ -867,6 +901,13 @@ impl Harness {
             live_scopes,
             kill_handles,
         }
+    }
+
+    /// Install the launch-time guard verification (review 064 D3): `spawn` then
+    /// refuses to launch a member whose depth guard is missing or drifted.
+    pub fn with_guard(mut self, guard: GuardCheck) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     /// `agent`'s current health (heartbeat-or-exit), or `None` if this harness
@@ -935,6 +976,45 @@ impl Harness {
         // rewriting `inject.sh`/`loop.json`/`mcp.json` this tick. Default is
         // `Ok(())`; ClaudeFlavor runs its pool-slot picker here.
         self.flavor.preflight(&spec.agent)?;
+        // Launch-time guard verification (review 064 D3), BEFORE the pre-approval:
+        // a member whose depth guard is missing or drifted must not be spawned —
+        // deleting the installed plugin is how a shell-capable session disarms the
+        // guard for every later session, and this is the only mitigation spec-depth
+        // §8a offers. The `Err` is a SpawnError the drive loop surfaces as an
+        // operator alert naming `softfig agents scaffold`.
+        if let Some(guard) = &self.guard {
+            let switches = softfig_ipc::depth::DepthConfig::load(&guard.garden_root)
+                .unwrap_or_else(|e| {
+                    eprintln!(
+                        "growlightd: {e}; the guard check for agent {} uses the compiled [depth] \
+                         defaults",
+                        spec.agent
+                    );
+                    softfig_ipc::depth::DepthConfig::default()
+                })
+                .resolve(softfig_ipc::depth::Harness::Opencode, None)
+                .switches;
+            let drifted = softfig_ipc::agents::guard_check_at(
+                &guard.opencode_dir,
+                &guard.garden_root,
+                &guard.softfig_bin,
+                &switches,
+                guard.expect_plugin,
+            );
+            if !drifted.is_empty() {
+                let list = drifted
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(SpawnError(format!(
+                    "the depth guard is missing or drifted ({list}); run `softfig agents \
+                     scaffold`, then retry — refusing to launch agent {} unguarded",
+                    spec.agent
+                ))
+                .into());
+            }
+        }
         // §15 fail-closed pre-approval: generate THIS agent's config BEFORE exec.
         // A headless agent errors out on the first un-approved tool, so an agent
         // whose pre-approval can't be generated must NOT be spawned — the Err
@@ -942,7 +1022,9 @@ impl Harness {
         // a spawned-but-doomed session). Regenerated every spawn, so a re-roll
         // re-lays the current pre-approval. The generated paths are the spec's
         // (derived identically at assembly); we shell the freshly-written ones.
-        let paths = self.flavor.generate_preapproval(&spec.agent)?;
+        let paths = self
+            .flavor
+            .generate_preapproval(&spec.agent, spec.model.as_ref())?;
         // Launch wrapped in a per-agent transient systemd user scope so the
         // child's whole `agent → cargo → rustc` tree is in its OWN cgroup, not
         // `softfig-growlightd.service`'s (incident growlightd-resource-down-build).
@@ -991,6 +1073,13 @@ impl Harness {
                 None => cmd.env_remove(key),
             };
         }
+        // Every member, on every backend, is a fleet session: the depth guards
+        // (opencode's plugin, Claude Code's gate) read this to keep the handoff
+        // verbs past the context stop and to leave the next session to us.
+        cmd.env(
+            softfig_ipc::agents::SESSION_KIND_ENV,
+            softfig_ipc::agents::SESSION_KIND_FLEET,
+        );
         if let Some(dir) = self.flavor.working_dir() {
             cmd.current_dir(dir);
         }
@@ -1141,7 +1230,6 @@ impl AgentBackend for Harness {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1173,7 +1261,11 @@ mod tests {
             last.text.chars().count() <= STDERR_LINE_MAX_CHARS + 1,
             "the text is char-truncated, never ballooning",
         );
-        assert!(last.text.ends_with('…'), "truncation is visible: {}", last.text);
+        assert!(
+            last.text.ends_with('…'),
+            "truncation is visible: {}",
+            last.text
+        );
     }
 
     #[test]
@@ -1187,7 +1279,10 @@ mod tests {
         // Bounded: only the last STDERR_RING_MAX_LINES survive (oldest dropped).
         let all = ring.tail(usize::MAX);
         assert_eq!(all.len(), STDERR_RING_MAX_LINES, "ring is bounded");
-        assert_eq!(all.first().unwrap(), &format!("line {}", total - STDERR_RING_MAX_LINES));
+        assert_eq!(
+            all.first().unwrap(),
+            &format!("line {}", total - STDERR_RING_MAX_LINES)
+        );
         assert_eq!(all.last().unwrap(), &format!("line {}", total - 1));
 
         // The alert tail is the last N, oldest→newest.
@@ -1236,7 +1331,11 @@ mod tests {
         // Two turns inside the same minute: tokens sum, two requests.
         m.record(100, 40_000);
         m.record(130, 60_000);
-        assert_eq!(m.window(150), (100_000, 2), "both samples within the minute");
+        assert_eq!(
+            m.window(150),
+            (100_000, 2),
+            "both samples within the minute"
+        );
         // At now=180 the trailing minute is (120, 180]: the t=100 sample has aged
         // out, only the t=130 one remains.
         assert_eq!(m.window(180), (60_000, 1), "the t=100 sample expired");
@@ -1304,7 +1403,10 @@ mod tests {
             vec![OsString::from("--property=MemoryHigh=70%")]
         );
         // The thermal cap rides the same scope as a CPUQuota property.
-        let quota = BuildCaps { cpu_quota: Some("50%".to_string()), ..BuildCaps::default() };
+        let quota = BuildCaps {
+            cpu_quota: Some("50%".to_string()),
+            ..BuildCaps::default()
+        };
         assert_eq!(
             build_cap_args(&quota).last(),
             Some(&OsString::from("--property=CPUQuota=50%"))
@@ -1335,7 +1437,10 @@ mod tests {
             "two generations of the same agent never collide",
         );
         // The agent portion is still sanitized (the defensive belt under the suffix).
-        assert_eq!(scope_base_name_gen("two agents/x", 3), "growlight-agent-two-agents-x-3");
+        assert_eq!(
+            scope_base_name_gen("two agents/x", 3),
+            "growlight-agent-two-agents-x-3"
+        );
     }
 
     #[test]
@@ -1402,7 +1507,10 @@ mod tests {
         // a `--collect`ed transient USER scope named for this spawn's generation,
         // then the gentle caps (scope options, so BEFORE the `--`), then the `--`.
         let argv = scope_wrapper_argv(&scope_base_name_gen("a1", 7), &BuildCaps::default());
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
             s,
             vec![
@@ -1430,7 +1538,10 @@ mod tests {
             &BuildCaps::default(),
             vec![OsString::from("some-agent"), OsString::from("--flag")],
         );
-        let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let s: Vec<String> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         let sep = s.iter().position(|a| a == "--").expect("a `--` separator");
         assert_eq!(&s[sep + 1..], &["some-agent", "--flag"]);
         assert_eq!(
@@ -1463,7 +1574,11 @@ mod tests {
             fn finish(&self, _at: i64) {}
         }
         impl BackendFlavor for Counting {
-            fn generate_preapproval(&self, agent: &str) -> Result<AgentPaths, SpawnError> {
+            fn generate_preapproval(
+                &self,
+                agent: &str,
+                _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+            ) -> Result<AgentPaths, SpawnError> {
                 Ok(crate::preapproval::agent_paths(&self.agents, agent))
             }
             fn command_argv(
@@ -1487,7 +1602,11 @@ mod tests {
             fn spawned(&self, _agent: &str) {
                 self.spawned.fetch_add(1, Ordering::Relaxed);
             }
-            fn new_observer(&self, _spec: &AgentSpec, _rate: Arc<AgentRateState>) -> Box<dyn LineObserver> {
+            fn new_observer(
+                &self,
+                _spec: &AgentSpec,
+                _rate: Arc<AgentRateState>,
+            ) -> Box<dyn LineObserver> {
                 Box::new(Quiet)
             }
         }
@@ -1511,7 +1630,119 @@ mod tests {
             .expect_err("a missing cwd fails the launch")
             .into_failed();
         assert!(err.0.contains("failed to launch agent a1"), "{err}");
-        assert_eq!(flavor.spawned.load(Ordering::Relaxed), 0, "no session, no commit");
-        assert!(live.lock().unwrap().is_empty(), "no live scope recorded either");
+        assert_eq!(
+            flavor.spawned.load(Ordering::Relaxed),
+            0,
+            "no session, no commit"
+        );
+        assert!(
+            live.lock().unwrap().is_empty(),
+            "no live scope recorded either"
+        );
+    }
+
+    /// review 064 D3: `spawn` runs the launch-time guard check BEFORE
+    /// `generate_preapproval`, so a tampered or absent depth guard refuses the
+    /// member and never regenerates its pre-approval.
+    #[test]
+    fn spawn_refuses_before_preapproval_when_the_guard_is_missing_or_drifted() {
+        use std::sync::atomic::{AtomicUsize, Ordering as MemOrder};
+
+        #[derive(Debug)]
+        struct Guarded {
+            agents: PathBuf,
+            preapprovals: AtomicUsize,
+        }
+        struct Quiet;
+        impl LineObserver for Quiet {
+            fn observe(&self, _line: &str, _at: i64) {}
+            fn finish(&self, _at: i64) {}
+        }
+        impl BackendFlavor for Guarded {
+            fn generate_preapproval(
+                &self,
+                agent: &str,
+                _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+            ) -> Result<AgentPaths, SpawnError> {
+                self.preapprovals.fetch_add(1, MemOrder::Relaxed);
+                Ok(crate::preapproval::agent_paths(&self.agents, agent))
+            }
+            fn command_argv(
+                &self,
+                _agent: &str,
+                _paths: &AgentPaths,
+                _choice: Option<&softfig_ipc::model_choice::ModelChoice>,
+            ) -> Vec<OsString> {
+                vec!["true".into()]
+            }
+            fn child_env(
+                &self,
+                _agent: &str,
+                _paths: &AgentPaths,
+            ) -> Result<Vec<EnvChange>, SpawnKind> {
+                Ok(Vec::new())
+            }
+            fn working_dir(&self) -> Option<PathBuf> {
+                None
+            }
+            fn spawned(&self, _agent: &str) {}
+            fn new_observer(
+                &self,
+                _spec: &AgentSpec,
+                _rate: Arc<AgentRateState>,
+            ) -> Box<dyn LineObserver> {
+                Box::new(Quiet)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let garden = tmp.path().join("garden");
+        std::fs::create_dir_all(&garden).unwrap();
+        let opencode_dir = tmp.path().join("config/opencode");
+        let bin = tmp.path().join("bin/softfig");
+
+        // A current garden opencode.json (with no plugin, the render that leaves
+        // compaction on — review 064 D10), but no plugin (the D3 tamper) — so the
+        // guard reports exactly one drifted path and the spawn refuses.
+        let sw = softfig_ipc::depth::Switches::defaults_for(softfig_ipc::depth::Harness::Opencode);
+        std::fs::write(
+            garden.join("opencode.json"),
+            softfig_ipc::agents::garden_opencode_json(&sw, false),
+        )
+        .unwrap();
+
+        let flavor = Arc::new(Guarded {
+            agents: tmp.path().join("agents"),
+            preapprovals: AtomicUsize::new(0),
+        });
+        let live = Arc::new(Mutex::new(BTreeMap::new()));
+        let harness = Harness::new(
+            Arc::clone(&flavor) as Arc<dyn BackendFlavor>,
+            Arc::new(Mutex::new(BuildCaps::default())),
+            Arc::clone(&live),
+            Arc::new(Mutex::new(BTreeMap::new())),
+        )
+        .with_guard(GuardCheck {
+            garden_root: garden.clone(),
+            softfig_bin: bin,
+            opencode_dir,
+            expect_plugin: true,
+        });
+
+        let spec = AgentSpec::new("a1", tmp.path().join("l.json"), tmp.path().join("m.json"));
+        let err = harness
+            .spawn(&spec)
+            .expect_err("a missing plugin refuses the spawn")
+            .into_failed();
+        assert!(err.0.contains("softfig agents scaffold"), "{err}");
+        assert_eq!(
+            flavor.preapprovals.load(MemOrder::Relaxed),
+            0,
+            "the guard check runs BEFORE generate_preapproval"
+        );
+        assert!(
+            live.lock().unwrap().is_empty(),
+            "no member is registered either"
+        );
     }
 }

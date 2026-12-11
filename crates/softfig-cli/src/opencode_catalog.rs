@@ -66,7 +66,10 @@ pub enum CatalogVerdict {
 /// Judge one `model.list` reply (`{"data": [{providerID, id, variants: [{id}]}, …]}`)
 /// against `model` (`provider/model`) and `variant`. Pure.
 pub fn catalog_verdict(reply: &Value, model: &str, variant: Option<&str>) -> CatalogVerdict {
-    let entries = reply["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let entries = reply["data"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let (provider, id) = model.split_once('/').unwrap_or(("", model));
     let entry = entries.iter().find(|e| {
         e["providerID"].as_str() == Some(provider)
@@ -75,7 +78,13 @@ pub fn catalog_verdict(reply: &Value, model: &str, variant: Option<&str>) -> Cat
     let Some(entry) = entry else {
         let seen = entries
             .iter()
-            .filter_map(|e| Some(format!("{}/{}", e["providerID"].as_str()?, e["id"].as_str()?)))
+            .filter_map(|e| {
+                Some(format!(
+                    "{}/{}",
+                    e["providerID"].as_str()?,
+                    e["id"].as_str()?
+                ))
+            })
             .collect();
         return CatalogVerdict::NoSuchModel { seen };
     };
@@ -116,7 +125,13 @@ pub fn verify_model(
     let password = random_password()?;
     let mut server = ServerGuard(
         Command::new(bin)
-            .args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()])
+            .args([
+                "serve",
+                "--hostname",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
             .env("OPENCODE_CONFIG", config)
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .current_dir(cwd)
@@ -136,8 +151,8 @@ pub fn verify_model(
             .current_dir(cwd);
         // A failed poll (server not listening yet, not ready) is not a verdict;
         // only a parsed reply is.
-        if let Some(reply) = run_until(poll, until)?
-            .and_then(|out| serde_json::from_slice::<Value>(&out).ok())
+        if let Some(reply) =
+            run_until(poll, until)?.and_then(|out| serde_json::from_slice::<Value>(&out).ok())
         {
             match catalog_verdict(&reply, model, variant) {
                 CatalogVerdict::Found => return Ok(()),
@@ -263,7 +278,10 @@ mod tests {
 
     #[test]
     fn a_listed_model_with_a_listed_variant_is_found() {
-        assert_eq!(catalog_verdict(&reply(), "deepseek/deepseek-flash", None), CatalogVerdict::Found);
+        assert_eq!(
+            catalog_verdict(&reply(), "deepseek/deepseek-flash", None),
+            CatalogVerdict::Found
+        );
         assert_eq!(
             catalog_verdict(&reply(), "deepseek/deepseek-v4-pro", Some("high")),
             CatalogVerdict::Found,
@@ -276,7 +294,11 @@ mod tests {
         match catalog_verdict(&reply(), "deepseek/deepseek-v4-flash", None) {
             CatalogVerdict::NoSuchModel { seen } => assert_eq!(
                 seen,
-                ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "opencode/exo-free"],
+                [
+                    "deepseek/deepseek-flash",
+                    "deepseek/deepseek-v4-pro",
+                    "opencode/exo-free"
+                ],
             ),
             other => panic!("expected NoSuchModel, got {other:?}"),
         }
@@ -306,7 +328,11 @@ mod tests {
     fn an_empty_or_unloaded_catalog_is_not_found_yet_never_found() {
         // The fresh-server answer (`data: []`) and a malformed reply both mean "keep
         // polling", never a pass.
-        for r in [serde_json::json!({"data": []}), serde_json::json!({}), Value::Null] {
+        for r in [
+            serde_json::json!({"data": []}),
+            serde_json::json!({}),
+            Value::Null,
+        ] {
             assert_eq!(
                 catalog_verdict(&r, "deepseek/deepseek-flash", None),
                 CatalogVerdict::NoSuchModel { seen: vec![] },

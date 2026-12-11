@@ -8,7 +8,7 @@ contract, not state commentary, so it carries no `Last reviewed:` stamp.)
 
 | Budget | Source field (usage.json) | Soft / Hard | Action |
 |---|---|---|---|
-| Context (per-conversation) | `context_window.used_percentage` | 50% / 60% | ROLL — finish the atomic step, then fresh `/clear` reseed |
+| Context (per-conversation) | the harness's token notices (`Context n / stop`), stops per model in `config/growlight.toml` `[depth]` | roll point (half a stop of 200k+) / token stop | ROLL — hand off at the next natural break; at the stop, in place (protocol §2) |
 | Session (5h rolling) | `rate_limits.five_hour.used_percentage` | reserve at 85% | HALT — finish the step, write the baton, `status: HALTED_RATE_LIMIT` + reset time |
 | Weekly (guard) | `rate_limits.seven_day.used_percentage` | 90% | HALT, longer pause |
 

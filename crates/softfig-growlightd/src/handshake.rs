@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use softfig_ipc::compat::VersionMismatch;
-use softfig_ipc::{connect, op, ClientError, Request, StatusReply};
+use softfig_ipc::{ClientError, Request, StatusReply, connect, op};
 use thiserror::Error;
 
 use crate::v2_source::TipProbe;
@@ -101,7 +101,10 @@ impl TipProbe for KeeperdTipProbe {
         stream.set_read_timeout(Some(TIP_PROBE_TIMEOUT)).ok()?;
         stream.set_write_timeout(Some(TIP_PROBE_TIMEOUT)).ok()?;
         let req = Request::new(op::STATUS, serde_json::Value::Null);
-        let value = softfig_ipc::call(&mut stream, &req).ok()?.into_result().ok()?;
+        let value = softfig_ipc::call(&mut stream, &req)
+            .ok()?
+            .into_result()
+            .ok()?;
         serde_json::from_value::<StatusReply>(value).ok()?.tip
     }
 }
@@ -114,14 +117,11 @@ mod tests {
     use std::thread;
 
     use softfig_ipc::compat::{binary_version, this_build_axes};
-    use softfig_ipc::{Response, PROTOCOL_VERSION};
+    use softfig_ipc::{PROTOCOL_VERSION, Response};
 
     /// A one-shot mock keeperd: accept one connection, read the `status`
     /// request, reply with the scripted `StatusReply` payload, exit.
-    fn spawn_mock_keeperd(
-        socket: PathBuf,
-        reply: serde_json::Value,
-    ) -> thread::JoinHandle<()> {
+    fn spawn_mock_keeperd(socket: PathBuf, reply: serde_json::Value) -> thread::JoinHandle<()> {
         let listener = UnixListener::bind(&socket).unwrap();
         thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
@@ -154,10 +154,7 @@ mod tests {
     fn derives_root_from_unlocked_keeperd() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("keeperd.sock");
-        let h = spawn_mock_keeperd(
-            socket.clone(),
-            status_reply("unlocked", "/home/u/garden"),
-        );
+        let h = spawn_mock_keeperd(socket.clone(), status_reply("unlocked", "/home/u/garden"));
         let root = garden_root_via_keeperd(&socket).unwrap();
         assert_eq!(root, PathBuf::from("/home/u/garden"));
         h.join().unwrap();
@@ -205,7 +202,10 @@ mod tests {
         let h = spawn_mock_keeperd(socket.clone(), reply);
         let err = garden_root_via_keeperd(&socket).unwrap_err();
         h.join().unwrap();
-        assert!(err.to_string().contains("predates version stamping"), "{err}");
+        assert!(
+            err.to_string().contains("predates version stamping"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -223,18 +223,28 @@ mod tests {
         let mut reply = status_reply("unlocked", "/g");
         reply["tip"] = serde_json::json!("abc123");
         let h = spawn_mock_keeperd(socket.clone(), reply);
-        assert_eq!(KeeperdTipProbe::new(socket).tip(), Some("abc123".to_string()));
+        assert_eq!(
+            KeeperdTipProbe::new(socket).tip(),
+            Some("abc123".to_string())
+        );
         h.join().unwrap();
     }
 
     #[test]
     fn tip_probe_is_none_without_a_daemon_or_a_tip() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(KeeperdTipProbe::new(dir.path().join("absent.sock")).tip(), None);
+        assert_eq!(
+            KeeperdTipProbe::new(dir.path().join("absent.sock")).tip(),
+            None
+        );
 
         let socket = dir.path().join("keeperd.sock");
         let h = spawn_mock_keeperd(socket.clone(), status_reply("unlocked", "/g"));
-        assert_eq!(KeeperdTipProbe::new(socket).tip(), None, "a garden with no tip yet");
+        assert_eq!(
+            KeeperdTipProbe::new(socket).tip(),
+            None,
+            "a garden with no tip yet"
+        );
         h.join().unwrap();
     }
 
@@ -247,8 +257,14 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(KeeperdTipProbe::new(socket).tip(), None);
         let waited = started.elapsed();
-        assert!(waited >= TIP_PROBE_TIMEOUT, "it waited for an answer: {waited:?}");
-        assert!(waited < TIP_PROBE_TIMEOUT * 4, "and then gave up: {waited:?}");
+        assert!(
+            waited >= TIP_PROBE_TIMEOUT,
+            "it waited for an answer: {waited:?}"
+        );
+        assert!(
+            waited < TIP_PROBE_TIMEOUT * 4,
+            "and then gave up: {waited:?}"
+        );
         drop(listener);
     }
 }

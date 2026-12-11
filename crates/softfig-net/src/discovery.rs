@@ -80,7 +80,12 @@ impl Advertisement {
             ),
             (TXT_VERSION.to_string(), crate::PROTOCOL_VERSION.to_string()),
         ]);
-        if let Some(name) = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
             props.insert(TXT_NAME.to_string(), name.to_string());
         }
         props
@@ -211,13 +216,19 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     fn fingerprint_of(id_seed: u8) -> String {
-        hex::encode(SigningKey::from_bytes(&[id_seed; 32]).verifying_key().to_bytes())
+        hex::encode(
+            SigningKey::from_bytes(&[id_seed; 32])
+                .verifying_key()
+                .to_bytes(),
+        )
     }
 
     #[test]
     fn advertisement_txt_round_trips_through_parse() {
         let ad = Advertisement {
-            device_id: SigningKey::from_bytes(&[7u8; 32]).verifying_key().to_bytes(),
+            device_id: SigningKey::from_bytes(&[7u8; 32])
+                .verifying_key()
+                .to_bytes(),
             paired: true,
             port: 9100,
             name: Some("laptop".into()),
@@ -233,7 +244,9 @@ mod tests {
         // Slice A privacy fall-back: `advertise_name = false` → name None →
         // no `nm` key at all (browsers see only the fingerprint).
         let ad = Advertisement {
-            device_id: SigningKey::from_bytes(&[7u8; 32]).verifying_key().to_bytes(),
+            device_id: SigningKey::from_bytes(&[7u8; 32])
+                .verifying_key()
+                .to_bytes(),
             paired: false,
             port: 9100,
             name: None,
@@ -309,7 +322,10 @@ mod tests {
         };
         assert!(refresh_ring_endpoints(&mut ring, &peer));
         // De-duplicated to a single endpoint on the matching row.
-        assert_eq!(ring.get(&device_id).unwrap().endpoints, vec!["192.168.1.20:9100"]);
+        assert_eq!(
+            ring.get(&device_id).unwrap().endpoints,
+            vec!["192.168.1.20:9100"]
+        );
     }
 
     #[test]

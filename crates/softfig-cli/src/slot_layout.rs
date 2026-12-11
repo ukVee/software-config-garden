@@ -49,57 +49,165 @@ pub(crate) fn slot_layout() -> &'static [ClaudePath] {
     use PathClass::*;
     &[
         // --- Shared (symlink → real ~/.claude/<name>) ----------------------
-        ClaudePath { name: "settings.json", class: Shared },
-        ClaudePath { name: "settings.local.json", class: Shared },
-        ClaudePath { name: "keybindings.json", class: Shared },
-        ClaudePath { name: "statusline-command.sh", class: Shared },
-        ClaudePath { name: "CLAUDE.md", class: Shared },
-        ClaudePath { name: "plugins", class: Shared },
-        ClaudePath { name: "skills", class: Shared },
-        ClaudePath { name: "agents", class: Shared },
-        ClaudePath { name: "commands", class: Shared },
-        ClaudePath { name: "projects", class: Shared },
-
+        ClaudePath {
+            name: "settings.json",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "settings.local.json",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "keybindings.json",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "statusline-command.sh",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "CLAUDE.md",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "plugins",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "skills",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "agents",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "commands",
+            class: Shared,
+        },
+        ClaudePath {
+            name: "projects",
+            class: Shared,
+        },
         // --- Per-slot (Claude creates; softfig never touches) --------------
-        ClaudePath { name: "history.jsonl", class: PerSlot },
-        ClaudePath { name: "cache", class: PerSlot },
-        ClaudePath { name: "sessions", class: PerSlot },
-        ClaudePath { name: "tasks", class: PerSlot },
-        ClaudePath { name: "todos", class: PerSlot },
-        ClaudePath { name: "telemetry", class: PerSlot },
-        ClaudePath { name: "jobs", class: PerSlot },
-        ClaudePath { name: "paste-cache", class: PerSlot },
-        ClaudePath { name: "file-history", class: PerSlot },
-        ClaudePath { name: "session-env", class: PerSlot },
-        ClaudePath { name: "shell-snapshots", class: PerSlot },
-        ClaudePath { name: "state", class: PerSlot },
-        ClaudePath { name: "plans", class: PerSlot },
-        ClaudePath { name: "backups", class: PerSlot },
-        ClaudePath { name: "stats-cache.json", class: PerSlot },
-        ClaudePath { name: ".last-cleanup", class: PerSlot },
-        ClaudePath { name: ".last-update-result.json", class: PerSlot },
+        ClaudePath {
+            name: "history.jsonl",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "cache",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "sessions",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "tasks",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "todos",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "telemetry",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "jobs",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "paste-cache",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "file-history",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "session-env",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "shell-snapshots",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "state",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "plans",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "backups",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "stats-cache.json",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: ".last-cleanup",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: ".last-update-result.json",
+            class: PerSlot,
+        },
         // The OAuth refresh lock (proper-lockfile). It lives beside the
         // credentials it guards, so every consumer of a slot shares it.
-        ClaudePath { name: ".oauth_refresh.lock", class: PerSlot },
+        ClaudePath {
+            name: ".oauth_refresh.lock",
+            class: PerSlot,
+        },
         // `daemon*` family: Claude Code's background-session daemon state.
-        ClaudePath { name: "daemon", class: PerSlot },
-        ClaudePath { name: "daemon.json", class: PerSlot },
-        ClaudePath { name: "daemon.lock", class: PerSlot },
-        ClaudePath { name: "daemon.log", class: PerSlot },
-        ClaudePath { name: "daemon.status.json", class: PerSlot },
-
+        ClaudePath {
+            name: "daemon",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "daemon.json",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "daemon.lock",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "daemon.log",
+            class: PerSlot,
+        },
+        ClaudePath {
+            name: "daemon.status.json",
+            class: PerSlot,
+        },
         // --- Slot-owned (placed once, then Claude's) -----------------------
-        ClaudePath { name: ".credentials.json", class: SlotOwned },
+        ClaudePath {
+            name: ".credentials.json",
+            class: SlotOwned,
+        },
         // Under the `home` slot this file sits at `~/.claude.json`, beside
         // `~/.claude/` rather than inside it.
-        ClaudePath { name: ".claude.json", class: SlotOwned },
-
+        ClaudePath {
+            name: ".claude.json",
+            class: SlotOwned,
+        },
         // --- Ignored (known, not part of a slot) ---------------------------
         //
         // `chrome/`: legacy claude-in-chrome extension cache.
         // `downloads/`: destination for `/download`.
-        ClaudePath { name: "chrome", class: Ignored },
-        ClaudePath { name: "downloads", class: Ignored },
+        ClaudePath {
+            name: "chrome",
+            class: Ignored,
+        },
+        ClaudePath {
+            name: "downloads",
+            class: Ignored,
+        },
     ]
 }
 
@@ -129,7 +237,11 @@ mod tests {
     fn slot_layout_has_unique_names() {
         let mut seen: HashSet<&str> = HashSet::new();
         for e in slot_layout() {
-            assert!(seen.insert(e.name), "duplicate slot-layout entry: {}", e.name);
+            assert!(
+                seen.insert(e.name),
+                "duplicate slot-layout entry: {}",
+                e.name
+            );
         }
     }
 
@@ -138,13 +250,36 @@ mod tests {
     /// fixture keeps the test reproducible; `doctor`'s runtime diff is what
     /// catches a name added after this list.
     const KNOWN_SHAPE: &[&str] = &[
-        "backups", "cache", "chrome", "CLAUDE.md", "daemon", "daemon.lock",
-        "daemon.log", "daemon.status.json", "downloads", "file-history",
-        "history.jsonl", "jobs", "paste-cache", "plans", "plugins", "projects",
-        "session-env", "sessions", "settings.json", "settings.local.json",
-        "shell-snapshots", "skills", "state", "stats-cache.json",
-        "statusline-command.sh", "tasks", ".credentials.json", ".last-cleanup",
-        ".last-update-result.json", ".claude.json",
+        "backups",
+        "cache",
+        "chrome",
+        "CLAUDE.md",
+        "daemon",
+        "daemon.lock",
+        "daemon.log",
+        "daemon.status.json",
+        "downloads",
+        "file-history",
+        "history.jsonl",
+        "jobs",
+        "paste-cache",
+        "plans",
+        "plugins",
+        "projects",
+        "session-env",
+        "sessions",
+        "settings.json",
+        "settings.local.json",
+        "shell-snapshots",
+        "skills",
+        "state",
+        "stats-cache.json",
+        "statusline-command.sh",
+        "tasks",
+        ".credentials.json",
+        ".last-cleanup",
+        ".last-update-result.json",
+        ".claude.json",
     ];
 
     #[test]
@@ -154,7 +289,10 @@ mod tests {
             .copied()
             .filter(|n| classify(n).is_none())
             .collect();
-        assert!(uncovered.is_empty(), "unclassified config-dir names: {uncovered:?}");
+        assert!(
+            uncovered.is_empty(),
+            "unclassified config-dir names: {uncovered:?}"
+        );
     }
 
     /// S12: one `projects/` tree, so auto-memory never splits per account.

@@ -143,10 +143,16 @@ impl SampleRing {
             (WindowKind::SevenDay, &reading.rate_limits.seven_day),
         ];
         for (kind, window) in windows {
-            let RateWindow { used_percentage: Some(pct), resets_at, .. } = *window else {
+            let RateWindow {
+                used_percentage: Some(pct),
+                resets_at,
+                ..
+            } = *window
+            else {
                 continue;
             };
-            self.ring_mut(kind).push(kind, Sample { ts, pct, resets_at });
+            self.ring_mut(kind)
+                .push(kind, Sample { ts, pct, resets_at });
         }
     }
 
@@ -169,12 +175,33 @@ impl SampleRing {
 /// when the slot keeps a reserve, the 7d window to `100 − reserve_pct`. Pure.
 pub fn project(slot: &str, ring: &SampleRing, reserve_pct: u8, now: i64) -> Vec<PoolProjection> {
     let mut rows = vec![
-        project_window(slot, WindowKind::FiveHour.label(), ring.ring(WindowKind::FiveHour), WindowKind::FiveHour, 100, now),
-        project_window(slot, WindowKind::SevenDay.label(), ring.ring(WindowKind::SevenDay), WindowKind::SevenDay, 100, now),
+        project_window(
+            slot,
+            WindowKind::FiveHour.label(),
+            ring.ring(WindowKind::FiveHour),
+            WindowKind::FiveHour,
+            100,
+            now,
+        ),
+        project_window(
+            slot,
+            WindowKind::SevenDay.label(),
+            ring.ring(WindowKind::SevenDay),
+            WindowKind::SevenDay,
+            100,
+            now,
+        ),
     ];
     if reserve_pct > 0 {
         let target = 100u8.saturating_sub(reserve_pct);
-        rows.push(project_window(slot, "reserve", ring.ring(WindowKind::SevenDay), WindowKind::SevenDay, target, now));
+        rows.push(project_window(
+            slot,
+            "reserve",
+            ring.ring(WindowKind::SevenDay),
+            WindowKind::SevenDay,
+            target,
+            now,
+        ));
     }
     rows
 }
@@ -219,9 +246,15 @@ fn project_window(
     }
     let before_reset = |at: &i64| newest.resets_at.is_none_or(|reset| *at < reset);
     let earliest = caps.iter().flatten().min().copied();
-    let latest = if caps.iter().any(Option::is_none) { None } else { caps.iter().flatten().max().copied() };
+    let latest = if caps.iter().any(Option::is_none) {
+        None
+    } else {
+        caps.iter().flatten().max().copied()
+    };
     row.cap_at_earliest = earliest.filter(before_reset);
-    row.cap_at_latest = latest.filter(before_reset).filter(|_| row.cap_at_earliest.is_some());
+    row.cap_at_latest = latest
+        .filter(before_reset)
+        .filter(|_| row.cap_at_earliest.is_some());
     row.resets_first = row.cap_at_earliest.is_none();
     row
 }
@@ -259,7 +292,8 @@ impl Projections {
         now: i64,
     ) -> Vec<PoolProjection> {
         let slots: Vec<(&str, u8)> = slots.into_iter().collect();
-        self.rings.retain(|slot, _| slots.iter().any(|(s, _)| s == slot));
+        self.rings
+            .retain(|slot, _| slots.iter().any(|(s, _)| s == slot));
         let mut rows = Vec::new();
         for (slot, reserve_pct) in slots {
             let ring = self.rings.entry(slot.to_string()).or_default();
@@ -287,7 +321,11 @@ mod tests {
         UsageSnapshot {
             rate_limits: RateLimits {
                 five_hour: RateWindow::default(),
-                seven_day: RateWindow { used_percentage: Some(pct), resets_at: Some(resets_at), status: None },
+                seven_day: RateWindow {
+                    used_percentage: Some(pct),
+                    resets_at: Some(resets_at),
+                    status: None,
+                },
             },
             ts: ts as f64,
             ..UsageSnapshot::default()
@@ -315,13 +353,25 @@ mod tests {
         let rows = project("slot1", &ring_of(&readings), 20, 24 * H);
         let seven = row(&rows, "7d");
         // 64% at hour 24; 36 more hours to 100.
-        assert_eq!((seven.cap_at_earliest, seven.cap_at_latest), (Some(60 * H), Some(60 * H)));
-        assert_eq!((seven.target_pct, seven.resets_at, seven.resets_first), (100, Some(RESET), false));
+        assert_eq!(
+            (seven.cap_at_earliest, seven.cap_at_latest),
+            (Some(60 * H), Some(60 * H))
+        );
+        assert_eq!(
+            (seven.target_pct, seven.resets_at, seven.resets_first),
+            (100, Some(RESET), false)
+        );
         let reserve = row(&rows, "reserve");
-        assert_eq!((reserve.target_pct, reserve.cap_at_earliest), (80, Some(40 * H)));
+        assert_eq!(
+            (reserve.target_pct, reserve.cap_at_earliest),
+            (80, Some(40 * H))
+        );
         // No 5h percentage was ever measured: unknown, not "resets first".
         let five = row(&rows, "5h");
-        assert_eq!((five.cap_at_earliest, five.resets_at, five.resets_first), (None, None, false));
+        assert_eq!(
+            (five.cap_at_earliest, five.resets_at, five.resets_first),
+            (None, None, false)
+        );
     }
 
     #[test]
@@ -359,10 +409,17 @@ mod tests {
     #[test]
     fn an_expired_reading_is_unknown() {
         let ring = ring_of(&[week(0, 10), week(H, 20)]);
-        assert!(row(&project("slot1", &ring, 0, RESET - 1), "7d").cap_at_earliest.is_some());
+        assert!(
+            row(&project("slot1", &ring, 0, RESET - 1), "7d")
+                .cap_at_earliest
+                .is_some()
+        );
         // Once `resets_at` passes, those samples describe a window that is gone.
         let seven = row(&project("slot1", &ring, 0, RESET), "7d").clone();
-        assert_eq!((seven.cap_at_earliest, seven.resets_at, seven.resets_first), (None, None, false));
+        assert_eq!(
+            (seven.cap_at_earliest, seven.resets_at, seven.resets_first),
+            (None, None, false)
+        );
     }
 
     #[test]
@@ -370,7 +427,14 @@ mod tests {
         // 1% in 6h with the reset two days off: no cap before the reset.
         let ring = ring_of(&[week(RESET - 50 * H, 10), week(RESET - 44 * H, 11)]);
         let seven = row(&project("slot1", &ring, 0, RESET - 44 * H), "7d").clone();
-        assert_eq!((seven.cap_at_earliest, seven.cap_at_latest, seven.resets_first), (None, None, true));
+        assert_eq!(
+            (
+                seven.cap_at_earliest,
+                seven.cap_at_latest,
+                seven.resets_first
+            ),
+            (None, None, true)
+        );
         // No burn at all is "resets first" as well, never a cap.
         let flat = ring_of(&[week(0, 10), week(H, 10)]);
         assert!(row(&project("slot1", &flat, 0, H), "7d").resets_first);
@@ -390,19 +454,30 @@ mod tests {
 
     #[test]
     fn one_sample_or_none_is_unknown_and_a_window_at_its_target_caps_now() {
-        assert!(row(&project("s", &SampleRing::default(), 0, 0), "7d").cap_at_earliest.is_none());
+        assert!(
+            row(&project("s", &SampleRing::default(), 0, 0), "7d")
+                .cap_at_earliest
+                .is_none()
+        );
         let one = ring_of(&[week(0, 10)]);
         assert!(!row(&project("s", &one, 0, 0), "7d").resets_first);
         // 85% with a 20% reserve: the threshold is already behind it.
         let at = ring_of(&[week(0, 84), week(H, 85)]);
-        assert_eq!(row(&project("s", &at, 20, H), "reserve").cap_at_earliest, Some(H));
+        assert_eq!(
+            row(&project("s", &at, 20, H), "reserve").cap_at_earliest,
+            Some(H)
+        );
     }
 
     #[test]
     fn the_ring_keeps_reading_time_and_stays_bounded() {
         let mut ring = WindowRing::default();
         let kind = WindowKind::FiveHour;
-        let s = |ts, pct| Sample { ts, pct, resets_at: Some(RESET) };
+        let s = |ts, pct| Sample {
+            ts,
+            pct,
+            resets_at: Some(RESET),
+        };
         ring.push(kind, s(0, 1));
         ring.push(kind, s(0, 2)); // the same reading, re-read: ignored
         ring.push(kind, s(120, 2));

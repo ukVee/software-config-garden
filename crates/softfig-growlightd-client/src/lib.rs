@@ -21,7 +21,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use softfig_protocol_growlightd::{op, Event};
+use softfig_protocol_growlightd::{Event, op};
 use softfig_protocol_keeperd::Request;
 
 // ---------------------------------------------------------------------------
@@ -118,9 +118,10 @@ impl ReconnectPolicy {
     /// Exponential: `initial * 2^(attempt-1)`, capped at `max_backoff`.
     pub fn backoff_for(&self, attempt: u32) -> Option<Duration> {
         if let Some(max) = self.max_consecutive
-            && attempt > max {
-                return None;
-            }
+            && attempt > max
+        {
+            return None;
+        }
         let shift = attempt.saturating_sub(1).min(31);
         let scaled = self
             .initial_backoff
@@ -148,11 +149,7 @@ impl<R: BufRead> LineSource for R {
     fn next_line(&mut self) -> io::Result<Option<String>> {
         let mut line = String::new();
         let n = self.read_line(&mut line)?;
-        if n == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(line))
-        }
+        if n == 0 { Ok(None) } else { Ok(Some(line)) }
     }
 }
 
@@ -255,8 +252,8 @@ fn stream_until_end(
                 Frame::Event(e) => sink(ClientEvent::Event(e)),
                 Frame::Undecodable(err) => sink(ClientEvent::Undecodable(err)),
             },
-            Ok(None) => return false,  // EOF: stream ended cleanly.
-            Err(_) => return false,    // read error: treat as a drop → reconnect.
+            Ok(None) => return false, // EOF: stream ended cleanly.
+            Err(_) => return false,   // read error: treat as a drop → reconnect.
         }
     }
 }
@@ -296,8 +293,8 @@ impl Connector for UnixConnector {
         // build refuses the subscription instead of streaming to a client it
         // may not decode (release-pipeline slice 002).
         let req = Request::new(op::SUBSCRIBE, serde_json::Value::Null);
-        let mut framed = serde_json::to_vec(&softfig_client::compat::stamped(&req))
-            .map_err(io::Error::other)?;
+        let mut framed =
+            serde_json::to_vec(&softfig_client::compat::stamped(&req)).map_err(io::Error::other)?;
         framed.push(b'\n');
         stream.write_all(&framed)?;
         stream.flush()?;
@@ -412,13 +409,9 @@ mod tests {
         let mut connector = ScriptedConnector::new(scripts);
         let mut sleeper = RecordingSleeper::default();
         let mut out = Vec::new();
-        run_subscribe(
-            &mut connector,
-            policy,
-            &mut sleeper,
-            &|| false,
-            &mut |e| out.push(e),
-        );
+        run_subscribe(&mut connector, policy, &mut sleeper, &|| false, &mut |e| {
+            out.push(e)
+        });
         out
     }
 
@@ -511,7 +504,10 @@ mod tests {
             &|| true,
             &mut |e| out.push(e),
         );
-        assert!(out.is_empty(), "stop before any dial emits nothing: {out:?}");
+        assert!(
+            out.is_empty(),
+            "stop before any dial emits nothing: {out:?}"
+        );
     }
 
     #[test]
@@ -523,10 +519,7 @@ mod tests {
             max_backoff: Duration::from_millis(1),
         };
         let out = drive(
-            vec![Ok(vec![
-                "{garbage}\n".to_string(),
-                line(&good),
-            ])],
+            vec![Ok(vec!["{garbage}\n".to_string(), line(&good)])],
             policy,
         );
         assert!(matches!(out.get(1), Some(ClientEvent::Undecodable(_))));

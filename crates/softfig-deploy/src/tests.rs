@@ -112,10 +112,18 @@ bashrc = { source = "bashrc", target = ".bashrc" }
     assert!(md.file_type().is_symlink(), "target is a symlink");
     let dest = std::fs::read_link(&target).unwrap();
     assert_eq!(dest, fx.paths.cache_root.join("bashrc"));
-    assert_eq!(std::fs::read(&target).unwrap(), b"export A=1\n", "reads through");
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"export A=1\n",
+        "reads through"
+    );
 
     assert_eq!(Fixture::mode_of(&dest), 0o600, "cache file 0600");
-    assert_eq!(Fixture::mode_of(&fx.paths.cache_root), 0o700, "cache dir 0700");
+    assert_eq!(
+        Fixture::mode_of(&fx.paths.cache_root),
+        0o700,
+        "cache dir 0700"
+    );
 
     // Idempotent: a second plan is a no-op.
     let p2 = plan(&cfg, &fx.paths, &fx.source()).unwrap();
@@ -132,7 +140,12 @@ bashrc = { source = "bashrc", target = ".bashrc" }
 "#,
     );
     let cfg = fx.load();
-    apply(&plan(&cfg, &fx.paths, &fx.source()).unwrap(), &fx.paths, &ApplyOptions::default()).unwrap();
+    apply(
+        &plan(&cfg, &fx.paths, &fx.source()).unwrap(),
+        &fx.paths,
+        &ApplyOptions::default(),
+    )
+    .unwrap();
 
     fx.write_source("bashrc", b"export A=2\n");
     let p = plan(&cfg, &fx.paths, &fx.source()).unwrap();
@@ -140,7 +153,10 @@ bashrc = { source = "bashrc", target = ".bashrc" }
 
     let report = apply(&p, &fx.paths, &ApplyOptions::default()).unwrap();
     assert_eq!(report.replaced, vec!["bashrc".to_string()]);
-    assert_eq!(std::fs::read(fx.target(".bashrc")).unwrap(), b"export A=2\n");
+    assert_eq!(
+        std::fs::read(fx.target(".bashrc")).unwrap(),
+        b"export A=2\n"
+    );
 }
 
 #[test]
@@ -163,14 +179,27 @@ bashrc = { source = "bashrc", target = ".bashrc" }
     let r = apply(&p, &fx.paths, &ApplyOptions { force: false }).unwrap();
     assert_eq!(r.conflicts.len(), 1);
     assert!(r.created.is_empty());
-    assert_eq!(std::fs::read(fx.target(".bashrc")).unwrap(), b"hand written\n");
-    assert!(!std::fs::symlink_metadata(fx.target(".bashrc")).unwrap().file_type().is_symlink());
+    assert_eq!(
+        std::fs::read(fx.target(".bashrc")).unwrap(),
+        b"hand written\n"
+    );
+    assert!(
+        !std::fs::symlink_metadata(fx.target(".bashrc"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 
     // --force: back up the foreign file, then symlink.
     let p2 = plan(&cfg, &fx.paths, &fx.source()).unwrap();
     let r2 = apply(&p2, &fx.paths, &ApplyOptions { force: true }).unwrap();
     assert_eq!(r2.forced, vec!["bashrc".to_string()]);
-    assert!(std::fs::symlink_metadata(fx.target(".bashrc")).unwrap().file_type().is_symlink());
+    assert!(
+        std::fs::symlink_metadata(fx.target(".bashrc"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(
         std::fs::read(fx.paths.home.join(".bashrc.softfig-bak")).unwrap(),
         b"hand written\n",
@@ -193,22 +222,34 @@ weather = { source = "weather.conf", target = ".config/weather-core/config.conf"
     assert_eq!(p.entries[0].action, Action::CopyStamped);
     let report = apply(&p, &fx.paths, &ApplyOptions::default()).unwrap();
     assert_eq!(report.copied, vec!["weather".to_string()]);
-    assert!(report.warnings.is_empty(), ".conf has a known comment leader");
+    assert!(
+        report.warnings.is_empty(),
+        ".conf has a known comment leader"
+    );
 
     let target = fx.target(".config/weather-core/config.conf");
     let md = std::fs::symlink_metadata(&target).unwrap();
-    assert!(md.file_type().is_file(), "copy mode writes a real file, not a symlink");
+    assert!(
+        md.file_type().is_file(),
+        "copy mode writes a real file, not a symlink"
+    );
     let body = std::fs::read_to_string(&target).unwrap();
     assert!(body.contains("managed by softfig"), "stamp present");
     assert!(body.contains("key = abc"), "source body present");
     assert_eq!(Fixture::mode_of(&target), 0o600);
 
     // Idempotent.
-    assert_eq!(plan(&cfg, &fx.paths, &fx.source()).unwrap().entries[0].action, Action::SkipUnchanged);
+    assert_eq!(
+        plan(&cfg, &fx.paths, &fx.source()).unwrap().entries[0].action,
+        Action::SkipUnchanged
+    );
 
     // A hand edit that drops the stamp is detected as a conflict.
     std::fs::write(&target, b"hand edited\n").unwrap();
-    assert_eq!(plan(&cfg, &fx.paths, &fx.source()).unwrap().entries[0].action, Action::Conflict);
+    assert_eq!(
+        plan(&cfg, &fx.paths, &fx.source()).unwrap().entries[0].action,
+        Action::Conflict
+    );
 }
 
 #[test]
@@ -221,7 +262,10 @@ x = { source = "x", target = "/etc/foo" }
 "#,
     );
     let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-    assert!(matches!(err, DeployError::InvalidTarget { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::InvalidTarget { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -234,7 +278,10 @@ x = { source = "x", target = "../escape" }
 "#,
     );
     let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-    assert!(matches!(err, DeployError::InvalidTarget { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::InvalidTarget { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -247,7 +294,10 @@ d = { source = "adir", target = ".adir" }
 "#,
     );
     let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-    assert!(matches!(err, DeployError::DirectorySource { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::DirectorySource { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -259,7 +309,10 @@ gone = { source = "nope", target = ".nope" }
 "#,
     );
     let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-    assert!(matches!(err, DeployError::SourceNotFound { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::SourceNotFound { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -315,7 +368,10 @@ fn resolve_data_base_no_home_is_relative_dot() {
 fn default_cache_root_composes_off_the_base() {
     // Read-only over process env: whatever the base resolves to, the deploy
     // cache root is always `<base>/softfig/deployed`.
-    assert_eq!(default_cache_root(), xdg_data_home().join("softfig").join("deployed"));
+    assert_eq!(
+        default_cache_root(),
+        xdg_data_home().join("softfig").join("deployed")
+    );
     assert!(default_cache_root().ends_with("softfig/deployed"));
 }
 
@@ -391,7 +447,10 @@ sneaky = { source = "x", target = "garden/config/source/evil" }
 "#,
     );
     let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-    assert!(matches!(err, DeployError::InvalidTarget { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::InvalidTarget { .. }),
+        "got {err:?}"
+    );
 }
 
 // ---- canonicalization-based garden refusal (036 review follow-up) ----
@@ -419,8 +478,14 @@ x = { source = "x", target = ".config/foo/bar" }
 "#,
     );
     let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-    assert!(matches!(err, DeployError::InvalidTarget { .. }), "got {err:?}");
-    assert!(!inside.join("bar").exists(), "nothing written into the garden");
+    assert!(
+        matches!(err, DeployError::InvalidTarget { .. }),
+        "got {err:?}"
+    );
+    assert!(
+        !inside.join("bar").exists(),
+        "nothing written into the garden"
+    );
 }
 
 #[test]
@@ -466,12 +531,19 @@ b = { source = "x", target = ".in" }
 "#,
     );
     let p = plan(&fx.load(), &fx.paths, &fx.source()).unwrap();
-    assert!(p.entries.iter().all(|e| e.action == Action::Conflict), "{:?}", p.entries);
+    assert!(
+        p.entries.iter().all(|e| e.action == Action::Conflict),
+        "{:?}",
+        p.entries
+    );
 
     // Forcing replaces the symlinks themselves; the garden file is untouched.
     apply(&p, &fx.paths, &ApplyOptions { force: true }).unwrap();
     assert_eq!(std::fs::read(&garden_file).unwrap(), b"garden\n");
-    assert_eq!(std::fs::read(fx.paths.home.join("other")).unwrap(), b"other\n");
+    assert_eq!(
+        std::fs::read(fx.paths.home.join("other")).unwrap(),
+        b"other\n"
+    );
 }
 
 #[test]
@@ -499,7 +571,10 @@ x = { source = "x", target = "garden/evil" }
     )
     .unwrap();
     let err = plan(&cfg, &paths, &FsSource::new(&paths)).unwrap_err();
-    assert!(matches!(err, DeployError::InvalidTarget { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::InvalidTarget { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -516,7 +591,10 @@ x = { source = "x", target = ".x" }
     let mut paths = fx.paths.clone();
     paths.cache_root = paths.garden_root.join("cache");
     let err = plan(&fx.load(), &paths, &FsSource::new(&paths)).unwrap_err();
-    assert!(matches!(err, DeployError::CacheRootInsideGarden(_)), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::CacheRootInsideGarden(_)),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -532,7 +610,10 @@ x = {{ source = {src:?}, target = ".x" }}
 "#
         ));
         let err = plan(&fx.load(), &fx.paths, &fx.source()).unwrap_err();
-        assert!(matches!(err, DeployError::InvalidSource { .. }), "{src:?}: got {err:?}");
+        assert!(
+            matches!(err, DeployError::InvalidSource { .. }),
+            "{src:?}: got {err:?}"
+        );
     }
 }
 
@@ -548,9 +629,15 @@ d = { source = "adir", target = ".adir" }
     let mut mem = MemSource::new();
     mem.insert_directory("adir");
     let err = plan(&fx.load(), &fx.paths, &mem).unwrap_err();
-    assert!(matches!(err, DeployError::DirectorySource { .. }), "got {err:?}");
+    assert!(
+        matches!(err, DeployError::DirectorySource { .. }),
+        "got {err:?}"
+    );
 
     // A source the daemon never captured (absent in the working tree) → not found.
     let err2 = plan(&fx.load(), &fx.paths, &MemSource::new()).unwrap_err();
-    assert!(matches!(err2, DeployError::SourceNotFound { .. }), "got {err2:?}");
+    assert!(
+        matches!(err2, DeployError::SourceNotFound { .. }),
+        "got {err2:?}"
+    );
 }

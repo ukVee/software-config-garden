@@ -83,6 +83,9 @@ pub const KNOWN_INTENTS: &[&str] = &[
     // queue-v2-migrate slice 005: queue_v2_migrate_apply — the legacy→v2
     // converter's one commit (queue.toml + queue-archive.toml + slices.toml).
     "queue_v2_migrated",
+    // spec-depth §8: `agents_scaffold` — the garden-root opencode config and
+    // the claude-memory rule files rewritten from this build's templates.
+    "agents_scaffolded",
 ];
 
 /// A name + payload pair, validated against the closed enum.
@@ -135,8 +138,7 @@ impl Intent {
     }
 }
 
-const KNOWN_INTENTS_LIST: &str =
-    "init, memory_edit, manual_edit, snapshot_refresh, decision_logged, \
+const KNOWN_INTENTS_LIST: &str = "init, memory_edit, manual_edit, snapshot_refresh, decision_logged, \
      incident_logged, note_added, note_revised, code_review_added, \
      code_review_revised, command_added, command_updated, monolith_split, index_reindexed, section_added, \
      section_edited, section_appended, reviewed_stamped, text_patched, section_removed, file_unlinked, batch_applied, archive_move, \
@@ -146,7 +148,7 @@ const KNOWN_INTENTS_LIST: &str =
      chat_message_posted, inbox_read, report_filed, report_updated, \
      config_migrated, \
      peers_changed, shared_subtrees_changed, shared_ceremony, shared_rekey, shared_pull, \
-     migrate_into_share, migrate_into_share_carve, sync_conflict, schema_change, rollback, vault_seal, vault_reveal, queue_v2_updated, queue_v2_claimed, queue_v2_status_set, queue_v2_follow_ups_set, queue_v2_session_logged, queue_v2_deferred_set, queue_v2_sub_added, queue_v2_bases_rerecorded, queue_v2_migrated";
+     migrate_into_share, migrate_into_share_carve, sync_conflict, schema_change, rollback, vault_seal, vault_reveal, queue_v2_updated, queue_v2_claimed, queue_v2_status_set, queue_v2_follow_ups_set, queue_v2_session_logged, queue_v2_deferred_set, queue_v2_sub_added, queue_v2_bases_rerecorded, queue_v2_migrated, agents_scaffolded";
 
 fn type_name(v: &Value) -> &'static str {
     match v {
@@ -174,7 +176,10 @@ mod tests {
     fn known_intents_list_names_every_intent() {
         let listed: Vec<&str> = KNOWN_INTENTS_LIST.split(", ").map(str::trim).collect();
         for name in KNOWN_INTENTS {
-            assert!(listed.contains(name), "{name} missing from KNOWN_INTENTS_LIST");
+            assert!(
+                listed.contains(name),
+                "{name} missing from KNOWN_INTENTS_LIST"
+            );
         }
         assert_eq!(listed.len(), KNOWN_INTENTS.len());
     }

@@ -14,14 +14,14 @@
 
 use std::path::Path;
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{MigrateSplitArgs, MigrateSplitReply, SplitOutcome, SplitSkip};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{MigrateSplitArgs, MigrateSplitReply, SplitOutcome, SplitSkip};
+use softfig_vcs::Intent;
 
-use super::{commit_now, conventions, WorkTree};
+use super::{WorkTree, commit_now, conventions};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
-use crate::migrate::{archive_bucket, monolith_target, plan_split, Monolith};
+use crate::handlers::{HandlerResult, require_unlocked};
+use crate::migrate::{Monolith, archive_bucket, monolith_target, plan_split};
 
 pub fn migrate_split(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: MigrateSplitArgs = serde_json::from_value(args)
@@ -81,7 +81,11 @@ pub fn migrate_split(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or((ErrorKind::Internal, "monolith has no basename".into()))?;
-        let archived_rel = format!("journal/archive/{}/{}", archive_bucket(&cand.folder), basename);
+        let archived_rel = format!(
+            "journal/archive/{}/{}",
+            archive_bucket(&cand.folder),
+            basename
+        );
 
         {
             let wt = WorkTree::new(daemon, &inner);

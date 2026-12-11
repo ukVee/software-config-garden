@@ -77,9 +77,7 @@ pub fn classify(dirty: &DirtySet) -> Classified {
         let moves: Vec<serde_json::Value> = dirty
             .renamed_to_archive
             .iter()
-            .map(|(from, to)| {
-                serde_json::json!({"from": from, "to": to})
-            })
+            .map(|(from, to)| serde_json::json!({"from": from, "to": to}))
             .collect();
         return Classified {
             intent: "archive_move".into(),

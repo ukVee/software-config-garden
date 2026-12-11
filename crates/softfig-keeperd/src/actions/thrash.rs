@@ -114,7 +114,10 @@ impl ThrashDetector {
         let target: Target = (path.to_string(), heading.map(str::to_string));
 
         let hist = self.history.entry(target.clone()).or_default();
-        hist.push(Edit { editor: editor.to_string(), at: now });
+        hist.push(Edit {
+            editor: editor.to_string(),
+            at: now,
+        });
         // Window prune (drop edits older than the window), then memory cap.
         let cutoff = now - self.window_secs;
         hist.retain(|e| e.at >= cutoff);
@@ -127,9 +130,10 @@ impl ThrashDetector {
         // Dedup: one nudge per cooldown per target. The flag persists; only the
         // nudge is rate-limited.
         if let Some(&last) = self.last_trip.get(&target)
-            && now - last < self.cooldown_secs {
-                return None;
-            }
+            && now - last < self.cooldown_secs
+        {
+            return None;
+        }
         self.last_trip.insert(target.clone(), now);
         self.lease_flagged.insert(target);
 

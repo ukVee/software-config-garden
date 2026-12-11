@@ -115,10 +115,12 @@ impl GrowlightSource {
             // Runtime artifacts route to the growlightd `baton` verb, not a garden
             // read — the transitional arm that retires on the runtime FUSE mount.
             GrowlightArtifact::RuntimeBaton => {
-                return Some(GrowlightRead::Growlightd { agent: None })
+                return Some(GrowlightRead::Growlightd { agent: None });
             }
             GrowlightArtifact::MemberBaton { id } => {
-                return Some(GrowlightRead::Growlightd { agent: Some(id.clone()) })
+                return Some(GrowlightRead::Growlightd {
+                    agent: Some(id.clone()),
+                });
             }
             // The bus is garden state but read via the bespoke keeperd `tail_bus`
             // verb — its own read, on the keeperd arm (not growlightd).
@@ -178,7 +180,10 @@ mod tests {
     fn task_resolves_via_the_dir_listing_bare_id_to_full_path() {
         let mut src = GrowlightSource::new();
         // A task before its listing arrives can't resolve.
-        assert_eq!(src.resolve(&GrowlightArtifact::Task { id: "042".into() }), None);
+        assert_eq!(
+            src.resolve(&GrowlightArtifact::Task { id: "042".into() }),
+            None
+        );
 
         src.set_task_paths(&[
             entry("CLAUDE.md", "growlight/backlog/tasks/CLAUDE.md", false),
@@ -196,7 +201,10 @@ mod tests {
             })
         );
         // A non-existent id still yields nothing.
-        assert_eq!(src.resolve(&GrowlightArtifact::Task { id: "999".into() }), None);
+        assert_eq!(
+            src.resolve(&GrowlightArtifact::Task { id: "999".into() }),
+            None
+        );
     }
 
     #[test]
@@ -211,7 +219,9 @@ mod tests {
         // A per-member baton carries the agent id onto the verb.
         assert_eq!(
             src.resolve(&GrowlightArtifact::MemberBaton { id: "a".into() }),
-            Some(GrowlightRead::Growlightd { agent: Some("a".into()) })
+            Some(GrowlightRead::Growlightd {
+                agent: Some("a".into())
+            })
         );
     }
 
@@ -237,6 +247,9 @@ mod tests {
             entry("readme.md", "growlight/backlog/tasks/readme.md", false),
         ]);
         // None of those are `NNN-`-prefixed files → no task resolves.
-        assert_eq!(src.resolve(&GrowlightArtifact::Task { id: "".into() }), None);
+        assert_eq!(
+            src.resolve(&GrowlightArtifact::Task { id: "".into() }),
+            None
+        );
     }
 }

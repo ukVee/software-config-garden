@@ -12,17 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use softfig_vcs::Repo;
 use softfig_fuse::{DirtyEventSink, FuseMount};
 use softfig_ipc::{
-    self,
-    verbs::{op, LogIncidentArgs, LogReply, MigrateFinalizeReply, UnlockArgs},
-    Request, Response,
+    self, Request, Response,
+    verbs::{LogIncidentArgs, LogReply, MigrateFinalizeReply, UnlockArgs, op},
 };
-use softfig_keeperd::{
-    fuse_sink::AccumulatorSink, Daemon, KeeperConfig,
-};
+use softfig_keeperd::{Daemon, KeeperConfig, fuse_sink::AccumulatorSink};
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::{fast_params, wait_for_socket};
@@ -52,8 +49,7 @@ fn unwrap_ok(resp: Response) -> serde_json::Value {
 /// `true` if the test should proceed.
 fn fuse_available() -> bool {
     Path::new("/dev/fuse").exists()
-        && (Path::new("/usr/bin/fusermount3").exists()
-            || Path::new("/usr/bin/fusermount").exists())
+        && (Path::new("/usr/bin/fusermount3").exists() || Path::new("/usr/bin/fusermount").exists())
 }
 
 /// Init vault + repo at `garden`, then move the entire `.softfig/`
@@ -210,12 +206,8 @@ fn mixed_mode_daemon_handles_both_configs() {
     ));
     // The daemon should be able to log the genesis commit even without
     // FUSE, because the repo opened against state_root.
-    let log: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket2,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let log: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket2, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(log.commits.len(), 1);
     assert_eq!(log.commits[0].intent, "init");
     handle2.shutdown();
@@ -371,12 +363,8 @@ fn fuse_sink_pushes_into_accumulator() {
     // accumulator directly to avoid the wait.
     handle.daemon.accumulator.flush();
 
-    let log: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let log: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(log.commits.len(), 2);
     assert_eq!(log.commits[0].intent, "decision_logged");
     assert_eq!(log.commits[0].summary, "foo");
@@ -537,7 +525,10 @@ fn fuse_log_incident_commits_via_overlay() {
     let unlock = rpc(
         &socket,
         op::UNLOCK,
-        serde_json::to_value(UnlockArgs { passphrase: PASS.into() }).unwrap(),
+        serde_json::to_value(UnlockArgs {
+            passphrase: PASS.into(),
+        })
+        .unwrap(),
     );
     if let Response::Err { kind, error, .. } = &unlock {
         eprintln!("unlock failed (likely sandbox fuse restriction: {kind:?} {error}); skipping");
@@ -575,9 +566,18 @@ fn fuse_log_incident_commits_via_overlay() {
     // FUSE mode `garden_root` IS the mount, so this read can only succeed if the
     // overlay write reached the commit — no `std::fs` plaintext path exists).
     let read = fs::read_to_string(garden.join(&rel)).expect("read incident through mount");
-    assert!(read.contains(&body), "incident body missing from committed file");
-    assert!(read.contains("2026-06-21"), "daemon-stamped date missing: {read}");
-    assert!(read.contains("commit via overlay"), "summary missing: {read}");
+    assert!(
+        read.contains(&body),
+        "incident body missing from committed file"
+    );
+    assert!(
+        read.contains("2026-06-21"),
+        "daemon-stamped date missing: {read}"
+    );
+    assert!(
+        read.contains("commit via overlay"),
+        "summary missing: {read}"
+    );
 
     let _ = child.kill();
     let _ = child.wait();
@@ -620,7 +620,10 @@ fn busy_mount_commit_does_not_wedge() {
     let unlock = rpc(
         &socket,
         op::UNLOCK,
-        serde_json::to_value(UnlockArgs { passphrase: PASS.into() }).unwrap(),
+        serde_json::to_value(UnlockArgs {
+            passphrase: PASS.into(),
+        })
+        .unwrap(),
     );
     if let Response::Err { kind, error, .. } = &unlock {
         eprintln!("unlock failed (likely sandbox fuse restriction: {kind:?} {error}); skipping");
@@ -691,8 +694,9 @@ fn busy_mount_commit_does_not_wedge() {
     let _ = writer.join();
     softfig_fuse::clear_stale_mount(&garden);
 
-    let committed = outcome
-        .unwrap_or_else(|_| panic!("daemon WEDGED: log_incident did not commit within 20 s on a busy mount"));
+    let committed = outcome.unwrap_or_else(|_| {
+        panic!("daemon WEDGED: log_incident did not commit within 20 s on a busy mount")
+    });
     let data = unwrap_ok(committed);
     assert_eq!(
         data.get("path").and_then(|v| v.as_str()),

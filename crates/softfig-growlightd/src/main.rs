@@ -4,25 +4,26 @@ use std::thread;
 use anyhow::{Context, Result};
 use clap::Parser;
 use signal_hook::consts::{SIGINT, SIGTERM};
-use signal_hook::iterator::exfiltrator::WithOrigin;
 use signal_hook::iterator::SignalsInfo;
+use signal_hook::iterator::exfiltrator::WithOrigin;
 
 use std::sync::Arc;
 
-use softfig_growlightd::baton_store::{runtime_entries_dir, FsEntryBatonStore};
+use softfig_growlightd::baton_store::{FsEntryBatonStore, runtime_entries_dir};
 use softfig_growlightd::claim::KeeperdV2Keeper;
 use softfig_growlightd::fleet::garden_tag;
 use softfig_growlightd::member_handoff::HandoffSeams;
 use softfig_growlightd::singleton::InstanceLock;
 use softfig_growlightd::telemetry_capture::TelemetrySink;
 use softfig_growlightd::{
-    garden_root_via_keeperd, load_fleet_config, reconcile_on_boot, spawn_bus_tailer, spawn_fleet,
-    BusEmit, Daemon, GrowlightdConfig, KeeperdBusEmit, KeeperdBusSource, KeeperdItemResumer,
-    KeeperdResourcePersister, NotifyEvent, Policy, BUS_POLL_MS,
+    BUS_POLL_MS, BusEmit, Daemon, GrowlightdConfig, KeeperdBusEmit, KeeperdBusSource,
+    KeeperdItemResumer, KeeperdResourcePersister, NotifyEvent, Policy, garden_root_via_keeperd,
+    load_fleet_config, reconcile_on_boot, spawn_bus_tailer, spawn_fleet,
 };
 use softfig_ipc::{growlightd_runtime_socket_path, runtime_socket_path};
 use softfig_telemetry::{
-    default_db_path, FlushHandle, FlushPolicy, Flusher, NullRecorder, PriceTable, RingRecorder, Store,
+    FlushHandle, FlushPolicy, Flusher, NullRecorder, PriceTable, RingRecorder, Store,
+    default_db_path,
 };
 
 #[derive(Parser, Debug)]
@@ -66,8 +67,9 @@ fn main() -> Result<()> {
     let keeperd_socket = cli.keeperd_socket.map_or_else(runtime_socket_path, Ok)?;
     let garden_root = match cli.garden_root {
         Some(p) => p,
-        None => garden_root_via_keeperd(&keeperd_socket)
-            .context("deriving garden root from keeperd")?,
+        None => {
+            garden_root_via_keeperd(&keeperd_socket).context("deriving garden root from keeperd")?
+        }
     };
 
     let mut policy = Policy::default();
@@ -87,7 +89,9 @@ fn main() -> Result<()> {
     // no member ever holds a v2 assignment there, so no verb reaches them.
     let daemon = Daemon::new(config)
         .with_item_resumer(Arc::new(KeeperdItemResumer::new(keeperd_socket.clone())))
-        .with_resource_persister(Arc::new(KeeperdResourcePersister::new(keeperd_socket.clone())))
+        .with_resource_persister(Arc::new(KeeperdResourcePersister::new(
+            keeperd_socket.clone(),
+        )))
         .with_v2_handoff(HandoffSeams {
             keeper: Box::new(KeeperdV2Keeper::new(keeperd_socket.clone())),
             entries: FsEntryBatonStore::new(runtime_entries_dir(), garden_tag(&garden_root)),
@@ -292,12 +296,21 @@ fn start_telemetry(garden_root: &Path) -> (TelemetrySink, Option<FlushHandle>) {
         });
     match flushing {
         Ok((ring, flush)) => (
-            TelemetrySink { recorder: Arc::new(ring), prices },
+            TelemetrySink {
+                recorder: Arc::new(ring),
+                prices,
+            },
             Some(flush),
         ),
         Err(e) => {
             eprintln!("softfig-growlightd: telemetry: recording nothing: {e:#}");
-            (TelemetrySink { recorder: Arc::new(NullRecorder), prices }, None)
+            (
+                TelemetrySink {
+                    recorder: Arc::new(NullRecorder),
+                    prices,
+                },
+                None,
+            )
         }
     }
 }

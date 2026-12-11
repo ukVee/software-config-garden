@@ -10,10 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use softfig_ipc::verbs::{
-    op, AddBacklogItemReply, AddQueueReply, AddSliceReply, FileReportReply, GrowlightInitReply,
-    ListReportsReply,
-    GrowlightSetResourcesReply, LogBatonReply, PostMessageReply, ReadInboxReply,
-    ReorderBacklogItemReply, SetItemStatusReply, StatusReply, TailBusReply,
+    AddBacklogItemReply, AddQueueReply, AddSliceReply, FileReportReply, GrowlightInitReply,
+    GrowlightSetResourcesReply, ListReportsReply, LogBatonReply, PostMessageReply, ReadInboxReply,
+    ReorderBacklogItemReply, SetItemStatusReply, StatusReply, TailBusReply, op,
 };
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
@@ -131,7 +130,10 @@ impl Fixture {
     }
 
     fn add_queue(&self, name: &str, repo: &str) -> AddQueueReply {
-        let resp = self.call(op::ADD_QUEUE, serde_json::json!({ "name": name, "repo": repo }));
+        let resp = self.call(
+            op::ADD_QUEUE,
+            serde_json::json!({ "name": name, "repo": repo }),
+        );
         serde_json::from_value(ok_data(resp)).unwrap()
     }
 
@@ -154,7 +156,11 @@ impl Fixture {
         let open = format!("<!-- softfig:{tag} -->");
         let close = format!("<!-- /softfig:{tag} -->");
         let after = backlog.split_once(&open).expect("open marker present").1;
-        after.split_once(&close).expect("close marker present").0.to_string()
+        after
+            .split_once(&close)
+            .expect("close marker present")
+            .0
+            .to_string()
     }
 }
 
@@ -184,7 +190,10 @@ fn log_baton_assigns_001_and_stamps_metadata() {
     assert_eq!(reply.path, "growlight/baton-log/001-m5b-iter-7.md");
 
     let content = fx.read(&reply.path);
-    assert!(content.starts_with("# baton m5b #7\n"), "header: {content:?}");
+    assert!(
+        content.starts_with("# baton m5b #7\n"),
+        "header: {content:?}"
+    );
     assert!(content.contains("- slice: `m5b-1`"));
     assert!(content.contains("- status: IN_PROGRESS"));
     assert!(content.contains("- context: 41% · 5h-session: 63%"));
@@ -238,7 +247,10 @@ fn add_milestone_scaffolds_and_enqueues_queued() {
     assert!(doc.contains("## Finish criteria\n\ndone when X"));
     assert!(!doc.contains("status:"));
     // slices/ seeded so the first slice counts from 001.
-    assert_eq!(fx.read("growlight/backlog/milestones/m5b/slices/.seq"), "0\n");
+    assert_eq!(
+        fx.read("growlight/backlog/milestones/m5b/slices/.seq"),
+        "0\n"
+    );
 
     // Enqueued as `queued` in the authoritative queue table.
     let backlog = fx.backlog();
@@ -260,9 +272,10 @@ fn add_task_numbers_and_enqueues() {
     assert!(doc.starts_with("# SIGTERM graceful unmount\n"));
     assert!(doc.contains("> Last reviewed:"));
 
-    assert!(fx
-        .backlog()
-        .contains("| 1 | 001 | task | SIGTERM graceful unmount | queued |"));
+    assert!(
+        fx.backlog()
+            .contains("| 1 | 001 | task | SIGTERM graceful unmount | queued |")
+    );
 }
 
 #[test]
@@ -368,18 +381,28 @@ fn set_reviewed_on_a_slice_refreshes_the_milestone_index() {
     // Backdate both sides, so neither is already correct by accident.
     for rel in [slice_rel, host_rel] {
         let p = fx.garden.join(rel);
-        let stale = std::fs::read_to_string(&p).unwrap().replace(&today, "2020-01-01");
+        let stale = std::fs::read_to_string(&p)
+            .unwrap()
+            .replace(&today, "2020-01-01");
         std::fs::write(&p, stale).unwrap();
     }
 
     let resp = fx.call(op::SET_REVIEWED, serde_json::json!({ "path": slice_rel }));
-    assert!(matches!(resp, Response::Ok { .. }), "set_reviewed: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "set_reviewed: {resp:?}"
+    );
 
     let slice = fx.read(slice_rel);
-    assert!(slice.contains(&format!("Last reviewed: {today}")), "{slice}");
+    assert!(
+        slice.contains(&format!("Last reviewed: {today}")),
+        "{slice}"
+    );
     let host = fx.read(host_rel);
     assert!(
-        host.contains(&format!("[Secure pipe](slices/001-secure-pipe.md) | {today} |")),
+        host.contains(&format!(
+            "[Secure pipe](slices/001-secure-pipe.md) | {today} |"
+        )),
         "slices index cell must equal the slice's header: {host}"
     );
     assert!(!host.contains("2020-01-01"), "stale cell survived: {host}");
@@ -401,13 +424,17 @@ fn add_slice_rejects_unknown_milestone() {
 fn set_item_status_flips_one_cell() {
     let fx = Fixture::start();
     fx.add_milestone("m5b", "Backup");
-    let resp = fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" }));
+    let resp = fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "active" }),
+    );
     let reply: SetItemStatusReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert_eq!(reply.status, "active");
     assert_eq!(reply.path, "growlight/backlog/CLAUDE.md");
-    assert!(fx
-        .backlog()
-        .contains("| 1 | m5b | milestone | Backup | active |"));
+    assert!(
+        fx.backlog()
+            .contains("| 1 | m5b | milestone | Backup | active |")
+    );
 
     let (intent, payload) = fx.tip_intent();
     assert_eq!(intent, "item_status_set");
@@ -420,21 +447,33 @@ fn set_item_status_enforces_single_active() {
     fx.add_milestone("m5b", "Backup");
     fx.add_task("unmount", "Unmount");
     assert!(matches!(
-        fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" })),
+        fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "m5b", "status": "active" })
+        ),
         Response::Ok { .. }
     ));
     // A second `active` is refused while m5b is active.
     assert_eq!(
-        err_kind(fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "001", "status": "active" }))),
+        err_kind(fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "001", "status": "active" })
+        )),
         ErrorKind::BadArgs
     );
     // After m5b is done, the task may go active.
     assert!(matches!(
-        fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "done" })),
+        fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "m5b", "status": "done" })
+        ),
         Response::Ok { .. }
     ));
     assert!(matches!(
-        fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "001", "status": "active" })),
+        fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "001", "status": "active" })
+        ),
         Response::Ok { .. }
     ));
     let backlog = fx.backlog();
@@ -446,14 +485,33 @@ fn set_item_status_enforces_single_active() {
 fn set_item_status_is_idempotent_without_empty_commit() {
     let fx = Fixture::start();
     fx.add_milestone("m5b", "Backup");
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" }));
-    let tip_before = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "active" }),
+    );
+    let tip_before = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     // Re-setting the same status is a no-op: returns the current tip, no commit.
-    let resp = fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" }));
+    let resp = fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "active" }),
+    );
     let reply: SetItemStatusReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert_eq!(reply.hash, tip_before);
-    let tip_after = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
-    assert_eq!(tip_after, tip_before, "no new commit for a no-op status set");
+    let tip_after = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        tip_after, tip_before,
+        "no new commit for a no-op status set"
+    );
 }
 
 #[test]
@@ -461,11 +519,17 @@ fn set_item_status_rejects_unknown_id_and_bad_status() {
     let fx = Fixture::start();
     fx.add_milestone("m5b", "Backup");
     assert_eq!(
-        err_kind(fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "ghost", "status": "done" }))),
+        err_kind(fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "ghost", "status": "done" })
+        )),
         ErrorKind::NotFound
     );
     assert_eq!(
-        err_kind(fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "paused" }))),
+        err_kind(fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "m5b", "status": "paused" })
+        )),
         ErrorKind::BadArgs
     );
 }
@@ -474,7 +538,10 @@ fn set_item_status_rejects_unknown_id_and_bad_status() {
 fn set_item_status_without_backlog_is_not_found() {
     let fx = Fixture::start();
     assert_eq!(
-        err_kind(fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" }))),
+        err_kind(fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "m5b", "status": "active" })
+        )),
         ErrorKind::NotFound
     );
 }
@@ -503,15 +570,28 @@ fn active_claim_refuses_a_different_holder_but_not_the_same_one() {
     );
     assert_eq!(err_kind(denied), ErrorKind::BadArgs);
     // (b) agent-a re-claiming its own part is an idempotent Ok — no new commit.
-    let tip_before = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_before = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     let resp = fx.call(
         op::SET_ITEM_STATUS,
         serde_json::json!({ "id": "m5b", "status": "active", "holder": "agent-a" }),
     );
     let reply: SetItemStatusReply = serde_json::from_value(ok_data(resp)).unwrap();
-    assert_eq!(reply.hash, tip_before, "same-holder re-claim mints no commit");
     assert_eq!(
-        Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string(),
+        reply.hash, tip_before,
+        "same-holder re-claim mints no commit"
+    );
+    assert_eq!(
+        Repo::open(&fx.garden)
+            .unwrap()
+            .tip()
+            .unwrap()
+            .unwrap()
+            .to_string(),
         tip_before
     );
 }
@@ -526,7 +606,10 @@ fn an_unknown_holder_claim_of_an_active_part_wins_first() {
     fx.add_milestone("m5b", "Backup");
     // Active, no holder → CAS untracked, holder map stays empty.
     assert!(matches!(
-        fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" })),
+        fx.call(
+            op::SET_ITEM_STATUS,
+            serde_json::json!({ "id": "m5b", "status": "active" })
+        ),
         Response::Ok { .. }
     ));
     // The first holdered claim of the already-active part is granted + recorded.
@@ -573,7 +656,8 @@ fn the_holder_map_is_reset_across_a_daemon_cycle() {
     // but the holder map starts empty.
     fx.restart();
     assert!(
-        fx.backlog().contains("| 1 | m5b | milestone | Backup | active |"),
+        fx.backlog()
+            .contains("| 1 | m5b | milestone | Backup | active |"),
         "the active row survives the cycle"
     );
     // agent-b now wins — unknown holder after the reset → first claim.
@@ -598,8 +682,14 @@ fn leaving_active_drops_the_holder() {
         serde_json::json!({ "id": "m5b", "status": "active", "holder": "agent-a" }),
     );
     // Park then resume (active → blocked → queued), each dropping the holder.
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "blocked" }));
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "queued" }));
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "blocked" }),
+    );
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "queued" }),
+    );
     // A different agent now claims it active — granted (the part was freed).
     assert!(matches!(
         fx.call(
@@ -657,11 +747,18 @@ fn a_member_is_held_to_log_baton_and_its_own_items_handoff_status() {
             op::SET_ITEM_STATUS,
             serde_json::json!({ "id": "done", "status": status }),
         );
-        assert!(err_msg(&resp).starts_with("member_not_allowed:"), "{status}");
+        assert!(
+            err_msg(&resp).starts_with("member_not_allowed:"),
+            "{status}"
+        );
     }
 
     // Each own held item may go to exactly the handoff statuses.
-    for (id, status) in [("done", "done"), ("deferred", "deferred"), ("blocked", "blocked")] {
+    for (id, status) in [
+        ("done", "done"),
+        ("deferred", "deferred"),
+        ("blocked", "blocked"),
+    ] {
         // growlightd records the holder on the claim; the member then hands off.
         assert!(matches!(
             fx.call(
@@ -674,7 +771,10 @@ fn a_member_is_held_to_log_baton_and_its_own_items_handoff_status() {
             op::SET_ITEM_STATUS,
             serde_json::json!({ "id": id, "status": status }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "{id} {status}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "{id} {status}: {resp:?}"
+        );
     }
 
     // Another agent's held item is refused (the member holds only its own).
@@ -689,7 +789,10 @@ fn a_member_is_held_to_log_baton_and_its_own_items_handoff_status() {
         op::SET_ITEM_STATUS,
         serde_json::json!({ "id": "001", "status": "done" }),
     );
-    assert!(err_msg(&resp).starts_with("member_not_allowed:"), "another item");
+    assert!(
+        err_msg(&resp).starts_with("member_not_allowed:"),
+        "another item"
+    );
 
     // The shaping verbs are refused outright.
     for (verb, args) in [
@@ -772,10 +875,19 @@ fn a_member_set_item_status_fails_closed_on_an_unknown_holder() {
     // A real daemon cycle: the active row survives (persisted), the recorded
     // holder does not (in-memory), so the member's handoff is refused.
     fx.restart();
-    assert!(fx.backlog().contains("| 1 | m5b | milestone | Backup | active |"));
+    assert!(
+        fx.backlog()
+            .contains("| 1 | m5b | milestone | Backup | active |")
+    );
     let why = err_msg(&member_done());
-    assert!(why.starts_with("member_not_allowed:") && why.contains("no holder is recorded"), "{why}");
-    assert!(why.contains("retry") && why.contains("post_message @human"), "says what to do: {why}");
+    assert!(
+        why.starts_with("member_not_allowed:") && why.contains("no holder is recorded"),
+        "{why}"
+    );
+    assert!(
+        why.contains("retry") && why.contains("post_message @human"),
+        "says what to do: {why}"
+    );
 
     // growlightd's re-assert re-records the holder without a commit…
     let tip_hash = |fx: &Fixture| Repo::open(&fx.garden).unwrap().tip().unwrap();
@@ -789,14 +901,21 @@ fn a_member_set_item_status_fails_closed_on_an_unknown_holder() {
     assert_eq!(tip_hash(&fx), tip, "no commit");
     // …and the member's handoff lands.
     assert!(matches!(member_done(), Response::Ok { .. }));
-    assert!(fx.backlog().contains("| 1 | m5b | milestone | Backup | done |"));
+    assert!(
+        fx.backlog()
+            .contains("| 1 | m5b | milestone | Backup | done |")
+    );
 
     // The re-assert is conditional: on a part that has left `active` it is a
     // no-op reporting the real status — it never re-activates a handoff.
     let reply: SetItemStatusReply =
         serde_json::from_value(ok_data(fx.call(op::SET_ITEM_STATUS, reassert))).unwrap();
     assert_eq!(reply.status, "done");
-    assert!(fx.backlog().contains("| 1 | m5b | milestone | Backup | done |"), "still done");
+    assert!(
+        fx.backlog()
+            .contains("| 1 | m5b | milestone | Backup | done |"),
+        "still done"
+    );
 }
 
 /// Review 042 G74-9: refusing another member's item says what to do instead.
@@ -811,8 +930,15 @@ fn another_members_item_refusal_says_what_to_do() {
         ),
         Response::Ok { .. }
     ));
-    let why = err_msg(&as_member(&fx, op::SET_ITEM_STATUS, serde_json::json!({ "id": "theirs", "status": "done" })));
-    assert!(why.contains("held by agent \"m-b\"") && why.contains("post_message @human"), "{why}");
+    let why = err_msg(&as_member(
+        &fx,
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "theirs", "status": "done" }),
+    ));
+    assert!(
+        why.contains("held by agent \"m-b\"") && why.contains("post_message @human"),
+        "{why}"
+    );
 }
 
 // ---- member write guards: the review 042 bypasses ----------------------
@@ -820,7 +946,10 @@ fn another_members_item_refusal_says_what_to_do() {
 /// One request stamped with fleet member `m-a`'s identity, as softfig-mcp
 /// sends it under `SOFTFIG_MEMBER=m-a`.
 fn as_member(fx: &Fixture, op_name: &str, args: serde_json::Value) -> Response {
-    send(&fx.socket, &Request::new(op_name, args).with_member(Some("m-a")))
+    send(
+        &fx.socket,
+        &Request::new(op_name, args).with_member(Some("m-a")),
+    )
 }
 
 /// A task doc held human-only, written by the human: the shape each bypass
@@ -830,7 +959,10 @@ fn held_task(fx: &Fixture) -> String {
     let rel = "growlight/backlog/tasks/001-loop-self-extend.md".to_string();
     let doc = format!("{}\n> Fleet: no\n", fx.read(&rel));
     assert!(matches!(
-        fx.call(op::REPLACE_FILE, serde_json::json!({ "path": rel, "content": doc })),
+        fx.call(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": rel, "content": doc })
+        ),
         Response::Ok { .. }
     ));
     rel
@@ -854,7 +986,10 @@ fn a_path_alias_does_not_skip_the_member_guard() {
             op::REPLACE_FILE,
             serde_json::json!({ "path": alias, "content": "# freed\n" }),
         );
-        assert!(err_msg(&resp).contains("`> Fleet:` hold"), "{alias}: {resp:?}");
+        assert!(
+            err_msg(&resp).contains("`> Fleet:` hold"),
+            "{alias}: {resp:?}"
+        );
         assert_eq!(fx.read(&rel), before, "{alias}: nothing written");
     }
 }
@@ -871,13 +1006,22 @@ fn a_member_cannot_rewrite_the_queue_tables_with_replace_file() {
     fx.add_milestone("ours", "Ours");
     fx.add_milestone("theirs", "Theirs");
     assert!(matches!(
-        fx.call(op::ADD_QUEUE, serde_json::json!({ "name": "psy", "repo": "/home/u/psy" })),
+        fx.call(
+            op::ADD_QUEUE,
+            serde_json::json!({ "name": "psy", "repo": "/home/u/psy" })
+        ),
         Response::Ok { .. }
     ));
     let backlog = fx.backlog();
     for (what, forged) in [
-        ("another item's status", backlog.replace("| Theirs | queued |", "| Theirs | done |")),
-        ("a registry repo cell", backlog.replace("/home/u/psy", "/home/u")),
+        (
+            "another item's status",
+            backlog.replace("| Theirs | queued |", "| Theirs | done |"),
+        ),
+        (
+            "a registry repo cell",
+            backlog.replace("/home/u/psy", "/home/u"),
+        ),
     ] {
         assert_ne!(forged, backlog, "{what}: the forgery changes something");
         let resp = as_member(
@@ -885,7 +1029,10 @@ fn a_member_cannot_rewrite_the_queue_tables_with_replace_file() {
             op::REPLACE_FILE,
             serde_json::json!({ "path": "growlight/backlog/CLAUDE.md", "content": forged }),
         );
-        assert!(err_msg(&resp).starts_with("member_not_allowed:"), "{what}: {resp:?}");
+        assert!(
+            err_msg(&resp).starts_with("member_not_allowed:"),
+            "{what}: {resp:?}"
+        );
         assert_eq!(fx.backlog(), backlog, "{what}: nothing written");
     }
 
@@ -897,7 +1044,11 @@ fn a_member_cannot_rewrite_the_queue_tables_with_replace_file() {
         ),
         Response::Ok { .. }
     ));
-    let resp = as_member(&fx, op::SET_ITEM_STATUS, serde_json::json!({ "id": "ours", "status": "deferred" }));
+    let resp = as_member(
+        &fx,
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "ours", "status": "deferred" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "own handoff: {resp:?}");
     let resp = as_member(
         &fx,
@@ -917,7 +1068,10 @@ fn a_member_cannot_rewrite_the_queue_tables_with_replace_file() {
         op::PATCH_FILE,
         serde_json::json!({ "path": slice.path, "old": "plan body", "new": "plan body, refined" }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "a slice edit: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "a slice edit: {resp:?}"
+    );
 }
 
 /// Review 042 G74-2: a member's `replace_file` of a new `001-0.md` beside the
@@ -928,12 +1082,22 @@ fn a_member_cannot_create_a_shadow_item_doc() {
     let fx = Fixture::start();
     held_task(&fx);
     let shadow = "growlight/backlog/tasks/001-0.md";
-    let resp = as_member(&fx, op::REPLACE_FILE, serde_json::json!({ "path": shadow, "content": "# x\n" }));
-    assert!(err_msg(&resp).starts_with("member_not_allowed:"), "{resp:?}");
+    let resp = as_member(
+        &fx,
+        op::REPLACE_FILE,
+        serde_json::json!({ "path": shadow, "content": "# x\n" }),
+    );
+    assert!(
+        err_msg(&resp).starts_with("member_not_allowed:"),
+        "{resp:?}"
+    );
     assert!(!fx.garden.join(shadow).exists(), "nothing written");
     // The human may still create it (break-glass is theirs).
     assert!(matches!(
-        fx.call(op::REPLACE_FILE, serde_json::json!({ "path": shadow, "content": "# x\n" })),
+        fx.call(
+            op::REPLACE_FILE,
+            serde_json::json!({ "path": shadow, "content": "# x\n" })
+        ),
         Response::Ok { .. }
     ));
 }
@@ -953,7 +1117,10 @@ fn a_member_cannot_hide_a_hold_in_a_vault_region() {
             "path": rel, "old": "> Fleet: no", "new": "<vault id=\"h\">\n> Fleet: no\n</vault>"
         }),
     );
-    assert!(err_msg(&resp).starts_with("member_not_allowed:"), "{resp:?}");
+    assert!(
+        err_msg(&resp).starts_with("member_not_allowed:"),
+        "{resp:?}"
+    );
     assert_eq!(fx.read(&rel), before, "nothing written");
 }
 
@@ -967,11 +1134,20 @@ fn reorder_moves_a_row_without_touching_status() {
     fx.add_task("b", "B"); // 002 -> 3
     fx.add_task("c", "C"); // 003 -> 4
     // Statuses we expect reorder to leave untouched.
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "active" }));
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "001", "status": "done" }));
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "active" }),
+    );
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "001", "status": "done" }),
+    );
 
     // Float the newest task (003) to the top of the queue.
-    let resp = fx.call(op::REORDER_BACKLOG_ITEM, serde_json::json!({ "id": "003", "position": "top" }));
+    let resp = fx.call(
+        op::REORDER_BACKLOG_ITEM,
+        serde_json::json!({ "id": "003", "position": "top" }),
+    );
     let reply: ReorderBacklogItemReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert_eq!(reply.id, "003");
     assert_eq!(reply.index, 1);
@@ -997,8 +1173,14 @@ fn reorder_before_after_and_past_done_and_deferred_rows() {
     fx.add_task("a", "A"); // 001 -> 2
     fx.add_task("b", "B"); // 002 -> 3
     fx.add_task("c", "C"); // 003 -> 4
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m5b", "status": "done" }));
-    fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "001", "status": "deferred" }));
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m5b", "status": "done" }),
+    );
+    fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "001", "status": "deferred" }),
+    );
 
     // Move 003 before 001 — jumps past the done milestone, lands ahead of the
     // deferred task. Order becomes m5b, 003, 001, 002.
@@ -1027,13 +1209,26 @@ fn reorder_is_idempotent_without_empty_commit() {
     let fx = Fixture::start();
     fx.add_milestone("m5b", "Backup");
     fx.add_task("a", "A");
-    let tip_before = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_before = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     // m5b is already first; moving it to top changes nothing.
-    let resp = fx.call(op::REORDER_BACKLOG_ITEM, serde_json::json!({ "id": "m5b", "position": "top" }));
+    let resp = fx.call(
+        op::REORDER_BACKLOG_ITEM,
+        serde_json::json!({ "id": "m5b", "position": "top" }),
+    );
     let reply: ReorderBacklogItemReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert_eq!(reply.hash, tip_before);
     assert_eq!(reply.index, 1);
-    let tip_after = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_after = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     assert_eq!(tip_after, tip_before, "no new commit for a no-op reorder");
 }
 
@@ -1044,7 +1239,10 @@ fn reorder_rejects_unknown_ids_and_bad_position() {
     fx.add_task("a", "A"); // 001
     // The item to move doesn't exist.
     assert_eq!(
-        err_kind(fx.call(op::REORDER_BACKLOG_ITEM, serde_json::json!({ "id": "ghost", "position": "top" }))),
+        err_kind(fx.call(
+            op::REORDER_BACKLOG_ITEM,
+            serde_json::json!({ "id": "ghost", "position": "top" })
+        )),
         ErrorKind::NotFound
     );
     // The before/after reference doesn't exist.
@@ -1065,11 +1263,17 @@ fn reorder_rejects_unknown_ids_and_bad_position() {
     );
     // Bad position keyword, and before/after without a ref_id.
     assert_eq!(
-        err_kind(fx.call(op::REORDER_BACKLOG_ITEM, serde_json::json!({ "id": "001", "position": "sideways" }))),
+        err_kind(fx.call(
+            op::REORDER_BACKLOG_ITEM,
+            serde_json::json!({ "id": "001", "position": "sideways" })
+        )),
         ErrorKind::BadArgs
     );
     assert_eq!(
-        err_kind(fx.call(op::REORDER_BACKLOG_ITEM, serde_json::json!({ "id": "001", "position": "before" }))),
+        err_kind(fx.call(
+            op::REORDER_BACKLOG_ITEM,
+            serde_json::json!({ "id": "001", "position": "before" })
+        )),
         ErrorKind::BadArgs
     );
 }
@@ -1128,32 +1332,58 @@ fn growlight_init_scaffolds_the_pillar_and_commits() {
         assert!(reply.created.contains(&rel.to_string()), "missing {rel}");
     }
     // config-in-garden: the fleet config is seeded gate-off.
-    assert!(fx.read("config/growlight.toml").contains("fleet_enabled = false"));
+    assert!(
+        fx.read("config/growlight.toml")
+            .contains("fleet_enabled = false")
+    );
 
     // Routing doc maps its children; protocol + policy come from the templates.
     assert!(fx.read("growlight/CLAUDE.md").contains("## Children"));
-    assert!(fx
-        .read("growlight/protocol.md")
-        .contains("SOFT-FIG GROWLIGHT — operating protocol"));
+    assert!(
+        fx.read("growlight/protocol.md")
+            .contains("SOFT-FIG GROWLIGHT — operating protocol")
+    );
     // The fleet variant ships too, with the no-self-pull step 7 (slice 002).
     let fleet = fx.read("growlight/protocol-fleet.md");
     assert!(fleet.contains("SOFT-FIG GROWLIGHT — operating protocol"));
-    assert!(!fleet.contains("pull the next"), "fleet protocol must not self-pull");
+    assert!(
+        !fleet.contains("pull the next"),
+        "fleet protocol must not self-pull"
+    );
     // The v2 variant ships too (queue-v2-git slice 005): the fleet protocol plus
     // the §10 changes — the roll verbs named, the legacy endings gone.
     let v2 = fx.read("growlight/protocol-fleet-v2.md");
     assert!(v2.contains("SOFT-FIG GROWLIGHT — operating protocol"));
-    assert!(v2.contains("`growlight_complete_slice`"), "v2 must name the roll verb");
-    assert!(v2.contains("`growlight_complete_entry`"), "v2 must name the close verb");
-    assert!(v2.contains("`growlight_block`"), "v2 must name the block verb");
-    assert!(!v2.contains("log_baton"), "v2 must drop the legacy log_baton step");
+    assert!(
+        v2.contains("`growlight_complete_slice`"),
+        "v2 must name the roll verb"
+    );
+    assert!(
+        v2.contains("`growlight_complete_entry`"),
+        "v2 must name the close verb"
+    );
+    assert!(
+        v2.contains("`growlight_block`"),
+        "v2 must name the block verb"
+    );
+    assert!(
+        !v2.contains("log_baton"),
+        "v2 must drop the legacy log_baton step"
+    );
     assert!(v2.contains("Do NOT call `set_item_status`"));
     // The opencode memory rules ship as two halves (opencode-v2-repin slice 005).
-    assert!(fx.read("growlight/memory-read.md").starts_with("CLAUDE MEMORY — reading"));
-    assert!(fx.read("growlight/memory-write.md").starts_with("CLAUDE MEMORY — writing"));
-    assert!(fx
-        .read("growlight/session-policy.md")
-        .contains("## The two budgets"));
+    assert!(
+        fx.read("growlight/memory-read.md")
+            .starts_with("CLAUDE MEMORY — reading")
+    );
+    assert!(
+        fx.read("growlight/memory-write.md")
+            .starts_with("CLAUDE MEMORY — writing")
+    );
+    assert!(
+        fx.read("growlight/session-policy.md")
+            .contains("## The two budgets")
+    );
     // The backlog routing doc is the same stub the MCP verbs seed (empty queue).
     assert!(fx.backlog().contains("<!-- softfig:queue -->"));
     // Numbered folders start clean so their first entry is 001.
@@ -1168,7 +1398,12 @@ fn growlight_init_scaffolds_the_pillar_and_commits() {
 fn growlight_init_is_idempotent_without_an_empty_commit() {
     let fx = Fixture::start();
     fx.call(op::GROWLIGHT_INIT, serde_json::json!({}));
-    let tip_before = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_before = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
 
     let resp = fx.call(op::GROWLIGHT_INIT, serde_json::json!({}));
     let reply: GrowlightInitReply = serde_json::from_value(ok_data(resp)).unwrap();
@@ -1178,7 +1413,12 @@ fn growlight_init_is_idempotent_without_an_empty_commit() {
     // The fourteen pillar files + config/growlight.toml are reported kept, not recreated.
     assert_eq!(reply.skipped.len(), 15);
 
-    let tip_after = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_after = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     assert_eq!(tip_after, tip_before, "no new commit on a no-op init");
 }
 
@@ -1192,8 +1432,15 @@ fn growlight_init_wires_nav_when_docs_are_present() {
 
     let resp = fx.call(op::GROWLIGHT_INIT, serde_json::json!({}));
     let reply: GrowlightInitReply = serde_json::from_value(ok_data(resp)).unwrap();
-    for rel in ["CLAUDE.md", "meta/reserved-filenames.md", "meta/conventions.md"] {
-        assert!(reply.nav_wired.contains(&rel.to_string()), "nav missed {rel}");
+    for rel in [
+        "CLAUDE.md",
+        "meta/reserved-filenames.md",
+        "meta/conventions.md",
+    ] {
+        assert!(
+            reply.nav_wired.contains(&rel.to_string()),
+            "nav missed {rel}"
+        );
     }
 
     let root = fx.read("CLAUDE.md");
@@ -1201,12 +1448,14 @@ fn growlight_init_wires_nav_when_docs_are_present() {
     assert!(root.contains("- `journal/` — dated decisions.\n- `growlight/` — the autonomous"));
     // Boundary row lands after the last table row, before the prose.
     assert!(root.contains("| packages | `packages/` | snapshots |\n| the autonomous work loop"));
-    assert!(fx
-        .read("meta/reserved-filenames.md")
-        .contains("## growlight pillar reserved names"));
-    assert!(fx
-        .read("meta/conventions.md")
-        .contains("## Agent runtime state lives outside the garden"));
+    assert!(
+        fx.read("meta/reserved-filenames.md")
+            .contains("## growlight pillar reserved names")
+    );
+    assert!(
+        fx.read("meta/conventions.md")
+            .contains("## Agent runtime state lives outside the garden")
+    );
 
     // Re-running does not duplicate the wiring.
     let before = fx.read("CLAUDE.md");
@@ -1225,14 +1474,17 @@ fn growlight_init_coexists_with_phase1_verbs() {
     let reply: GrowlightInitReply = serde_json::from_value(ok_data(resp)).unwrap();
 
     assert!(
-        reply.skipped.contains(&"growlight/backlog/CLAUDE.md".to_string()),
+        reply
+            .skipped
+            .contains(&"growlight/backlog/CLAUDE.md".to_string()),
         "must not clobber an existing backlog"
     );
     assert!(reply.created.contains(&"growlight/protocol.md".to_string()));
     // The queued item survived the scaffold.
-    assert!(fx
-        .backlog()
-        .contains("| 1 | m5b | milestone | Backup | queued |"));
+    assert!(
+        fx.backlog()
+            .contains("| 1 | m5b | milestone | Backup | queued |")
+    );
 }
 
 #[test]
@@ -1287,7 +1539,10 @@ fn post_message_writes_numbered_doc_and_commits() {
     let fx = Fixture::start();
     let reply = post(&fx, "agent-a", "agent-b", "coord-request", "please rebase");
     assert_eq!(reply.number, 1);
-    assert_eq!(reply.path, "growlight/chat/messages/001-agent-a-to-agent-b.md");
+    assert_eq!(
+        reply.path,
+        "growlight/chat/messages/001-agent-a-to-agent-b.md"
+    );
 
     let doc = fx.read(&reply.path);
     assert!(doc.contains("- from: `agent-a`"));
@@ -1348,11 +1603,24 @@ fn at_all_reaches_every_agent_and_human_posts_are_readable() {
 fn empty_read_inbox_makes_no_commit() {
     let fx = Fixture::start();
     post(&fx, "agent-a", "@all", "info", "x");
-    let tip_before = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_before = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     // agent-a is the author, so its inbox is empty → no cursor write, no commit.
     assert!(inbox(&fx, "agent-a").messages.is_empty());
-    let tip_after = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
-    assert_eq!(tip_after, tip_before, "an empty read must not mint a commit");
+    let tip_after = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        tip_after, tip_before,
+        "an empty read must not mint a commit"
+    );
 }
 
 #[test]
@@ -1409,7 +1677,10 @@ fn tail_bus_returns_the_whole_channel_since_a_watermark() {
 
     // The watermark is exclusive: since=2 skips #1 and #2.
     let tailed = tail(&fx, 2);
-    assert_eq!(tailed.messages.iter().map(|m| m.number).collect::<Vec<_>>(), vec![3]);
+    assert_eq!(
+        tailed.messages.iter().map(|m| m.number).collect::<Vec<_>>(),
+        vec![3]
+    );
 
     // Past the tip → empty.
     assert!(tail(&fx, 3).messages.is_empty());
@@ -1419,12 +1690,26 @@ fn tail_bus_returns_the_whole_channel_since_a_watermark() {
 fn tail_bus_is_a_pure_read_and_mints_no_commit() {
     let fx = Fixture::start();
     post(&fx, "agent-a", "@all", "info", "x");
-    let tip_before = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    let tip_before = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     // Tailing reads the channel without advancing any cursor or committing —
     // unlike read_inbox, which advances the reader's cursor.
     assert_eq!(tail(&fx, 0).messages.len(), 1);
-    assert_eq!(tail(&fx, 0).messages.len(), 1, "still there — no cursor consumed it");
-    let tip_after = Repo::open(&fx.garden).unwrap().tip().unwrap().unwrap().to_string();
+    assert_eq!(
+        tail(&fx, 0).messages.len(),
+        1,
+        "still there — no cursor consumed it"
+    );
+    let tip_after = Repo::open(&fx.garden)
+        .unwrap()
+        .tip()
+        .unwrap()
+        .unwrap()
+        .to_string();
     assert_eq!(tip_after, tip_before, "tail_bus must never mint a commit");
 }
 
@@ -1456,12 +1741,16 @@ fn add_queue_registers_and_seeds_its_own_region() {
     let backlog = fx.backlog();
     // Registry row + a fresh, empty per-queue item table under its own heading.
     assert!(backlog.contains("## Queues"));
-    assert!(fx
-        .region("queues")
-        .contains("| softfig | ~/projects/software-config_garden |"));
+    assert!(
+        fx.region("queues")
+            .contains("| softfig | ~/projects/software-config_garden |")
+    );
     assert!(backlog.contains("## Queue: softfig"));
     assert!(backlog.contains("<!-- softfig:queue:softfig -->"));
-    assert!(fx.region("queue:softfig").contains("| # | id | type | title | status |"));
+    assert!(
+        fx.region("queue:softfig")
+            .contains("| # | id | type | title | status |")
+    );
     // The default queue's region is still present and untouched.
     assert!(backlog.contains("<!-- softfig:queue -->"));
 
@@ -1474,11 +1763,20 @@ fn add_queue_registers_and_seeds_its_own_region() {
 fn add_queue_rejects_duplicate_and_the_reserved_default() {
     let fx = Fixture::start();
     fx.add_queue("softfig", "~/p");
-    let dup = fx.call(op::ADD_QUEUE, serde_json::json!({ "name": "softfig", "repo": "~/p2" }));
+    let dup = fx.call(
+        op::ADD_QUEUE,
+        serde_json::json!({ "name": "softfig", "repo": "~/p2" }),
+    );
     assert_eq!(err_kind(dup), ErrorKind::PathAlreadyExists);
-    let reserved = fx.call(op::ADD_QUEUE, serde_json::json!({ "name": "default", "repo": "~/p" }));
+    let reserved = fx.call(
+        op::ADD_QUEUE,
+        serde_json::json!({ "name": "default", "repo": "~/p" }),
+    );
     assert_eq!(err_kind(reserved), ErrorKind::BadArgs);
-    let empty = fx.call(op::ADD_QUEUE, serde_json::json!({ "name": "phone", "repo": "" }));
+    let empty = fx.call(
+        op::ADD_QUEUE,
+        serde_json::json!({ "name": "phone", "repo": "" }),
+    );
     assert_eq!(err_kind(empty), ErrorKind::BadArgs);
 }
 
@@ -1488,12 +1786,18 @@ fn an_item_lands_in_its_queues_region_not_the_default() {
     fx.add_queue("softfig", "~/p");
     fx.add_milestone_in("m-stream", "Stream work", "softfig");
     // Lands in the softfig region; the default region never sees it.
-    assert!(fx.region("queue:softfig").contains("| 1 | m-stream | milestone | Stream work | queued |"));
+    assert!(
+        fx.region("queue:softfig")
+            .contains("| 1 | m-stream | milestone | Stream work | queued |")
+    );
     assert!(!fx.region("queue").contains("m-stream"));
 
     // A bare add still goes to the default queue (back-compat).
     fx.add_task("plain", "Plain task");
-    assert!(fx.region("queue").contains("| 1 | 001 | task | Plain task | queued |"));
+    assert!(
+        fx.region("queue")
+            .contains("| 1 | 001 | task | Plain task | queued |")
+    );
     assert!(!fx.region("queue:softfig").contains("Plain task"));
 }
 
@@ -1517,21 +1821,36 @@ fn active_is_enforced_per_queue_not_globally() {
     // is still refused (back-compat for the default queue).
     let fx = Fixture::start();
     fx.add_milestone("m-def", "Default work");
-    let a = fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m-def", "status": "active" }));
+    let a = fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m-def", "status": "active" }),
+    );
     assert!(matches!(a, Response::Ok { .. }));
 
     fx.add_queue("softfig", "~/p");
     fx.add_milestone_in("m-sf", "Stream work", "softfig");
     // Activating in the OTHER queue succeeds despite m-def being active.
-    let b = fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m-sf", "status": "active" }));
-    assert!(matches!(b, Response::Ok { .. }), "per-queue active should allow it: {b:?}");
+    let b = fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m-sf", "status": "active" }),
+    );
+    assert!(
+        matches!(b, Response::Ok { .. }),
+        "per-queue active should allow it: {b:?}"
+    );
     let r: SetItemStatusReply = serde_json::from_value(ok_data(b)).unwrap();
     assert_eq!(r.status, "active");
-    assert!(fx.region("queue:softfig").contains("| 1 | m-sf | milestone | Stream work | active |"));
+    assert!(
+        fx.region("queue:softfig")
+            .contains("| 1 | m-sf | milestone | Stream work | active |")
+    );
 
     // A second active within softfig is rejected.
     fx.add_milestone_in("m-sf2", "More", "softfig");
-    let c = fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m-sf2", "status": "active" }));
+    let c = fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m-sf2", "status": "active" }),
+    );
     assert_eq!(err_kind(c), ErrorKind::BadArgs);
 }
 
@@ -1546,9 +1865,15 @@ fn status_and_reorder_resolve_a_named_queue_by_bare_id() {
     fx.add_milestone_in("m-c", "C", "softfig");
 
     // status by bare id flips the cell in the softfig region.
-    let s = fx.call(op::SET_ITEM_STATUS, serde_json::json!({ "id": "m-b", "status": "done" }));
+    let s = fx.call(
+        op::SET_ITEM_STATUS,
+        serde_json::json!({ "id": "m-b", "status": "done" }),
+    );
     assert!(matches!(s, Response::Ok { .. }));
-    assert!(fx.region("queue:softfig").contains("| 2 | m-b | milestone | B | done |"));
+    assert!(
+        fx.region("queue:softfig")
+            .contains("| 2 | m-b | milestone | B | done |")
+    );
 
     // reorder by bare id is scoped to softfig's order (m-c to top).
     let r = fx.call(
@@ -1609,8 +1934,14 @@ fn growlight_set_resources_writes_the_table_commits_and_is_idempotent() {
     assert!(cfg.contains("memory_high = \"5G\""));
     assert!(cfg.contains("cpu_weight = 80"));
     // The surrounding fleet config + its heavy comments are byte-preserved.
-    assert!(cfg.contains("fleet_enabled = false"), "fleet gate preserved");
-    assert!(cfg.contains("# soft-fig growlight fleet config."), "header comment preserved");
+    assert!(
+        cfg.contains("fleet_enabled = false"),
+        "fleet gate preserved"
+    );
+    assert!(
+        cfg.contains("# soft-fig growlight fleet config."),
+        "header comment preserved"
+    );
     // The commit carries the `growlight_resources_set` intent (note the verb-last
     // spelling — slice 008).
     let (intent, _) = fx.tip_intent();
@@ -1624,7 +1955,10 @@ fn growlight_set_resources_writes_the_table_commits_and_is_idempotent() {
     );
     let reply2: GrowlightSetResourcesReply = serde_json::from_value(ok_data(resp)).unwrap();
     assert!(!reply2.committed, "an identical re-persist mints no commit");
-    assert_eq!(reply2.hash, reply.hash, "the tip is unchanged on the idempotent no-op");
+    assert_eq!(
+        reply2.hash, reply.hash,
+        "the tip is unchanged on the idempotent no-op"
+    );
 
     // (c) A different value commits again, updating the key in place.
     let resp = fx.call(
@@ -1636,7 +1970,10 @@ fn growlight_set_resources_writes_the_table_commits_and_is_idempotent() {
     assert_ne!(reply3.hash, reply.hash, "a new commit advances the tip");
     let cfg = fx.read("config/growlight.toml");
     assert!(cfg.contains("cargo_build_jobs = 2"));
-    assert!(!cfg.contains("cargo_build_jobs = 4"), "the old value is gone");
+    assert!(
+        !cfg.contains("cargo_build_jobs = 4"),
+        "the old value is gone"
+    );
 }
 
 /// The absent-config branch: `growlight_set_resources` on a garden that never ran
@@ -1713,15 +2050,28 @@ fn file_report_numbers_tags_and_indexes() {
         }),
     );
     assert_eq!(reply.number, 1);
-    assert_eq!(reply.path, "growlight/reports/001-edit-section-eats-a-trailing-index.md");
+    assert_eq!(
+        reply.path,
+        "growlight/reports/001-edit-section-eats-a-trailing-index.md"
+    );
     assert_eq!(
         reply.tags,
-        ["type:bug", "severity:high", "status:open", "by:fleet-a", "item:060", "area:softfig-mcp"]
+        [
+            "type:bug",
+            "severity:high",
+            "status:open",
+            "by:fleet-a",
+            "item:060",
+            "area:softfig-mcp"
+        ]
     );
     assert!(!reply.alerted, "a high bug does not page the human");
 
     let doc = fx.read(&reply.path);
-    assert!(doc.starts_with("# edit_section eats a trailing index\n"), "{doc}");
+    assert!(
+        doc.starts_with("# edit_section eats a trailing index\n"),
+        "{doc}"
+    );
     assert!(doc.contains(
         "> Tags: type:bug severity:high status:open by:fleet-a item:060 area:softfig-mcp"
     ));
@@ -1759,10 +2109,19 @@ fn a_garden_from_before_the_move_loses_the_index_from_its_routing_doc() {
         serde_json::json!({ "title": "T", "body": "B", "tags": ["type:idea"], "from": "human" }),
     );
     let routing = fx.read("growlight/reports/CLAUDE.md");
-    assert!(!routing.contains("softfig:reports"), "the region moved out: {routing}");
-    assert!(routing.contains("prose"), "the rest of the doc stays: {routing}");
+    assert!(
+        !routing.contains("softfig:reports"),
+        "the region moved out: {routing}"
+    );
+    assert!(
+        routing.contains("prose"),
+        "the rest of the doc stays: {routing}"
+    );
     let index = fx.read("growlight/reports/index.md");
-    assert!(index.contains("## Tags"), "the index doc is scaffolded: {index}");
+    assert!(
+        index.contains("## Tags"),
+        "the index doc is scaffolded: {index}"
+    );
     assert!(index.contains("_1 report(s) — open 1_"), "{index}");
 }
 
@@ -1775,12 +2134,32 @@ fn file_report_enforces_the_tag_rules() {
             serde_json::json!({ "title": "t", "body": "b", "tags": tags }),
         ))
     };
-    assert_eq!(try_tags(serde_json::json!(["area:x"])), ErrorKind::BadArgs, "no type");
-    assert_eq!(try_tags(serde_json::json!(["type:typo"])), ErrorKind::BadArgs, "unknown type");
-    assert_eq!(try_tags(serde_json::json!(["type:bug", "type:flake"])), ErrorKind::BadArgs);
-    assert_eq!(try_tags(serde_json::json!(["type:bug", "status:resolved"])), ErrorKind::BadArgs);
-    assert_eq!(try_tags(serde_json::json!(["type:bug", "has space"])), ErrorKind::BadArgs);
-    assert!(!fx.garden.join("growlight/reports/001-t.md").exists(), "nothing filed");
+    assert_eq!(
+        try_tags(serde_json::json!(["area:x"])),
+        ErrorKind::BadArgs,
+        "no type"
+    );
+    assert_eq!(
+        try_tags(serde_json::json!(["type:typo"])),
+        ErrorKind::BadArgs,
+        "unknown type"
+    );
+    assert_eq!(
+        try_tags(serde_json::json!(["type:bug", "type:flake"])),
+        ErrorKind::BadArgs
+    );
+    assert_eq!(
+        try_tags(serde_json::json!(["type:bug", "status:resolved"])),
+        ErrorKind::BadArgs
+    );
+    assert_eq!(
+        try_tags(serde_json::json!(["type:bug", "has space"])),
+        ErrorKind::BadArgs
+    );
+    assert!(
+        !fx.garden.join("growlight/reports/001-t.md").exists(),
+        "nothing filed"
+    );
 }
 
 #[test]
@@ -1821,11 +2200,22 @@ fn update_report_moves_status_and_keeps_a_log() {
             "note": "queued as task 061", "from": "claude",
         }),
     ));
-    assert_eq!(r["tags"], serde_json::json!(["type:flake", "severity:medium", "status:triaged", "item:061"]));
+    assert_eq!(
+        r["tags"],
+        serde_json::json!([
+            "type:flake",
+            "severity:medium",
+            "status:triaged",
+            "item:061"
+        ])
+    );
 
     // Closing needs a reason.
     assert_eq!(
-        err_kind(fx.call(op::UPDATE_REPORT, serde_json::json!({ "number": 1, "status": "resolved" }))),
+        err_kind(fx.call(
+            op::UPDATE_REPORT,
+            serde_json::json!({ "number": 1, "status": "resolved" })
+        )),
         ErrorKind::BadArgs
     );
     ok_data(fx.call(
@@ -1834,12 +2224,26 @@ fn update_report_moves_status_and_keeps_a_log() {
     ));
 
     let doc = fx.read(&reply.path);
-    assert!(doc.contains("> Tags: type:flake severity:medium status:resolved item:061"), "{doc}");
+    assert!(
+        doc.contains("> Tags: type:flake severity:medium status:resolved item:061"),
+        "{doc}"
+    );
     assert!(doc.contains("## Log\n\n- "), "{doc}");
-    assert!(doc.contains("· claude · +item:061; +severity:medium; status open → triaged: queued as task 061"), "{doc}");
-    assert!(doc.contains("· anon · status triaged → resolved: fixed in abc123"), "{doc}");
+    assert!(
+        doc.contains(
+            "· claude · +item:061; +severity:medium; status open → triaged: queued as task 061"
+        ),
+        "{doc}"
+    );
+    assert!(
+        doc.contains("· anon · status triaged → resolved: fixed in abc123"),
+        "{doc}"
+    );
     let index = fx.read("growlight/reports/index.md");
-    assert!(index.contains("| flake | medium | resolved | item:061 |"), "{index}");
+    assert!(
+        index.contains("| flake | medium | resolved | item:061 |"),
+        "{index}"
+    );
     let (intent, payload) = fx.tip_intent();
     assert_eq!(intent, "report_updated");
     assert_eq!(payload["status"], "resolved");
@@ -1851,10 +2255,16 @@ fn update_report_moves_status_and_keeps_a_log() {
         serde_json::json!({ "number": 1, "add_tags": ["by:mallory"] }),
         serde_json::json!({ "number": 1 }),
     ] {
-        assert_eq!(err_kind(fx.call(op::UPDATE_REPORT, args)), ErrorKind::BadArgs);
+        assert_eq!(
+            err_kind(fx.call(op::UPDATE_REPORT, args)),
+            ErrorKind::BadArgs
+        );
     }
     assert_eq!(
-        err_kind(fx.call(op::UPDATE_REPORT, serde_json::json!({ "number": 9, "note": "x" }))),
+        err_kind(fx.call(
+            op::UPDATE_REPORT,
+            serde_json::json!({ "number": 9, "note": "x" })
+        )),
         ErrorKind::NotFound
     );
 }
@@ -1862,14 +2272,24 @@ fn update_report_moves_status_and_keeps_a_log() {
 #[test]
 fn list_reports_matches_every_tag_and_namespace_wildcards() {
     let fx = Fixture::start();
-    file(&fx, serde_json::json!({ "title": "a", "body": "b", "tags": ["type:bug", "area:fuse"] }));
-    file(&fx, serde_json::json!({ "title": "b", "body": "b", "tags": ["type:bug"] }));
-    file(&fx, serde_json::json!({ "title": "c", "body": "b", "tags": ["type:idea", "area:tui"] }));
+    file(
+        &fx,
+        serde_json::json!({ "title": "a", "body": "b", "tags": ["type:bug", "area:fuse"] }),
+    );
+    file(
+        &fx,
+        serde_json::json!({ "title": "b", "body": "b", "tags": ["type:bug"] }),
+    );
+    file(
+        &fx,
+        serde_json::json!({ "title": "c", "body": "b", "tags": ["type:idea", "area:tui"] }),
+    );
 
     let list = |tags: serde_json::Value| -> Vec<u32> {
-        let r: ListReportsReply =
-            serde_json::from_value(ok_data(fx.call(op::LIST_REPORTS, serde_json::json!({ "tags": tags }))))
-                .unwrap();
+        let r: ListReportsReply = serde_json::from_value(ok_data(
+            fx.call(op::LIST_REPORTS, serde_json::json!({ "tags": tags })),
+        ))
+        .unwrap();
         r.reports.into_iter().map(|r| r.number).collect()
     };
     assert_eq!(list(serde_json::json!([])), [1, 2, 3]);
@@ -1878,7 +2298,10 @@ fn list_reports_matches_every_tag_and_namespace_wildcards() {
     assert_eq!(list(serde_json::json!(["type:bug", "area:*"])), [1]);
     assert_eq!(list(serde_json::json!(["status:open", "type:idea"])), [3]);
     assert_eq!(
-        err_kind(fx.call(op::LIST_REPORTS, serde_json::json!({ "tags": ["type:nope"] }))),
+        err_kind(fx.call(
+            op::LIST_REPORTS,
+            serde_json::json!({ "tags": ["type:nope"] })
+        )),
         ErrorKind::BadArgs
     );
 }
@@ -1888,12 +2311,18 @@ fn list_reports_matches_every_tag_and_namespace_wildcards() {
 #[test]
 fn reports_index_follows_generic_edits_and_refuses_unlink() {
     let fx = Fixture::start();
-    let reply = file(&fx, serde_json::json!({ "title": "x", "body": "b", "tags": ["type:finding"] }));
+    let reply = file(
+        &fx,
+        serde_json::json!({ "title": "x", "body": "b", "tags": ["type:finding"] }),
+    );
     ok_data(fx.call(
         op::PATCH_FILE,
         serde_json::json!({ "path": reply.path, "old": "status:open", "new": "status:triaged" }),
     ));
-    assert!(fx.read("growlight/reports/index.md").contains("| finding |  | triaged |"));
+    assert!(
+        fx.read("growlight/reports/index.md")
+            .contains("| finding |  | triaged |")
+    );
     assert_eq!(
         err_kind(fx.call(op::UNLINK, serde_json::json!({ "path": reply.path }))),
         ErrorKind::ReferencedElsewhere

@@ -37,7 +37,10 @@ pub fn request_lease(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
         growlightd::op::REQUEST_LEASE,
         serde_json::to_value(args).unwrap(),
     );
-    forward_to_growlightd(&daemon.growlightd_socket().map_err(no_growlightd_socket)?, &req)
+    forward_to_growlightd(
+        &daemon.growlightd_socket().map_err(no_growlightd_socket)?,
+        &req,
+    )
 }
 
 /// `release_lease` (spec §4c/§14): forward a lease release to growlightd. A
@@ -50,7 +53,10 @@ pub fn release_lease(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
         growlightd::op::RELEASE_LEASE,
         serde_json::to_value(args).unwrap(),
     );
-    forward_to_growlightd(&daemon.growlightd_socket().map_err(no_growlightd_socket)?, &req)
+    forward_to_growlightd(
+        &daemon.growlightd_socket().map_err(no_growlightd_socket)?,
+        &req,
+    )
 }
 
 /// The keeperd→growlightd hop: send one one-shot request to growlightd at

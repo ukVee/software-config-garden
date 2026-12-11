@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use softfig_fuse::{DirtyEventSink, FuseMount, MountHandle};
 use softfig_store::{ObjectStore, StorePaths};
-use softfig_vault::{params::VaultParams, Vault};
-use softfig_vcs::{walk, Repo, TreeNode, WalkSnapshot};
+use softfig_vault::{Vault, params::VaultParams};
+use softfig_vcs::{Repo, TreeNode, WalkSnapshot, walk};
 
 const PASS: &[u8] = b"correct horse battery staple";
 
@@ -132,12 +132,18 @@ fn workdir_snapshot_matches_a_live_walk_of_the_mount() {
 
     let (_vault, session, _recovery) =
         Vault::init_with_params(state.path(), PASS, fast_params()).expect("vault init");
-    let (_repo, _genesis) = Repo::create_fresh(mount.path(), state.path(), staging.path(), &session)
-        .expect("create_fresh");
+    let (_repo, _genesis) =
+        Repo::create_fresh(mount.path(), state.path(), staging.path(), &session)
+            .expect("create_fresh");
 
     let session = Arc::new(session);
-    let handle = FuseMount::mount(mount.path(), state.path(), session.clone(), Arc::new(NoopSink))
-        .expect("mount");
+    let handle = FuseMount::mount(
+        mount.path(),
+        state.path(),
+        session.clone(),
+        Arc::new(NoopSink),
+    )
+    .expect("mount");
 
     let m = mount.path();
     // --- mutate through the kernel, exercising every overlay code path ---
@@ -197,7 +203,14 @@ fn workdir_snapshot_matches_a_live_walk_of_the_mount() {
             "{present} should be tracked: {names:?}"
         );
     }
-    for absent in ["del.md", "ren_src.md", "subdel", "emptydir", ".claude", "scratch"] {
+    for absent in [
+        "del.md",
+        "ren_src.md",
+        "subdel",
+        "emptydir",
+        ".claude",
+        "scratch",
+    ] {
         assert!(
             !names.contains(&absent.to_string()),
             "{absent} should be gone or ignored: {names:?}"
@@ -427,7 +440,10 @@ fn dir_rename_leaves_no_empty_source_dir_in_the_live_view() {
 
     // The re-keyed subtree is reachable under the new prefix (dirs included)...
     assert!(handle.path_is_dir("renamed"), "renamed must be a directory");
-    assert!(handle.path_is_dir("renamed/sub"), "the nested dir must move too");
+    assert!(
+        handle.path_is_dir("renamed/sub"),
+        "the nested dir must move too"
+    );
     assert_eq!(
         handle.read_workfile("renamed/a.md").unwrap().as_deref(),
         Some(b"alpha".as_ref())
@@ -438,8 +454,14 @@ fn dir_rename_leaves_no_empty_source_dir_in_the_live_view() {
     );
     // ...and nothing — file or directory — remains reachable under the old one.
     assert!(!handle.path_exists("docs"), "the source dir must be gone");
-    assert!(!handle.path_exists("docs/a.md"), "the source file must be gone");
-    assert!(!handle.path_exists("docs/sub"), "the source subdir must be gone");
+    assert!(
+        !handle.path_exists("docs/a.md"),
+        "the source file must be gone"
+    );
+    assert!(
+        !handle.path_exists("docs/sub"),
+        "the source subdir must be gone"
+    );
 
     handle.unmount();
 }
@@ -481,7 +503,10 @@ fn empty_dir_rename_is_not_a_silent_no_op() {
         root.iter().any(|n| n == "bar"),
         "the empty dir must appear at its destination, not be silently dropped: {root:?}"
     );
-    assert!(handle.path_is_dir("bar"), "the destination must be a directory");
+    assert!(
+        handle.path_is_dir("bar"),
+        "the destination must be a directory"
+    );
     assert!(!handle.path_exists("foo"), "the source must be gone");
 
     handle.unmount();

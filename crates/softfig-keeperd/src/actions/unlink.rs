@@ -21,14 +21,14 @@
 //! no host keeps a dangling region row naming the deleted file). Thrash
 //! registration on the whole-file target, like `patch_file`.
 
-use softfig_ipc::verbs::{UnlinkArgs, UnlinkReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{UnlinkArgs, UnlinkReply};
 use softfig_vcs::Intent;
 
 use super::sections::{note_edit_for_thrash, resolve};
-use super::{commit_now, WorkTree};
+use super::{WorkTree, commit_now};
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{cas_check_whole_file, require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, cas_check_whole_file, require_unlocked};
 
 pub fn unlink(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: UnlinkArgs = serde_json::from_value(args)
@@ -77,8 +77,8 @@ pub fn unlink(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     if sealed {
         payload["sealed"] = serde_json::json!(true);
     }
-    let intent = Intent::new("file_unlinked", payload)
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        Intent::new("file_unlinked", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let inner = &mut *inner;
     let hash = commit_now(inner, intent)?;
 

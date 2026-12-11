@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::queue_v2::{migrate, EntryKind, Lane, RestackBranch, SliceStatus};
+use crate::queue_v2::{EntryKind, Lane, RestackBranch, SliceStatus, migrate};
 
 pub mod op {
     pub const STATUS: &str = "status";
@@ -381,6 +381,15 @@ pub mod op {
     /// Idempotent retrofit; one `growlight_initialized` commit, or none if the
     /// pillar already exists. Mirrors `migrate split`.
     pub const GROWLIGHT_INIT: &str = "growlight_init";
+    /// spec-depth §8, §8a, §8c: the garden half of `softfig agents scaffold`.
+    /// keeperd renders the garden-root `opencode.json` (from the garden's own
+    /// `[depth]` switches) and the two claude-memory rule files (from the
+    /// templates embedded in this build), compares each against the garden,
+    /// and, unless `check`, writes the ones that differ in one
+    /// `agents_scaffolded` commit. It is the only write path to a file
+    /// `softfig_ipc::agents::is_agent_config_rel` protects; every verb is
+    /// refused there. Refused for a fleet member. CLI-only, never an MCP verb.
+    pub const AGENTS_SCAFFOLD: &str = "agents_scaffold";
     /// growlight peer-isolation slice 003: persist the live GENTLE build-resource
     /// caps default into the in-garden `config/growlight.toml` `[build_caps]`
     /// table. A daemon-mediated, surgical `toml_edit` update (the table is
@@ -770,7 +779,8 @@ pub struct ReplaceFileReply {
     /// (managed regions re-derived included) — feed it back as the next
     /// `expected_version` to chain CAS-guarded rewrites without re-reading.
     #[serde(default)]
-    pub version: String,    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
+    pub version: String,
+    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
     /// under this write, so the bytes on disk differ from what the caller
     /// wrote in exactly these regions. `version` already hashes the on-disk
     /// bytes; a caller holding its own copy of the file re-reads before its
@@ -1137,7 +1147,8 @@ pub struct DocEditReply {
     /// the whole-file version. `#[serde(default)]` keeps older clients
     /// wire-compatible.
     #[serde(default)]
-    pub version: String,    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
+    pub version: String,
+    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
     /// under this write, so the bytes on disk differ from what the caller
     /// wrote in exactly these regions. `version` already hashes the on-disk
     /// bytes; a caller holding its own copy of the file re-reads before its
@@ -1355,7 +1366,8 @@ pub struct PatchFileReply {
     /// the patch and the daemon's region upkeep — feed it back as the next
     /// `expected_version` to chain patches without re-reading.
     #[serde(default)]
-    pub version: String,    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
+    pub version: String,
+    /// Managed `<!-- softfig:… -->` regions (by tag) the daemon re-derived
     /// under this write, so the bytes on disk differ from what the caller
     /// wrote in exactly these regions. `version` already hashes the on-disk
     /// bytes; a caller holding its own copy of the file re-reads before its
@@ -1466,7 +1478,6 @@ pub struct BatchReply {
     /// multi-op change to one file lists it once).
     pub paths: Vec<String>,
 }
-
 
 /// `growlight_queue() -> {rows}` (020 slice 002, finding #5). The default
 /// backlog queue parsed daemon-side with the authoritative table parser that
@@ -3061,6 +3072,62 @@ pub struct GrowlightInitReply {
     /// False on a fully-idempotent re-run (nothing changed, no commit).
     pub committed: bool,
     /// The resulting commit hash, or the current tip if nothing changed.
+    pub hash: String,
+}
+
+/// `agents_scaffold({check}) -> {files, unexpected, config_warning, committed,
+/// hash}` (see [`op::AGENTS_SCAFFOLD`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentsScaffoldArgs {
+    /// Compare only; write nothing and make no commit.
+    #[serde(default)]
+    pub check: bool,
+}
+
+/// How a scaffold-owned garden file stood against its fresh render, before
+/// this call wrote anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScaffoldFileState {
+    /// Byte-identical to the render.
+    Current,
+    /// Absent from the garden.
+    Missing,
+    /// Present with other bytes: a hand edit, or a build older or newer than
+    /// this one.
+    Drifted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentsScaffoldFile {
+    /// Garden-relative path.
+    pub path: String,
+    pub state: ScaffoldFileState,
+    /// Whether this call wrote it (never under `check`).
+    pub written: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentsScaffoldReply {
+    /// Every scaffold-owned garden file, in render order.
+    pub files: Vec<AgentsScaffoldFile>,
+    /// Agent-config entries at the garden root the scaffold did not write and
+    /// never would (`.opencode/`, `opencode.jsonc`, `.claude/`, `.mcp.json`):
+    /// each can start code in a session opened there. Reported, not removed.
+    #[serde(default)]
+    pub unexpected: Vec<String>,
+    /// Set when `config/growlight.toml`'s `[depth]` table didn't parse; the
+    /// render then used the compiled defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_warning: Option<String>,
+    /// Set when the `[depth]` switches would turn opencode's automatic
+    /// compaction off but this device has no current depth plugin to enforce
+    /// the stop, so the garden `opencode.json` left it on (review 064 D10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_note: Option<String>,
+    /// False under `check` and when nothing differed.
+    pub committed: bool,
+    /// The new commit, or the current tip when nothing was written.
     pub hash: String,
 }
 

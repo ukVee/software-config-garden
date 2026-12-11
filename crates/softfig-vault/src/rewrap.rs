@@ -37,7 +37,7 @@
 use crate::error::{Result, VaultError};
 use crate::escrow;
 use crate::kek::{self, WrappingParams};
-use crate::params::{aad, Argon2Params, OWASP_BASELINE};
+use crate::params::{Argon2Params, OWASP_BASELINE, aad};
 use crate::recovery_policy::{RecoveryPath, Wrappings};
 use crate::storage::{self, VaultPaths};
 use crate::wrappings;
@@ -131,13 +131,14 @@ fn legacy_doors(paths: &VaultPaths) -> Vec<RecoveryPath> {
     let wrappings = Wrappings::read(paths);
     let mut out = Vec::new();
     if wrappings.contains(RecoveryPath::Phrase)
-        && let Ok(bytes) = std::fs::read(paths.kek_recovery()) {
-            // `params.toml` is the fallback either way; only `embedded` is
-            // being asked about here, so the fallback value is irrelevant.
-            if !kek::wrapping_params(&bytes, &OWASP_BASELINE).embedded {
-                out.push(RecoveryPath::Phrase);
-            }
+        && let Ok(bytes) = std::fs::read(paths.kek_recovery())
+    {
+        // `params.toml` is the fallback either way; only `embedded` is
+        // being asked about here, so the fallback value is irrelevant.
+        if !kek::wrapping_params(&bytes, &OWASP_BASELINE).embedded {
+            out.push(RecoveryPath::Phrase);
         }
+    }
     out
 }
 
@@ -155,7 +156,8 @@ pub fn apply(
     new_passphrase: Option<&[u8]>,
 ) -> Result<()> {
     let fresh = self::plan(paths, plan.target, plan.is_downgrade)?;
-    if fresh.current.params != plan.current.params || fresh.current.embedded != plan.current.embedded
+    if fresh.current.params != plan.current.params
+        || fresh.current.embedded != plan.current.embedded
     {
         return Err(VaultError::Malformed(
             "k.self changed between planning and applying the rewrap",
@@ -298,7 +300,6 @@ mod tests {
 
     const TEST_PASSPHRASE: &[u8] = b"correct horse battery staple";
 
-
     #[test]
     fn the_rescale_is_linear_between_the_bounds() {
         // 128 MiB measured at 500 ms, targeting 1000 ms -> 256 MiB.
@@ -322,7 +323,10 @@ mod tests {
     #[test]
     fn an_unmeasurably_fast_probe_jumps_rather_than_dividing_by_zero() {
         assert_eq!(next_m_cost(65536, 0, 1000), 65536 * 8);
-        assert_eq!(next_m_cost(MAX_CALIBRATED_M_COST, 0, 1000), MAX_CALIBRATED_M_COST);
+        assert_eq!(
+            next_m_cost(MAX_CALIBRATED_M_COST, 0, 1000),
+            MAX_CALIBRATED_M_COST
+        );
     }
 
     #[test]
@@ -378,7 +382,9 @@ mod tests {
         apply(&paths, &plan, TEST_PASSPHRASE, None).expect("rewrap");
 
         // The self door opens at the NEW cost...
-        vault.unlock(TEST_PASSPHRASE).expect("self door still opens");
+        vault
+            .unlock(TEST_PASSPHRASE)
+            .expect("self door still opens");
         // ...the phrase door opens at the OLD cost, from params.toml...
         vault
             .unlock_with_recovery(&tmp.phrase)
@@ -495,8 +501,16 @@ mod tests {
         let (tmp, vault) = vault_with_v1_doors();
         let paths = vault.paths().clone();
 
-        let plan_before = plan(&paths, Argon2Params { m_cost: 64, t_cost: 3, p_cost: 1 }, true)
-            .expect("plan");
+        let plan_before = plan(
+            &paths,
+            Argon2Params {
+                m_cost: 64,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            true,
+        )
+        .expect("plan");
         assert!(
             !plan_before.invalidates_escrow_proof,
             "nothing has been proved yet"
@@ -522,8 +536,16 @@ mod tests {
         )
         .expect("record");
 
-        let plan_after = plan(&paths, Argon2Params { m_cost: 64, t_cost: 3, p_cost: 1 }, true)
-            .expect("plan");
+        let plan_after = plan(
+            &paths,
+            Argon2Params {
+                m_cost: 64,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            true,
+        )
+        .expect("plan");
         assert!(plan_after.invalidates_escrow_proof);
 
         // And the proof really does stop counting once the rewrap lands, which
@@ -568,23 +590,15 @@ mod tests {
         // `init` writes v2 now, so wind both doors back to v1 to reproduce a
         // vault created before this slice.
         for (path, secret, purpose) in [
-            (
-                paths.kek_self(),
-                TEST_PASSPHRASE.to_vec(),
-                aad::KEK_SELF,
-            ),
+            (paths.kek_self(), TEST_PASSPHRASE.to_vec(), aad::KEK_SELF),
             (
                 paths.kek_recovery(),
                 phrase.as_passphrase_bytes().to_vec(),
                 aad::KEK_RECOVERY,
             ),
         ] {
-            let blob = kek::wrap_kek_under_passphrase_v1(
-                &secret,
-                &session.kek,
-                &params.argon2,
-                purpose,
-            );
+            let blob =
+                kek::wrap_kek_under_passphrase_v1(&secret, &session.kek, &params.argon2, purpose);
             std::fs::write(path, blob).expect("write v1 door");
         }
         drop(session);

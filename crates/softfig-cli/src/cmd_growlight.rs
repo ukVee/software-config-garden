@@ -22,26 +22,29 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use softfig_ipc::{
-    ClientError, ErrorKind, NoRuntimeDir, Request, growlightd_runtime_socket_path, runtime_socket_path,
+    ClientError, ErrorKind, NoRuntimeDir, Request,
+    backlog_doc::BACKLOG_DOC,
     baton::parse_baton,
     claude_profiles,
+    depth::{DepthConfig, Harness, Switches},
     growlightd::{
         self, AgentDeltaKind, BuildCapsSummary, Event, FleetStatusReply, ForceStopArgs,
         PausedReply, QueueShowEntry, QueueShowReply, ResumeItemArgs, ResumeItemReply,
         SetResourcesArgs, SetResourcesReply, StopLevel, StopReply,
     },
-    backlog_doc::BACKLOG_DOC,
-    queue_v2::{migrate, Entry, EntryKind, Lane as QueueLane, QueueToml, SliceStatus, QUEUE_FILE},
+    growlightd_runtime_socket_path,
+    queue_v2::{Entry, EntryKind, Lane as QueueLane, QUEUE_FILE, QueueToml, SliceStatus, migrate},
+    runtime_socket_path,
     verbs::{
         GrowlightInitArgs, GrowlightInitReply, ListReportsArgs, ListReportsReply, PostMessageArgs,
         PostMessageReply, QueueAddEntryReply, QueueAddProjectReply, QueueDropReply, QueueMoveSpec,
         QueueStatusArg, QueueUpdateEntryReply, QueueV2MigrateApplyArgs, QueueV2MigrateApplyReply,
-        ReadFileArgs, ReadFileReply, ReportRow,
-        SliceInsertReply, SliceUpdateReply, StatusReply, op,
+        ReadFileArgs, ReadFileReply, ReportRow, SliceInsertReply, SliceUpdateReply, StatusReply,
+        op,
     },
 };
 
-use softfig_growlightd_client::{decode_frame, Frame};
+use softfig_growlightd_client::{Frame, decode_frame};
 
 use crate::cmd_daemon::try_daemon_call;
 use crate::growlight_backend::{
@@ -571,6 +574,28 @@ fn start(args: StartArgs) -> Result<()> {
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         &home_dir()?,
     );
+    // The garden's `[depth]` switches for this model (spec-depth §8b). A table
+    // that doesn't parse falls back to the compiled defaults, which carry every
+    // guard, and says so.
+    let depth = DepthConfig::load(&garden_root).unwrap_or_else(|e| {
+        eprintln!("warning: {e}; the opencode config uses the compiled [depth] defaults");
+        DepthConfig::default()
+    });
+    let switches = depth
+        .resolve(Harness::Opencode, Some(choice.opencode_model()))
+        .switches;
+    // review 064 D10: the config turns opencode's automatic compaction off only
+    // where this device's depth plugin — the thing that enforces the stop — is
+    // installed and current; without it compaction is the only net.
+    let guard_current = softfig_ipc::agents::opencode_config_dir().is_some_and(|dir| {
+        softfig_ipc::agents::plugin_installed_current(&dir, &garden_root, &softfig_bin_path())
+    });
+    if backend == Backend::Opencode
+        && !guard_current
+        && softfig_ipc::agents::compaction(&switches, true).is_some()
+    {
+        eprintln!("warning: {}", softfig_ipc::agents::COMPACTION_LEFT_ON);
+    }
     let opencode_cfg = opencode_context(&garden_root, &claude_projects).and_then(|context| {
         opencode_config(&OpencodeConfigInputs {
             agent_name: AGENT_NAME,
@@ -583,6 +608,8 @@ fn start(args: StartArgs) -> Result<()> {
             opencode_data: &opencode_data,
             model: choice.opencode_model(),
             variant: choice.variant.as_deref(),
+            switches: &switches,
+            guard_current,
         })
     });
     match backend {
@@ -647,6 +674,18 @@ fn start(args: StartArgs) -> Result<()> {
         println!("\n{}", no_launch_hint(&choice, &launch));
         return Ok(());
     }
+    // Launch-time guard verification (review 064 D3): the installed opencode
+    // plugin and the garden `opencode.json`, byte-compared against a fresh render.
+    // A tampered or absent guard refuses to launch (naming `softfig agents
+    // scaffold`) — spec-depth §8a's mitigation for a shell-capable session that
+    // wrote the mount directly. The garden `opencode.json` is model-independent,
+    // so the guard compares the no-model opencode switches (what the scaffold
+    // wrote), not this launch's `[depth.model."…"]` layer.
+    verify_guard(
+        &garden_root,
+        &softfig_bin_path(),
+        &depth.resolve(Harness::Opencode, None).switches,
+    )?;
     launch_agent(&choice, &launch)
 }
 
@@ -661,7 +700,7 @@ fn start(args: StartArgs) -> Result<()> {
 /// missing item, an unprobeable repo or a `git` failure is `None`, never a
 /// launch failure.
 fn boot_dirty_check(garden_root: &Path, baton_path: &Path, seeded: bool) -> Option<String> {
-    use softfig_ipc::item_repo::{boot_signal, probe, Handoff};
+    use softfig_ipc::item_repo::{Handoff, boot_signal, probe};
     let view = parse_baton(&fs::read_to_string(baton_path).ok()?);
     let item = view.item.as_deref()?;
     let repo = baton_item_repo(garden_root, item)?;
@@ -682,7 +721,7 @@ fn boot_dirty_check(garden_root: &Path, baton_path: &Path, seeded: bool) -> Opti
 /// named queues (psy, fid, irface, roadeye), whose items rarely carry
 /// `> Worktree:`.
 fn baton_item_repo(garden_root: &Path, item: &str) -> Option<PathBuf> {
-    use softfig_ipc::backlog_doc::{queue_of, BACKLOG_DOC, DEFAULT_QUEUE};
+    use softfig_ipc::backlog_doc::{BACKLOG_DOC, DEFAULT_QUEUE, queue_of};
     let backlog = fs::read_to_string(garden_root.join(BACKLOG_DOC)).ok();
     let queue = backlog
         .as_deref()
@@ -702,11 +741,14 @@ fn baton_item_repo(garden_root: &Path, item: &str) -> Option<PathBuf> {
 /// ([`unreadable_metadata`](softfig_ipc::item_meta::unreadable_metadata), G74-4)
 /// is an `Err`, and the caller gives no repo signal rather than a registry guess.
 fn item_own_doc(garden_root: &Path, item: &str) -> Result<Option<String>, String> {
-    use softfig_ipc::backlog_doc::{is_task_id, MILESTONES_DIR, TASKS_DIR};
+    use softfig_ipc::backlog_doc::{MILESTONES_DIR, TASKS_DIR, is_task_id};
     let path = if is_task_id(item) {
         let tasks = garden_root.join(TASKS_DIR);
         let names: Vec<String> = match fs::read_dir(&tasks) {
-            Ok(dir) => dir.flatten().filter_map(|e| e.file_name().into_string().ok()).collect(),
+            Ok(dir) => dir
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect(),
             Err(_) => return Ok(None),
         };
         match softfig_ipc::model_choice::unique_numbered(names.iter().map(String::as_str), item)? {
@@ -714,9 +756,14 @@ fn item_own_doc(garden_root: &Path, item: &str) -> Result<Option<String>, String
             None => return Ok(None),
         }
     } else {
-        garden_root.join(MILESTONES_DIR).join(item).join("CLAUDE.md")
+        garden_root
+            .join(MILESTONES_DIR)
+            .join(item)
+            .join("CLAUDE.md")
     };
-    let Ok(doc) = fs::read_to_string(path) else { return Ok(None) };
+    let Ok(doc) = fs::read_to_string(path) else {
+        return Ok(None);
+    };
     match softfig_ipc::item_meta::unreadable_metadata(&doc) {
         Some(why) => Err(why.to_string()),
         None => Ok(Some(doc)),
@@ -732,12 +779,13 @@ fn resolve_launch_slot(store: Option<&Path>, profile: Option<&str>) -> Result<La
     let (name, dir) = match (store, profile) {
         (Some(store), Some(slot)) => (slot.to_string(), claude_profiles::launch_slot(store, slot)?),
         (Some(store), None) => claude_profiles::launch_active(store)?,
-        (None, None | Some(claude_profiles::HOME_SLOT)) => {
-            (claude_profiles::HOME_SLOT.to_string(), claude_profiles::SlotDir::Home)
-        }
-        (None, Some(slot)) => bail!(
-            "claude-login slot {slot:?}: no slot store can be named (is $HOME set?)"
+        (None, None | Some(claude_profiles::HOME_SLOT)) => (
+            claude_profiles::HOME_SLOT.to_string(),
+            claude_profiles::SlotDir::Home,
         ),
+        (None, Some(slot)) => {
+            bail!("claude-login slot {slot:?}: no slot store can be named (is $HOME set?)")
+        }
     };
     Ok(LaunchSlot { name, dir })
 }
@@ -1000,10 +1048,7 @@ fn picker_fixed_choice(input: &str, extras: &[String]) -> Result<Option<ModelSpe
 /// a stale user file must never block the launch picker. An entry that duplicates
 /// a built-in alias (`opus`/`sonnet`/`haiku`/`fable`) is dropped — the alias
 /// already has a numbered row.
-fn claude_picker_extras(
-    claude_json: Option<&Path>,
-    growlight_toml: Option<&Path>,
-) -> Vec<String> {
+fn claude_picker_extras(claude_json: Option<&Path>, growlight_toml: Option<&Path>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Some(path) = claude_json {
         out.extend(read_claude_json_models(path));
@@ -1129,20 +1174,20 @@ fn declared_model(garden_root: &Path, baton_path: &Path) -> ModelChoice {
     let candidates = match item_doc_candidates(garden_root, item, view.slice.as_deref()) {
         Ok(candidates) => candidates,
         Err(e) => {
-            println!("growlight decides: {DEFAULT_OPENCODE_MODEL} — ignoring the declarations: {e}");
+            println!(
+                "growlight decides: {DEFAULT_OPENCODE_MODEL} — ignoring the declarations: {e}"
+            );
             return default();
         }
     };
-    let docs = candidates
-        .into_iter()
-        .map(|doc_path| {
-            let label = doc_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| item.to_string());
-            let content = fs::read_to_string(&doc_path).ok();
-            (label, content)
-        });
+    let docs = candidates.into_iter().map(|doc_path| {
+        let label = doc_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| item.to_string());
+        let content = fs::read_to_string(&doc_path).ok();
+        (label, content)
+    });
     match resolve_item_models(docs) {
         Ok(Some(resolved)) => {
             println!(
@@ -1154,7 +1199,9 @@ fn declared_model(garden_root: &Path, baton_path: &Path) -> ModelChoice {
             resolved.list.first().clone()
         }
         Ok(None) => {
-            println!("growlight decides: {DEFAULT_OPENCODE_MODEL} (no `> Model:` declared by {item})");
+            println!(
+                "growlight decides: {DEFAULT_OPENCODE_MODEL} (no `> Model:` declared by {item})"
+            );
             default()
         }
         Err(e) => {
@@ -1164,11 +1211,27 @@ fn declared_model(garden_root: &Path, baton_path: &Path) -> ModelChoice {
     }
 }
 
+/// The garden root, canonicalised once: a relative spelling is refused (it
+/// would disable the guard by string comparison) and the symlinks + trailing
+/// separators are resolved, so the opencode plugin, the Claude hooks and every
+/// inject path name the same root (review 064 D5).
+fn canonicalize_garden_root(root: PathBuf) -> Result<PathBuf> {
+    if !root.is_absolute() {
+        bail!(
+            "--garden-root must be absolute (got {}): a relative root disables the depth guard",
+            root.display()
+        );
+    }
+    fs::canonicalize(&root)
+        .with_context(|| format!("canonicalise the garden root {}", root.display()))
+}
+
 /// Ask the daemon where the garden is mounted (so injection paths are derived,
-/// never literal — spec §3/§12). `--garden-root` bypasses the query.
+/// never literal — spec §3/§12). `--garden-root` bypasses the query. Either
+/// way the result is canonicalised ([`canonicalize_garden_root`]).
 pub(crate) fn resolve_garden_root(socket: &Path, override_: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = override_ {
-        return Ok(p);
+        return canonicalize_garden_root(p);
     }
     match try_daemon_call(socket, op::STATUS, serde_json::Value::Null) {
         Ok(Some(value)) => {
@@ -1180,7 +1243,7 @@ pub(crate) fn resolve_garden_root(socket: &Path, override_: Option<PathBuf>) -> 
                     reply.state
                 ));
             }
-            Ok(PathBuf::from(reply.garden_root))
+            canonicalize_garden_root(PathBuf::from(reply.garden_root))
         }
         Ok(None) => Err(anyhow!(
             "no daemon at {} — the garden must be unlocked and mounted to launch the loop \
@@ -1205,6 +1268,33 @@ fn banner_model_tail(choice: &ModelChoice) -> String {
     } else {
         format!(" {}", argv.join(" "))
     }
+}
+
+/// Verify the installed depth guard before a launch (review 064 D3): the opencode
+/// plugin and the garden-root `opencode.json`, byte-compared against a fresh
+/// render. Refuses — naming `softfig agents scaffold` — when either is missing or
+/// drifted, so a tampered or absent guard never launches an unguarded session.
+fn verify_guard(garden_root: &Path, softfig_bin: &Path, switches: &Switches) -> Result<()> {
+    let drifted = softfig_ipc::agents::guard_check(garden_root, softfig_bin, switches);
+    refuse_guard(&drifted)
+}
+
+/// The refusal for a non-empty drifted-path list (review 064 D3); `Ok` when
+/// empty. Factored pure so the launch path's refusal can be asserted without a
+/// daemon or a real opencode.
+fn refuse_guard(drifted: &[PathBuf]) -> Result<()> {
+    if drifted.is_empty() {
+        return Ok(());
+    }
+    let list = drifted
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    bail!(
+        "the depth guard is missing or drifted ({list}); run `softfig agents scaffold`, then \
+         start again — refusing to launch an unguarded session"
+    )
 }
 
 fn launch_agent(choice: &ModelChoice, launch: &InteractiveLaunch) -> Result<()> {
@@ -1460,12 +1550,13 @@ fn mcp_json(mcp_bin: &Path) -> String {
 /// path can't be resolved or the sibling is missing.
 fn softfig_mcp_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent() {
-            let sibling = dir.join("softfig-mcp");
-            if sibling.is_file() {
-                return sibling;
-            }
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("softfig-mcp");
+        if sibling.is_file() {
+            return sibling;
         }
+    }
     PathBuf::from("softfig-mcp")
 }
 
@@ -1734,7 +1825,10 @@ fn fetch_queue_view(socket: &Path) -> Result<Option<QueueShowReply>> {
     match try_daemon_call(socket, growlightd::op::QUEUE_SHOW, serde_json::Value::Null) {
         Ok(Some(value)) => Ok(Some(serde_json::from_value(value)?)),
         Ok(None) => Ok(None),
-        Err(ClientError::Daemon { kind: ErrorKind::BadArgs, message }) => {
+        Err(ClientError::Daemon {
+            kind: ErrorKind::BadArgs,
+            message,
+        }) => {
             eprintln!("queue annotations unavailable — growlightd rejected queue show ({message})");
             Ok(None)
         }
@@ -1760,11 +1854,20 @@ fn print_fleet_status(r: &FleetStatusReply) {
     println!("protocol      v{}", r.protocol_version);
     println!(
         "binary        {}",
-        r.binary_version.as_deref().unwrap_or("(not reported: predates version stamping)")
+        r.binary_version
+            .as_deref()
+            .unwrap_or("(not reported: predates version stamping)")
     );
     // The config-level arm/disarm gate (`config/growlight.toml fleet_enabled`),
     // distinct from `paused` (the runtime admission gate over an armed fleet).
-    println!("fleet         {}", if r.fleet_enabled { "enabled" } else { "disabled" });
+    println!(
+        "fleet         {}",
+        if r.fleet_enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
     if let Some(line) = queue_switch_line(r) {
         println!("{line}");
     }
@@ -1827,7 +1930,13 @@ fn agent_row(a: &growlightd::AgentSummary) -> String {
         .as_deref()
         .map(|p| format!("profile={p}"))
         .unwrap_or_default();
-    format!("  {:<16} {:<12} {:<16} {}", a.id, a.status, profile, agent_accounting(a))
+    format!(
+        "  {:<16} {:<12} {:<16} {}",
+        a.id,
+        a.status,
+        profile,
+        agent_accounting(a)
+    )
 }
 
 /// The accounting half of an `agents:` row: which backend serves the member and —
@@ -1880,9 +1989,15 @@ fn client_resume(args: ResumeArgs) -> Result<()> {
                 })?,
             )?;
             if reply.resumed {
-                println!("resumed {} in queue {} (blocked → queued)", reply.item, reply.queue);
+                println!(
+                    "resumed {} in queue {} (blocked → queued)",
+                    reply.item, reply.queue
+                );
             } else {
-                println!("{} is already queued in queue {} — nothing to do", reply.item, reply.queue);
+                println!(
+                    "{} is already queued in queue {} — nothing to do",
+                    reply.item, reply.queue
+                );
             }
             Ok(())
         }
@@ -2000,11 +2115,18 @@ fn render_schedule(s: Option<&growlightd::ScheduleSummary>, now: i64) -> String 
         out += &format!("  waiting       {item}\n");
     }
     for r in &s.reserve {
-        let used = r.used_7d_pct.map_or_else(|| "unknown".to_string(), |p| format!("{p}%"));
+        let used = r
+            .used_7d_pct
+            .map_or_else(|| "unknown".to_string(), |p| format!("{p}%"));
         let state = if r.held { "held" } else { "clear" };
         let resets = r
             .resets_at
-            .map(|at| format!(", resets in {}", softfig_ipc::human_age_secs(at.saturating_sub(now).max(0) as u64)))
+            .map(|at| {
+                format!(
+                    ", resets in {}",
+                    softfig_ipc::human_age_secs(at.saturating_sub(now).max(0) as u64)
+                )
+            })
             .unwrap_or_default();
         out += &format!(
             "  reserve       {:<16} keep {}% · 7d used {used} · {state}{resets}\n",
@@ -2012,26 +2134,41 @@ fn render_schedule(s: Option<&growlightd::ScheduleSummary>, now: i64) -> String 
         );
     }
     for p in &s.projection {
-        out += &format!("  projection    {:<16} {:<12} {}\n", p.slot, projection_label(p), projection_eta(p, now));
+        out += &format!(
+            "  projection    {:<16} {:<12} {}\n",
+            p.slot,
+            projection_label(p),
+            projection_eta(p, now)
+        );
     }
     out
 }
 
 /// Which cap a projection row runs to: `5h`, `7d`, or `reserve 80%`.
 fn projection_label(p: &growlightd::PoolProjection) -> String {
-    if p.window == "reserve" { format!("reserve {}%", p.target_pct) } else { p.window.clone() }
+    if p.window == "reserve" {
+        format!("reserve {}%", p.target_pct)
+    } else {
+        p.window.clone()
+    }
 }
 
 /// A projection row's range, relative to `now` (§3.11): never a point.
 fn projection_eta(p: &growlightd::PoolProjection, now: i64) -> String {
     let until = |at: i64| softfig_ipc::human_age_secs(at.saturating_sub(now).max(0) as u64);
-    let resets = p.resets_at.map(|at| format!(", resets in {}", until(at))).unwrap_or_default();
+    let resets = p
+        .resets_at
+        .map(|at| format!(", resets in {}", until(at)))
+        .unwrap_or_default();
     match (p.cap_at_earliest, p.cap_at_latest) {
         (Some(e), Some(l)) => match (until(e), until(l)) {
             (e, l) if e == l => format!("cap in ~{e}{resets}"),
             (e, l) => format!("cap in {e}–{l}{resets}"),
         },
-        (Some(e), None) => format!("cap in {} at the earliest, or resets first{resets}", until(e)),
+        (Some(e), None) => format!(
+            "cap in {} at the earliest, or resets first{resets}",
+            until(e)
+        ),
         (None, _) if p.resets_first => format!("resets first{resets}"),
         (None, _) => "unknown".to_string(),
     }
@@ -2094,8 +2231,11 @@ fn client_stop(args: StopArgs) -> Result<()> {
         agent: args.agent,
         level: args.level.into(),
     };
-    let reply: StopReply =
-        growlight_call(&socket, growlightd::op::FORCE_STOP, serde_json::to_value(force)?)?;
+    let reply: StopReply = growlight_call(
+        &socket,
+        growlightd::op::FORCE_STOP,
+        serde_json::to_value(force)?,
+    )?;
     // For an immediate hard-kill, report whether a live agent was actually
     // terminated (`performed`) — a no-op kill (nothing running behind the id) must
     // NOT read as success (the audit-005 false-success fix). A boundary stop only
@@ -2146,7 +2286,10 @@ fn client_watch(args: ClientArgs) -> Result<()> {
         }
     })?;
     send_subscribe(&mut stream)?;
-    eprintln!("watching growlightd at {} — Ctrl-C to stop", socket.display());
+    eprintln!(
+        "watching growlightd at {} — Ctrl-C to stop",
+        socket.display()
+    );
     let mut reader = BufReader::new(stream);
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -2270,11 +2413,14 @@ fn client_say(args: SayArgs) -> Result<()> {
 
 fn client_reports(args: ReportsArgs) -> Result<()> {
     let socket = args.socket.map_or_else(runtime_socket_path, Ok)?;
-    let req = ListReportsArgs { tags: args.tags.clone() };
+    let req = ListReportsArgs {
+        tags: args.tags.clone(),
+    };
     match try_daemon_call(&socket, op::LIST_REPORTS, serde_json::to_value(req)?) {
         Ok(Some(value)) => {
             let reply: ListReportsReply = serde_json::from_value(value)?;
-            let shown = unresolved_unless_all(reply.reports, args.all || has_status_tag(&args.tags));
+            let shown =
+                unresolved_unless_all(reply.reports, args.all || has_status_tag(&args.tags));
             if shown.is_empty() {
                 println!("no matching reports");
             }
@@ -2296,7 +2442,8 @@ fn client_reports(args: ReportsArgs) -> Result<()> {
 
 /// Whether the caller already filtered on status (then `--all` is implied).
 fn has_status_tag(tags: &[String]) -> bool {
-    tags.iter().any(|t| t.trim().to_ascii_lowercase().starts_with("status:"))
+    tags.iter()
+        .any(|t| t.trim().to_ascii_lowercase().starts_with("status:"))
 }
 
 /// Drop closed reports (`resolved` / `wontfix` / `duplicate`) unless `all`.
@@ -2458,7 +2605,12 @@ pub struct QueueMigrateArgs {
     /// With `--dry-run`: ask git for every open `stack_base` call and write
     /// the answers to OUT as an answers file you review, edit, and pass back
     /// as `--answers`. Nothing applies it by itself. An existing OUT is refused.
-    #[arg(long, value_name = "OUT", requires = "dry_run", conflicts_with = "apply")]
+    #[arg(
+        long,
+        value_name = "OUT",
+        requires = "dry_run",
+        conflicts_with = "apply"
+    )]
     pub stack_answers: Option<PathBuf>,
     /// The growlight runtime dir the batons live in. Defaults to
     /// `$XDG_CONFIG_HOME/softfig/growlight`.
@@ -2919,7 +3071,9 @@ fn queue_show(socket: &Path, growlightd_socket: &Path) -> Result<()> {
         Ok(Some(value)) => {
             let reply: ReadFileReply = serde_json::from_value(value)?;
             let queue = QueueToml::parse(&reply.content).map_err(|e| {
-                anyhow!("{QUEUE_FILE} does not parse ({e}) — keeperd writes it, so this is corruption")
+                anyhow!(
+                    "{QUEUE_FILE} does not parse ({e}) — keeperd writes it, so this is corruption"
+                )
             })?;
             print!("{}", render_queue_show(&queue));
             // The live git-stack + session annotations (queue-v2-git slice
@@ -2937,7 +3091,10 @@ fn queue_show(socket: &Path, growlightd_socket: &Path) -> Result<()> {
         }
         // §3.4: the view renders only when the TOML file exists. A missing
         // file is the expected fresh-garden state, not an error.
-        Err(ClientError::Daemon { kind: ErrorKind::NotFound, .. }) => {
+        Err(ClientError::Daemon {
+            kind: ErrorKind::NotFound,
+            ..
+        }) => {
             println!("{}", queue_empty_line());
             Ok(())
         }
@@ -2966,8 +3123,11 @@ fn queue_pick(socket: &Path, member: Option<&str>) -> Result<()> {
     let args = growlightd::QueuePickArgs {
         member: member.map(str::to_string),
     };
-    let reply: growlightd::QueuePickReply =
-        growlight_call(socket, growlightd::op::QUEUE_PICK, serde_json::to_value(args)?)?;
+    let reply: growlightd::QueuePickReply = growlight_call(
+        socket,
+        growlightd::op::QUEUE_PICK,
+        serde_json::to_value(args)?,
+    )?;
     print!("{}", render_queue_pick(&reply));
     Ok(())
 }
@@ -2978,8 +3138,8 @@ fn queue_migrate(socket: &Path, args: QueueMigrateArgs) -> Result<()> {
     let runtime = runtime_dir(args.config_dir)?;
     let answers = match &args.answers {
         Some(path) => {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("reading {}", path.display()))?;
+            let text =
+                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
             toml::from_str::<migrate::Answers>(&text)
                 .with_context(|| format!("parsing {}", path.display()))?
         }
@@ -2990,7 +3150,9 @@ fn queue_migrate(socket: &Path, args: QueueMigrateArgs) -> Result<()> {
         },
     };
     if args.apply {
-        let expect = args.expect.ok_or_else(|| anyhow!("--apply needs --expect"))?;
+        let expect = args
+            .expect
+            .ok_or_else(|| anyhow!("--apply needs --expect"))?;
         return queue_migrate_apply(socket, &runtime, answers, expect);
     }
     let garden = match args.garden {
@@ -3023,7 +3185,12 @@ fn queue_migrate(socket: &Path, args: QueueMigrateArgs) -> Result<()> {
             .write(true)
             .create_new(true)
             .open(out)
-            .with_context(|| format!("creating {} (an existing file is never overwritten)", out.display()))?;
+            .with_context(|| {
+                format!(
+                    "creating {} (an existing file is never overwritten)",
+                    out.display()
+                )
+            })?;
         file.write_all(render_stack_answers(&lines, &version).as_bytes())
             .with_context(|| format!("writing {}", out.display()))?;
         let count = |f: fn(&StackAnswer) -> bool| lines.iter().filter(|(_, a)| f(a)).count();
@@ -3047,7 +3214,11 @@ const STACK_ANSWER_GIT_BUDGET: std::time::Duration = std::time::Duration::from_s
 enum StackAnswer {
     /// The branch is live and unmerged: `base` is its merge-base with the
     /// parent's branch, else with `main`.
-    Known { parent: String, base: String, why: String },
+    Known {
+        parent: String,
+        base: String,
+        why: String,
+    },
     /// The branch is gone or merged into `main`: the explicit unknown base.
     Unknown { parent: String, why: String },
     /// Git can't settle it here; the call stays open.
@@ -3056,56 +3227,89 @@ enum StackAnswer {
 
 /// Ask git about `q` in the project's repo, read-only. A repo that is remote,
 /// ambiguous or unreadable leaves the call open, never guessed.
-fn stack_base_from_git(q: &migrate::StackBaseQuestion, home: Option<&Path>, user: Option<&str>) -> StackAnswer {
+fn stack_base_from_git(
+    q: &migrate::StackBaseQuestion,
+    home: Option<&Path>,
+    user: Option<&str>,
+) -> StackAnswer {
     use softfig_ipc::queue_v2::RepoLocality;
     if let Some(named) = &q.stray_parent {
-        return StackAnswer::Open { why: format!("the prose names parent `{named}`, which is no other item") };
+        return StackAnswer::Open {
+            why: format!("the prose names parent `{named}`, which is no other item"),
+        };
     }
     if q.repo.trim().is_empty() {
-        return StackAnswer::Open { why: "the project has no repo yet; settle its `project_repo` call and re-run".into() };
+        return StackAnswer::Open {
+            why: "the project has no repo yet; settle its `project_repo` call and re-run".into(),
+        };
     }
     let repo = match RepoLocality::of(&q.repo, user) {
         RepoLocality::Local => softfig_ipc::item_repo::expand_home(q.repo.trim(), home, user),
         RepoLocality::Remote => {
-            return StackAnswer::Open { why: format!("repo `{}` is on another machine; answer it there", q.repo) };
+            return StackAnswer::Open {
+                why: format!("repo `{}` is on another machine; answer it there", q.repo),
+            };
         }
         RepoLocality::Ambiguous => None,
     };
     let Some(repo) = repo else {
-        return StackAnswer::Open { why: format!("repo `{}` is not a local path here", q.repo) };
+        return StackAnswer::Open {
+            why: format!("repo `{}` is not a local path here", q.repo),
+        };
     };
     let git = softfig_growlightd::git_stack::Git::new(repo)
         .with_deadline(std::time::Instant::now() + STACK_ANSWER_GIT_BUDGET);
-    stack_base_git(&git, q).unwrap_or_else(|e| StackAnswer::Open { why: format!("git can't read the repo ({e})") })
+    stack_base_git(&git, q).unwrap_or_else(|e| StackAnswer::Open {
+        why: format!("git can't read the repo ({e})"),
+    })
 }
 
 fn stack_base_git(
     git: &softfig_growlightd::git_stack::Git,
     q: &migrate::StackBaseQuestion,
 ) -> Result<StackAnswer, softfig_growlightd::git_stack::GitError> {
-    let parent = q.parent.as_ref().map_or("", |(id, _)| id.as_str()).to_string();
+    let parent = q
+        .parent
+        .as_ref()
+        .map_or("", |(id, _)| id.as_str())
+        .to_string();
     let (branch, main) = (q.branch.as_str(), q.main.as_str());
     if !git.branch_exists(main)? {
-        return Ok(StackAnswer::Open { why: format!("the repo has no `{main}` branch") });
+        return Ok(StackAnswer::Open {
+            why: format!("the repo has no `{main}` branch"),
+        });
     }
     if !git.branch_exists(branch)? {
         // A missing branch says nothing about a name the owner hasn't settled.
         if q.branch_open {
             return Ok(StackAnswer::Open {
-                why: format!("`{branch}` is not in the repo, and it is only the open `branch:{}` call's proposal; settle that and re-run", q.id),
+                why: format!(
+                    "`{branch}` is not in the repo, and it is only the open `branch:{}` call's proposal; settle that and re-run",
+                    q.id
+                ),
             });
         }
-        return Ok(StackAnswer::Unknown { parent, why: format!("`{branch}` is gone") });
+        return Ok(StackAnswer::Unknown {
+            parent,
+            why: format!("`{branch}` is gone"),
+        });
     }
     if git.is_ancestor(branch, main)? {
-        return Ok(StackAnswer::Unknown { parent, why: format!("`{branch}` is merged into `{main}`") });
+        return Ok(StackAnswer::Unknown {
+            parent,
+            why: format!("`{branch}` is merged into `{main}`"),
+        });
     }
     let onto = match &q.parent {
         Some((_, theirs)) if !theirs.is_empty() && git.branch_exists(theirs)? => theirs.as_str(),
         _ => main,
     };
     let base = git.merge_base(branch, onto)?;
-    Ok(StackAnswer::Known { parent, base, why: format!("merge-base of `{branch}` and `{onto}`") })
+    Ok(StackAnswer::Known {
+        parent,
+        base,
+        why: format!("merge-base of `{branch}` and `{onto}`"),
+    })
 }
 
 /// The `--stack-answers` file: an answers file (`schema`, `[call]`) with one
@@ -3125,9 +3329,17 @@ fn render_stack_answers(lines: &[(String, StackAnswer)], version: &str) -> Strin
     for (id, answer) in lines {
         let key = quote(&format!("stack_base:{id}"));
         let line = match answer {
-            StackAnswer::Known { parent, base, why } => format!("# {why}\n{key} = {}\n", quote(&format!("parent={parent} base={base}"))),
-            StackAnswer::Unknown { parent, why } => format!("# {why}\n{key} = {}\n", quote(&format!("parent={parent} base="))),
-            StackAnswer::Open { why } => format!("# left open: {why}\n# {key} = \"parent= base=\"\n"),
+            StackAnswer::Known { parent, base, why } => format!(
+                "# {why}\n{key} = {}\n",
+                quote(&format!("parent={parent} base={base}"))
+            ),
+            StackAnswer::Unknown { parent, why } => format!(
+                "# {why}\n{key} = {}\n",
+                quote(&format!("parent={parent} base="))
+            ),
+            StackAnswer::Open { why } => {
+                format!("# left open: {why}\n# {key} = \"parent= base=\"\n")
+            }
         };
         out.push_str(&line);
     }
@@ -3145,8 +3357,16 @@ fn queue_migrate_apply(
     expect: String,
 ) -> Result<()> {
     let batons = migrate_batons(runtime)?;
-    let wire = QueueV2MigrateApplyArgs { answers, expect, batons: batons.clone() };
-    let value = queue_call(socket, op::QUEUE_V2_MIGRATE_APPLY, serde_json::to_value(wire)?)?;
+    let wire = QueueV2MigrateApplyArgs {
+        answers,
+        expect,
+        batons: batons.clone(),
+    };
+    let value = queue_call(
+        socket,
+        op::QUEUE_V2_MIGRATE_APPLY,
+        serde_json::to_value(wire)?,
+    )?;
     let reply: QueueV2MigrateApplyReply = serde_json::from_value(value)?;
     println!("queue migrate --apply — commit {}", short_hash(&reply.hash));
     println!(
@@ -3188,7 +3408,10 @@ fn copy_migrated_batons(
                 format!("FAILED, {e:#}")
             }
         };
-        report(format!("  {} -> entries/{}/baton.md: {outcome}", mv.from, mv.entry));
+        report(format!(
+            "  {} -> entries/{}/baton.md: {outcome}",
+            mv.from, mv.entry
+        ));
     }
     if failed.is_empty() {
         return Ok(());
@@ -3217,7 +3440,10 @@ fn copy_migrated_baton(
     mv: &migrate::BatonMove,
 ) -> Result<BatonCopy> {
     let mut parts = Path::new(&mv.entry).components();
-    if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) {
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
         bail!("entry id {:?} is not a single path component", mv.entry);
     }
     let text = sent
@@ -3226,9 +3452,15 @@ fn copy_migrated_baton(
     let dir = entries.join(&mv.entry);
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let target = dir.join("baton.md");
-    let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(BatonCopy::TargetExists),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(BatonCopy::TargetExists);
+        }
         Err(e) => return Err(e).with_context(|| format!("creating {}", target.display())),
     };
     if let Err(e) = file.write_all(text.as_bytes()) {
@@ -3244,7 +3476,11 @@ fn copy_migrated_baton(
 /// `growlight/backlog/` (garden-relative keys), plus the runtime's root
 /// `baton.md` and each `agents/<id>/baton.md` (runtime-relative keys).
 fn migrate_snapshot(garden: &Path, runtime: &Path) -> Result<migrate::LegacyFiles> {
-    fn walk(root: &Path, dir: &Path, into: &mut std::collections::BTreeMap<String, String>) -> Result<()> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        into: &mut std::collections::BTreeMap<String, String>,
+    ) -> Result<()> {
         let entries = fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))?;
         for entry in entries {
             let entry = entry?;
@@ -3254,8 +3490,11 @@ fn migrate_snapshot(garden: &Path, runtime: &Path) -> Result<migrate::LegacyFile
                 walk(root, &path, into)?;
             } else if kind.is_file() && path.extension().is_some_and(|e| e == "md") {
                 let rel = path.strip_prefix(root).expect("walked under root");
-                let key = rel.to_str().ok_or_else(|| anyhow!("non-UTF-8 path {}", path.display()))?;
-                let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+                let key = rel
+                    .to_str()
+                    .ok_or_else(|| anyhow!("non-UTF-8 path {}", path.display()))?;
+                let text = fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
                 into.insert(key.to_string(), text);
             }
         }
@@ -3284,8 +3523,11 @@ fn migrate_batons(runtime: &Path) -> Result<std::collections::BTreeMap<String, S
     for rel in batons {
         let path = runtime.join(&rel);
         if path.is_file() {
-            let key = rel.to_str().ok_or_else(|| anyhow!("non-UTF-8 path {}", path.display()))?;
-            let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            let key = rel
+                .to_str()
+                .ok_or_else(|| anyhow!("non-UTF-8 path {}", path.display()))?;
+            let text =
+                fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             out.insert(key.to_string(), text);
         }
     }
@@ -3315,7 +3557,10 @@ fn render_migrate_dry_run(plan: &migrate::MigrationPlan, version: &str) -> Strin
 
     out.push_str("\nentries (list order):\n");
     for e in &plan.queue.entries {
-        let mut line = format!("  {} {} {} {} {}", e.id, e.kind, e.project, e.lane, e.status);
+        let mut line = format!(
+            "  {} {} {} {} {}",
+            e.id, e.kind, e.project, e.lane, e.status
+        );
         if !e.fleet {
             line.push_str(" fleet=false");
         }
@@ -3335,13 +3580,23 @@ fn render_migrate_dry_run(plan: &migrate::MigrationPlan, version: &str) -> Strin
         out.push('\n');
     }
 
-    out.push_str(&format!("\narchived: {} rows\n", plan.archive.entries.len()));
+    out.push_str(&format!(
+        "\narchived: {} rows\n",
+        plan.archive.entries.len()
+    ));
 
     if !plan.slices.is_empty() {
         out.push_str("\nslices:\n");
         for (id, slices) in &plan.slices {
-            let done = slices.items.iter().filter(|s| s.status == SliceStatus::Done).count();
-            out.push_str(&format!("  {id}: {} items, {done} done\n", slices.items.len()));
+            let done = slices
+                .items
+                .iter()
+                .filter(|s| s.status == SliceStatus::Done)
+                .count();
+            out.push_str(&format!(
+                "  {id}: {} items, {done} done\n",
+                slices.items.len()
+            ));
         }
     }
 
@@ -3394,7 +3649,13 @@ fn hang(text: &str, indent: usize) -> String {
     let pad = " ".repeat(indent);
     text.lines()
         .enumerate()
-        .map(|(i, line)| if i == 0 || line.is_empty() { line.to_string() } else { format!("{pad}{line}") })
+        .map(|(i, line)| {
+            if i == 0 || line.is_empty() {
+                line.to_string()
+            } else {
+                format!("{pad}{line}")
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -3494,7 +3755,11 @@ fn show_lane<'a>(out: &mut String, name: &str, rows: impl Iterator<Item = &'a En
         let status = format!(
             "{}{}",
             e.status,
-            softfig_ipc::queue_v2::hold_annotation(e.fleet, e.not_before.as_deref(), e.auto_restack)
+            softfig_ipc::queue_v2::hold_annotation(
+                e.fleet,
+                e.not_before.as_deref(),
+                e.auto_restack
+            )
         );
         out.push_str(&format!(
             "\n| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
@@ -3575,7 +3840,11 @@ fn lane_rows<'a>(out: &mut String, rows: impl Iterator<Item = &'a QueueShowEntry
 /// so a human who wrote one by habit learns it here. Empty when none disagree.
 /// The doc lines come from growlightd, so a stopped growlightd shows none.
 fn render_doc_hold_warnings(view: &QueueShowReply) -> String {
-    let lines: Vec<String> = view.entries.iter().filter_map(QueueShowEntry::doc_hold_warning).collect();
+    let lines: Vec<String> = view
+        .entries
+        .iter()
+        .filter_map(QueueShowEntry::doc_hold_warning)
+        .collect();
     if lines.is_empty() {
         return String::new();
     }
@@ -3593,14 +3862,21 @@ fn render_annotations(view: &QueueShowReply) -> String {
     }
     for p in &view.projects {
         let kind = if p.local { "local" } else { "remote" };
-        out.push_str(&format!("- {} ({}, main = {}) {}\n", p.name, kind, p.main, p.repo));
+        out.push_str(&format!(
+            "- {} ({}, main = {}) {}\n",
+            p.name, kind, p.main, p.repo
+        ));
         if let Some(reason) = &p.stack_unknown {
             out.push_str(&format!("  (stack unknown — {reason})\n"));
         } else if p.stack.is_empty() {
             out.push_str("  (empty — the next branch cuts from main)\n");
         } else {
             for b in &p.stack {
-                let parent = if b.parent.is_empty() { "main".to_string() } else { b.parent.clone() };
+                let parent = if b.parent.is_empty() {
+                    "main".to_string()
+                } else {
+                    b.parent.clone()
+                };
                 out.push_str(&format!(
                     "  - {}  parent={}  base={}  claimed={}\n",
                     b.branch, parent, b.base, b.claimed
@@ -3646,7 +3922,11 @@ fn queue_project_set_repo(socket: &Path, args: QueueProjectSetRepoArgs) -> Resul
         main: args.main,
         dry_run: args.dry_run,
     };
-    let value = queue_call(socket, op::QUEUE_SET_PROJECT_REPO, serde_json::to_value(wire)?)?;
+    let value = queue_call(
+        socket,
+        op::QUEUE_SET_PROJECT_REPO,
+        serde_json::to_value(wire)?,
+    )?;
     let reply: QueueAddProjectReply = serde_json::from_value(value)?;
     print_verb_reply(args.dry_run, &reply.view, &reply.hash);
     Ok(())
@@ -3963,14 +4243,36 @@ mod tests {
             filed: String::new(),
         };
         let rows = || vec![row(1, "open"), row(2, "resolved"), row(3, "triaged")];
-        let open: Vec<u32> = unresolved_unless_all(rows(), false).iter().map(|r| r.number).collect();
+        let open: Vec<u32> = unresolved_unless_all(rows(), false)
+            .iter()
+            .map(|r| r.number)
+            .collect();
         assert_eq!(open, [1, 3]);
         assert_eq!(unresolved_unless_all(rows(), true).len(), 3);
         assert!(has_status_tag(&["Status:resolved".to_string()]));
-        assert_eq!(report_line(&row(7, "open")), "#007  x  [type:bug status:open]");
+        assert_eq!(
+            report_line(&row(7, "open")),
+            "#007  x  [type:bug status:open]"
+        );
     }
 
     use super::*;
+
+    #[test]
+    fn the_garden_root_must_be_absolute_and_is_canonicalised() {
+        let t = tempfile::tempdir().unwrap();
+        let g = t.path();
+        // A relative root is refused: it would disable the guard by string
+        // comparison (review 064 D5).
+        assert!(canonicalize_garden_root(PathBuf::from("garden")).is_err());
+        assert!(canonicalize_garden_root(PathBuf::from("./garden")).is_err());
+        // A trailing-separator spelling canonicalises the separator away.
+        let with_slash = PathBuf::from(format!("{}/", g.display()));
+        assert_eq!(
+            canonicalize_garden_root(with_slash).unwrap(),
+            fs::canonicalize(g).unwrap()
+        );
+    }
 
     fn unique_tmp(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -4059,7 +4361,10 @@ mod tests {
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        assert!(allow.contains(&"mcp__softfig-mcp"), "garden via MCP allowed");
+        assert!(
+            allow.contains(&"mcp__softfig-mcp"),
+            "garden via MCP allowed"
+        );
 
         let deny: Vec<&str> = json["permissions"]["deny"]
             .as_array()
@@ -4111,8 +4416,7 @@ mod tests {
         // launch cwd (not just when cwd is the garden). Without it the headless
         // loop STUCKs trying to write the baton/commit (auto-run.log).
         let bin = Path::new("/opt/softfig/bin/softfig-mcp");
-        let json: serde_json::Value =
-            serde_json::from_str(&mcp_json(bin)).expect("valid JSON");
+        let json: serde_json::Value = serde_json::from_str(&mcp_json(bin)).expect("valid JSON");
         let server = &json["mcpServers"]["softfig-mcp"];
         assert_eq!(server["type"], "stdio");
         assert_eq!(server["command"], bin.display().to_string());
@@ -4137,7 +4441,10 @@ mod tests {
         let check = "'/opt/bin/softfig' growlight boot-check --garden-root '/garden' \
                      --baton '/cfg/softfig/growlight/baton.md' 2>/dev/null || true";
         assert!(s.contains(check), "{s}");
-        assert!(s.find("cat '/cfg/softfig/growlight/baton.md'").unwrap() < s.find("boot-check").unwrap());
+        assert!(
+            s.find("cat '/cfg/softfig/growlight/baton.md'").unwrap()
+                < s.find("boot-check").unwrap()
+        );
     }
 
     #[test]
@@ -4158,7 +4465,10 @@ mod tests {
         // Slice 009 S9: snapshot carries the slot tag + is teed to the
         // per-profile file. The exact paths are baked at launch, so the
         // script references both the profile tag JSON key and the dir.
-        assert!(s.contains("profile: $profile"), "snapshot tagged with slot: {s}");
+        assert!(
+            s.contains("profile: $profile"),
+            "snapshot tagged with slot: {s}"
+        );
         assert!(
             s.contains("'/cfg/softfig/growlight/usage.by-profile'"),
             "per-profile dir baked in: {s}",
@@ -4230,7 +4540,13 @@ mod tests {
         let slot = env
             .iter()
             .find(|(k, _)| *k == "CLAUDE_CONFIG_DIR")
-            .map(|(_, v)| std::path::Path::new(v).file_name().unwrap().to_string_lossy().into_owned())
+            .map(|(_, v)| {
+                std::path::Path::new(v)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .unwrap_or_else(|| "home".to_string());
         let per_slot_path = by_profile_dir.join(format!("{slot}.json"));
         let per_slot: serde_json::Value =
@@ -4291,7 +4607,10 @@ mod tests {
             per_slot["profile"], "slot2",
             "snapshot carries the slot tag: {per_slot}",
         );
-        assert_eq!(per_slot["rate_limits"]["five_hour"]["status"], "allowed_warning");
+        assert_eq!(
+            per_slot["rate_limits"]["five_hour"]["status"],
+            "allowed_warning"
+        );
         assert!(
             shared.is_none(),
             "the shared usage.json is only written when slot == active (S8): {shared:?}",
@@ -4359,8 +4678,8 @@ mod tests {
         // Every flag omitted ⇒ a no-op set is rejected before any daemon call.
         assert!(build_set_resources_args(None, None, None).is_err());
         // Any single flag present ⇒ a partial update is built, the rest left None.
-        let args = build_set_resources_args(None, Some("4G".into()), None)
-            .expect("one knob is enough");
+        let args =
+            build_set_resources_args(None, Some("4G".into()), None).expect("one knob is enough");
         assert_eq!(args.memory_high.as_deref(), Some("4G"));
         assert_eq!(args.build_jobs, None);
         assert_eq!(args.cpu_weight, None);
@@ -4377,7 +4696,10 @@ mod tests {
         });
         assert!(text.contains("cargo_build_jobs  2"));
         assert!(text.contains("memory_high       3G"));
-        assert!(text.contains("cpu_weight        (unset)"), "an unset knob reads (unset): {text}");
+        assert!(
+            text.contains("cpu_weight        (unset)"),
+            "an unset knob reads (unset): {text}"
+        );
         assert!(text.contains("cpu_quota         50%"));
         assert!(text.contains("test_threads      2"));
     }
@@ -4392,8 +4714,14 @@ mod tests {
             next_edge_local: Some("2026-11-01 07:00 -05:00".into()),
             zone: "America/New_York".into(),
             held_members: vec![
-                growlightd::ScheduleHeld { agent: "b1".into(), reason: "backend not in window".into() },
-                growlightd::ScheduleHeld { agent: "a2".into(), reason: "overrun".into() },
+                growlightd::ScheduleHeld {
+                    agent: "b1".into(),
+                    reason: "backend not in window".into(),
+                },
+                growlightd::ScheduleHeld {
+                    agent: "a2".into(),
+                    reason: "overrun".into(),
+                },
             ],
             held_items: vec!["default/084 at 2026-11-01 02:00 -04:00".into()],
             reserve: vec![
@@ -4420,28 +4748,58 @@ mod tests {
             ],
         };
         let text = render_schedule(Some(&s), 0);
-        assert!(text.starts_with("schedule      open (zone America/New_York)\n"), "{text}");
+        assert!(
+            text.starts_with("schedule      open (zone America/New_York)\n"),
+            "{text}"
+        );
         assert!(text.contains("  open now      daily 23:00-07:00 [claude]\n"));
         assert!(text.contains("  next edge     2026-11-01 07:00 -05:00\n"));
         assert!(text.contains("  held          b1               backend not in window\n"));
         assert!(text.contains("  held          a2               overrun\n"));
         assert!(text.contains("  waiting       default/084 at 2026-11-01 02:00 -04:00\n"));
-        assert!(text.contains("slot1            keep 20% · 7d used 85% · held, resets in 2h\n"), "{text}");
-        assert!(text.contains("slot2            keep 20% · 7d used unknown · clear\n"), "{text}");
-        assert!(text.contains("projection    slot1            7d           cap in 1h–3h, resets in 2h\n"), "{text}");
+        assert!(
+            text.contains("slot1            keep 20% · 7d used 85% · held, resets in 2h\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("slot2            keep 20% · 7d used unknown · clear\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "projection    slot1            7d           cap in 1h–3h, resets in 2h\n"
+            ),
+            "{text}"
+        );
         assert!(text.contains("slot1            reserve 80%  cap in 1h at the earliest, or resets first, resets in 2h\n"), "{text}");
-        assert!(text.contains("slot1            5h           resets first, resets in 2h\n"), "{text}");
-        assert!(text.contains("projection    slot2            7d           unknown\n"), "{text}");
+        assert!(
+            text.contains("slot1            5h           resets first, resets in 2h\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("projection    slot2            7d           unknown\n"),
+            "{text}"
+        );
     }
 
     #[test]
     fn render_schedule_says_why_there_is_no_next_edge() {
-        let mut s = growlightd::ScheduleSummary { open: true, zone: "UTC".into(), ..Default::default() };
+        let mut s = growlightd::ScheduleSummary {
+            open: true,
+            zone: "UTC".into(),
+            ..Default::default()
+        };
         let open = render_schedule(Some(&s), 0);
-        assert!(open.contains("  next edge     (none within a week — open throughout)\n"), "{open}");
+        assert!(
+            open.contains("  next edge     (none within a week — open throughout)\n"),
+            "{open}"
+        );
         s.open = false;
         let closed = render_schedule(Some(&s), 0);
-        assert!(closed.contains("  next edge     (none within a week — no window opens)\n"), "{closed}");
+        assert!(
+            closed.contains("  next edge     (none within a week — no window opens)\n"),
+            "{closed}"
+        );
     }
 
     fn projection(
@@ -4550,7 +4908,9 @@ mod tests {
         assert!(running.contains("growlight-agent-a-5.scope, growlight-agent-b-6.scope"));
 
         // Armed but nothing running vs disarmed read differently.
-        assert!(render_resources_show(&base(true, vec![])).contains("scopes        (none running)"));
+        assert!(
+            render_resources_show(&base(true, vec![])).contains("scopes        (none running)")
+        );
         assert!(render_resources_show(&base(false, vec![])).contains("(none — fleet disarmed)"));
     }
 
@@ -4576,7 +4936,10 @@ mod tests {
             }
             serde_json::from_value::<FleetStatusReply>(json).unwrap()
         };
-        assert_eq!(queue_switch_line(&reply(Some("v2"))).as_deref(), Some("queue         v2"));
+        assert_eq!(
+            queue_switch_line(&reply(Some("v2"))).as_deref(),
+            Some("queue         v2")
+        );
         assert_eq!(
             queue_switch_line(&reply(Some("legacy"))).as_deref(),
             Some("queue         legacy")
@@ -4650,7 +5013,10 @@ mod tests {
     fn wait_until(mut cond: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !cond() {
-            assert!(std::time::Instant::now() < deadline, "condition not met in time");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "condition not met in time"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -4664,7 +5030,10 @@ mod tests {
         // Anthropic reserve gauge and looking broken.
         let metered = AgentSummary::new("b", "running", true).on_opencode(
             Some("deepseek/deepseek-flash (high)".into()),
-            AgentSpendSummary { micro_usd: 140_000, steps: 3 },
+            AgentSpendSummary {
+                micro_usd: 140_000,
+                steps: 3,
+            },
         );
         assert_eq!(
             agent_accounting(&metered),
@@ -4675,20 +5044,33 @@ mod tests {
         // its cost is the shared 5h/7d reserve on the `policy` line above, a
         // FLEET-level reading — so there is no per-member dollar column to leave
         // blank, and nothing invites a reader to compare "$0.14" against a blank.
-        assert_eq!(agent_accounting(&AgentSummary::new("a", "running", true)), "claude");
+        assert_eq!(
+            agent_accounting(&AgentSummary::new("a", "running", true)),
+            "claude"
+        );
 
         // A metered member yet to bill still names its pool, at zero.
-        let fresh = AgentSummary::new("c", "idle", false)
-            .on_opencode(Some("deepseek/deepseek-v4-pro".into()), AgentSpendSummary::default());
+        let fresh = AgentSummary::new("c", "idle", false).on_opencode(
+            Some("deepseek/deepseek-v4-pro".into()),
+            AgentSpendSummary::default(),
+        );
         assert_eq!(
             agent_accounting(&fresh),
             "opencode · deepseek/deepseek-v4-pro · $0.00 this session (0 steps)",
         );
 
         // One step is singular — the line is read by a human.
-        let one = AgentSummary::new("d", "running", true)
-            .on_opencode(None, AgentSpendSummary { micro_usd: 43, steps: 1 });
-        assert_eq!(agent_accounting(&one), "opencode · $0.00 this session (1 step)");
+        let one = AgentSummary::new("d", "running", true).on_opencode(
+            None,
+            AgentSpendSummary {
+                micro_usd: 43,
+                steps: 1,
+            },
+        );
+        assert_eq!(
+            agent_accounting(&one),
+            "opencode · $0.00 this session (1 step)"
+        );
     }
 
     #[test]
@@ -4705,7 +5087,10 @@ mod tests {
         // assembled and there is no per-agent runtime state to report.
         assert!(reply.agents.is_empty(), "a disarmed fleet has no live rows");
         // The whole subcommand entry point dispatches + decodes without error.
-        client_status(ClientArgs { socket: Some(socket.clone()) }).unwrap();
+        client_status(ClientArgs {
+            socket: Some(socket.clone()),
+        })
+        .unwrap();
         handle.shutdown();
         handle.join().unwrap();
         fs::remove_dir_all(&dir).ok();
@@ -4725,7 +5110,10 @@ mod tests {
         assert!(!r.paused);
         // Entry points dispatch cleanly (idempotent — re-pausing stays paused).
         // The no-item `resume` keeps clearing the admission gate (back-compat).
-        client_pause(ClientArgs { socket: Some(socket.clone()) }).unwrap();
+        client_pause(ClientArgs {
+            socket: Some(socket.clone()),
+        })
+        .unwrap();
         client_resume(ResumeArgs {
             socket: Some(socket.clone()),
             item: None,
@@ -4772,7 +5160,10 @@ mod tests {
         )
         .unwrap();
         assert!(r.immediate, "hard-kill is the immediate escape hatch");
-        assert!(!r.performed, "no live agent was running, so nothing was killed");
+        assert!(
+            !r.performed,
+            "no live agent was running, so nothing was killed"
+        );
         // The subcommand entry point maps the clap arg → wire level and records it.
         client_stop(StopArgs {
             socket: Some(socket.clone()),
@@ -4830,7 +5221,10 @@ mod tests {
         assert!(text.contains("[loop-1] say hello"), "{text}");
         assert!(text.contains("[loop-1] think hmm"), "{text}");
         assert!(text.contains("[loop-1] budget ctx 42% · 5h 12%"), "{text}");
-        assert!(text.contains("lease snapshot:pkgs granted (holder loop-1)"), "{text}");
+        assert!(
+            text.contains("lease snapshot:pkgs granted (holder loop-1)"),
+            "{text}"
+        );
         assert!(text.contains("bus human→all [note] hi"), "{text}");
         assert!(
             text.contains("unrecognized event frame"),
@@ -4904,7 +5298,10 @@ mod tests {
         // Never prompt when the human already chose on the command line …
         assert!(!should_prompt(true, false, true));
         // … when nothing is being launched …
-        assert!(!should_prompt(false, true, true), "--no-launch launches nothing");
+        assert!(
+            !should_prompt(false, true, true),
+            "--no-launch launches nothing"
+        );
         // … and above all NEVER without a TTY: a pipe/cron/script must not block
         // forever on a read that can't be answered.
         assert!(!should_prompt(false, false, false));
@@ -4929,10 +5326,7 @@ mod tests {
             claude_slot: None,
         };
 
-        for choice in [
-            ModelChoice::claude(),
-            ModelChoice::opencode(DEEPSEEK_FLASH),
-        ] {
+        for choice in [ModelChoice::claude(), ModelChoice::opencode(DEEPSEEK_FLASH)] {
             let hint = no_launch_hint(&choice, &launch);
             let cwd = interactive_command(choice.backend, &launch, &choice.claude_argv())
                 .unwrap()
@@ -4950,7 +5344,10 @@ mod tests {
         // resolved model, never claude's --settings/--mcp-config.
         let opencode = no_launch_hint(&ModelChoice::opencode(DEEPSEEK_REASONING), &launch);
         assert!(opencode.contains("OPENCODE_CONFIG=/rt/opencode.json"));
-        assert!(opencode.contains(DEEPSEEK_REASONING), "name the model: {opencode}");
+        assert!(
+            opencode.contains(DEEPSEEK_REASONING),
+            "name the model: {opencode}"
+        );
         assert!(!opencode.contains("--settings") && !opencode.contains("--mcp-config"));
 
         // opencode-v2-repin slice 002: the hint must keep `--standalone`, or the
@@ -4962,7 +5359,10 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let prompt_at = spawned.iter().position(|a| a == "--prompt").expect("a kick");
+        let prompt_at = spawned
+            .iter()
+            .position(|a| a == "--prompt")
+            .expect("a kick");
         assert_eq!(&spawned[prompt_at..], ["--prompt", OPENCODE_KICK]);
         let hinted = format!("opencode {}", spawned[..prompt_at].join(" "));
         assert!(
@@ -5000,7 +5400,9 @@ mod tests {
             };
             no_launch_hint(&ModelChoice::claude(), &launch)
         };
-        let argv = format!("{AGENT_BIN} --name {AGENT_NAME} --settings /rt/loop.json --mcp-config /rt/mcp.json");
+        let argv = format!(
+            "{AGENT_BIN} --name {AGENT_NAME} --settings /rt/loop.json --mcp-config /rt/mcp.json"
+        );
 
         let td = tempfile::tempdir().unwrap();
         let store = td.path();
@@ -5020,8 +5422,13 @@ mod tests {
         assert!(hint.contains("(claude-login slot slot2)"), "{hint}");
 
         let home = resolve_launch_slot(Some(store), Some("home")).unwrap();
-        assert!(launch_on(Some(&home)).ends_with(&format!("cd /g && env -u CLAUDE_CONFIG_DIR {argv}")));
-        assert!(launch_on(None).ends_with(&format!("cd /g && {argv}")), "no slot ⇒ the old hint");
+        assert!(
+            launch_on(Some(&home)).ends_with(&format!("cd /g && env -u CLAUDE_CONFIG_DIR {argv}"))
+        );
+        assert!(
+            launch_on(None).ends_with(&format!("cd /g && {argv}")),
+            "no slot ⇒ the old hint"
+        );
     }
 
     #[test]
@@ -5030,13 +5437,21 @@ mod tests {
         let store = td.path();
         // No pointer ⇒ home; no store at all ⇒ home too, but a named slot needs one.
         assert_eq!(resolve_launch_slot(Some(store), None).unwrap().name, "home");
-        assert_eq!(resolve_launch_slot(None, None).unwrap().dir, claude_profiles::SlotDir::Home);
+        assert_eq!(
+            resolve_launch_slot(None, None).unwrap().dir,
+            claude_profiles::SlotDir::Home
+        );
         assert!(resolve_launch_slot(None, Some("slot1")).is_err());
 
         // A slot with no credential is refused by name, whether named or active.
         std::fs::create_dir(store.join("slot1")).unwrap();
-        let err = resolve_launch_slot(Some(store), Some("slot1")).unwrap_err().to_string();
-        assert!(err.contains("\"slot1\"") && err.contains("not logged in"), "{err}");
+        let err = resolve_launch_slot(Some(store), Some("slot1"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("\"slot1\"") && err.contains("not logged in"),
+            "{err}"
+        );
         std::os::unix::fs::symlink("slot1", store.join(claude_profiles::ACTIVE_LINK)).unwrap();
         assert!(resolve_launch_slot(Some(store), None).is_err());
         assert!(resolve_launch_slot(Some(store), Some("ghost")).is_err());
@@ -5045,7 +5460,8 @@ mod tests {
     #[test]
     fn an_agents_row_shows_the_claude_login_slot() {
         use softfig_ipc::growlightd::AgentSummary;
-        let row = agent_row(&AgentSummary::new("a", "running", true).with_profile(Some("slot2".into())));
+        let row =
+            agent_row(&AgentSummary::new("a", "running", true).with_profile(Some("slot2".into())));
         assert!(row.contains(" profile=slot2 "), "{row:?}");
         assert!(row.ends_with("claude"), "{row:?}");
         let bare = agent_row(&AgentSummary::new("oc", "idle", false));
@@ -5082,7 +5498,9 @@ mod tests {
             Some("flash effort=high")
         );
         assert_eq!(
-            start(&["g", "start", "--backend", "opencode"]).unwrap().backend,
+            start(&["g", "start", "--backend", "opencode"])
+                .unwrap()
+                .backend,
             Some(Backend::Opencode)
         );
         assert!(start(&["g", "start", "--opencode"]).unwrap().opencode);
@@ -5096,7 +5514,10 @@ mod tests {
         // claude-login-switcher slice 007: `--profile` names the slot.
         assert_eq!(bare.profile, None, "default = the store's active slot");
         assert_eq!(
-            start(&["g", "start", "--profile", "slot2", "--no-launch"]).unwrap().profile.as_deref(),
+            start(&["g", "start", "--profile", "slot2", "--no-launch"])
+                .unwrap()
+                .profile
+                .as_deref(),
             Some("slot2")
         );
     }
@@ -5113,8 +5534,16 @@ mod tests {
 
         // Slice 005 declares reasoning; slice 006 declares nothing (so it inherits
         // the milestone's flash); the milestone declares flash for everything else.
-        fs::write(slices.join("005-picker.md"), "# Picker\n\n> Model: reasoning\n").unwrap();
-        fs::write(slices.join("006-focus.md"), "# Focus\n\n> Last reviewed: 2026-08-08\n").unwrap();
+        fs::write(
+            slices.join("005-picker.md"),
+            "# Picker\n\n> Model: reasoning\n",
+        )
+        .unwrap();
+        fs::write(
+            slices.join("006-focus.md"),
+            "# Focus\n\n> Last reviewed: 2026-08-08\n",
+        )
+        .unwrap();
         fs::write(
             backlog.join("milestones").join("m-x").join("CLAUDE.md"),
             "# backlog: m-x\n\n> Model: flash effort=low\n",
@@ -5164,7 +5593,9 @@ mod tests {
         let path = root.join(format!("baton-{item}-{slice}.md"));
         fs::write(
             &path,
-            format!("---\nstatus: IN_PROGRESS\nitem: {item}\nslice: {slice}\n---\n# NEXT ACTION\ngo\n"),
+            format!(
+                "---\nstatus: IN_PROGRESS\nitem: {item}\nslice: {slice}\n---\n# NEXT ACTION\ngo\n"
+            ),
         )
         .unwrap();
         path
@@ -5232,7 +5663,10 @@ mod tests {
             line.contains(&repo.display().to_string()),
             "names the repo: {line}"
         );
-        assert!(line.contains("1 uncommitted path"), "names the count: {line}");
+        assert!(
+            line.contains("1 uncommitted path"),
+            "names the count: {line}"
+        );
 
         fs::remove_dir_all(&root).ok();
     }
@@ -5256,35 +5690,60 @@ mod tests {
         run_git(&repo, &["add", "."]);
         run_git(&repo, &["commit", "-q", "-m", "base"]);
 
-        let region = |tag: &str, body: &str| format!("<!-- softfig:{tag} -->\n\n{body}\n\n<!-- /softfig:{tag} -->");
+        let region = |tag: &str, body: &str| {
+            format!("<!-- softfig:{tag} -->\n\n{body}\n\n<!-- /softfig:{tag} -->")
+        };
         let items = "| # | id | type | title | status |\n|---|----|------|-------|--------|\n\
                      | 1 | fid-pam | milestone | P3 | active |";
         fs::write(
             backlog.join("CLAUDE.md"),
             format!(
                 "# backlog\n\n{}\n\n{}\n\n{}\n",
-                region("queue", "| # | id | type | title | status |\n|---|----|------|-------|--------|"),
-                region("queues", &format!("| queue | repo |\n|---|---|\n| fid | {} |", repo.display())),
+                region(
+                    "queue",
+                    "| # | id | type | title | status |\n|---|----|------|-------|--------|"
+                ),
+                region(
+                    "queues",
+                    &format!("| queue | repo |\n|---|---|\n| fid | {} |", repo.display())
+                ),
                 region("queue:fid", items),
             ),
         )
         .unwrap();
-        fs::write(milestone.join("CLAUDE.md"), "# fid-pam\n\n> Model: claude\n").unwrap();
-        fs::write(milestone.join("slices").join("001-probes.md"), "# probes\n\n> Worktree: /nowhere\n")
-            .unwrap();
+        fs::write(
+            milestone.join("CLAUDE.md"),
+            "# fid-pam\n\n> Model: claude\n",
+        )
+        .unwrap();
+        fs::write(
+            milestone.join("slices").join("001-probes.md"),
+            "# probes\n\n> Worktree: /nowhere\n",
+        )
+        .unwrap();
 
         let baton = root.join("baton.md");
-        fs::write(&baton, "---\nstatus: IN_PROGRESS\nitem: fid-pam\nslice: 001\n---\n").unwrap();
+        fs::write(
+            &baton,
+            "---\nstatus: IN_PROGRESS\nitem: fid-pam\nslice: 001\n---\n",
+        )
+        .unwrap();
         backdate_mtime(&baton);
         fs::write(repo.join("gate.rs"), "cut off mid-slice\n").unwrap();
 
         let line = boot_dirty_check(&root, &baton, false).expect("the registry names the fid repo");
-        assert!(line.contains(&repo.display().to_string()), "names the registry's repo: {line}");
+        assert!(
+            line.contains(&repo.display().to_string()),
+            "names the registry's repo: {line}"
+        );
 
         // Review 043 G64-2: a baton `start` just seeded has no handoff, so the
         // dirt surfaces even though the seed's mtime is newer than every edit.
         fs::write(&baton, "---\nstatus: IN_PROGRESS\nitem: fid-pam\n---\n").unwrap();
-        assert!(boot_dirty_check(&root, &baton, false).is_none(), "a just-written carried baton is newer");
+        assert!(
+            boot_dirty_check(&root, &baton, false).is_none(),
+            "a just-written carried baton is newer"
+        );
         let fresh = boot_dirty_check(&root, &baton, true).expect("a fresh seed surfaces any dirt");
         assert!(fresh.contains("fresh"), "{fresh}");
         fs::remove_dir_all(&root).ok();
@@ -5309,15 +5768,23 @@ mod tests {
         run_git(&repo, &["add", "."]);
         run_git(&repo, &["commit", "-q", "-m", "base"]);
 
-        let region = |tag: &str, body: &str| format!("<!-- softfig:{tag} -->\n\n{body}\n\n<!-- /softfig:{tag} -->");
+        let region = |tag: &str, body: &str| {
+            format!("<!-- softfig:{tag} -->\n\n{body}\n\n<!-- /softfig:{tag} -->")
+        };
         let items = "| # | id | type | title | status |\n|---|----|------|-------|--------|\n\
                      | 1 | 201 | task | gate | active |";
         fs::write(
             backlog.join("CLAUDE.md"),
             format!(
                 "# backlog\n\n{}\n\n{}\n\n{}\n",
-                region("queue", "| # | id | type | title | status |\n|---|----|------|-------|--------|"),
-                region("queues", &format!("| queue | repo |\n|---|---|\n| fid | {} |", repo.display())),
+                region(
+                    "queue",
+                    "| # | id | type | title | status |\n|---|----|------|-------|--------|"
+                ),
+                region(
+                    "queues",
+                    &format!("| queue | repo |\n|---|---|\n| fid | {} |", repo.display())
+                ),
                 region("queue:fid", items),
             ),
         )
@@ -5328,14 +5795,27 @@ mod tests {
         fs::write(&baton, "---\nstatus: IN_PROGRESS\nitem: 201\n---\n").unwrap();
         backdate_mtime(&baton);
         fs::write(repo.join("gate.rs"), "cut off mid-slice\n").unwrap();
-        assert!(boot_dirty_check(&root, &baton, false).is_some(), "one readable doc: the registry repo");
+        assert!(
+            boot_dirty_check(&root, &baton, false).is_some(),
+            "one readable doc: the registry repo"
+        );
 
         fs::write(tasks.join("201-shadow.md"), "# shadow\n").unwrap();
-        assert!(boot_dirty_check(&root, &baton, false).is_none(), "two docs for 201: no signal");
+        assert!(
+            boot_dirty_check(&root, &baton, false).is_none(),
+            "two docs for 201: no signal"
+        );
 
         fs::remove_file(tasks.join("201-shadow.md")).unwrap();
-        fs::write(tasks.join("201-gate.md"), "# gate\n\n<vault id=\"w\">[encrypted]</vault>\n").unwrap();
-        assert!(boot_dirty_check(&root, &baton, false).is_none(), "a sealed region: no signal");
+        fs::write(
+            tasks.join("201-gate.md"),
+            "# gate\n\n<vault id=\"w\">[encrypted]</vault>\n",
+        )
+        .unwrap();
+        assert!(
+            boot_dirty_check(&root, &baton, false).is_none(),
+            "a sealed region: no signal"
+        );
         fs::remove_dir_all(&root).ok();
     }
 
@@ -5376,20 +5856,37 @@ mod tests {
         let itemless = root.join("itemless.md");
         fs::write(&itemless, "---\nstatus: IN_PROGRESS\nitem: null\n---\n").unwrap();
         assert_eq!(declared_model(&root, &itemless), flash);
-        assert_eq!(declared_model(&root, &baton_at(&root, "ghost", "001")), flash);
+        assert_eq!(
+            declared_model(&root, &baton_at(&root, "ghost", "001")),
+            flash
+        );
 
         // A milestone slice that exists but declares nothing, under a milestone
         // that also declares nothing.
-        let bare = root.join(PILLAR).join("backlog").join("milestones").join("m-bare");
+        let bare = root
+            .join(PILLAR)
+            .join("backlog")
+            .join("milestones")
+            .join("m-bare");
         fs::create_dir_all(bare.join("slices")).unwrap();
         fs::write(bare.join("slices").join("001-x.md"), "# X\n").unwrap();
-        assert_eq!(declared_model(&root, &baton_at(&root, "m-bare", "001")), flash);
+        assert_eq!(
+            declared_model(&root, &baton_at(&root, "m-bare", "001")),
+            flash
+        );
 
         // A MALFORMED declaration is reported and defaulted, never propagated as a
         // launch failure — a bad metadata line must not stand between the human and
         // their loop.
-        fs::write(bare.join("slices").join("002-bad.md"), "# X\n\n> Model: gpt-9\n").unwrap();
-        assert_eq!(declared_model(&root, &baton_at(&root, "m-bare", "002")), flash);
+        fs::write(
+            bare.join("slices").join("002-bad.md"),
+            "# X\n\n> Model: gpt-9\n",
+        )
+        .unwrap();
+        assert_eq!(
+            declared_model(&root, &baton_at(&root, "m-bare", "002")),
+            flash
+        );
 
         fs::remove_dir_all(&root).ok();
     }
@@ -5416,12 +5913,16 @@ mod tests {
         ));
 
         // report 171 repair forms
-        match TestCli::try_parse_from(["g", "queue", "project", "set-repo", "p", "~/r", "--main", "dev"])
-            .unwrap()
-            .cmd
+        match TestCli::try_parse_from([
+            "g", "queue", "project", "set-repo", "p", "~/r", "--main", "dev",
+        ])
+        .unwrap()
+        .cmd
         {
             GrowlightCmd::Queue(q) => match q.cmd {
-                Some(QueueSub::Project { cmd: QueueProjectSub::SetRepo(p) }) => {
+                Some(QueueSub::Project {
+                    cmd: QueueProjectSub::SetRepo(p),
+                }) => {
                     assert_eq!((p.name.as_str(), p.repo.as_str()), ("p", "~/r"));
                     assert_eq!(p.main.as_deref(), Some("dev"));
                 }
@@ -5430,7 +5931,16 @@ mod tests {
             other => panic!("expected Queue, got {other:?}"),
         }
         match TestCli::try_parse_from([
-            "g", "queue", "repair", "089", "--branch", "feat/remote-runner", "--base", "", "--project", "remote-runner",
+            "g",
+            "queue",
+            "repair",
+            "089",
+            "--branch",
+            "feat/remote-runner",
+            "--base",
+            "",
+            "--project",
+            "remote-runner",
         ])
         .unwrap()
         .cmd
@@ -5451,14 +5961,7 @@ mod tests {
 
         // project add
         match TestCli::try_parse_from([
-            "g",
-            "queue",
-            "project",
-            "add",
-            "softfig",
-            "~/p",
-            "--main",
-            "main",
+            "g", "queue", "project", "add", "softfig", "~/p", "--main", "main",
         ])
         .unwrap()
         .cmd
@@ -5589,7 +6092,10 @@ mod tests {
             },
             other => panic!("expected Queue, got {other:?}"),
         }
-        match TestCli::try_parse_from(["g", "queue", "fleet", "m1", "no"]).unwrap().cmd {
+        match TestCli::try_parse_from(["g", "queue", "fleet", "m1", "no"])
+            .unwrap()
+            .cmd
+        {
             GrowlightCmd::Queue(a) => match a.cmd.unwrap() {
                 QueueSub::Fleet(f) => {
                     assert_eq!(f.id, "m1");
@@ -5600,7 +6106,14 @@ mod tests {
             other => panic!("expected Queue, got {other:?}"),
         }
         match TestCli::try_parse_from([
-            "g", "queue", "add", "task", "t1", "--project", "softfig", "--no-fleet",
+            "g",
+            "queue",
+            "add",
+            "task",
+            "t1",
+            "--project",
+            "softfig",
+            "--no-fleet",
         ])
         .unwrap()
         .cmd
@@ -5611,7 +6124,10 @@ mod tests {
             },
             other => panic!("expected Queue, got {other:?}"),
         }
-        match TestCli::try_parse_from(["g", "queue", "not-before", "m1", ""]).unwrap().cmd {
+        match TestCli::try_parse_from(["g", "queue", "not-before", "m1", ""])
+            .unwrap()
+            .cmd
+        {
             GrowlightCmd::Queue(a) => match a.cmd.unwrap() {
                 QueueSub::NotBefore(n) => {
                     assert_eq!(n.id, "m1");
@@ -5622,7 +6138,14 @@ mod tests {
             other => panic!("expected Queue, got {other:?}"),
         }
         match TestCli::try_parse_from([
-            "g", "queue", "add", "task", "t1", "--project", "softfig", "--not-before",
+            "g",
+            "queue",
+            "add",
+            "task",
+            "t1",
+            "--project",
+            "softfig",
+            "--not-before",
             "2026-11-01 02:00 -04:00",
         ])
         .unwrap()
@@ -5652,17 +6175,7 @@ mod tests {
 
         // slice insert with positional placement + @file body.
         match TestCli::try_parse_from([
-            "g",
-            "slice",
-            "insert",
-            "m1",
-            "002",
-            "--title",
-            "t",
-            "--body",
-            "@b.md",
-            "behind",
-            "001",
+            "g", "slice", "insert", "m1", "002", "--title", "t", "--body", "@b.md", "behind", "001",
         ])
         .unwrap()
         .cmd
@@ -5712,7 +6225,16 @@ mod tests {
         // The CLI grammar refuses what the spec refuses to spell.
         assert!(
             TestCli::try_parse_from([
-                "g", "queue", "add", "milestone", "x", "--project", "p", "--front", "--behind", "y"
+                "g",
+                "queue",
+                "add",
+                "milestone",
+                "x",
+                "--project",
+                "p",
+                "--front",
+                "--behind",
+                "y"
             ])
             .is_err(),
             "the position flags are exclusive"
@@ -5764,7 +6286,10 @@ mod tests {
         );
         assert_eq!(value_or_file("plain text").unwrap(), "plain text");
         assert!(value_or_file("@").is_err(), "bare @ has no path");
-        assert!(value_or_file("@/nonexistent/x").is_err(), "missing file errors");
+        assert!(
+            value_or_file("@/nonexistent/x").is_err(),
+            "missing file errors"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -5789,19 +6314,32 @@ mod tests {
                 growlightd::QueuePickSkip {
                     entry: "t".into(),
                     reason: "not_yet".into(),
-                    detail: "a queued entry whose `not_before` start time is still ahead (§2 Holds)"
-                        .into(),
+                    detail:
+                        "a queued entry whose `not_before` start time is still ahead (§2 Holds)"
+                            .into(),
                 },
             ],
         };
         let out = render_queue_pick(&reply);
-        assert!(out.contains("member c (backend claude, pin default)"), "{out}");
+        assert!(
+            out.contains("member c (backend claude, pin default)"),
+            "{out}"
+        );
         assert!(out.contains("picked: m / slice 002 of m"), "{out}");
         assert!(out.contains("model: reasoning, flash"), "{out}");
         assert!(out.contains("skipped: 2"), "{out}");
-        assert!(out.contains("  - n: blocked_walk — its walk stops"), "{out}");
-        assert!(out.contains("  - t: not_yet — a queued entry whose `not_before`"), "{out}");
-        assert!(out.contains("schedule: not applied"), "the dry-run says it ignores the schedule: {out}");
+        assert!(
+            out.contains("  - n: blocked_walk — its walk stops"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  - t: not_yet — a queued entry whose `not_before`"),
+            "{out}"
+        );
+        assert!(
+            out.contains("schedule: not applied"),
+            "the dry-run says it ignores the schedule: {out}"
+        );
     }
 
     #[test]
@@ -5814,7 +6352,10 @@ mod tests {
             picked: None,
             skips: vec![],
         };
-        assert_eq!(render_queue_pick(&reply), format!("{}\n", queue_empty_line()));
+        assert_eq!(
+            render_queue_pick(&reply),
+            format!("{}\n", queue_empty_line())
+        );
         assert!(queue_empty_line().contains("the v2 queue is empty (§3.4"));
     }
 
@@ -5898,7 +6439,8 @@ mod tests {
         human.fleet = false;
         let human_body = render_queue_show(&QueueToml::new(vec![], vec![human]));
         assert!(
-            human_body.contains("| h1 | milestone | h1 title | softfig | normal | queued (human-only) |"),
+            human_body
+                .contains("| h1 | milestone | h1 title | softfig | normal | queued (human-only) |"),
             "{human_body}"
         );
         // A start time is shown as written (slice 003), after the human-only
@@ -5995,16 +6537,23 @@ mod tests {
         assert!(urgent < normal, "urgent lane renders first: {body}");
         // status, project and after links; the open branch carries its flag.
         assert!(
-            body.contains("| u1 | active (→ blocked pending) | softfig | done-x | feat/u1 (open) |"),
+            body.contains(
+                "| u1 | active (→ blocked pending) | softfig | done-x | feat/u1 (open) |"
+            ),
             "{body}"
         );
         // The §2 holds, worded as `queue show` words them.
         assert!(
-            body.contains("| n1 | queued (human-only) (not before 2026-11-08 09:00Z) | softfig | — | — |"),
+            body.contains(
+                "| n1 | queued (human-only) (not before 2026-11-08 09:00Z) | softfig | — | — |"
+            ),
             "{body}"
         );
         // A branch whose repo couldn't be read is not shown as merged.
-        assert!(body.contains("| w1 | active | wedged | — | feat/w1 (stack unknown) |"), "{body}");
+        assert!(
+            body.contains("| w1 | active | wedged | — | feat/w1 (stack unknown) |"),
+            "{body}"
+        );
 
         // `queue show` warns once for the entry whose doc line disagrees (w1's
         // `> Fleet: no` on a claimable entry), and not for n1, whose doc has no
@@ -6013,9 +6562,19 @@ mod tests {
         let warnings = render_doc_hold_warnings(&view);
         let lines: Vec<&str> = warnings.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 1, "{warnings}");
-        assert!(lines[0].starts_with("warning: w1: its doc says `> Fleet: no`"), "{warnings}");
-        let quiet = QueueShowReply { entries: view.entries[..2].to_vec(), ..view };
-        assert_eq!(render_doc_hold_warnings(&quiet), "", "no disagreement, no output");
+        assert!(
+            lines[0].starts_with("warning: w1: its doc says `> Fleet: no`"),
+            "{warnings}"
+        );
+        let quiet = QueueShowReply {
+            entries: view.entries[..2].to_vec(),
+            ..view
+        };
+        assert_eq!(
+            render_doc_hold_warnings(&quiet),
+            "",
+            "no disagreement, no output"
+        );
     }
 
     /// One flag, one place: `pick` reads the `queue`-level socket, and the old
@@ -6034,12 +6593,15 @@ mod tests {
         let gone_str = gone.to_str().unwrap();
         let cli = TestCli::try_parse_from(["g", "queue", "--growlightd-socket", gone_str, "pick"])
             .unwrap();
-        let GrowlightCmd::Queue(args) = cli.cmd else { panic!("expected Queue") };
+        let GrowlightCmd::Queue(args) = cli.cmd else {
+            panic!("expected Queue")
+        };
         let err = client_queue(args).unwrap_err().to_string();
         assert!(err.contains(gone_str), "{err}");
 
         assert!(
-            TestCli::try_parse_from(["g", "queue", "pick", "--growlightd-socket", gone_str]).is_err(),
+            TestCli::try_parse_from(["g", "queue", "pick", "--growlightd-socket", gone_str])
+                .is_err(),
             "a second spelling of the flag must not parse"
         );
     }
@@ -6104,7 +6666,10 @@ mod tests {
     #[test]
     fn no_growlightd_at_all_is_no_view() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(fetch_queue_view(&dir.path().join("absent.sock")).unwrap(), None);
+        assert_eq!(
+            fetch_queue_view(&dir.path().join("absent.sock")).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -6143,7 +6708,9 @@ mod tests {
                 tree: None,
                 unit: None,
                 path: "growlight/backlog/milestones/one/CLAUDE.md".into(),
-                lines: vec!["- 2026-10-11T15:40Z · completed · reasoning · member oc · $0.04".into()],
+                lines: vec![
+                    "- 2026-10-11T15:40Z · completed · reasoning · member oc · $0.04".into(),
+                ],
             }],
             trees: Vec::new(),
         };
@@ -6163,7 +6730,10 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("### Sessions"), "{body}");
-        assert!(body.contains("one (growlight/backlog/milestones/one/CLAUDE.md)"), "{body}");
+        assert!(
+            body.contains("one (growlight/backlog/milestones/one/CLAUDE.md)"),
+            "{body}"
+        );
         assert!(body.contains("  - 2026-10-11T15:40Z · completed"), "{body}");
     }
 
@@ -6173,7 +6743,9 @@ mod tests {
     // without ever touching the live garden (spec §11). The installed-binary
     // sweep happens at close-out, when the human reviews.
 
-    use softfig_keeperd::{Daemon as KeeperDaemon, DaemonHandle as KeeperDaemonHandle, KeeperConfig};
+    use softfig_keeperd::{
+        Daemon as KeeperDaemon, DaemonHandle as KeeperDaemonHandle, KeeperConfig,
+    };
     use softfig_vault::{Vault, params::VaultParams};
     use softfig_vcs::Repo;
 
@@ -6192,7 +6764,8 @@ mod tests {
         params.argon2.m_cost = 8;
         params.argon2.t_cost = 1;
         params.argon2.p_cost = 1;
-        let (_v, session, _r) = Vault::init_with_params(&garden, E2E_PASS.as_bytes(), params).unwrap();
+        let (_v, session, _r) =
+            Vault::init_with_params(&garden, E2E_PASS.as_bytes(), params).unwrap();
         Repo::init(&garden, &session).unwrap();
         drop(session);
 
@@ -6209,7 +6782,10 @@ mod tests {
         let mut stream = connect(&socket).expect("connect");
         let req = Request::new(op::UNLOCK, serde_json::json!({ "passphrase": E2E_PASS }));
         let resp = softfig_ipc::call(&mut stream, &req).expect("unlock call");
-        assert!(matches!(resp, softfig_ipc::Response::Ok { .. }), "unlock: {resp:?}");
+        assert!(
+            matches!(resp, softfig_ipc::Response::Ok { .. }),
+            "unlock: {resp:?}"
+        );
         (handle, socket, dir)
     }
 
@@ -6239,12 +6815,7 @@ mod tests {
         .expect("queue-archive.toml parses")
     }
 
-    fn milestone_args(
-        slug: &str,
-        mission: &str,
-        criteria: &str,
-        dry_run: bool,
-    ) -> QueueAddArgs {
+    fn milestone_args(slug: &str, mission: &str, criteria: &str, dry_run: bool) -> QueueAddArgs {
         QueueAddArgs {
             kind: AddKind::Milestone,
             slug: Some(slug.into()),
@@ -6306,10 +6877,18 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(e2e_queue(&socket).projects.len(), 1, "dry run wrote nothing");
+        assert_eq!(
+            e2e_queue(&socket).projects.len(),
+            1,
+            "dry run wrote nothing"
+        );
 
         // milestone add — the row lands with its branch seed.
-        queue_add(&socket, milestone_args("m1", "do the thing", "done when done", false)).unwrap();
+        queue_add(
+            &socket,
+            milestone_args("m1", "do the thing", "done when done", false),
+        )
+        .unwrap();
         let q = e2e_queue(&socket);
         assert_eq!(q.entries.len(), 1);
         assert_eq!(q.entries[0].id, "m1");
@@ -6334,7 +6913,11 @@ mod tests {
             dry_run: true,
         };
         queue_add(&socket, task).unwrap();
-        assert_eq!(e2e_queue(&socket).entries.len(), 1, "task dry run wrote nothing");
+        assert_eq!(
+            e2e_queue(&socket).entries.len(),
+            1,
+            "task dry run wrote nothing"
+        );
 
         // restack add — urgent lane, no branch of its own.
         queue_add(
@@ -6358,7 +6941,11 @@ mod tests {
         )
         .unwrap();
         let q = e2e_queue(&socket);
-        let restack = q.entries.iter().find(|e| e.kind == EntryKind::Restack).expect("restack row");
+        let restack = q
+            .entries
+            .iter()
+            .find(|e| e.kind == EntryKind::Restack)
+            .expect("restack row");
         assert_eq!(restack.lane, QueueLane::Urgent);
         assert!(restack.branch.is_empty());
         let restack_id = restack.id.clone();
@@ -6366,22 +6953,40 @@ mod tests {
         // lane change → urgent lane.
         queue_lane(
             &socket,
-            QueueLaneArgs { id: "m1".into(), lane: LaneArg::Urgent, dry_run: false },
+            QueueLaneArgs {
+                id: "m1".into(),
+                lane: LaneArg::Urgent,
+                dry_run: false,
+            },
         )
         .unwrap();
         assert_eq!(
-            e2e_queue(&socket).entries.iter().find(|e| e.id == "m1").unwrap().lane,
+            e2e_queue(&socket)
+                .entries
+                .iter()
+                .find(|e| e.id == "m1")
+                .unwrap()
+                .lane,
             QueueLane::Urgent
         );
 
         // after links: replace the whole list (the restack's NNN resolves).
         queue_after(
             &socket,
-            QueueAfterArgs { id: "m1".into(), ids: vec![restack_id.clone()], dry_run: false },
+            QueueAfterArgs {
+                id: "m1".into(),
+                ids: vec![restack_id.clone()],
+                dry_run: false,
+            },
         )
         .unwrap();
         assert_eq!(
-            e2e_queue(&socket).entries.iter().find(|e| e.id == "m1").unwrap().after,
+            e2e_queue(&socket)
+                .entries
+                .iter()
+                .find(|e| e.id == "m1")
+                .unwrap()
+                .after,
             vec![restack_id.clone()],
             "the link list is replaced, not merged"
         );
@@ -6400,37 +7005,83 @@ mod tests {
 
         // fleet: hold for the human, then release.
         let fleet_of = |socket: &Path| {
-            e2e_queue(socket).entries.iter().find(|e| e.id == "m1").unwrap().fleet
+            e2e_queue(socket)
+                .entries
+                .iter()
+                .find(|e| e.id == "m1")
+                .unwrap()
+                .fleet
         };
-        queue_fleet(&socket, QueueFleetArgs { id: "m1".into(), fleet: FleetArg::No, dry_run: false })
-            .unwrap();
+        queue_fleet(
+            &socket,
+            QueueFleetArgs {
+                id: "m1".into(),
+                fleet: FleetArg::No,
+                dry_run: false,
+            },
+        )
+        .unwrap();
         assert!(!fleet_of(&socket), "queue fleet m1 no holds it");
-        queue_fleet(&socket, QueueFleetArgs { id: "m1".into(), fleet: FleetArg::Yes, dry_run: false })
-            .unwrap();
+        queue_fleet(
+            &socket,
+            QueueFleetArgs {
+                id: "m1".into(),
+                fleet: FleetArg::Yes,
+                dry_run: false,
+            },
+        )
+        .unwrap();
         assert!(fleet_of(&socket), "queue fleet m1 yes releases it");
 
         // not-before: schedule, refuse a bad time, then clear.
         let nb_of = |socket: &Path| {
-            e2e_queue(socket).entries.iter().find(|e| e.id == "m1").unwrap().not_before.clone()
+            e2e_queue(socket)
+                .entries
+                .iter()
+                .find(|e| e.id == "m1")
+                .unwrap()
+                .not_before
+                .clone()
         };
         let at = "2026-11-01 02:00 -04:00";
-        let nb = |time: &str| QueueNotBeforeArgs { id: "m1".into(), time: time.into(), dry_run: false };
+        let nb = |time: &str| QueueNotBeforeArgs {
+            id: "m1".into(),
+            time: time.into(),
+            dry_run: false,
+        };
         queue_not_before(&socket, nb(at)).unwrap();
-        assert_eq!(nb_of(&socket).as_deref(), Some(at), "queue not-before m1 <time> schedules it");
+        assert_eq!(
+            nb_of(&socket).as_deref(),
+            Some(at),
+            "queue not-before m1 <time> schedules it"
+        );
         let err = queue_not_before(&socket, nb("tomorrow")).unwrap_err();
         assert!(format!("{err:#}").contains("bad_start_time"), "{err:#}");
-        assert_eq!(nb_of(&socket).as_deref(), Some(at), "a refused time changes nothing");
+        assert_eq!(
+            nb_of(&socket).as_deref(),
+            Some(at),
+            "a refused time changes nothing"
+        );
         queue_not_before(&socket, nb("")).unwrap();
         assert_eq!(nb_of(&socket), None, "queue not-before m1 \"\" clears it");
 
         // A dry-run status edit leaves the state untouched.
         queue_status(
             &socket,
-            QueueStatusArgs { id: "m1".into(), status: HumanStatus::Blocked, dry_run: true },
+            QueueStatusArgs {
+                id: "m1".into(),
+                status: HumanStatus::Blocked,
+                dry_run: true,
+            },
         )
         .unwrap();
         assert_eq!(
-            e2e_queue(&socket).entries.iter().find(|e| e.id == "m1").unwrap().status,
+            e2e_queue(&socket)
+                .entries
+                .iter()
+                .find(|e| e.id == "m1")
+                .unwrap()
+                .status,
             softfig_ipc::queue_v2::EntryStatus::Queued,
             "dry run wrote nothing"
         );
@@ -6498,7 +7149,11 @@ mod tests {
         // reason, and the live list loses the row.
         queue_status(
             &socket,
-            QueueStatusArgs { id: "m1".into(), status: HumanStatus::Done, dry_run: false },
+            QueueStatusArgs {
+                id: "m1".into(),
+                status: HumanStatus::Done,
+                dry_run: false,
+            },
         )
         .unwrap();
         assert!(
@@ -6506,7 +7161,11 @@ mod tests {
             "done leaves the live list"
         );
         let arch = e2e_archive(&socket);
-        let m1 = arch.entries.iter().find(|e| e.row.id == "m1").expect("m1 archived");
+        let m1 = arch
+            .entries
+            .iter()
+            .find(|e| e.row.id == "m1")
+            .expect("m1 archived");
         assert_eq!(m1.final_status, softfig_ipc::queue_v2::FinalStatus::Done);
         assert!(m1.reason.is_none(), "done rows omit reason");
 
@@ -6522,7 +7181,11 @@ mod tests {
         )
         .unwrap();
         let arch = e2e_archive(&socket);
-        let m2 = arch.entries.iter().find(|e| e.row.id == "m2").expect("m2 archived");
+        let m2 = arch
+            .entries
+            .iter()
+            .find(|e| e.row.id == "m2")
+            .expect("m2 archived");
         assert_eq!(m2.final_status, softfig_ipc::queue_v2::FinalStatus::Dropped);
         assert_eq!(m2.reason.as_deref(), Some("superseded"));
 
@@ -6688,7 +7351,11 @@ mod tests {
         // caller must try the typed-spec path, not refuse the launch.
         assert!(picker_fixed_choice("8", &extras).unwrap().is_none());
         assert!(picker_fixed_choice("99", &extras).unwrap().is_none());
-        assert!(picker_fixed_choice("claude:opus", &extras).unwrap().is_none());
+        assert!(
+            picker_fixed_choice("claude:opus", &extras)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// An opencode row picked by number is the same choice as the typed spec,
@@ -6707,7 +7374,10 @@ mod tests {
             ModelSpec::Fixed(c) => {
                 assert_eq!(c, typed);
                 assert_eq!(c.backend, Backend::Opencode);
-                assert_eq!(c.opencode_model_ref(), "llm-router/qwen3.6-mtp-96k-ub1024#high");
+                assert_eq!(
+                    c.opencode_model_ref(),
+                    "llm-router/qwen3.6-mtp-96k-ub1024#high"
+                );
             }
             ModelSpec::Auto => panic!("an opencode row must not resolve to auto"),
         }
@@ -6876,7 +7546,10 @@ models = [
     #[test]
     fn slice_002_auto_resolution_slice_claude_id_overrides_milestone_claude() {
         let docs = [
-            ("005-pick-opus.md", Some("> Model: claude:claude-opus-4-7\n")),
+            (
+                "005-pick-opus.md",
+                Some("> Model: claude:claude-opus-4-7\n"),
+            ),
             ("CLAUDE.md", Some("> Model: claude\n")),
         ];
         let resolved = resolve_item_models(docs).unwrap().unwrap();
@@ -6948,22 +7621,75 @@ models = [
             })
         };
         assert!(parse(&[]).is_err(), "a mode is required");
-        assert!(parse(&["--dry-run", "--apply", "--answers", "a.toml", "--expect", "v"]).is_err());
-        assert!(parse(&["--apply"]).is_err(), "--apply without --answers/--expect");
-        assert!(parse(&["--apply", "--answers", "a.toml"]).is_err(), "--apply without --expect");
-        assert!(parse(&["--apply", "--expect", "v"]).is_err(), "--apply without --answers");
-        assert!(parse(&["--dry-run", "--expect", "v"]).is_err(), "--expect is an apply input");
         assert!(
-            parse(&["--apply", "--answers", "a.toml", "--expect", "v", "--garden", "/tmp/copy"]).is_err(),
+            parse(&[
+                "--dry-run",
+                "--apply",
+                "--answers",
+                "a.toml",
+                "--expect",
+                "v"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&["--apply"]).is_err(),
+            "--apply without --answers/--expect"
+        );
+        assert!(
+            parse(&["--apply", "--answers", "a.toml"]).is_err(),
+            "--apply without --expect"
+        );
+        assert!(
+            parse(&["--apply", "--expect", "v"]).is_err(),
+            "--apply without --answers"
+        );
+        assert!(
+            parse(&["--dry-run", "--expect", "v"]).is_err(),
+            "--expect is an apply input"
+        );
+        assert!(
+            parse(&[
+                "--apply",
+                "--answers",
+                "a.toml",
+                "--expect",
+                "v",
+                "--garden",
+                "/tmp/copy"
+            ])
+            .is_err(),
             "--garden is a dry-run input; the apply reads keeperd's garden"
         );
-        assert!(parse(&["--dry-run", "--garden", "/tmp/copy"]).unwrap().garden.is_some());
         assert!(
-            parse(&["--apply", "--answers", "a.toml", "--expect", "v", "--stack-answers", "o.toml"]).is_err(),
+            parse(&["--dry-run", "--garden", "/tmp/copy"])
+                .unwrap()
+                .garden
+                .is_some()
+        );
+        assert!(
+            parse(&[
+                "--apply",
+                "--answers",
+                "a.toml",
+                "--expect",
+                "v",
+                "--stack-answers",
+                "o.toml"
+            ])
+            .is_err(),
             "--stack-answers never rides an apply"
         );
-        assert!(parse(&["--stack-answers", "o.toml"]).is_err(), "--stack-answers needs --dry-run");
-        assert!(parse(&["--dry-run", "--stack-answers", "o.toml"]).unwrap().stack_answers.is_some());
+        assert!(
+            parse(&["--stack-answers", "o.toml"]).is_err(),
+            "--stack-answers needs --dry-run"
+        );
+        assert!(
+            parse(&["--dry-run", "--stack-answers", "o.toml"])
+                .unwrap()
+                .stack_answers
+                .is_some()
+        );
         let dry = parse(&["--dry-run", "--answers", "a.toml"]).unwrap();
         assert!(dry.dry_run && !dry.apply);
         let apply = parse(&["--apply", "--answers", "a.toml", "--expect", "v1"]).unwrap();
@@ -6984,26 +7710,45 @@ models = [
         fs::write(&source, "on disk\n").unwrap();
         let sent: std::collections::BTreeMap<String, String> =
             [("agents/a/baton.md".to_string(), "sent\n".to_string())].into();
-        let mv = |entry: &str, from: &str| migrate::BatonMove { from: from.into(), entry: entry.into() };
+        let mv = |entry: &str, from: &str| migrate::BatonMove {
+            from: from.into(),
+            entry: entry.into(),
+        };
 
         let first = copy_migrated_baton(&entries, &sent, &mv("001", "agents/a/baton.md")).unwrap();
         assert_eq!(first, BatonCopy::Copied);
-        assert_eq!(fs::read_to_string(entries.join("001/baton.md")).unwrap(), "sent\n");
+        assert_eq!(
+            fs::read_to_string(entries.join("001/baton.md")).unwrap(),
+            "sent\n"
+        );
 
         fs::create_dir_all(entries.join("002")).unwrap();
         fs::write(entries.join("002/baton.md"), "existing\n").unwrap();
         let skip = copy_migrated_baton(&entries, &sent, &mv("002", "agents/a/baton.md")).unwrap();
         assert_eq!(skip, BatonCopy::TargetExists);
-        assert_eq!(fs::read_to_string(entries.join("002/baton.md")).unwrap(), "existing\n");
+        assert_eq!(
+            fs::read_to_string(entries.join("002/baton.md")).unwrap(),
+            "existing\n"
+        );
         // A re-run is a skip too, not a second write.
         let again = copy_migrated_baton(&entries, &sent, &mv("001", "agents/a/baton.md")).unwrap();
         assert_eq!(again, BatonCopy::TargetExists);
 
-        assert_eq!(fs::read_to_string(&source).unwrap(), "on disk\n", "the source stays put");
+        assert_eq!(
+            fs::read_to_string(&source).unwrap(),
+            "on disk\n",
+            "the source stays put"
+        );
         for bad in ["../x", "a/b", "", ".", "/abs"] {
-            assert!(copy_migrated_baton(&entries, &sent, &mv(bad, "agents/a/baton.md")).is_err(), "{bad:?}");
+            assert!(
+                copy_migrated_baton(&entries, &sent, &mv(bad, "agents/a/baton.md")).is_err(),
+                "{bad:?}"
+            );
         }
-        assert!(copy_migrated_baton(&entries, &sent, &mv("003", "baton.md")).is_err(), "never sent");
+        assert!(
+            copy_migrated_baton(&entries, &sent, &mv("003", "baton.md")).is_err(),
+            "never sent"
+        );
         assert!(!entries.join("003").exists());
     }
 
@@ -7023,24 +7768,46 @@ models = [
         ]
         .into();
         let moves = [
-            migrate::BatonMove { from: "agents/a/baton.md".into(), entry: "001".into() },
-            migrate::BatonMove { from: "agents/b/baton.md".into(), entry: "002".into() },
+            migrate::BatonMove {
+                from: "agents/a/baton.md".into(),
+                entry: "001".into(),
+            },
+            migrate::BatonMove {
+                from: "agents/b/baton.md".into(),
+                entry: "002".into(),
+            },
         ];
         let mut lines = Vec::new();
-        let err = copy_migrated_batons(runtime.path(), &sent, &moves, |l| lines.push(l)).unwrap_err();
+        let err =
+            copy_migrated_batons(runtime.path(), &sent, &moves, |l| lines.push(l)).unwrap_err();
         assert_eq!(err.to_string(), "1 of 2 baton copies failed");
-        assert_eq!(fs::read_to_string(entries.join("001/baton.md")).unwrap(), "a\n", "the good copy ran");
-        assert_eq!(lines[0], "  agents/a/baton.md -> entries/001/baton.md: copied");
-        assert!(lines[1].starts_with("  agents/b/baton.md -> entries/002/baton.md: FAILED, "), "{lines:?}");
+        assert_eq!(
+            fs::read_to_string(entries.join("001/baton.md")).unwrap(),
+            "a\n",
+            "the good copy ran"
+        );
+        assert_eq!(
+            lines[0],
+            "  agents/a/baton.md -> entries/001/baton.md: copied"
+        );
+        assert!(
+            lines[1].starts_with("  agents/b/baton.md -> entries/002/baton.md: FAILED, "),
+            "{lines:?}"
+        );
         let rt = runtime.path().display();
         assert_eq!(
             lines.last().unwrap(),
-            &format!("  mkdir -p '{rt}/entries/002' && cp -n '{rt}/agents/b/baton.md' '{rt}/entries/002/baton.md'")
+            &format!(
+                "  mkdir -p '{rt}/entries/002' && cp -n '{rt}/agents/b/baton.md' '{rt}/entries/002/baton.md'"
+            )
         );
         // Nothing failed: Ok, and no recovery block.
         let mut quiet = Vec::new();
         copy_migrated_batons(runtime.path(), &sent, &moves[..1], |l| quiet.push(l)).unwrap();
-        assert_eq!(quiet, ["  agents/a/baton.md -> entries/001/baton.md: skipped, target exists"]);
+        assert_eq!(
+            quiet,
+            ["  agents/a/baton.md -> entries/001/baton.md: skipped, target exists"]
+        );
     }
 
     /// `queue migrate --dry-run` (queue-v2-migrate slice 004): the snapshot
@@ -7067,7 +7834,13 @@ models = [
 
         let files = migrate_snapshot(garden.path(), runtime.path()).unwrap();
         let keys: Vec<_> = files.garden.keys().map(String::as_str).collect();
-        assert_eq!(keys, vec!["growlight/backlog/CLAUDE.md", "growlight/backlog/tasks/001-first.md"]);
+        assert_eq!(
+            keys,
+            vec![
+                "growlight/backlog/CLAUDE.md",
+                "growlight/backlog/tasks/001-first.md"
+            ]
+        );
         let batons: Vec<_> = files.batons.keys().map(String::as_str).collect();
         assert_eq!(batons, vec!["agents/a/baton.md"]);
 
@@ -7080,25 +7853,54 @@ models = [
         let plan = migrate::plan(&legacy, &answers, "2026-11-01T00:00:00Z");
         let out = render_migrate_dry_run(&plan, "v123");
 
-        assert!(out.starts_with("queue migrate --dry-run — nothing written\nsnapshot version: v123\n"));
-        assert!(out.contains("plan: 1 projects, 1 entries, 0 archived, 0 slices files, 1 baton copies\n"));
+        assert!(
+            out.starts_with("queue migrate --dry-run — nothing written\nsnapshot version: v123\n")
+        );
+        assert!(
+            out.contains(
+                "plan: 1 projects, 1 entries, 0 archived, 0 slices files, 1 baton copies\n"
+            )
+        );
         assert!(out.contains("  001 task softfig normal "), "{out}");
-        assert!(out.contains("  agents/a/baton.md -> entries/001/baton.md\n"), "{out}");
-        assert!(out.contains("  [settled] project_main:softfig = main\n"), "{out}");
-        assert!(out.contains("  [open] project_repo:softfig\n      evidence: "), "{out}");
+        assert!(
+            out.contains("  agents/a/baton.md -> entries/001/baton.md\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  [settled] project_main:softfig = main\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  [open] project_repo:softfig\n      evidence: "),
+            "{out}"
+        );
         assert!(out.contains("\n      proposed: "), "{out}");
         assert!(out.contains("refusals: 1\n  queue:ghost: "), "{out}");
         // Multi-line policy prose quoted as evidence hangs under its call
         // instead of spilling into the list (the live dry run's 71 stray lines).
-        assert!(out.contains("Off `main`.\n\n                Second paragraph.\n      proposed: "), "{out}");
-        let calls = &out[out.find("\njudgment calls:").unwrap() + 1..out.find("\nrefusals:").unwrap()];
+        assert!(
+            out.contains("Off `main`.\n\n                Second paragraph.\n      proposed: "),
+            "{out}"
+        );
+        let calls =
+            &out[out.find("\njudgment calls:").unwrap() + 1..out.find("\nrefusals:").unwrap()];
         for line in calls.lines().skip(1).filter(|l| !l.is_empty()) {
-            assert!(line.starts_with("  "), "unindented line in the call list: {line:?}\n{out}");
+            assert!(
+                line.starts_with("  "),
+                "unindented line in the call list: {line:?}\n{out}"
+            );
         }
         let open = plan.open_calls().count();
         assert!(open > 0);
-        let last = if open == 1 { "1 call needs you\n".to_string() } else { format!("{open} calls need you\n") };
-        assert!(out.ends_with(&format!("1 refusal blocks the apply\n{last}")), "{out}");
+        let last = if open == 1 {
+            "1 call needs you\n".to_string()
+        } else {
+            format!("{open} calls need you\n")
+        };
+        assert!(
+            out.ends_with(&format!("1 refusal blocks the apply\n{last}")),
+            "{out}"
+        );
     }
 
     /// `queue migrate --stack-answers` (queue-v2-migrate-fixes slice 006): git
@@ -7117,7 +7919,12 @@ models = [
             git(r, &["commit", "-q", "-m", msg]);
         };
         let head = || {
-            let out = std::process::Command::new("git").arg("-C").arg(r).args(["rev-parse", "HEAD"]).output().unwrap();
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(r)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
         git(r, &["init", "-q", "-b", "main"]);
@@ -7154,7 +7961,11 @@ models = [
             ("005-unsettled", "Branch `fix/005` or `fix/005-b`."),
         ];
         for (name, policy) in tasks {
-            fs::write(backlog.join(format!("tasks/{name}.md")), format!("# t\n\n## Branch policy\n\n{policy}\n")).unwrap();
+            fs::write(
+                backlog.join(format!("tasks/{name}.md")),
+                format!("# t\n\n## Branch policy\n\n{policy}\n"),
+            )
+            .unwrap();
         }
         let mut answers = migrate::Answers {
             schema: migrate::ANSWERS_SCHEMA_VERSION,
@@ -7169,26 +7980,62 @@ models = [
         let legacy = migrate::read_legacy(&files).unwrap();
         let plan = migrate::plan(&legacy, &answers, "2026-11-01T00:00:00Z");
         let questions = migrate::stack_base_questions(&plan);
-        assert_eq!(questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["001", "002", "003", "004", "005"]);
-        assert_eq!(questions[0].parent, Some(("002".to_string(), "fix/002".to_string())));
+        assert_eq!(
+            questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            ["001", "002", "003", "004", "005"]
+        );
+        assert_eq!(
+            questions[0].parent,
+            Some(("002".to_string(), "fix/002".to_string()))
+        );
 
-        let lines: Vec<_> =
-            questions.iter().map(|q| (q.id.clone(), stack_base_from_git(q, None, None))).collect();
-        let answer = |id: &str| lines.iter().find(|(i, _)| i == id).map(|(_, a)| a.clone()).unwrap();
+        let lines: Vec<_> = questions
+            .iter()
+            .map(|q| (q.id.clone(), stack_base_from_git(q, None, None)))
+            .collect();
+        let answer = |id: &str| {
+            lines
+                .iter()
+                .find(|(i, _)| i == id)
+                .map(|(_, a)| a.clone())
+                .unwrap()
+        };
         assert!(
             matches!(answer("001"), StackAnswer::Known { parent, base, .. } if parent == "002" && base == parent_tip),
             "the parent's tip the child was cut from, not the parent's moved tip: {:?}",
             answer("001")
         );
-        assert!(matches!(answer("002"), StackAnswer::Known { parent, base, .. } if parent.is_empty() && base == c0));
-        assert!(matches!(answer("003"), StackAnswer::Unknown { why, .. } if why.contains("merged")), "{:?}", answer("003"));
-        assert!(matches!(answer("004"), StackAnswer::Unknown { why, .. } if why.contains("gone")), "{:?}", answer("004"));
+        assert!(
+            matches!(answer("002"), StackAnswer::Known { parent, base, .. } if parent.is_empty() && base == c0)
+        );
+        assert!(
+            matches!(answer("003"), StackAnswer::Unknown { why, .. } if why.contains("merged")),
+            "{:?}",
+            answer("003")
+        );
+        assert!(
+            matches!(answer("004"), StackAnswer::Unknown { why, .. } if why.contains("gone")),
+            "{:?}",
+            answer("004")
+        );
         // 005's branch is an open `branch` call: a missing proposal is no verdict.
-        assert!(matches!(answer("005"), StackAnswer::Open { why } if why.contains("branch:005")), "{:?}", answer("005"));
+        assert!(
+            matches!(answer("005"), StackAnswer::Open { why } if why.contains("branch:005")),
+            "{:?}",
+            answer("005")
+        );
 
         let text = render_stack_answers(&lines, "v1");
-        assert!(text.contains(&format!("\"stack_base:001\" = \"parent=002 base={parent_tip}\"\n")), "{text}");
-        assert!(text.contains("\"stack_base:004\" = \"parent= base=\"\n"), "{text}");
+        assert!(
+            text.contains(&format!(
+                "\"stack_base:001\" = \"parent=002 base={parent_tip}\"\n"
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"stack_base:004\" = \"parent= base=\"\n"),
+            "{text}"
+        );
         let generated: migrate::Answers = toml::from_str(&text).unwrap();
         answers.call.extend(generated.call);
         let settled = migrate::plan(&legacy, &answers, "2026-11-01T00:00:00Z");
@@ -7199,8 +8046,16 @@ models = [
             .map(|c| c.key.subject.as_str())
             .collect();
         assert_eq!(open, ["005"], "only the call git left open");
-        let child = settled.queue.entries.iter().find(|e| e.id == "001").unwrap();
-        assert_eq!((child.parent.as_str(), child.base.as_str()), ("002", parent_tip.as_str()));
+        let child = settled
+            .queue
+            .entries
+            .iter()
+            .find(|e| e.id == "001")
+            .unwrap();
+        assert_eq!(
+            (child.parent.as_str(), child.base.as_str()),
+            ("002", parent_tip.as_str())
+        );
     }
 
     /// A repo git can't read here leaves its call open with the reason, and the
@@ -7217,21 +8072,62 @@ models = [
             stray_parent: None,
         };
         let remote = stack_base_from_git(&q("build-host:/srv/repo"), None, Some("u"));
-        assert!(matches!(&remote, StackAnswer::Open { why } if why.contains("another machine")), "{remote:?}");
-        let other_user = stack_base_from_git(&q("~someone/repo"), Some(Path::new("/home/u")), Some("u"));
-        assert!(matches!(&other_user, StackAnswer::Open { why } if why.contains("not a local path")), "{other_user:?}");
+        assert!(
+            matches!(&remote, StackAnswer::Open { why } if why.contains("another machine")),
+            "{remote:?}"
+        );
+        let other_user =
+            stack_base_from_git(&q("~someone/repo"), Some(Path::new("/home/u")), Some("u"));
+        assert!(
+            matches!(&other_user, StackAnswer::Open { why } if why.contains("not a local path")),
+            "{other_user:?}"
+        );
         let not_a_repo = tempfile::tempdir().unwrap();
-        let unreadable = stack_base_from_git(&q(&not_a_repo.path().display().to_string()), None, None);
-        assert!(matches!(&unreadable, StackAnswer::Open { .. }), "{unreadable:?}");
-        assert!(matches!(&unreadable, StackAnswer::Open { why } if why.starts_with("git can't read the repo")));
+        let unreadable =
+            stack_base_from_git(&q(&not_a_repo.path().display().to_string()), None, None);
+        assert!(
+            matches!(&unreadable, StackAnswer::Open { .. }),
+            "{unreadable:?}"
+        );
+        assert!(
+            matches!(&unreadable, StackAnswer::Open { why } if why.starts_with("git can't read the repo"))
+        );
         let unsettled = stack_base_from_git(&q(""), None, None);
-        assert!(matches!(&unsettled, StackAnswer::Open { why } if why.contains("project_repo")), "{unsettled:?}");
-        let stray = migrate::StackBaseQuestion { stray_parent: Some("ghost".into()), ..q("/r") };
-        assert!(matches!(stack_base_from_git(&stray, None, None), StackAnswer::Open { why } if why.contains("ghost")));
+        assert!(
+            matches!(&unsettled, StackAnswer::Open { why } if why.contains("project_repo")),
+            "{unsettled:?}"
+        );
+        let stray = migrate::StackBaseQuestion {
+            stray_parent: Some("ghost".into()),
+            ..q("/r")
+        };
+        assert!(
+            matches!(stack_base_from_git(&stray, None, None), StackAnswer::Open { why } if why.contains("ghost"))
+        );
 
         let text = render_stack_answers(&[("x".to_string(), remote)], "v1");
-        assert!(text.contains("# left open: repo `build-host:/srv/repo` is on another machine"), "{text}");
+        assert!(
+            text.contains("# left open: repo `build-host:/srv/repo` is on another machine"),
+            "{text}"
+        );
         let parsed: migrate::Answers = toml::from_str(&text).unwrap();
-        assert!(parsed.call.is_empty(), "an open call writes no live line: {text}");
+        assert!(
+            parsed.call.is_empty(),
+            "an open call writes no live line: {text}"
+        );
+    }
+
+    #[test]
+    fn the_launch_refuses_a_drifted_guard_and_names_the_scaffold() {
+        // review 064 D3: an empty drifted list launches; anything else refuses with
+        // the `softfig agents scaffold` remedy the operator needs.
+        assert!(refuse_guard(&[]).is_ok());
+        let drifted = [PathBuf::from(
+            "/home/u/.config/opencode/plugins/softfig-depth.ts",
+        )];
+        let err = refuse_guard(&drifted).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("softfig agents scaffold"), "{msg}");
+        assert!(msg.contains("softfig-depth.ts"), "{msg}");
     }
 }

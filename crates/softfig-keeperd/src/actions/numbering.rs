@@ -13,7 +13,7 @@
 use softfig_ipc::ErrorKind;
 use softfig_store::Hash;
 
-use super::{conventions, Tree, WorkTree};
+use super::{Tree, WorkTree, conventions};
 
 /// The next note number for accretive folder `dir_rel`: one past the larger of
 /// the `.seq` high-water mark and the highest live `NNN-*.md` file. Reads run

@@ -13,9 +13,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use softfig_growlightd::{Daemon, GrowlightdConfig};
-use softfig_ipc::connect;
-use softfig_ipc::growlightd::{op, AgentDeltaKind, Event};
 use softfig_ipc::Request;
+use softfig_ipc::connect;
+use softfig_ipc::growlightd::{AgentDeltaKind, Event, op};
 
 fn boot(socket: PathBuf, garden: PathBuf) -> softfig_growlightd::DaemonHandle {
     Daemon::new(GrowlightdConfig::new(socket, garden))
@@ -24,7 +24,8 @@ fn boot(socket: PathBuf, garden: PathBuf) -> softfig_growlightd::DaemonHandle {
 }
 
 fn send_subscribe(stream: &mut std::os::unix::net::UnixStream) {
-    let mut bytes = serde_json::to_vec(&Request::new(op::SUBSCRIBE, serde_json::Value::Null)).unwrap();
+    let mut bytes =
+        serde_json::to_vec(&Request::new(op::SUBSCRIBE, serde_json::Value::Null)).unwrap();
     bytes.push(b'\n');
     stream.write_all(&bytes).unwrap();
     stream.flush().unwrap();

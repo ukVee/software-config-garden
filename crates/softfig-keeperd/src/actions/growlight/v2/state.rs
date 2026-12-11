@@ -15,15 +15,13 @@
 
 use std::fmt;
 
-use softfig_ipc::queue_v2::{
-    QueueArchiveToml, QueueRefusal, QueueToml, QueueV2Error, SlicesToml,
-};
+use softfig_ipc::queue_v2::{QueueArchiveToml, QueueRefusal, QueueToml, QueueV2Error, SlicesToml};
 use softfig_store::Hash;
 
-use crate::actions::{sections, WorkTree};
+use crate::actions::{WorkTree, sections};
 use crate::daemon::DaemonInner;
 
-pub use softfig_ipc::queue_v2::{milestone_path, slices_file, QUEUE_ARCHIVE_FILE, QUEUE_FILE};
+pub use softfig_ipc::queue_v2::{QUEUE_ARCHIVE_FILE, QUEUE_FILE, milestone_path, slices_file};
 /// A v2 file that exists but could not be loaded. Every variant is typed and
 /// carries the file's path. The verbs (slices 004–006) map these onto an
 /// internal-error refusal: the §6.8 codes describe state the verb can *act
@@ -95,11 +93,9 @@ pub fn load_queue_state(
     };
     let archive = match read_file(wt, inner, QUEUE_ARCHIVE_FILE)? {
         Some(text) => LoadedFile {
-            model: QueueArchiveToml::parse(&text).map_err(|source| {
-                V2FileError::InvalidToml {
-                    rel: QUEUE_ARCHIVE_FILE.to_string(),
-                    source,
-                }
+            model: QueueArchiveToml::parse(&text).map_err(|source| V2FileError::InvalidToml {
+                rel: QUEUE_ARCHIVE_FILE.to_string(),
+                source,
             })?,
             version: Some(version_of(&text)),
         },
@@ -108,12 +104,13 @@ pub fn load_queue_state(
             version: None,
         },
     };
-    queue.model.validate(&archive.model).map_err(|refusal| {
-        V2FileError::InvalidState {
+    queue
+        .model
+        .validate(&archive.model)
+        .map_err(|refusal| V2FileError::InvalidState {
             rel: QUEUE_FILE.to_string(),
             refusal,
-        }
-    })?;
+        })?;
     Ok(Some(QueueState { queue, archive }))
 }
 
@@ -132,7 +129,9 @@ pub fn load_slices(
         rel: rel.clone(),
         source,
     })?;
-    model.validate(milestone).map_err(|refusal| V2FileError::InvalidState { rel, refusal })?;
+    model
+        .validate(milestone)
+        .map_err(|refusal| V2FileError::InvalidState { rel, refusal })?;
     Ok(Some(LoadedFile {
         model,
         version: Some(version_of(&text)),
@@ -142,16 +141,14 @@ pub fn load_slices(
 /// Read a v2 file through the worktree, refusing (not skipping) files that
 /// cannot be read as plaintext — the same guard the legacy section edits use.
 /// `Ok(None)` only when the file is genuinely absent.
-fn read_file(
-    wt: &WorkTree,
-    inner: &DaemonInner,
-    rel: &str,
-) -> Result<Option<String>, V2FileError> {
+fn read_file(wt: &WorkTree, inner: &DaemonInner, rel: &str) -> Result<Option<String>, V2FileError> {
     if !wt.exists(rel) {
         return Ok(None);
     }
     sections::read_if_unprotected(wt, inner, rel)
-        .ok_or(V2FileError::Unreadable { rel: rel.to_string() })
+        .ok_or(V2FileError::Unreadable {
+            rel: rel.to_string(),
+        })
         .map(Some)
 }
 

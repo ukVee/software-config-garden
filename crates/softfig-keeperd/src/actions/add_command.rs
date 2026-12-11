@@ -11,10 +11,10 @@
 //! provenance. Archiving reuses the generic `archive` verb; cross-referencing
 //! rides the automatic `[[…]]` backlink graph.
 
-use softfig_ipc::verbs::{AddCommandArgs, AddCommandReply, UpdateCommandArgs, UpdateCommandReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{AddCommandArgs, AddCommandReply, UpdateCommandArgs, UpdateCommandReply};
 
-use super::add_note::{add_numbered_doc, revise_numbered_doc, COMMAND_GENRE};
+use super::add_note::{COMMAND_GENRE, add_numbered_doc, revise_numbered_doc};
 use crate::daemon::Daemon;
 use crate::handlers::HandlerResult;
 
@@ -35,12 +35,6 @@ pub fn add_command(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
 pub fn update_command(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: UpdateCommandArgs = serde_json::from_value(args)
         .map_err(|e| (ErrorKind::BadArgs, format!("update_command args: {e}")))?;
-    let (path, hash) = revise_numbered_doc(
-        daemon,
-        &args.dir,
-        args.id,
-        &args.body,
-        &COMMAND_GENRE,
-    )?;
+    let (path, hash) = revise_numbered_doc(daemon, &args.dir, args.id, &args.body, &COMMAND_GENRE)?;
     Ok(serde_json::to_value(UpdateCommandReply { path, hash }).unwrap())
 }

@@ -27,8 +27,11 @@ pub const SUB_DOC_RESERVED: [&str; 4] = [
 
 /// The reserved keys a member-supplied slice body may not carry: everything
 /// but `model`, which §6.7 lets a slice body declare (subset-checked).
-pub const SLICE_BODY_RESERVED: [&str; 3] =
-    [crate::item_meta::GRANTS, crate::item_meta::WORKTREE, crate::item_meta::NOT_BEFORE];
+pub const SLICE_BODY_RESERVED: [&str; 3] = [
+    crate::item_meta::GRANTS,
+    crate::item_meta::WORKTREE,
+    crate::item_meta::NOT_BEFORE,
+];
 
 /// The guard-side reads of the shared metadata scanner, re-exported where the
 /// §6.7 rule has always named them: [`reserved_field`] finds the first
@@ -104,28 +107,51 @@ mod tests {
     use super::*;
 
     fn slice<'a>(title: &'a str, body: &'a str) -> SubSliceText<'a> {
-        SubSliceText {
-            title,
-            body,
-        }
+        SubSliceText { title, body }
     }
 
     #[test]
     fn a_reserved_line_is_found_the_way_the_resolver_reads_one() {
-        assert_eq!(reserved_field("> Model: flash", &SUB_DOC_RESERVED), Some("model"));
-        assert_eq!(reserved_field("  >   grants : ~/x", &SUB_DOC_RESERVED), Some("grants"));
-        assert_eq!(reserved_field("> WORKTREE:", &SUB_DOC_RESERVED), Some("worktree"), "an empty value counts");
-        assert_eq!(reserved_field(">  not BEFORE : 2026-11-01 02:00Z", &SUB_DOC_RESERVED), Some("not before"));
-        assert_eq!(reserved_field("Model: flash (prose)", &SUB_DOC_RESERVED), None, "prose is not metadata");
-        assert_eq!(reserved_field("> Last reviewed: 2026-10-14", &SUB_DOC_RESERVED), None);
+        assert_eq!(
+            reserved_field("> Model: flash", &SUB_DOC_RESERVED),
+            Some("model")
+        );
+        assert_eq!(
+            reserved_field("  >   grants : ~/x", &SUB_DOC_RESERVED),
+            Some("grants")
+        );
+        assert_eq!(
+            reserved_field("> WORKTREE:", &SUB_DOC_RESERVED),
+            Some("worktree"),
+            "an empty value counts"
+        );
+        assert_eq!(
+            reserved_field(">  not BEFORE : 2026-11-01 02:00Z", &SUB_DOC_RESERVED),
+            Some("not before")
+        );
+        assert_eq!(
+            reserved_field("Model: flash (prose)", &SUB_DOC_RESERVED),
+            None,
+            "prose is not metadata"
+        );
+        assert_eq!(
+            reserved_field("> Last reviewed: 2026-10-14", &SUB_DOC_RESERVED),
+            None
+        );
         assert_eq!(reserved_field("> Model: flash", &SLICE_BODY_RESERVED), None);
-        assert_eq!(reserved_field("> Not before: 2026-11-01 02:00Z", &SLICE_BODY_RESERVED), Some("not before"));
+        assert_eq!(
+            reserved_field("> Not before: 2026-11-01 02:00Z", &SLICE_BODY_RESERVED),
+            Some("not before")
+        );
     }
 
     #[test]
     fn reserved_lines_are_every_matching_metadata_line_in_order() {
         let doc = "# t\n\n> Model: flash\nprose Model: x\n  >  model : claude \n> Grants: ~/x\n";
-        assert_eq!(reserved_lines(doc, &["model"]), vec!["> Model: flash", ">  model : claude"]);
+        assert_eq!(
+            reserved_lines(doc, &["model"]),
+            vec!["> Model: flash", ">  model : claude"]
+        );
         assert_eq!(reserved_lines(doc, &["grants"]), vec!["> Grants: ~/x"]);
         assert!(reserved_lines("# no metadata\n", &SUB_DOC_RESERVED).is_empty());
     }
@@ -133,7 +159,11 @@ mod tests {
     #[test]
     fn mission_criteria_and_titles_refuse_all_four_and_bodies_refuse_all_but_model() {
         let clean = [slice("Build it", "> Model: flash\n\nwork")];
-        assert_eq!(sub_doc_violation("do x", "x works", &clean), None, "a body may declare a model");
+        assert_eq!(
+            sub_doc_violation("do x", "x works", &clean),
+            None,
+            "a body may declare a model"
+        );
 
         let v = sub_doc_violation("do x\n> Model: claude", "ok", &clean).unwrap();
         assert_eq!((v.field.as_str(), v.key), ("mission", "model"));
@@ -141,13 +171,33 @@ mod tests {
         assert_eq!((v.field.as_str(), v.key), ("finish_criteria", "worktree"));
         let v = sub_doc_violation("do x", "ok", &[slice("> Model: claude", "b")]).unwrap();
         assert_eq!((v.field.as_str(), v.key), ("slices[0].title", "model"));
-        let v = sub_doc_violation("do x", "ok", &[clean[0], slice("t", "> Grants: ~/projects")]).unwrap();
+        let v = sub_doc_violation(
+            "do x",
+            "ok",
+            &[clean[0], slice("t", "> Grants: ~/projects")],
+        )
+        .unwrap();
         assert_eq!((v.field.as_str(), v.key), ("slices[1].body", "grants"));
-        assert!(v.message().contains("`slices[1].body` carries a `> Grants:` line"), "{}", v.message());
+        assert!(
+            v.message()
+                .contains("`slices[1].body` carries a `> Grants:` line"),
+            "{}",
+            v.message()
+        );
         let v = sub_doc_violation("do x\n> Not before: 2026-11-01 02:00Z", "ok", &clean).unwrap();
         assert_eq!((v.field.as_str(), v.key), ("mission", "not before"));
-        let v = sub_doc_violation("do x", "ok", &[slice("t", "> Not before: 2026-11-01 02:00Z\n\nwork")]).unwrap();
+        let v = sub_doc_violation(
+            "do x",
+            "ok",
+            &[slice("t", "> Not before: 2026-11-01 02:00Z\n\nwork")],
+        )
+        .unwrap();
         assert_eq!((v.field.as_str(), v.key), ("slices[0].body", "not before"));
-        assert!(v.message().contains("carries a `> Not before:` line") && v.message().contains("its start time"), "{}", v.message());
+        assert!(
+            v.message().contains("carries a `> Not before:` line")
+                && v.message().contains("its start time"),
+            "{}",
+            v.message()
+        );
     }
 }

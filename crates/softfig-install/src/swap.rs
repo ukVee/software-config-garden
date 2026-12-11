@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use softfig_ipc::compat::{SetReport, SWAP_IN_PROGRESS_MARKER};
+use softfig_ipc::compat::{SWAP_IN_PROGRESS_MARKER, SetReport};
 
 /// Everything that can go wrong swapping the installed set.
 #[derive(Debug, thiserror::Error)]
@@ -94,10 +94,7 @@ fn swap_binaries_inner(
         before_rename(name)?;
         let from = staged_dir.join(name);
         let to = target_dir.join(name);
-        std::fs::rename(&from, &to).map_err(|source| SwapError::Io {
-            path: from,
-            source,
-        })?;
+        std::fs::rename(&from, &to).map_err(|source| SwapError::Io { path: from, source })?;
         write_swap_marker(target_dir, staged_identity.as_ref(), &set[i + 1..])?;
     }
 
@@ -147,7 +144,7 @@ fn remove_swap_marker(target_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use softfig_ipc::compat::{stamp_for, SetReport, INSTALLED_SET};
+    use softfig_ipc::compat::{INSTALLED_SET, SetReport, stamp_for};
 
     /// Write a fake binary carrying the build stamp for `version`, mode `0755`
     /// so it passes the executable check. The swap never reads the contents —
@@ -196,7 +193,10 @@ mod tests {
 
         let report = SetReport::scan(target.path());
         assert_eq!(report.consistent_version(), Some("1.0.1"));
-        assert!(!report.swap_in_progress, "a clean swap must not leave the marker");
+        assert!(
+            !report.swap_in_progress,
+            "a clean swap must not leave the marker"
+        );
         assert!(!target.path().join(SWAP_IN_PROGRESS_MARKER).exists());
     }
 
@@ -215,7 +215,10 @@ mod tests {
         assert!(matches!(err, SwapError::StagedIncomplete(_)), "{err:?}");
 
         // The target directory is untouched: still the old build, all of it.
-        assert_eq!(SetReport::scan(target.path()).consistent_version(), Some("1.0.0"));
+        assert_eq!(
+            SetReport::scan(target.path()).consistent_version(),
+            Some("1.0.0")
+        );
     }
 
     #[test]
@@ -232,7 +235,10 @@ mod tests {
 
         let err = swap_binaries(staged.path(), target.path(), &INSTALLED_SET).unwrap_err();
         assert!(matches!(err, SwapError::StagedIncomplete(_)), "{err:?}");
-        assert_eq!(SetReport::scan(target.path()).consistent_version(), Some("1.0.0"));
+        assert_eq!(
+            SetReport::scan(target.path()).consistent_version(),
+            Some("1.0.0")
+        );
     }
 
     #[test]
@@ -244,16 +250,22 @@ mod tests {
 
         // Crash after two renames (softfig, softfig-keeperd).
         let mut hook = interrupt_after(2);
-        let err =
-            swap_binaries_inner(staged.path(), target.path(), &INSTALLED_SET, &mut hook)
-                .unwrap_err();
+        let err = swap_binaries_inner(staged.path(), target.path(), &INSTALLED_SET, &mut hook)
+            .unwrap_err();
         assert!(matches!(err, SwapError::Io { .. }), "{err:?}");
 
         // Two of five are at the new build; the rest are still the old build.
         // The version handshake must be able to see that.
         let report = SetReport::scan(target.path());
-        assert_eq!(report.consistent_version(), None, "partial install must be detectable: {report}");
-        assert!(report.swap_in_progress, "an interrupt must leave the marker");
+        assert_eq!(
+            report.consistent_version(),
+            None,
+            "partial install must be detectable: {report}"
+        );
+        assert!(
+            report.swap_in_progress,
+            "an interrupt must leave the marker"
+        );
         assert!(target.path().join(SWAP_IN_PROGRESS_MARKER).exists());
 
         // Re-stage (the upgrade path re-stages from the build output) and
@@ -262,7 +274,10 @@ mod tests {
         swap_binaries(staged.path(), target.path(), &INSTALLED_SET).unwrap();
         let converged = SetReport::scan(target.path());
         assert_eq!(converged.consistent_version(), Some("1.0.1"));
-        assert!(!converged.swap_in_progress, "a re-run must clear the marker");
+        assert!(
+            !converged.swap_in_progress,
+            "a re-run must clear the marker"
+        );
         assert!(!target.path().join(SWAP_IN_PROGRESS_MARKER).exists());
     }
 

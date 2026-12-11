@@ -201,9 +201,8 @@ impl KeeperToml {
         let dir = softfig_parent.join(".softfig");
         fs::create_dir_all(&dir)?;
         let path = dir.join(KEEPER_TOML);
-        let raw = toml::to_string_pretty(self).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-        })?;
+        let raw = toml::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
         fs::write(path, raw)
     }
 }

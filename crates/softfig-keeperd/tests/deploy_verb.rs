@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_ipc::verbs::{op, DeployAction, DeployApplyReply, DeployPlanReply};
+use softfig_ipc::verbs::{DeployAction, DeployApplyReply, DeployPlanReply, op};
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
@@ -124,9 +124,11 @@ impl Drop for Fixture {
 #[test]
 fn plan_create_then_apply_then_skip() {
     let fx = Fixture::start(true);
-    fx.write_config(r#"[dots]
+    fx.write_config(
+        r#"[dots]
 bashrc = { source = "bashrc", target = ".bashrc" }
-"#);
+"#,
+    );
     fx.write_source("bashrc", b"export EDITOR=vim\n");
 
     // Plan: target absent → create_symlink, no conflicts.
@@ -142,7 +144,10 @@ bashrc = { source = "bashrc", target = ".bashrc" }
     assert!(report.conflicts.is_empty());
     let target = fx.target(".bashrc");
     assert!(
-        std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink(),
+        std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
         "target should be a symlink"
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"export EDITOR=vim\n");
@@ -160,9 +165,11 @@ bashrc = { source = "bashrc", target = ".bashrc" }
 #[test]
 fn conflict_is_refused_then_forced() {
     let fx = Fixture::start(true);
-    fx.write_config(r#"[dots]
+    fx.write_config(
+        r#"[dots]
 vimrc = { source = "vimrc", target = ".vimrc" }
-"#);
+"#,
+    );
     fx.write_source("vimrc", b"set number\n");
     // An unmanaged file already sits at the target.
     std::fs::write(fx.target(".vimrc"), b"hand-written\n").unwrap();
@@ -178,7 +185,10 @@ vimrc = { source = "vimrc", target = ".vimrc" }
     assert_eq!(report.conflicts.len(), 1);
     assert!(report.conflicts[0].contains("vimrc"));
     assert!(report.forced.is_empty());
-    assert_eq!(std::fs::read(fx.target(".vimrc")).unwrap(), b"hand-written\n");
+    assert_eq!(
+        std::fs::read(fx.target(".vimrc")).unwrap(),
+        b"hand-written\n"
+    );
 
     // Apply with force → backed up + overwritten.
     let report2 = fx.apply(true);
@@ -195,9 +205,11 @@ vimrc = { source = "vimrc", target = ".vimrc" }
 #[test]
 fn copy_method_plan_and_apply() {
     let fx = Fixture::start(true);
-    fx.write_config(r#"[dots]
+    fx.write_config(
+        r#"[dots]
 gitconfig = { source = "gitconfig", target = ".gitconfig", method = "copy" }
-"#);
+"#,
+    );
     fx.write_source("gitconfig", b"# gitconfig\n[user]\n  name = x\n");
 
     let plan = fx.plan();
@@ -207,11 +219,17 @@ gitconfig = { source = "gitconfig", target = ".gitconfig", method = "copy" }
     assert_eq!(report.copied, vec!["gitconfig".to_string()]);
     let target = fx.target(".gitconfig");
     assert!(
-        !std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink(),
+        !std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
         "copy method writes a regular file, not a symlink"
     );
     let bytes = std::fs::read(&target).unwrap();
-    assert!(bytes.windows(4).any(|w| w == b"name"), "source bytes present");
+    assert!(
+        bytes.windows(4).any(|w| w == b"name"),
+        "source bytes present"
+    );
 }
 
 // ---- error paths -----------------------------------------------------
@@ -294,9 +312,11 @@ bashrc = { source = "bashrc", target = ".bashrc" }
 #[test]
 fn deploy_refuses_when_locked() {
     let fx = Fixture::start(false); // do NOT unlock
-    fx.write_config(r#"[dots]
+    fx.write_config(
+        r#"[dots]
 bashrc = { source = "bashrc", target = ".bashrc" }
-"#);
+"#,
+    );
     assert_eq!(
         err_kind(fx.call(op::DEPLOY_PLAN, serde_json::json!({}))),
         ErrorKind::VaultLocked

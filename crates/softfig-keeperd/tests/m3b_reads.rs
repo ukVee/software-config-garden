@@ -11,11 +11,11 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_vcs::Repo;
-use softfig_ipc::verbs::{op, ListTreeReply, ReadFileReply};
+use softfig_ipc::verbs::{ListTreeReply, ReadFileReply, op};
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::{err_kind, fast_params, ok_data, send, wait_for_socket};
@@ -72,7 +72,10 @@ impl Fixture {
             op::REPLACE_FILE,
             serde_json::json!({ "path": path, "content": content }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "write {path}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "write {path}: {resp:?}"
+        );
     }
 }
 
@@ -90,12 +93,16 @@ fn list(fx: &Fixture, path: Option<&str>) -> Vec<softfig_ipc::TreeEntry> {
         Some(p) => serde_json::json!({ "path": p }),
         None => serde_json::json!({}),
     };
-    let reply: ListTreeReply = serde_json::from_value(ok_data(fx.call(op::LIST_TREE, args))).unwrap();
+    let reply: ListTreeReply =
+        serde_json::from_value(ok_data(fx.call(op::LIST_TREE, args))).unwrap();
     reply.entries
 }
 
 fn read(fx: &Fixture, path: &str) -> ReadFileReply {
-    serde_json::from_value(ok_data(fx.call(op::READ_FILE, serde_json::json!({ "path": path })))).unwrap()
+    serde_json::from_value(ok_data(
+        fx.call(op::READ_FILE, serde_json::json!({ "path": path })),
+    ))
+    .unwrap()
 }
 
 // ---- list_tree --------------------------------------------------------
@@ -158,7 +165,10 @@ fn read_file_plaintext() {
 fn read_file_whole_file_sealed_projects_placeholder() {
     let fx = Fixture::start(true);
     // Seal first, then write the secret so it commits Layer B directly.
-    let resp = fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "secrets/**" }));
+    let resp = fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "secrets/**" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "seal: {resp:?}");
     fx.write_file("secrets/key.txt", "TOPSECRET-do-not-leak");
 
@@ -183,8 +193,16 @@ fn read_file_inline_region_projects_encrypted() {
 
     let r = read(&fx, "notes/secret.md");
     assert!(!r.sealed);
-    assert!(r.content.contains("[encrypted]"), "content: {:?}", r.content);
-    assert!(r.content.contains("tok"), "id should be preserved: {:?}", r.content);
+    assert!(
+        r.content.contains("[encrypted]"),
+        "content: {:?}",
+        r.content
+    );
+    assert!(
+        r.content.contains("tok"),
+        "id should be preserved: {:?}",
+        r.content
+    );
     assert!(
         !r.content.contains("s3cr3t-value"),
         "region plaintext leaked: {:?}",
@@ -223,14 +241,21 @@ fn read_file_inline_code_mention_has_no_region_ids() {
         "documentation mention should survive unredacted: {:?}",
         r.content
     );
-    assert!(!r.content.contains("[encrypted]"), "content: {:?}", r.content);
+    assert!(
+        !r.content.contains("[encrypted]"),
+        "content: {:?}",
+        r.content
+    );
 }
 
 #[test]
 fn read_file_rejects_traversal() {
     let fx = Fixture::start(true);
     assert_eq!(
-        err_kind(fx.call(op::READ_FILE, serde_json::json!({ "path": "../etc/passwd" }))),
+        err_kind(fx.call(
+            op::READ_FILE,
+            serde_json::json!({ "path": "../etc/passwd" })
+        )),
         ErrorKind::BadArgs
     );
 }

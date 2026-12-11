@@ -31,7 +31,10 @@ pub fn parse_not_before(value: &str) -> Result<i64, String> {
         part.parse::<i64>().map_err(|_| bad())
     };
     let (date, rest) = (s.get(..10).ok_or_else(bad)?, s.get(10..).ok_or_else(bad)?);
-    let rest = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('T')).ok_or_else(bad)?;
+    let rest = rest
+        .strip_prefix(' ')
+        .or_else(|| rest.strip_prefix('T'))
+        .ok_or_else(bad)?;
     let mut ymd = date.split('-');
     let (y, mo, d) = match (ymd.next(), ymd.next(), ymd.next(), ymd.next()) {
         (Some(y), Some(mo), Some(d), None) if y.len() == 4 && mo.len() == 2 && d.len() == 2 => {
@@ -55,14 +58,29 @@ pub fn parse_not_before(value: &str) -> Result<i64, String> {
     } else {
         let sign = if offset.starts_with('-') { -1 } else { 1 };
         match offset[1..].split_once(':') {
-            Some((oh, om)) if oh.len() == 2 && om.len() == 2 && num(oh)? <= 23 && num(om)? <= 59 => {
+            Some((oh, om))
+                if oh.len() == 2 && om.len() == 2 && num(oh)? <= 23 && num(om)? <= 59 =>
+            {
                 sign * (num(oh)? * 3600 + num(om)? * 60)
             }
             _ => return Err(bad()),
         }
     };
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let month_days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     if !(1..=12).contains(&mo)
         || d < 1
         || d > month_days[(mo - 1) as usize]
@@ -99,7 +117,11 @@ mod tests {
         assert_eq!(parse_not_before("2026-10-31 06:00Z"), Ok(at));
         assert_eq!(parse_not_before("2026-10-31 06:00:30 +00:00"), Ok(at + 30));
         assert_eq!(parse_not_before("1970-01-01 00:00Z"), Ok(0));
-        assert_eq!(parse_not_before("2028-02-29 00:00Z"), Ok(1_835_395_200), "a leap day");
+        assert_eq!(
+            parse_not_before("2028-02-29 00:00Z"),
+            Ok(1_835_395_200),
+            "a leap day"
+        );
         for bad in [
             "2026-10-31 02:00",       // no offset
             "2026-13-01 00:00Z",      // month 13

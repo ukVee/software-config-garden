@@ -38,16 +38,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 
 use softfig_ipc::{
-    verbs::{op, SharedSubtreeAddArgs, UnlockArgs},
     Request,
+    verbs::{SharedSubtreeAddArgs, UnlockArgs, op},
 };
 use softfig_keeperd::chain_health::{Class, Role};
 use softfig_keeperd::net::{
-    build_local_device, build_shared_chain_push_frame, push_shared_chain_to_host,
-    reconcile_shared_pushes, serve_established, ChainPushOutcome,
+    ChainPushOutcome, build_local_device, build_shared_chain_push_frame, push_shared_chain_to_host,
+    reconcile_shared_pushes, serve_established,
 };
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
-use softfig_net::ring::{ring_path, Ring, RingEntry};
+use softfig_net::ring::{Ring, RingEntry, ring_path};
 use softfig_net::transport::ik_responder;
 use softfig_net::{ChainRejectReason, LocalDevice};
 use softfig_store::Hash;
@@ -63,7 +63,10 @@ const CHAIN_REF: &str = "chain/journals";
 const MOUNT_PATH: &str = "proj/journals";
 
 fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 /// A live unlocked daemon (FUSE-attach seam, no watcher, no net), plus the
@@ -94,7 +97,8 @@ impl Drop for Node {
 fn new_node(name: &str, with_chain: bool) -> Node {
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path().to_path_buf();
-    let (_v, session, _r) = Vault::init_with_params(&garden, PASS.as_bytes(), fast_params()).unwrap();
+    let (_v, session, _r) =
+        Vault::init_with_params(&garden, PASS.as_bytes(), fast_params()).unwrap();
     Repo::init(&garden, &session).unwrap();
     let local = build_local_device(&session, name.to_string());
     let device_id = session.identity_pubkey().to_bytes();
@@ -112,7 +116,10 @@ fn new_node(name: &str, with_chain: bool) -> Node {
         &socket,
         &Request::new(
             op::UNLOCK,
-            serde_json::to_value(UnlockArgs { passphrase: PASS.into() }).unwrap(),
+            serde_json::to_value(UnlockArgs {
+                passphrase: PASS.into(),
+            })
+            .unwrap(),
         ),
     ));
 
@@ -182,7 +189,10 @@ impl Node {
     /// the tick have anything to push (a genesis-only chain is skipped).
     fn commit_chain_edit(&self, filename: &str, body: &str) -> (Hash, Hash) {
         let mut repo = Repo::open(&self.garden).unwrap();
-        let base_tip = repo.tip_of(CHAIN_REF).unwrap().expect("chain genesis exists");
+        let base_tip = repo
+            .tip_of(CHAIN_REF)
+            .unwrap()
+            .expect("chain genesis exists");
         let base_tree = repo.db().get_commit(&base_tip).unwrap().root_tree;
         let mut snap = WalkSnapshot::empty();
         snap.insert_file(Path::new(filename), 0o100644, body.as_bytes().to_vec())
@@ -260,7 +270,9 @@ impl Receiver {
                         conn.set_nonblocking(false).unwrap();
                         let conn = softfig_net::testing::with_deadlines(conn, "refused chain push");
                         match ik_responder(conn, &local.transport_secret, &local.hello()) {
-                            Ok(session) => serve_established(&daemon, &local, &owner, &ring, session),
+                            Ok(session) => {
+                                serve_established(&daemon, &local, &owner, &ring, session)
+                            }
                             // Not a panic: an unwinding accept thread turns a
                             // clear assertion failure on the main thread into a
                             // join-time mystery. The latch assertions below fail
@@ -332,7 +344,10 @@ fn push_once(sender: &Node, receiver: &Node, addr: SocketAddr) -> Result<ChainPu
 /// `reconcile_shared_pushes` derives (tip's parent tree, tip's tree).
 fn sender_tip_trees(sender: &Node) -> (Hash, Hash) {
     let repo = Repo::open(&sender.garden).unwrap();
-    let tip = repo.tip_of(CHAIN_REF).unwrap().expect("sender has a chain tip");
+    let tip = repo
+        .tip_of(CHAIN_REF)
+        .unwrap()
+        .expect("sender has a chain tip");
     let row = repo.db().get_commit(&tip).unwrap();
     let parent = row.parent.expect("the tip is an edit over genesis");
     let parent_row = repo.db().get_commit(&parent).unwrap();
@@ -376,8 +391,14 @@ fn a_push_for_a_chain_with_no_membership_row_is_refused_with_unknown_chain() {
     // surface can say which device holds the fix.
     let inbound = receiver.divergences(Role::Inbound);
     assert_eq!(inbound.len(), 1, "one latched inbound row: {inbound:?}");
-    assert_eq!(inbound[0].class, Class::Rejected(ChainRejectReason::UnknownChain));
-    assert_eq!(inbound[0].peer, sender.device_id, "the row names the pusher");
+    assert_eq!(
+        inbound[0].class,
+        Class::Rejected(ChainRejectReason::UnknownChain)
+    );
+    assert_eq!(
+        inbound[0].peer, sender.device_id,
+        "the row names the pusher"
+    );
     assert_eq!(inbound[0].count, 1);
 }
 

@@ -313,7 +313,10 @@ mod tests {
         );
         // Under the mount → shared chain.
         assert_eq!(reg.owning_chain(Path::new("projects")).id, "c-proj");
-        assert_eq!(reg.owning_chain(Path::new("projects/app/main.rs")).id, "c-proj");
+        assert_eq!(
+            reg.owning_chain(Path::new("projects/app/main.rs")).id,
+            "c-proj"
+        );
         // A sibling that merely shares a string prefix → device chain.
         assert!(reg.is_device_owned(Path::new("projects-scratch/x")));
         // Elsewhere → device chain.
@@ -334,15 +337,28 @@ mod tests {
             ],
         );
         // Enabled + unkeyed → flagged, at the mount root and below it.
-        assert_eq!(reg.unkeyed_shared_owner(Path::new("projects/raw")).unwrap().id, "c-raw");
         assert_eq!(
-            reg.unkeyed_shared_owner(Path::new("projects/raw/deep/a.md")).unwrap().id,
+            reg.unkeyed_shared_owner(Path::new("projects/raw"))
+                .unwrap()
+                .id,
+            "c-raw"
+        );
+        assert_eq!(
+            reg.unkeyed_shared_owner(Path::new("projects/raw/deep/a.md"))
+                .unwrap()
+                .id,
             "c-raw"
         );
         // Keyed share → content is welcome.
-        assert!(reg.unkeyed_shared_owner(Path::new("projects/keyed/a.md")).is_none());
+        assert!(
+            reg.unkeyed_shared_owner(Path::new("projects/keyed/a.md"))
+                .is_none()
+        );
         // Disabled unkeyed share → transparent (device-owned), not flagged.
-        assert!(reg.unkeyed_shared_owner(Path::new("projects/off/a.md")).is_none());
+        assert!(
+            reg.unkeyed_shared_owner(Path::new("projects/off/a.md"))
+                .is_none()
+        );
         // Device-owned paths → never flagged.
         assert!(reg.unkeyed_shared_owner(Path::new("notes/a.md")).is_none());
     }
@@ -394,6 +410,9 @@ mod tests {
             ],
         );
         assert_eq!(reg.owning_chain(Path::new("projects/readme")).id, "c-proj");
-        assert_eq!(reg.owning_chain(Path::new("projects/app/main.rs")).id, "c-app");
+        assert_eq!(
+            reg.owning_chain(Path::new("projects/app/main.rs")).id,
+            "c-app"
+        );
     }
 }

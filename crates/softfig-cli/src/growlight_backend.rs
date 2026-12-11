@@ -14,7 +14,9 @@ use std::process::Command;
 
 use anyhow::Result;
 use serde_json::Value;
+use softfig_ipc::agents;
 use softfig_ipc::claude_profiles::{CONFIG_DIR_ENV, SlotDir};
+use softfig_ipc::depth::Switches;
 use softfig_ipc::opencode::{
     Context as SessionContext, Floor, MemoryPolicy, Posture, context, file_ref, floor,
 };
@@ -149,7 +151,10 @@ pub fn interactive_command(
                 .arg("--mcp-config")
                 .arg(launch.mcp_config)
                 .args(claude_argv)
-                .current_dir(launch.garden_root);
+                .current_dir(launch.garden_root)
+                // The depth gate (spec-depth §7.2) keeps the handoff verbs past
+                // the context stop for a loop session.
+                .env(agents::SESSION_KIND_ENV, agents::SESSION_KIND_SEMI);
             // The slot rides the env, never argv, so the argv above stays the
             // hardwired seam contract whatever account the session is on.
             match launch.claude_slot.map(|s| &s.dir) {
@@ -163,10 +168,15 @@ pub fn interactive_command(
             }
         }
         Backend::Opencode => {
+            // The depth plugin (spec-depth §7.2) reads the session kind and
+            // the boot kick from its own process env under `--standalone`: a
+            // semi-auto roll starts the next session on the same kick.
             cmd.args(opencode_interactive_args())
                 .arg("--prompt")
                 .arg(launch.boot_prompt)
                 .env("OPENCODE_CONFIG", launch.opencode_config)
+                .env(agents::SESSION_KIND_ENV, agents::SESSION_KIND_SEMI)
+                .env(agents::ROLL_PROMPT_ENV, launch.boot_prompt)
                 .current_dir(launch.garden_root);
         }
     }
@@ -254,19 +264,20 @@ pub struct OpencodeConfigInputs<'a> {
     /// The resolved opencode `variant`, rendered as the model's `#variant` suffix
     /// and omitted when `None`.
     pub variant: Option<&'a str>,
+    /// The session's `[depth]` switches (harness opencode, this model), which
+    /// decide the shared renderer's `compaction`, `codemode` and guard rules
+    /// (`softfig_ipc::agents`).
+    pub switches: &'a Switches,
+    /// Whether this device's depth plugin is installed and current
+    /// (`softfig_ipc::agents::plugin_installed_current`): without it there is
+    /// no context stop, so `compaction` is left on (review 064 D10).
+    pub guard_current: bool,
 }
 
-/// The protocol §2b override an opencode session gets ahead of its step-0 line.
-/// `usage.json` is written only by Claude Code's statusline, so here it reports
-/// the Claude subscription's rate windows and says nothing about this session's
-/// provider.
-pub const OPENCODE_BUDGET_NOTE: &str = "§2b ON THIS BACKEND: `usage.json` is written by \
-    Claude Code's statusline, so it holds the Claude subscription's rate windows, not this \
-    opencode session's. They do not bind you: never halt on them, and omit `session_5h_pct` \
-    / `session_7d_pct` from the baton head, saying in prose that this backend's rate windows \
-    are not read. A baton a Claude session left HALTED_RATE_LIMIT on a Claude window is \
-    resumable here immediately; set it IN_PROGRESS and run its NEXT ACTION. The context \
-    budget (§2) still applies.";
+/// The protocol §2b overlay, now rendered by the shared renderer
+/// ([`softfig_ipc::agents`]); re-exported so this module's call sites and tests
+/// keep their name.
+pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
 
 /// Generate the opencode-native equivalent of claude's `loop.json` + `mcp.json`:
 /// an `opencode.json` (loaded via `OPENCODE_CONFIG=<path>` — opencode's analog of
@@ -340,6 +351,8 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         opencode_data,
         model,
         variant,
+        switches,
+        guard_current,
     } = *cfg;
 
     // The system prompt: the protocol by reference (opencode expands `{file:…}`
@@ -366,7 +379,9 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         system.push_str(context);
     }
 
-    let permissions = floor(
+    // The shared floor, then the switches' guard rules after it (the legacy
+    // queue verbs and the secret reads denied), so those are the last match.
+    let mut permissions = floor(
         Posture::Interactive,
         &Floor {
             runtime_root,
@@ -375,15 +390,16 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
             memory: INTERACTIVE_MEMORY,
         },
     )?;
+    permissions.extend(agents::guard_rules(switches));
 
-    let mut agents = serde_json::Map::new();
-    agents.insert(
+    let mut agent_blocks = serde_json::Map::new();
+    agent_blocks.insert(
         agent_name.to_string(),
         serde_json::json!({ "mode": "primary", "system": system }),
     );
 
-    let v = serde_json::json!({
-        "$schema": "https://opencode.ai/config.json",
+    let mut v = serde_json::json!({
+        "$schema": agents::OPENCODE_SCHEMA,
         // Top-level, where 2.x honors it (see the doc above). No variant → the bare
         // id, which leaves the model on its own default variant.
         "model": opencode_model_ref(model, variant),
@@ -394,15 +410,17 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         "permissions": permissions,
         "mcp": {
             "servers": {
-                "softfig-mcp": {
-                    "type": "local",
-                    "command": [ mcp_bin.display().to_string() ],
-                }
+                (agents::MCP_SERVER): agents::softfig_mcp_server(mcp_bin, None, switches),
             }
         },
-        "agents": Value::Object(agents),
+        "agents": Value::Object(agent_blocks),
     });
-    Ok(format!("{}\n", serde_json::to_string_pretty(&v).unwrap()))
+    // Under a token budget the session's own stop comes first (spec-depth §7.1)
+    // — where a current plugin enforces it (review 064 D10).
+    if let Some(c) = agents::compaction(switches, guard_current) {
+        v["compaction"] = c;
+    }
+    Ok(agents::pretty(&v))
 }
 
 #[cfg(test)]
@@ -447,7 +465,11 @@ mod tests {
         // The argv stays byte-identical to the original hardwired invocation; the
         // cwd is now pinned to the garden (slice 005 auto-cd) rather than inherited,
         // so `growlight start` behaves the same from any directory.
-        assert_eq!(cmd.get_current_dir(), Some(garden), "claude roots at the garden");
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(garden),
+            "claude roots at the garden"
+        );
         assert!(
             !cmd.get_envs()
                 .any(|(k, _)| k == OsStr::new("OPENCODE_CONFIG")),
@@ -482,20 +504,49 @@ mod tests {
                 .unwrap()
                 .get_envs()
                 .map(|(k, v)| {
-                    (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|v| v.to_string_lossy().into_owned()),
+                    )
                 })
                 .collect()
         };
-        assert!(env(&base).is_empty(), "no slot ⇒ no env change at all");
+        let semi = ("SOFTFIG_SESSION_KIND".to_string(), Some("semi".to_string()));
+        assert_eq!(
+            env(&base),
+            std::slice::from_ref(&semi),
+            "no slot ⇒ only the session kind"
+        );
 
-        let store = LaunchSlot { name: "slot2".into(), dir: SlotDir::Store("/s/slot2".into()) };
-        let on_store = InteractiveLaunch { claude_slot: Some(&store), ..base };
-        assert_eq!(env(&on_store), [("CLAUDE_CONFIG_DIR".into(), Some("/s/slot2".into()))]);
+        let store = LaunchSlot {
+            name: "slot2".into(),
+            dir: SlotDir::Store("/s/slot2".into()),
+        };
+        let on_store = InteractiveLaunch {
+            claude_slot: Some(&store),
+            ..base
+        };
+        assert_eq!(
+            env(&on_store),
+            [
+                ("CLAUDE_CONFIG_DIR".into(), Some("/s/slot2".into())),
+                semi.clone()
+            ]
+        );
         assert_eq!(args(&on_store), args(&base));
 
-        let home = LaunchSlot { name: "home".into(), dir: SlotDir::Home };
-        let on_home = InteractiveLaunch { claude_slot: Some(&home), ..base };
-        assert_eq!(env(&on_home), [("CLAUDE_CONFIG_DIR".into(), None)]);
+        let home = LaunchSlot {
+            name: "home".into(),
+            dir: SlotDir::Home,
+        };
+        let on_home = InteractiveLaunch {
+            claude_slot: Some(&home),
+            ..base
+        };
+        assert_eq!(
+            env(&on_home),
+            [("CLAUDE_CONFIG_DIR".into(), None), semi.clone()]
+        );
         assert_eq!(args(&on_home), args(&base));
         assert!(
             interactive_command(Backend::Claude, &on_home, &[])
@@ -509,6 +560,9 @@ mod tests {
     /// The generator's inputs with the paths a given test doesn't care about
     /// already filled in, so each test states only what it is actually asserting.
     fn opencode_inputs<'a>(model: &'a str, variant: Option<&'a str>) -> OpencodeConfigInputs<'a> {
+        static SWITCHES: std::sync::LazyLock<Switches> = std::sync::LazyLock::new(|| {
+            Switches::defaults_for(softfig_ipc::depth::Harness::Opencode)
+        });
         OpencodeConfigInputs {
             agent_name: "softfig-loop",
             protocol: Path::new("/g/growlight/protocol.md"),
@@ -520,6 +574,8 @@ mod tests {
             opencode_data: Path::new("/home/u/.local/share/opencode"),
             model,
             variant,
+            switches: &SWITCHES,
+            guard_current: true,
         }
     }
 
@@ -565,7 +621,10 @@ mod tests {
         assert!(agent["model"].is_null(), "no dead agent-level model");
         // No variant declared → the bare id, no `#` suffix, leaving the model's own
         // default rather than pinning a guessed name.
-        assert!(agent["variant"].is_null(), "v2 agent blocks have no variant key");
+        assert!(
+            agent["variant"].is_null(),
+            "v2 agent blocks have no variant key"
+        );
 
         // inject_baton: protocol reused BY REFERENCE (no duplicated text) + a
         // step-0 line naming the runtime baton path (the reseed bootstrap).
@@ -580,8 +639,13 @@ mod tests {
         );
         // §2b: usage.json is Claude's, so the override sits between the protocol
         // and step 0, where a session reads it before acting on the baton.
-        let note = system.find(OPENCODE_BUDGET_NOTE).expect("budget override present");
-        assert!(note > system.find("{file:").unwrap() && note < system.find("STEP 0").unwrap(), "{system}");
+        let note = system
+            .find(OPENCODE_BUDGET_NOTE)
+            .expect("budget override present");
+        assert!(
+            note > system.find("{file:").unwrap() && note < system.find("STEP 0").unwrap(),
+            "{system}"
+        );
 
         // attach_mcp: explicit project-scoped softfig-mcp block, binary resolved
         // like the claude mcp.json (cwd-independent).
@@ -618,13 +682,48 @@ mod tests {
                 "softfig-mcp* * allow",
                 "edit * deny",
                 "edit /* ask",
-                "edit /rt/** allow",
+                "edit /rt/**/inject.sh deny",
+                "edit /rt/**/statusline.sh deny",
+                "edit /rt/**/loop.json deny",
+                "edit /rt/**/opencode.json deny",
+                "edit /rt/**/baton.md allow",
+                "edit /rt/**/questions.md allow",
                 "edit /home/u/.claude/projects/** allow",
+                // The shared renderer's guard rules, after the floor so they are
+                // the last match (spec-depth §6, §9; `softfig_ipc::agents`).
+                "softfig-mcp_add_backlog_item * deny",
+                "softfig-mcp_add_slice * deny",
+                "softfig-mcp_reorder_backlog_item * deny",
+                "softfig-mcp_set_item_status * deny",
+                "read */.ssh/* deny",
+                "read */.gnupg/* deny",
+                "read */.credentials.json deny",
+                "read */opencode/auth.json deny",
+                "read */.softfig/* deny",
+                "read */softfig/peers/* deny",
+                "read */secrets.toml deny",
             ],
         );
+        // Under the opencode defaults (a token budget) with a current plugin,
+        // compaction is off, so the session's own stop comes first (spec-depth
+        // §7.1).
+        assert_eq!(
+            v["compaction"],
+            serde_json::json!({"auto": false, "background": false})
+        );
+        // Without one there is no stop, so it stays on (review 064 D10).
+        let unguarded = OpencodeConfigInputs {
+            guard_current: false,
+            ..opencode_inputs(DEEPSEEK_FLASH, None)
+        };
+        let v: Value = serde_json::from_str(&opencode_config(&unguarded).unwrap()).unwrap();
+        assert!(v.get("compaction").is_none(), "{v}");
         // Top level, NOT on the agent, so a subagent or a Tab to `build` cannot
         // step outside it.
-        assert!(v["agents"]["softfig-loop"].get("permissions").is_none(), "{v}");
+        assert!(
+            v["agents"]["softfig-loop"].get("permissions").is_none(),
+            "{v}"
+        );
     }
 
     #[test]
@@ -637,22 +736,36 @@ mod tests {
             serde_json::from_str(&opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).unwrap())
                 .unwrap();
         assert_eq!(
-            rule_lines(&v).last().map(String::as_str),
+            rule_lines(&v)
+                .iter()
+                .rfind(|l| l.starts_with("edit "))
+                .map(String::as_str),
             Some("edit /home/u/.claude/projects/** allow"),
         );
 
         let dir = std::env::temp_dir().join(format!("softfig-ctx-{}", std::process::id()));
         let garden = dir.join("garden");
         let projects = dir.join(".claude/projects");
-        for f in ["CLAUDE.md", "growlight/memory-read.md", "growlight/memory-write.md"] {
+        for f in [
+            "CLAUDE.md",
+            "growlight/memory-read.md",
+            "growlight/memory-write.md",
+        ] {
             let p = garden.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "x\n").unwrap();
         }
         let ctx = opencode_context(&garden, &projects).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        for f in ["CLAUDE.md", "growlight/memory-read.md", "growlight/memory-write.md"] {
-            assert!(ctx.contains(&format!("{{file:{}}}", garden.join(f).display())), "{f}: {ctx}");
+        for f in [
+            "CLAUDE.md",
+            "growlight/memory-read.md",
+            "growlight/memory-write.md",
+        ] {
+            assert!(
+                ctx.contains(&format!("{{file:{}}}", garden.join(f).display())),
+                "{f}: {ctx}"
+            );
         }
     }
 
@@ -662,12 +775,22 @@ mod tests {
         inputs.context = "Contents of `/g/CLAUDE.md` …:\n\n{file:/g/CLAUDE.md}";
         let v: Value = serde_json::from_str(&opencode_config(&inputs).unwrap()).unwrap();
         let system = v["agents"]["softfig-loop"]["system"].as_str().unwrap();
-        assert!(system.ends_with("that reread IS the roll.\n\nContents of `/g/CLAUDE.md` …:\n\n{file:/g/CLAUDE.md}"), "{system}");
+        assert!(
+            system.ends_with(
+                "that reread IS the roll.\n\nContents of `/g/CLAUDE.md` …:\n\n{file:/g/CLAUDE.md}"
+            ),
+            "{system}"
+        );
         // Empty context → the system prompt ends at step 0, no dangling blank lines.
         let v: Value =
             serde_json::from_str(&opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).unwrap())
                 .unwrap();
-        assert!(v["agents"]["softfig-loop"]["system"].as_str().unwrap().ends_with("IS the roll."));
+        assert!(
+            v["agents"]["softfig-loop"]["system"]
+                .as_str()
+                .unwrap()
+                .ends_with("IS the roll.")
+        );
     }
 
     #[test]
@@ -675,13 +798,18 @@ mod tests {
         let mut inputs = opencode_inputs(DEEPSEEK_FLASH, None);
         inputs.protocol = Path::new("/g}/growlight/protocol.md");
         let err = opencode_config(&inputs).expect_err("a `}` would cut the {file:} short");
-        assert!(err.to_string().starts_with("opencode session context: protocol "), "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("opencode session context: protocol "),
+            "{err}"
+        );
     }
 
     #[test]
     fn opencode_config_fails_closed_on_an_unsafe_floor() {
-        // A relative runtime root would render `edit rt/** allow`, which matches the
-        // garden's own cwd-relative resources: a hole straight through the guard.
+        // A relative runtime root would render relative `edit` patterns (e.g.
+        // `edit rt/**/baton.md allow`) that match the garden's own cwd-relative
+        // resources: a hole straight through the guard.
         let mut inputs = opencode_inputs(DEEPSEEK_FLASH, None);
         inputs.runtime_root = Path::new("rt");
         let err = opencode_config(&inputs).expect_err("a relative floor root is refused");
@@ -730,7 +858,10 @@ mod tests {
                 "Begin your growlight iteration."
             ]
         );
-        assert!(!args.iter().any(|a| a == "--agent" || a == "--model"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a == "--agent" || a == "--model"),
+            "{args:?}"
+        );
 
         // The generated config is handed over via OPENCODE_CONFIG (opencode's
         // analog of claude's --settings), not a flag — and no --settings/
@@ -741,7 +872,25 @@ mod tests {
             .and_then(|(_, v)| v)
             .map(|v| v.to_string_lossy().into_owned());
         assert_eq!(opencode_env.as_deref(), Some("/rt/opencode.json"));
-        assert!(!args.iter().any(|a| a == "--settings" || a == "--mcp-config"));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--settings" || a == "--mcp-config")
+        );
+
+        // The depth plugin learns it runs a semi-auto session, and the kick a
+        // rolled session boots on is this same first-turn kick.
+        let env_of = |name: &str| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == OsStr::new(name))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env_of("SOFTFIG_SESSION_KIND").as_deref(), Some("semi"));
+        assert_eq!(
+            env_of("SOFTFIG_ROLL_PROMPT").as_deref(),
+            Some("Begin your growlight iteration.")
+        );
 
         // cwd = the GARDEN (slice 006), so garden docs are ordinary in-project
         // reads. Both backends root here now; the baton is reached the other way,
@@ -753,7 +902,8 @@ mod tests {
     fn opencode_config_emits_a_declared_variant_as_the_model_suffix() {
         // 2.x spells model + variant as one `provider/model#variant` string; an
         // agent-level `variant` key does not exist in the v2 schema.
-        let cfg = opencode_config(&opencode_inputs(DEEPSEEK_FLASH, Some("high"))).expect("generates");
+        let cfg =
+            opencode_config(&opencode_inputs(DEEPSEEK_FLASH, Some("high"))).expect("generates");
         let v: Value = serde_json::from_str(&cfg).expect("valid JSON");
         assert_eq!(v["model"], "deepseek/deepseek-flash#high");
         assert!(v["agents"]["softfig-loop"]["variant"].is_null());
@@ -774,7 +924,9 @@ mod tests {
     fn a_hash_in_a_model_spec_is_refused_so_the_suffix_stays_unambiguous() {
         // The variant has one home (`variant=`) and is rendered after a `#`, so an
         // id or variant carrying its own `#` could not be read back.
-        let err = parse_model_spec("deepseek/deepseek-flash#high").unwrap_err().to_string();
+        let err = parse_model_spec("deepseek/deepseek-flash#high")
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("deepseek/deepseek-flash variant=high"),
             "suggests the right spelling: {err}",
@@ -803,7 +955,11 @@ mod tests {
             Some("deepseek/deepseek-flash")
         );
         assert_eq!(fixed("deepseek-flash"), fixed("flash"));
-        assert_eq!(fixed("Flash"), fixed("flash"), "aliases are case-insensitive");
+        assert_eq!(
+            fixed("Flash"),
+            fixed("flash"),
+            "aliases are case-insensitive"
+        );
 
         // An unrecognised `provider/model` passes through verbatim; a bare
         // unrecognised word is a typo, not a model.
@@ -871,10 +1027,16 @@ mod tests {
         // No declaration → None (the caller falls back to the milestone doc, then
         // to flash). A bare `Model:` with nothing after it is not a declaration,
         // and a non-blockquote line never counts.
-        assert_eq!(item_model_field("# A slice\n\n> Last reviewed: 2026-08-08\n"), None);
+        assert_eq!(
+            item_model_field("# A slice\n\n> Last reviewed: 2026-08-08\n"),
+            None
+        );
         assert_eq!(item_model_field("> Model:   \n"), None);
         assert_eq!(item_model_field("Model: flash\n"), None);
         // First declaration wins.
-        assert_eq!(item_model_field("> Model: claude\n> Model: flash\n"), Some("claude"));
+        assert_eq!(
+            item_model_field("> Model: claude\n> Model: flash\n"),
+            Some("claude")
+        );
     }
 }

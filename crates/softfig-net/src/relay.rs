@@ -46,12 +46,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::attest::{verify_static_attestation, KEY_LEN, SIG_LEN};
+use crate::attest::{KEY_LEN, SIG_LEN, verify_static_attestation};
 use crate::error::{NetError, Result};
 use crate::pairing::LocalDevice;
-use crate::proto::{frame, Frame, HelloPayload};
+use crate::proto::{Frame, HelloPayload, frame};
 use crate::ring::Ring;
-use crate::transport::{ik_initiator, ik_responder, NoiseReader, NoiseSession, NoiseWriter, SplitIo};
+use crate::transport::{
+    NoiseReader, NoiseSession, NoiseWriter, SplitIo, ik_initiator, ik_responder,
+};
 
 // --- Device side: the tunnel adapter + client entry points -----------------
 
@@ -91,7 +93,7 @@ impl<S: Read + Write> Read for RelayStream<S> {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "relay: expected RelayData on the tunnel",
-                    ))
+                    ));
                 }
             }
         }
@@ -127,7 +129,12 @@ pub fn relay_accept<S: Read + Write>(
     relay_static: &[u8; KEY_LEN],
     local: &LocalDevice,
 ) -> Result<NoiseSession<RelayStream<S>>> {
-    let mut outer = ik_initiator(relay_io, &local.transport_secret, relay_static, &local.hello())?;
+    let mut outer = ik_initiator(
+        relay_io,
+        &local.transport_secret,
+        relay_static,
+        &local.hello(),
+    )?;
     outer.send_frame(&Frame::state_announce(local.device_id.to_vec(), true))?;
     let stream = RelayStream::new(outer);
     ik_responder(stream, &local.transport_secret, &local.hello())
@@ -143,10 +150,20 @@ pub fn relay_connect<S: Read + Write>(
     target_device_id: &[u8; KEY_LEN],
     target_static: &[u8; KEY_LEN],
 ) -> Result<NoiseSession<RelayStream<S>>> {
-    let mut outer = ik_initiator(relay_io, &local.transport_secret, relay_static, &local.hello())?;
+    let mut outer = ik_initiator(
+        relay_io,
+        &local.transport_secret,
+        relay_static,
+        &local.hello(),
+    )?;
     outer.send_frame(&Frame::relay_connect(target_device_id.to_vec()))?;
     let stream = RelayStream::new(outer);
-    ik_initiator(stream, &local.transport_secret, target_static, &local.hello())
+    ik_initiator(
+        stream,
+        &local.transport_secret,
+        target_static,
+        &local.hello(),
+    )
 }
 
 // --- Relay side: authorize, park, splice -----------------------------------
@@ -188,7 +205,11 @@ impl<S: SplitIo + Read + Write + Send + 'static> Relay<S> {
     /// As [`new`](Self::new) but with an explicit parked-registration TTL. Mainly
     /// a tuning/test seam (a short TTL lets a stale-slot timeout be exercised
     /// without waiting [`REGISTRATION_TTL`]).
-    pub fn new_with_ttl(relay_device: &LocalDevice, ring: Ring, registration_ttl: Duration) -> Arc<Self> {
+    pub fn new_with_ttl(
+        relay_device: &LocalDevice,
+        ring: Ring,
+        registration_ttl: Duration,
+    ) -> Arc<Self> {
         Arc::new(Self {
             relay_secret: relay_device.transport_secret,
             relay_hello: relay_device.hello(),
@@ -292,7 +313,9 @@ impl<S: SplitIo + Read + Write + Send + 'static> Relay<S> {
             .map_err(|_| NetError::Protocol("relay client attestation wrong length"))?;
 
         if !verify_static_attestation(&device_id, peer_static, &attestation) {
-            return Err(NetError::Protocol("relay client attestation does not verify"));
+            return Err(NetError::Protocol(
+                "relay client attestation does not verify",
+            ));
         }
         match self.ring.get(&device_id) {
             Some(entry) if &entry.transport_pubkey == peer_static => Ok(device_id),

@@ -58,15 +58,16 @@
 
 use softfig_ipc::baton::validate_head;
 use softfig_ipc::growlightd::{
-    op, AddFollowUpSessionArgs, AddSubMilestoneArgs, BlockArgs, BlockKind, CompleteEntryArgs,
-    CompleteSliceArgs, EntryOutcome, NewSliceArgs, RefusalCode, RollReason, NOT_A_MEMBER_MESSAGE,
+    AddFollowUpSessionArgs, AddSubMilestoneArgs, BlockArgs, BlockKind, CompleteEntryArgs,
+    CompleteSliceArgs, EntryOutcome, NOT_A_MEMBER_MESSAGE, NewSliceArgs, RefusalCode, RollReason,
+    op,
 };
 use softfig_ipc::model_choice::{
-    item_model_field, parse_declaration, parse_model_spec, validate_declared_subset,
-    validate_model_change, Declaration, ModelChoice, ModelList, ModelSpec,
+    Declaration, ModelChoice, ModelList, ModelSpec, item_model_field, parse_declaration,
+    parse_model_spec, validate_declared_subset, validate_model_change,
 };
 use softfig_ipc::queue_v2::{
-    sub_depth, sub_doc_violation, EntryKind, EntryStatus, SliceKind, SliceStatus, SubSliceText,
+    EntryKind, EntryStatus, SliceKind, SliceStatus, SubSliceText, sub_depth, sub_doc_violation,
 };
 
 use crate::drive_loop::V2Assignment;
@@ -276,7 +277,8 @@ const SLUG_MAX: usize = 64;
 fn is_slug(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= SLUG_MAX
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Arguments the closed code list doesn't name: refused as malformed.
@@ -315,12 +317,12 @@ fn check_shape(verb: &MemberVerb) -> Result<(), VerbError> {
                 (EntryOutcome::Deferred, None) => {
                     return Err(VerbError::BadArgs(
                         "`deferred_tests` is required when `outcome = deferred`".into(),
-                    ))
+                    ));
                 }
                 (EntryOutcome::Deferred, Some(tests)) if tests.is_empty() => {
                     return Err(VerbError::BadArgs(
                         "`deferred_tests` needs at least one pending manual test".into(),
-                    ))
+                    ));
                 }
                 (EntryOutcome::Deferred, Some(tests)) => {
                     for (i, t) in tests.iter().enumerate() {
@@ -331,7 +333,7 @@ fn check_shape(verb: &MemberVerb) -> Result<(), VerbError> {
                 (EntryOutcome::Done, Some(_)) => {
                     return Err(VerbError::BadArgs(
                         "`deferred_tests` is only for `outcome = deferred`".into(),
-                    ))
+                    ));
                 }
                 (EntryOutcome::Done, None) => {}
             }
@@ -362,7 +364,11 @@ fn assignment_match<'a>(
     assignment: &'a V2Assignment,
     snapshot: &'a V2Snapshot,
 ) -> Result<Ctx<'a>, VerbError> {
-    let top = assignment.entry.split('/').next().unwrap_or(&assignment.entry);
+    let top = assignment
+        .entry
+        .split('/')
+        .next()
+        .unwrap_or(&assignment.entry);
     let Some(entry) = snapshot.entries.iter().find(|e| e.id == top) else {
         return refuse(
             RefusalCode::NotYourSession,
@@ -379,13 +385,14 @@ fn assignment_match<'a>(
         );
     }
     let unit = &assignment.unit;
-    let gone = |what: String| -> Result<Ctx<'a>, VerbError> {
-        refuse(RefusalCode::NotYourSession, what)
-    };
+    let gone =
+        |what: String| -> Result<Ctx<'a>, VerbError> { refuse(RefusalCode::NotYourSession, what) };
     match unit {
         Unit::Entry => {
             if entry.kind == EntryKind::Milestone {
-                return gone(format!("your assignment names entry {top} itself, but it is a milestone"));
+                return gone(format!(
+                    "your assignment names entry {top} itself, but it is a milestone"
+                ));
             }
             Ok(Ctx {
                 snapshot,
@@ -419,7 +426,9 @@ fn assignment_match<'a>(
                 .iter()
                 .find(|i| i.kind == SliceKind::Slice && &i.id == slice)
             else {
-                return gone(format!("slice {slice} is no longer in milestone {milestone}"));
+                return gone(format!(
+                    "slice {slice} is no longer in milestone {milestone}"
+                ));
             };
             if item.status != SliceStatus::Active {
                 return gone(format!(
@@ -460,7 +469,11 @@ fn check_reason(verb: &MemberVerb, ctx: &Ctx<'_>) -> Result<Option<RollReason>, 
                 let list: Vec<&str> = RollReason::ALL.iter().map(|r| r.as_str()).collect();
                 return refuse(
                     RefusalCode::UnknownReason,
-                    format!("`{}` is not a roll reason; use one of: {}", a.reason, list.join(", ")),
+                    format!(
+                        "`{}` is not a roll reason; use one of: {}",
+                        a.reason,
+                        list.join(", ")
+                    ),
                 );
             };
             if reason == RollReason::NewScope {
@@ -658,7 +671,7 @@ fn check_model(
         (None, _) if is_model_change => {
             return not_allowed(
                 "model_change requires `model`: one of the unit's allowed models".into(),
-            )
+            );
         }
         (None, None) => return Ok(None),
         (None, Some(variant)) => ModelChoice {
@@ -669,7 +682,9 @@ fn check_model(
             let mut choice = match parse_model_spec(spec) {
                 Ok(ModelSpec::Fixed(choice)) => choice,
                 Ok(ModelSpec::Auto) => {
-                    return not_allowed("`auto` is not a model; name one of the unit's allowed models".into())
+                    return not_allowed(
+                        "`auto` is not a model; name one of the unit's allowed models".into(),
+                    );
                 }
                 Err(e) => return not_allowed(format!("`{spec}` is not a model spec: {e:#}")),
             };
@@ -678,7 +693,7 @@ fn check_model(
                     Some(inline) if inline != variant => {
                         return not_allowed(format!(
                             "`{spec}` names variant {inline} but `variant` says {variant}"
-                        ))
+                        ));
                     }
                     _ => choice.variant = Some(variant.clone()),
                 }
@@ -708,7 +723,12 @@ fn check_model(
              model, with any variant",
             render(&requested),
             describe_unit(ctx),
-            allowed.entries().iter().map(render).collect::<Vec<_>>().join(", ")
+            allowed
+                .entries()
+                .iter()
+                .map(render)
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -736,7 +756,8 @@ fn check_slice_bodies(verb: &MemberVerb, ctx: &Ctx<'_>) -> Result<(), VerbError>
     }
     let (milestone, tree) = ctx.tree.expect("only a slice unit files slices");
     for slice in bodies {
-        if let Some(why) = body_model_refusal(&slice.slug, &slice.body, milestone, tree.models.as_ref())
+        if let Some(why) =
+            body_model_refusal(&slice.slug, &slice.body, milestone, tree.models.as_ref())
         {
             return refuse(RefusalCode::ModelNotAllowed, why);
         }
@@ -761,17 +782,29 @@ pub(crate) fn body_model_refusal(
         // `auto` is circular on an item doc and resolves as no declaration.
         Ok(Declaration::Auto) => return None,
         Ok(Declaration::List(list)) => list,
-        Err(e) => return Some(format!("slice {slug}'s `> Model: {field}` does not parse: {e:#}")),
+        Err(e) => {
+            return Some(format!(
+                "slice {slug}'s `> Model: {field}` does not parse: {e:#}"
+            ));
+        }
     };
     validate_declared_subset(inherited, &declared).err()?;
     let why = match inherited {
-        None => format!("{milestone} declares no `> Model:`, so a new slice in it may declare none"),
+        None => {
+            format!("{milestone} declares no `> Model:`, so a new slice in it may declare none")
+        }
         Some(list) => format!(
             "a new slice in {milestone} may declare only a subset of its inherited list ({})",
-            list.entries().iter().map(render).collect::<Vec<_>>().join(", ")
+            list.entries()
+                .iter()
+                .map(render)
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     };
-    Some(format!("slice {slug}'s `> Model: {field}` is refused: {why}"))
+    Some(format!(
+        "slice {slug}'s `> Model: {field}` is refused: {why}"
+    ))
 }
 
 /// The baton step: the head parses with its required fields, its status is the
@@ -1018,7 +1051,12 @@ mod tests {
     #[test]
     fn each_verb_validates_on_its_own_unit() {
         let s = snapshot();
-        let v = run(&on_slice("m", "002"), &s, MemberVerb::AddFollowUpSession(follow_up("context_full"))).unwrap();
+        let v = run(
+            &on_slice("m", "002"),
+            &s,
+            MemberVerb::AddFollowUpSession(follow_up("context_full")),
+        )
+        .unwrap();
         assert_eq!(v.member, MEMBER);
         assert_eq!(v.reason, Some(RollReason::ContextFull));
         assert_eq!(v.next_model, None, "no model asked → keep the current one");
@@ -1032,8 +1070,18 @@ mod tests {
         run(&on_slice("m", "002"), &s, add_sub("rest", &["body"])).unwrap();
 
         // A task completes itself, done or deferred.
-        run(&on_task("042"), &s, complete_entry(EntryOutcome::Done, "042")).unwrap();
-        run(&on_task("042"), &s, complete_entry(EntryOutcome::Deferred, "042")).unwrap();
+        run(
+            &on_task("042"),
+            &s,
+            complete_entry(EntryOutcome::Done, "042"),
+        )
+        .unwrap();
+        run(
+            &on_task("042"),
+            &s,
+            complete_entry(EntryOutcome::Deferred, "042"),
+        )
+        .unwrap();
 
         // A close-out completes once every item is done/split/deferred.
         let mut closed = s.clone();
@@ -1043,7 +1091,12 @@ mod tests {
             slice("003", SliceStatus::Deferred),
             sub("rest", SliceStatus::Done),
         ];
-        run(&on_close_out("m"), &closed, complete_entry(EntryOutcome::Done, "m")).unwrap();
+        run(
+            &on_close_out("m"),
+            &closed,
+            complete_entry(EntryOutcome::Done, "m"),
+        )
+        .unwrap();
     }
 
     // ---- identity + assignment ----
@@ -1056,17 +1109,32 @@ mod tests {
 
         let s = snapshot();
         // The entry left the list.
-        refused(run(&on_slice("gone", "001"), &s, complete_slice()), RefusalCode::NotYourSession);
+        refused(
+            run(&on_slice("gone", "001"), &s, complete_slice()),
+            RefusalCode::NotYourSession,
+        );
         // The entry is no longer active (e.g. the human dropped it back).
         let mut paused = s.clone();
         paused.entries[0].status = EntryStatus::Paused;
-        refused(run(&on_slice("m", "002"), &paused, complete_slice()), RefusalCode::NotYourSession);
+        refused(
+            run(&on_slice("m", "002"), &paused, complete_slice()),
+            RefusalCode::NotYourSession,
+        );
         // The slice isn't the active one this session was spawned on.
-        refused(run(&on_slice("m", "003"), &s, complete_slice()), RefusalCode::NotYourSession);
+        refused(
+            run(&on_slice("m", "003"), &s, complete_slice()),
+            RefusalCode::NotYourSession,
+        );
         // The slice is gone.
-        refused(run(&on_slice("m", "009"), &s, complete_slice()), RefusalCode::NotYourSession);
+        refused(
+            run(&on_slice("m", "009"), &s, complete_slice()),
+            RefusalCode::NotYourSession,
+        );
         // A unit naming a missing sub tree.
-        refused(run(&on_slice("m/sub", "001"), &s, complete_slice()), RefusalCode::NotYourSession);
+        refused(
+            run(&on_slice("m/sub", "001"), &s, complete_slice()),
+            RefusalCode::NotYourSession,
+        );
     }
 
     // ---- the reason step ----
@@ -1076,13 +1144,24 @@ mod tests {
         let s = snapshot();
         let a = on_slice("m", "002");
         let msg = refused(
-            run(&a, &s, MemberVerb::AddFollowUpSession(follow_up("rate_limited"))),
+            run(
+                &a,
+                &s,
+                MemberVerb::AddFollowUpSession(follow_up("rate_limited")),
+            ),
             RefusalCode::UnknownReason,
         );
-        assert!(msg.contains("context_full"), "the refusal lists the reasons: {msg}");
+        assert!(
+            msg.contains("context_full"),
+            "the refusal lists the reasons: {msg}"
+        );
 
         refused(
-            run(&a, &s, MemberVerb::AddFollowUpSession(follow_up("new_scope"))),
+            run(
+                &a,
+                &s,
+                MemberVerb::AddFollowUpSession(follow_up("new_scope")),
+            ),
             RefusalCode::MissingNewSlice,
         );
         let mut with_slice = follow_up("context_full");
@@ -1099,17 +1178,34 @@ mod tests {
         // task_has_no_slices: on a task, and on a close-out.
         scoped.baton = baton("IN_PROGRESS", "042");
         refused(
-            run(&on_task("042"), &s, MemberVerb::AddFollowUpSession(scoped.clone())),
+            run(
+                &on_task("042"),
+                &s,
+                MemberVerb::AddFollowUpSession(scoped.clone()),
+            ),
             RefusalCode::TaskHasNoSlices,
         );
-        refused(run(&on_task("042"), &s, complete_slice()), RefusalCode::TaskHasNoSlices);
-        refused(run(&on_task("042"), &s, add_sub("rest", &["b"])), RefusalCode::TaskHasNoSlices);
+        refused(
+            run(&on_task("042"), &s, complete_slice()),
+            RefusalCode::TaskHasNoSlices,
+        );
+        refused(
+            run(&on_task("042"), &s, add_sub("rest", &["b"])),
+            RefusalCode::TaskHasNoSlices,
+        );
         scoped.baton = baton("IN_PROGRESS", "m");
         refused(
-            run(&on_close_out("m"), &s, MemberVerb::AddFollowUpSession(scoped)),
+            run(
+                &on_close_out("m"),
+                &s,
+                MemberVerb::AddFollowUpSession(scoped),
+            ),
             RefusalCode::TaskHasNoSlices,
         );
-        refused(run(&on_close_out("m"), &s, complete_slice()), RefusalCode::TaskHasNoSlices);
+        refused(
+            run(&on_close_out("m"), &s, complete_slice()),
+            RefusalCode::TaskHasNoSlices,
+        );
 
         // open_items: from a slice, and from a close-out with an open item.
         refused(
@@ -1117,15 +1213,25 @@ mod tests {
             RefusalCode::OpenItems,
         );
         let msg = refused(
-            run(&on_close_out("m"), &s, complete_entry(EntryOutcome::Deferred, "m")),
+            run(
+                &on_close_out("m"),
+                &s,
+                complete_entry(EntryOutcome::Deferred, "m"),
+            ),
             RefusalCode::OpenItems,
         );
         assert!(msg.contains("m:002") && msg.contains("m:003"), "{msg}");
         let mut blocked_sub = s.clone();
-        blocked_sub.trees.get_mut("m").unwrap().items =
-            vec![slice("001", SliceStatus::Done), sub("rest", SliceStatus::Blocked)];
+        blocked_sub.trees.get_mut("m").unwrap().items = vec![
+            slice("001", SliceStatus::Done),
+            sub("rest", SliceStatus::Blocked),
+        ];
         refused(
-            run(&on_close_out("m"), &blocked_sub, complete_entry(EntryOutcome::Done, "m")),
+            run(
+                &on_close_out("m"),
+                &blocked_sub,
+                complete_entry(EntryOutcome::Done, "m"),
+            ),
             RefusalCode::OpenItems,
         );
     }
@@ -1137,14 +1243,26 @@ mod tests {
         let mut s = snapshot();
         let a = on_slice("m", "002");
         s.trees.get_mut("m").unwrap().items[1].follow_ups = 4;
-        run(&a, &s, MemberVerb::AddFollowUpSession(follow_up("session_fault"))).unwrap();
+        run(
+            &a,
+            &s,
+            MemberVerb::AddFollowUpSession(follow_up("session_fault")),
+        )
+        .unwrap();
 
         s.trees.get_mut("m").unwrap().items[1].follow_ups = FOLLOW_UP_CAP;
         let msg = refused(
-            run(&a, &s, MemberVerb::AddFollowUpSession(follow_up("context_full"))),
+            run(
+                &a,
+                &s,
+                MemberVerb::AddFollowUpSession(follow_up("context_full")),
+            ),
             RefusalCode::CapReached,
         );
-        assert!(msg.contains("growlight_add_sub_milestone"), "a slice files a sub: {msg}");
+        assert!(
+            msg.contains("growlight_add_sub_milestone"),
+            "a slice files a sub: {msg}"
+        );
         // The cap's remedy itself isn't capped.
         run(&a, &s, add_sub("rest", &["b"])).unwrap();
 
@@ -1153,13 +1271,21 @@ mod tests {
         let mut task_follow_up = follow_up("mcp_updated");
         task_follow_up.baton = baton("IN_PROGRESS", "042");
         let msg = refused(
-            run(&on_task("042"), &s, MemberVerb::AddFollowUpSession(task_follow_up)),
+            run(
+                &on_task("042"),
+                &s,
+                MemberVerb::AddFollowUpSession(task_follow_up),
+            ),
             RefusalCode::CapReached,
         );
         assert!(msg.contains("growlight_block kind = stuck"), "{msg}");
         s.entries[0].follow_ups = FOLLOW_UP_CAP;
         refused(
-            run(&on_close_out("m"), &s, MemberVerb::AddFollowUpSession(follow_up("context_full"))),
+            run(
+                &on_close_out("m"),
+                &s,
+                MemberVerb::AddFollowUpSession(follow_up("context_full")),
+            ),
             RefusalCode::CapReached,
         );
     }
@@ -1178,7 +1304,10 @@ mod tests {
         let msg = refused(run(&a, &s, preempted()), RefusalCode::CapReached);
         assert!(msg.contains("growlight_add_sub_milestone"), "{msg}");
         let told = validate(MEMBER, &a, &s, preempted(), true).expect("a requested yield");
-        assert!(!told.counted, "a requested preemption adds nothing to the counter");
+        assert!(
+            !told.counted,
+            "a requested preemption adds nothing to the counter"
+        );
 
         s.trees.get_mut("m").unwrap().items[1].follow_ups = 0;
         let unrequested = run(&a, &s, preempted()).expect("below the cap");
@@ -1223,7 +1352,12 @@ mod tests {
 
         let v = run(&a, &s, with_model("model_change", Some("flash"), None)).unwrap();
         assert_eq!(v.next_model, Some(ModelChoice::opencode(DEEPSEEK_FLASH)));
-        let v = run(&a, &s, with_model("model_change", Some("flash"), Some("high"))).unwrap();
+        let v = run(
+            &a,
+            &s,
+            with_model("model_change", Some("flash"), Some("high")),
+        )
+        .unwrap();
         assert_eq!(v.next_model.unwrap().variant.as_deref(), Some("high"));
         // A variant change alone is free within an allowed model.
         let v = run(&a, &s, with_model("context_full", None, Some("max"))).unwrap();
@@ -1239,17 +1373,34 @@ mod tests {
         assert_eq!(v.next_model, None);
 
         // Outside the list — including a pricier backend — is refused.
-        let msg = refused(run(&a, &s, with_model("model_change", Some("claude"), None)), RefusalCode::ModelNotAllowed);
+        let msg = refused(
+            run(&a, &s, with_model("model_change", Some("claude"), None)),
+            RefusalCode::ModelNotAllowed,
+        );
         assert!(msg.contains("allowed list"), "{msg}");
         refused(
-            run(&a, &s, with_model("model_change", Some("anthropic/opus"), None)),
+            run(
+                &a,
+                &s,
+                with_model("model_change", Some("anthropic/opus"), None),
+            ),
             RefusalCode::ModelNotAllowed,
         );
         // model_change names a model; `auto` and garbage aren't one.
-        refused(run(&a, &s, with_model("model_change", None, Some("high"))), RefusalCode::ModelNotAllowed);
-        refused(run(&a, &s, with_model("model_change", Some("auto"), None)), RefusalCode::ModelNotAllowed);
         refused(
-            run(&a, &s, with_model("model_change", Some("flash variant=low"), Some("high"))),
+            run(&a, &s, with_model("model_change", None, Some("high"))),
+            RefusalCode::ModelNotAllowed,
+        );
+        refused(
+            run(&a, &s, with_model("model_change", Some("auto"), None)),
+            RefusalCode::ModelNotAllowed,
+        );
+        refused(
+            run(
+                &a,
+                &s,
+                with_model("model_change", Some("flash variant=low"), Some("high")),
+            ),
             RefusalCode::ModelNotAllowed,
         );
     }
@@ -1259,14 +1410,28 @@ mod tests {
         let mut s = snapshot();
         s.trees.get_mut("m").unwrap().items[1].models = Some(list("flash"));
         let a = on_slice("m", "002");
-        run(&a, &s, with_model("model_change", Some("flash variant=high"), None)).unwrap();
-        refused(run(&a, &s, with_model("model_change", Some("reasoning"), None)), RefusalCode::ModelNotAllowed);
+        run(
+            &a,
+            &s,
+            with_model("model_change", Some("flash variant=high"), None),
+        )
+        .unwrap();
+        refused(
+            run(&a, &s, with_model("model_change", Some("reasoning"), None)),
+            RefusalCode::ModelNotAllowed,
+        );
 
         // Undeclared: the member default, no change at all — not even a variant.
         let s = snapshot();
-        let msg = refused(run(&a, &s, with_model("model_change", Some("reasoning"), None)), RefusalCode::ModelNotAllowed);
+        let msg = refused(
+            run(&a, &s, with_model("model_change", Some("reasoning"), None)),
+            RefusalCode::ModelNotAllowed,
+        );
         assert!(msg.contains("declares no `> Model:`"), "{msg}");
-        refused(run(&a, &s, with_model("context_full", None, Some("high"))), RefusalCode::ModelNotAllowed);
+        refused(
+            run(&a, &s, with_model("context_full", None, Some("high"))),
+            RefusalCode::ModelNotAllowed,
+        );
         // …but keeping the current model is fine.
         run(&a, &s, with_model("context_full", Some("flash"), None)).unwrap();
     }
@@ -1285,15 +1450,32 @@ mod tests {
         };
         run(&a, &s, scoped("> Model: flash\n\nwork")).unwrap();
         run(&a, &s, scoped("no declaration")).unwrap();
-        run(&a, &s, add_sub("rest", &["> Model: reasoning\n\nx", "plain"])).unwrap();
-        let msg = refused(run(&a, &s, scoped("> Model: flash, claude\n\nwork")), RefusalCode::ModelNotAllowed);
+        run(
+            &a,
+            &s,
+            add_sub("rest", &["> Model: reasoning\n\nx", "plain"]),
+        )
+        .unwrap();
+        let msg = refused(
+            run(&a, &s, scoped("> Model: flash, claude\n\nwork")),
+            RefusalCode::ModelNotAllowed,
+        );
         assert!(msg.contains("subset"), "{msg}");
-        refused(run(&a, &s, add_sub("rest", &["plain", "> Model: claude"])), RefusalCode::ModelNotAllowed);
-        refused(run(&a, &s, scoped("> Model: reasoning,\n")), RefusalCode::ModelNotAllowed);
+        refused(
+            run(&a, &s, add_sub("rest", &["plain", "> Model: claude"])),
+            RefusalCode::ModelNotAllowed,
+        );
+        refused(
+            run(&a, &s, scoped("> Model: reasoning,\n")),
+            RefusalCode::ModelNotAllowed,
+        );
 
         // Inherited nothing ⇒ declare nothing.
         let s = snapshot();
-        let msg = refused(run(&a, &s, scoped("> Model: flash\n")), RefusalCode::ModelNotAllowed);
+        let msg = refused(
+            run(&a, &s, scoped("> Model: flash\n")),
+            RefusalCode::ModelNotAllowed,
+        );
         assert!(msg.contains("may declare none"), "{msg}");
         run(&a, &s, scoped("plain")).unwrap();
     }
@@ -1310,29 +1492,46 @@ mod tests {
                 baton: b,
             })
         };
-        refused(run(&a, &s, with_baton("no head".into())), RefusalCode::BadBaton);
-        refused(run(&a, &s, with_baton(baton("ITEM_COMPLETE", "m"))), RefusalCode::BadBaton);
-        let msg = refused(run(&a, &s, with_baton(baton("IN_PROGRESS", "other"))), RefusalCode::BadBaton);
+        refused(
+            run(&a, &s, with_baton("no head".into())),
+            RefusalCode::BadBaton,
+        );
+        refused(
+            run(&a, &s, with_baton(baton("ITEM_COMPLETE", "m"))),
+            RefusalCode::BadBaton,
+        );
+        let msg = refused(
+            run(&a, &s, with_baton(baton("IN_PROGRESS", "other"))),
+            RefusalCode::BadBaton,
+        );
         assert!(msg.contains("not this session's entry m"), "{msg}");
         // A sub-milestone path under the same top-level entry names it.
         run(&a, &s, with_baton(baton("IN_PROGRESS", "m/sub"))).unwrap();
 
         // Each verb's status: complete_entry by outcome, block by kind.
         refused(
-            run(&on_task("042"), &s, MemberVerb::CompleteEntry(CompleteEntryArgs {
-                outcome: EntryOutcome::Done,
-                summary: "s".into(),
-                deferred_tests: None,
-                baton: baton("ITEM_DEFERRED", "042"),
-            })),
+            run(
+                &on_task("042"),
+                &s,
+                MemberVerb::CompleteEntry(CompleteEntryArgs {
+                    outcome: EntryOutcome::Done,
+                    summary: "s".into(),
+                    deferred_tests: None,
+                    baton: baton("ITEM_DEFERRED", "042"),
+                }),
+            ),
             RefusalCode::BadBaton,
         );
         refused(
-            run(&a, &s, MemberVerb::Block(BlockArgs {
-                kind: BlockKind::Stuck,
-                reason: "r".into(),
-                baton: baton("BLOCKED_ON_HUMAN", "m"),
-            })),
+            run(
+                &a,
+                &s,
+                MemberVerb::Block(BlockArgs {
+                    kind: BlockKind::Stuck,
+                    reason: "r".into(),
+                    baton: baton("BLOCKED_ON_HUMAN", "m"),
+                }),
+            ),
             RefusalCode::BadBaton,
         );
     }
@@ -1347,16 +1546,32 @@ mod tests {
         let mut bad = follow_up("bogus");
         bad.baton = "no head".into();
         // reason before baton
-        refused(run(&a, &s, MemberVerb::AddFollowUpSession(bad.clone())), RefusalCode::UnknownReason);
+        refused(
+            run(&a, &s, MemberVerb::AddFollowUpSession(bad.clone())),
+            RefusalCode::UnknownReason,
+        );
         // assignment before reason
-        refused(run(&on_slice("m", "003"), &s, MemberVerb::AddFollowUpSession(bad.clone())), RefusalCode::NotYourSession);
+        refused(
+            run(
+                &on_slice("m", "003"),
+                &s,
+                MemberVerb::AddFollowUpSession(bad.clone()),
+            ),
+            RefusalCode::NotYourSession,
+        );
         // cap before model and baton
         bad.reason = "model_change".into();
         bad.model = Some("claude".into());
-        refused(run(&a, &s, MemberVerb::AddFollowUpSession(bad.clone())), RefusalCode::CapReached);
+        refused(
+            run(&a, &s, MemberVerb::AddFollowUpSession(bad.clone())),
+            RefusalCode::CapReached,
+        );
         // model before baton
         s.trees.get_mut("m").unwrap().items[1].follow_ups = 0;
-        refused(run(&a, &s, MemberVerb::AddFollowUpSession(bad)), RefusalCode::ModelNotAllowed);
+        refused(
+            run(&a, &s, MemberVerb::AddFollowUpSession(bad)),
+            RefusalCode::ModelNotAllowed,
+        );
     }
 
     #[test]
@@ -1393,7 +1608,11 @@ mod tests {
         s.trees.get_mut("m").unwrap().items[1].follow_ups = FOLLOW_UP_CAP;
         let a = on_slice("m", "002");
         let msg = refused(
-            run(&a, &s, MemberVerb::AddFollowUpSession(follow_up("context_full"))),
+            run(
+                &a,
+                &s,
+                MemberVerb::AddFollowUpSession(follow_up("context_full")),
+            ),
             RefusalCode::CapReached,
         );
         assert!(msg.contains("growlight_add_sub_milestone"), "{msg}");
@@ -1407,8 +1626,10 @@ mod tests {
     #[test]
     fn at_the_cap_a_task_restack_or_close_out_ends_in_a_stuck_block() {
         let mut s = snapshot();
-        s.entries.push(entry("043", EntryKind::Restack, EntryStatus::Active));
-        s.entries.push(entry("c", EntryKind::Milestone, EntryStatus::Active));
+        s.entries
+            .push(entry("043", EntryKind::Restack, EntryStatus::Active));
+        s.entries
+            .push(entry("c", EntryKind::Milestone, EntryStatus::Active));
         s.trees.insert(
             "c".into(),
             TreeView {
@@ -1419,12 +1640,25 @@ mod tests {
         for e in &mut s.entries {
             e.follow_ups = FOLLOW_UP_CAP;
         }
-        for (a, item) in [(on_task("042"), "042"), (on_task("043"), "043"), (on_close_out("c"), "c")] {
+        for (a, item) in [
+            (on_task("042"), "042"),
+            (on_task("043"), "043"),
+            (on_close_out("c"), "c"),
+        ] {
             let mut f = follow_up("session_fault");
             f.baton = baton("IN_PROGRESS", item);
-            let msg = refused(run(&a, &s, MemberVerb::AddFollowUpSession(f)), RefusalCode::CapReached);
-            assert!(msg.contains("growlight_block kind = stuck"), "{item}: {msg}");
-            refused(run(&a, &s, add_sub("rest", &["b"])), RefusalCode::TaskHasNoSlices);
+            let msg = refused(
+                run(&a, &s, MemberVerb::AddFollowUpSession(f)),
+                RefusalCode::CapReached,
+            );
+            assert!(
+                msg.contains("growlight_block kind = stuck"),
+                "{item}: {msg}"
+            );
+            refused(
+                run(&a, &s, add_sub("rest", &["b"])),
+                RefusalCode::TaskHasNoSlices,
+            );
 
             let stuck = MemberVerb::Block(BlockArgs {
                 kind: BlockKind::Stuck,
@@ -1442,7 +1676,11 @@ mod tests {
                 }),
                 "{item}",
             );
-            assert!(p.alert.is_some_and(|t| t.contains("stuck: the cap is spent")), "{item}");
+            assert!(
+                p.alert
+                    .is_some_and(|t| t.contains("stuck: the cap is spent")),
+                "{item}"
+            );
         }
     }
 
@@ -1462,31 +1700,58 @@ mod tests {
         let s = snapshot();
         let a = on_slice("m", "002");
         let msg = refused(
-            run(&a, &s, with_sub(|x| x.mission.push_str("\n> Model: claude"))),
+            run(
+                &a,
+                &s,
+                with_sub(|x| x.mission.push_str("\n> Model: claude")),
+            ),
             RefusalCode::FieldNotAllowed,
         );
         assert!(msg.contains("`mission` carries a `> Model:` line"), "{msg}");
         refused(
-            run(&a, &s, with_sub(|x| x.finish_criteria = "> Worktree: /tmp/w".into())),
+            run(
+                &a,
+                &s,
+                with_sub(|x| x.finish_criteria = "> Worktree: /tmp/w".into()),
+            ),
             RefusalCode::FieldNotAllowed,
         );
         refused(
-            run(&a, &s, with_sub(|x| x.slices[0].title = "> Grants: ~/projects".into())),
+            run(
+                &a,
+                &s,
+                with_sub(|x| x.slices[0].title = "> Grants: ~/projects".into()),
+            ),
             RefusalCode::FieldNotAllowed,
         );
         let msg = refused(
-            run(&a, &s, with_sub(|x| x.slices[0].body = "> Grants: ~/projects\n\nwork".into())),
+            run(
+                &a,
+                &s,
+                with_sub(|x| x.slices[0].body = "> Grants: ~/projects\n\nwork".into()),
+            ),
             RefusalCode::FieldNotAllowed,
         );
         assert!(msg.contains("`slices[0].body`"), "{msg}");
         let msg = refused(
-            run(&a, &s, with_sub(|x| x.slices[0].body = "> Not before: 2026-11-01 02:00Z\n\nwork".into())),
+            run(
+                &a,
+                &s,
+                with_sub(|x| x.slices[0].body = "> Not before: 2026-11-01 02:00Z\n\nwork".into()),
+            ),
             RefusalCode::FieldNotAllowed,
         );
-        assert!(msg.contains("`slices[0].body` carries a `> Not before:` line"), "{msg}");
+        assert!(
+            msg.contains("`slices[0].body` carries a `> Not before:` line"),
+            "{msg}"
+        );
         // m declares nothing, so a body may declare nothing (the subset rule).
         refused(
-            run(&a, &s, with_sub(|x| x.slices[0].body = "> Model: flash\n\nwork".into())),
+            run(
+                &a,
+                &s,
+                with_sub(|x| x.slices[0].body = "> Model: flash\n\nwork".into()),
+            ),
             RefusalCode::ModelNotAllowed,
         );
     }
@@ -1503,14 +1768,23 @@ mod tests {
             other => panic!("expected bad args naming {needle}, got {other:?}"),
         };
         bad(run(&a, &s, add_sub("The_Rest", &["b"])), "`slug`");
-        bad(run(&a, &s, add_sub("003", &["b"])), "already an item of m's slice list");
-        bad(run(&a, &s, with_sub(|x| x.slices[0].slug = "two words".into())), "`slices[0].slug`");
+        bad(
+            run(&a, &s, add_sub("003", &["b"])),
+            "already an item of m's slice list",
+        );
+        bad(
+            run(&a, &s, with_sub(|x| x.slices[0].slug = "two words".into())),
+            "`slices[0].slug`",
+        );
         let mut f = follow_up("new_scope");
         f.new_slice = Some(NewSliceArgs {
             slug: "x".repeat(SLUG_MAX + 1),
             ..new_slice("b")
         });
-        bad(run(&a, &s, MemberVerb::AddFollowUpSession(f)), "`new_slice.slug`");
+        bad(
+            run(&a, &s, MemberVerb::AddFollowUpSession(f)),
+            "`new_slice.slug`",
+        );
     }
 
     /// A sub-milestone's close-out completes the sub and the entry runs on, so
@@ -1519,7 +1793,11 @@ mod tests {
     fn a_sub_close_out_hands_on_an_in_progress_baton() {
         let mut s = snapshot();
         s.trees.get_mut("m").unwrap().items[1] = slice("002", SliceStatus::Split);
-        s.trees.get_mut("m").unwrap().items.insert(2, sub("rest", SliceStatus::Queued));
+        s.trees
+            .get_mut("m")
+            .unwrap()
+            .items
+            .insert(2, sub("rest", SliceStatus::Queued));
         s.trees.insert(
             "m/rest".into(),
             TreeView {
@@ -1528,7 +1806,10 @@ mod tests {
             },
         );
         let a = on_close_out("m/rest");
-        refused(run(&a, &s, complete_entry(EntryOutcome::Done, "m")), RefusalCode::BadBaton);
+        refused(
+            run(&a, &s, complete_entry(EntryOutcome::Done, "m")),
+            RefusalCode::BadBaton,
+        );
         let MemberVerb::CompleteEntry(mut args) = complete_entry(EntryOutcome::Done, "m") else {
             unreachable!()
         };

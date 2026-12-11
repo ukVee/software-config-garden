@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use softfig_ipc::growlightd::Event;
-use softfig_ipc::verbs::{op, PostMessageArgs};
-use softfig_ipc::{call_reconnecting, Request, Response, RetryPolicy};
+use softfig_ipc::verbs::{PostMessageArgs, op};
+use softfig_ipc::{Request, Response, RetryPolicy, call_reconnecting};
 
 use crate::hub::EventHub;
 use crate::notifications::{Channel, NotifyEvent, NotifyPolicy};
@@ -103,9 +103,17 @@ impl Notifier for GuiNotifier {
     }
 
     fn deliver(&self, event: &NotifyEvent) {
-        let to = if event.is_human_attention() { "human" } else { "all" };
-        self.hub
-            .publish(Event::bus_message(ALERT_FROM, to, ALERT_KIND, event.summary()));
+        let to = if event.is_human_attention() {
+            "human"
+        } else {
+            "all"
+        };
+        self.hub.publish(Event::bus_message(
+            ALERT_FROM,
+            to,
+            ALERT_KIND,
+            event.summary(),
+        ));
     }
 }
 
@@ -420,7 +428,12 @@ mod tests {
             Arc::new(Self::default())
         }
         fn bodies(&self) -> Vec<String> {
-            self.posted.lock().unwrap().iter().map(|(_, b)| b.clone()).collect()
+            self.posted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, b)| b.clone())
+                .collect()
         }
     }
     impl BusEmit for Arc<SpyBus> {
@@ -468,7 +481,10 @@ mod tests {
         );
         assert!(sub.try_recv().is_err(), "exactly one GUI event");
         // Log: one durable audit line carrying the same summary.
-        assert_eq!(spy.lines(), vec!["growlightd alert: slice `001` complete".to_string()]);
+        assert_eq!(
+            spy.lines(),
+            vec!["growlightd alert: slice `001` complete".to_string()]
+        );
     }
 
     /// A human-attention alert is additionally addressed `to: "human"` on the GUI
@@ -502,10 +518,18 @@ mod tests {
         assert_eq!(chans, vec![Channel::Gui, Channel::Log, Channel::Phone]);
         assert_eq!(
             sub.try_recv().unwrap(),
-            Event::bus_message(ALERT_FROM, "human", ALERT_KIND, "`004` is blocked on a human decision")
+            Event::bus_message(
+                ALERT_FROM,
+                "human",
+                ALERT_KIND,
+                "`004` is blocked on a human decision"
+            )
         );
         // The phone was selected and recorded the delivery — but sent nothing.
-        assert_eq!(phone.delivered(), vec!["`004` is blocked on a human decision".to_string()]);
+        assert_eq!(
+            phone.delivered(),
+            vec!["`004` is blocked on a human decision".to_string()]
+        );
     }
 
     /// A non-human-attention event never routes to the phone, even when a phone
@@ -532,7 +556,10 @@ mod tests {
 
         let chans = d.notify(&slice_done(), 0); // slice-complete → gui/log only
         assert_eq!(chans, vec![Channel::Gui, Channel::Log]);
-        assert!(phone.delivered().is_empty(), "phone not selected for a low-priority event");
+        assert!(
+            phone.delivered().is_empty(),
+            "phone not selected for a low-priority event"
+        );
     }
 
     /// A suppressed (cooldown) event delivers to nothing and posts nothing to the
@@ -599,7 +626,11 @@ mod tests {
             "the re-blocked item pages again, immediately",
         );
         let _ = sub.try_recv().unwrap();
-        assert_eq!(spy.lines().len(), 2, "exactly two audit lines across block + re-block");
+        assert_eq!(
+            spy.lines().len(),
+            2,
+            "exactly two audit lines across block + re-block"
+        );
     }
 
     /// Deregistration changes who receives: drop the log channel and only the GUI
@@ -623,7 +654,10 @@ mod tests {
         let chans = d.notify(&NotifyEvent::Usage { pct: 97 }, 0);
         assert!(chans.contains(&Channel::Gui) && chans.contains(&Channel::Log));
         assert!(sub.try_recv().is_ok(), "GUI still receives");
-        assert!(spy.lines().is_empty(), "the deregistered log channel receives nothing");
+        assert!(
+            spy.lines().is_empty(),
+            "the deregistered log channel receives nothing"
+        );
     }
 
     /// The deferred committed-bus seam fires on a fresh alert and is absent by
@@ -642,7 +676,10 @@ mod tests {
         let mut d = NotifyDispatcher::with_policy(NotifyPolicy::with_cooldown(100));
         d.set_bus_emit(Box::new(Arc::clone(&bus)));
         d.notify(&blocked("004"), 0);
-        assert_eq!(bus.bodies(), vec!["`004` is blocked on a human decision".to_string()]);
+        assert_eq!(
+            bus.bodies(),
+            vec!["`004` is blocked on a human decision".to_string()]
+        );
     }
 
     /// The live committed-bus post args carry the alert contract: sender

@@ -18,17 +18,26 @@ pub const PROJECT_NAME_MAX: usize = 64;
 pub const SEQ_FILE: &str = ".seq";
 
 /// Reserved-name folders that hold numbered single-doc entries (Slice 1 of
-/// the small-files redesign; `code-reviews` added by task 020; `commands`
-/// added with the command-doc genre). The basename of a `revise_note` `dir`
-/// must be one of these; the add verbs gate on the genre subsets below.
-pub const ACCRETIVE_FOLDERS: [&str; 4] = ["notes", "troubleshooting", "code-reviews", "commands"];
+/// the small-files redesign; `code-reviews` added by task 020; `rules`, one
+/// short rule per file that agents are given as they enter the folder, added
+/// by garden `meta/spec-depth.md` §3; `commands` added with the command-doc
+/// genre). The basename of a `revise_note` `dir` must be one of these; the add
+/// verbs gate on the genre subsets below.
+pub const ACCRETIVE_FOLDERS: [&str; 5] = [
+    "notes",
+    "troubleshooting",
+    "code-reviews",
+    "rules",
+    "commands",
+];
 
 /// The note-genre accretive folders `add_note` may write into. A code review
 /// is a distinct genre — `add_code_review` owns `code-reviews/` — so the two
 /// add verbs stay out of each other's folders even though `revise_note`,
 /// numbering, indexes, and backlinks treat all of [`ACCRETIVE_FOLDERS`]
-/// uniformly.
-pub const NOTE_FOLDERS: [&str; 2] = ["notes", "troubleshooting"];
+/// uniformly. A rule file is a note in shape (title, `Last reviewed`, body),
+/// so `rules` is a note genre and shares the note intents.
+pub const NOTE_FOLDERS: [&str; 3] = ["notes", "troubleshooting", "rules"];
 
 /// The code-review-genre accretive folders `add_code_review` may write into
 /// (task 020). Primary home `projects/<project>/code-reviews/`; the name is
@@ -80,8 +89,14 @@ pub fn is_accretive_dir(dir_rel: &str) -> bool {
 /// can touch a note's `Last reviewed:` line must re-derive it — keeping that
 /// decision keyed on one list is what stops the next genre from re-opening the
 /// drift.
-pub const INDEXED_FOLDERS: [&str; 5] =
-    ["notes", "troubleshooting", "code-reviews", "commands", "slices"];
+pub const INDEXED_FOLDERS: [&str; 6] = [
+    "notes",
+    "troubleshooting",
+    "code-reviews",
+    "rules",
+    "commands",
+    "slices",
+];
 
 /// Whether `dir_rel`'s basename names a folder with a derived index table in
 /// its parent `CLAUDE.md`. See [`INDEXED_FOLDERS`].
@@ -229,6 +244,20 @@ pub fn project_refs_md(name: &str, date_hyphen: &str, repo_path: Option<&str>) -
 
 // ---- validators -------------------------------------------------------
 
+/// A numbered doc's title is its one `# ` header line, and a rule file's title
+/// is the rule injected into every session: a line break would end the header
+/// and let the rest read as body, or as text outside the injection's frame
+/// (review 064 D18). Shared by the standalone add verbs and `batch`.
+pub fn validate_title(title: Option<&str>) -> Result<(), (ErrorKind, String)> {
+    if title.is_some_and(|t| t.contains(['\n', '\r'])) {
+        return Err((
+            ErrorKind::BadArgs,
+            "title must be one line: it becomes the doc's `# ` header".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// `[a-z0-9-]+`, length 1–64. Same constraint as the M2c `<vault id>`
 /// charset.
 pub fn validate_slug(slug: &str) -> Result<(), (ErrorKind, String)> {
@@ -325,7 +354,10 @@ pub fn validate_project_name(name: &str) -> Result<(), (ErrorKind, String)> {
     if name.is_empty() || name.len() > PROJECT_NAME_MAX {
         return Err((
             ErrorKind::InvalidProjectName,
-            format!("project name must be 1–{PROJECT_NAME_MAX} bytes, got {}", name.len()),
+            format!(
+                "project name must be 1–{PROJECT_NAME_MAX} bytes, got {}",
+                name.len()
+            ),
         ));
     }
     let bytes = name.as_bytes();
@@ -509,6 +541,8 @@ mod tests {
         assert!(is_accretive_dir("notes"));
         assert!(is_accretive_dir("input/controllers/troubleshooting"));
         assert!(is_accretive_dir("projects/demo/code-reviews"));
+        assert!(is_accretive_dir("growlight/backlog/rules"));
+        assert!(!is_accretive_dir("growlight/rules.md"));
         assert!(is_accretive_dir("os/commands"));
         assert!(!is_accretive_dir("services/waydroid"));
         assert!(!is_accretive_dir("notes.md"));
@@ -556,14 +590,21 @@ mod tests {
 
     #[test]
     fn note_filename_zero_pads() {
-        assert_eq!(note_filename(1, "container-networking"), "001-container-networking.md");
+        assert_eq!(
+            note_filename(1, "container-networking"),
+            "001-container-networking.md"
+        );
         assert_eq!(note_filename(42, "gpu"), "042-gpu.md");
         assert_eq!(note_filename(123, "x"), "123-x.md");
     }
 
     #[test]
     fn note_doc_shape() {
-        let doc = note_doc("GPU passthrough", "2026-06-10", "It needs the venus driver.\n\n");
+        let doc = note_doc(
+            "GPU passthrough",
+            "2026-06-10",
+            "It needs the venus driver.\n\n",
+        );
         assert_eq!(
             doc,
             "# GPU passthrough\n\n> Last reviewed: 2026-06-10\n\nIt needs the venus driver.\n"
@@ -592,7 +633,10 @@ mod tests {
     fn note_reviewed_reads_quoted_and_bare() {
         let doc = "# N\n\n> Last reviewed: 2026-06-10\n\nbody\n";
         assert_eq!(note_reviewed(doc).as_deref(), Some("2026-06-10"));
-        assert_eq!(note_reviewed("Last reviewed: 2020-01-01\n").as_deref(), Some("2020-01-01"));
+        assert_eq!(
+            note_reviewed("Last reviewed: 2020-01-01\n").as_deref(),
+            Some("2020-01-01")
+        );
         assert_eq!(note_reviewed("# N\n\nno stamp\n"), None);
         // A prose mention is not a stamp line.
         assert_eq!(note_reviewed("see Last reviewed: foo\n"), None);
@@ -617,7 +661,15 @@ mod tests {
         assert_eq!(sanitize_name_component("x/../../y"), "x_._._y");
         assert_eq!(sanitize_name_component(""), "_");
         // Invariant: never a separator, never a bare `..` run, never empty.
-        for s in ["a/b", "../escape", "x/../../y", "..", "///", "a..b..c", "dev name!"] {
+        for s in [
+            "a/b",
+            "../escape",
+            "x/../../y",
+            "..",
+            "///",
+            "a..b..c",
+            "dev name!",
+        ] {
             let out = sanitize_name_component(s);
             assert!(!out.contains('/'), "{s:?} -> {out:?} kept a separator");
             assert!(!out.contains(".."), "{s:?} -> {out:?} kept a '..' run");

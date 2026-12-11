@@ -56,41 +56,41 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use softfig_ipc::item_repo::{boot_signal, Handoff, RepoState};
+use softfig_ipc::item_repo::{Handoff, RepoState, boot_signal};
 
 use crate::admission::{BudgetUsage, RateState};
 use crate::agent_harness::StreamError;
-use crate::baton_store::{with_base_line, FirstStep, FsEntryBatonStore};
+use crate::baton_store::{FirstStep, FsEntryBatonStore, with_base_line};
 use crate::claude_backend::ClaudeBackend;
 use crate::config::RateLimits;
 use crate::daemon::Daemon;
 use crate::first_claim::{self, FirstClaim};
+use crate::fleet::QueueMode;
 use crate::git_probe::ProbeCache;
 use crate::git_stack::{self, Repo};
-use crate::fleet::QueueMode;
 use crate::notifications::NotifyEvent;
 use crate::notify_dispatch::NotifyDispatcher;
 use crate::opencode_backend::OpencodeBackend;
-use crate::scheduler::{
-    classify_queue, parked, pick_for, ClaimHold, PartStatus, QueueState, Snapshot,
-};
 use crate::schedule::{
-    apply_reserve, evaluate, Admission, HoldReason, MemberRef, ScheduleVerdict, SystemZone,
-    ZoneSource,
+    Admission, HoldReason, MemberRef, ScheduleVerdict, SystemZone, ZoneSource, apply_reserve,
+    evaluate,
+};
+use crate::scheduler::{
+    ClaimHold, PartStatus, QueueState, Snapshot, classify_queue, parked, pick_for,
 };
 use crate::scheduler_v2::{
-    self, next_unit, pick_v2_reserving, Pick, ScheduleGate, Unit, WalkOutcome,
+    self, Pick, ScheduleGate, Unit, WalkOutcome, next_unit, pick_v2_reserving,
 };
-use crate::v2_repo;
 use crate::state::State;
-use crate::telemetry_capture::TelemetryTags;
 use crate::supervisor::{
-    poll_outcome_lifecycle, AgentHealth, AgentSpec, PollOutcome, RerollOutcome, StartOutcome,
-    Supervisor, STALL_LIMIT,
+    AgentHealth, AgentSpec, PollOutcome, RerollOutcome, STALL_LIMIT, StartOutcome, Supervisor,
+    poll_outcome_lifecycle,
 };
+use crate::telemetry_capture::TelemetryTags;
 use crate::usage::{UsageAggregator, UsageSample, WindowResets};
+use crate::v2_repo;
 use crate::v2_source::V2Load;
-use softfig_ipc::model_choice::{member_default, ModelChoice};
+use softfig_ipc::model_choice::{ModelChoice, member_default};
 use softfig_ipc::queue_v2::{EntryKind, EntryStatus, RestackBranch};
 
 /// How often the live drive loop ticks: schedule, observe health, honor control,
@@ -936,7 +936,9 @@ pub enum SeedOutcome {
     /// The member's own baton for this item was kept (a same-item fresh start,
     /// e.g. after a growlightd restart), last written at `handoff` — `None` when
     /// its time can't be read, or no baton store is wired at all.
-    Kept { handoff: Option<std::time::SystemTime> },
+    Kept {
+        handoff: Option<std::time::SystemTime>,
+    },
     /// A fresh baton was written: no prior handoff on this item exists.
     Fresh,
 }
@@ -1080,7 +1082,11 @@ pub trait V2RestackEnqueuer: Send + Sync + fmt::Debug {
     /// Enqueue a restack for `project` with the ordered `stack` growlightd
     /// resolved. Returns the new entry id (`None` on the idempotent no-op), or
     /// `Err(reason)`.
-    fn enqueue_restack(&self, project: &str, stack: &[RestackBranch]) -> Result<Option<String>, String>;
+    fn enqueue_restack(
+        &self,
+        project: &str,
+        stack: &[RestackBranch],
+    ) -> Result<Option<String>, String>;
 }
 
 /// The seam the loop re-records restacked branches' bases through (§8,
@@ -1094,7 +1100,11 @@ pub trait V2RestackEnqueuer: Send + Sync + fmt::Debug {
 pub trait V2BaseReRecorder: Send + Sync + fmt::Debug {
     /// Re-record `entries`' bases — `(entry, new base)` pairs — and mark the
     /// archived restack rows `settled` as answered, in one write.
-    fn re_record_bases(&self, entries: &[(String, String)], settled: &[String]) -> Result<(), String>;
+    fn re_record_bases(
+        &self,
+        entries: &[(String, String)],
+        settled: &[String],
+    ) -> Result<(), String>;
 }
 
 /// The seam the loop writes a member's baton through at a v2 spawn (§3.6 "At
@@ -1133,7 +1143,10 @@ impl FleetMember {
         Self {
             spec,
             pin: Some(pin.into()),
-            backend: crate::fleet::MemberBackend::Claude { model: None, effort: None },
+            backend: crate::fleet::MemberBackend::Claude {
+                model: None,
+                effort: None,
+            },
         }
     }
 
@@ -1142,7 +1155,10 @@ impl FleetMember {
         Self {
             spec,
             pin: None,
-            backend: crate::fleet::MemberBackend::Claude { model: None, effort: None },
+            backend: crate::fleet::MemberBackend::Claude {
+                model: None,
+                effort: None,
+            },
         }
     }
 
@@ -2092,7 +2108,10 @@ impl DriveLoop {
                 .rescan_tick_count
                 .is_multiple_of(RESCAN_USAGE_BY_PROFILE_EVERY_TICKS)
             {
-                self.rate_limit_holds.lock().unwrap().rescan_from_disk(&dir, now);
+                self.rate_limit_holds
+                    .lock()
+                    .unwrap()
+                    .rescan_from_disk(&dir, now);
             }
             self.rescan_tick_count = self.rescan_tick_count.saturating_add(1);
         }
@@ -2213,8 +2232,14 @@ impl DriveLoop {
                 // account (slice 008). An untagged source (test fakes, opencode)
                 // folds into `home` — the back-compat key that equals the
                 // pre-switcher single global hold.
-                let profile = self.samples.profile_for(agent).unwrap_or_else(|| "home".into());
-                self.rate_limit_holds.lock().unwrap().extend(profile, reopen);
+                let profile = self
+                    .samples
+                    .profile_for(agent)
+                    .unwrap_or_else(|| "home".into());
+                self.rate_limit_holds
+                    .lock()
+                    .unwrap()
+                    .extend(profile, reopen);
             }
             if self.supervisor.is_running(agent) {
                 if let Some(budget) = self.samples.budget(agent) {
@@ -2270,7 +2295,9 @@ impl DriveLoop {
                     .samples
                     .profile_for(&agent)
                     .unwrap_or_else(|| "home".into());
-                let b = self.aggregator.aggregate_or_fresh_for_profile_at(&profile, now);
+                let b = self
+                    .aggregator
+                    .aggregate_or_fresh_for_profile_at(&profile, now);
                 (agent, b)
             })
             .collect();
@@ -2311,11 +2338,10 @@ impl DriveLoop {
             //    4–5, slice 009): the server already committed it, so its exit is
             //    not classified off a baton — the loop ends the session (on exit,
             //    or after the grace) and step 3 picks for the member.
-            if v2_mode
-                && let Some(handoff) = self.daemon.v2_handoff(agent) {
-                    self.end_handed_off_session(agent, handoff, now, &mut report);
-                    continue;
-                }
+            if v2_mode && let Some(handoff) = self.daemon.v2_handoff(agent) {
+                self.end_handed_off_session(agent, handoff, now, &mut report);
+                continue;
+            }
 
             // c. Health-driven lifecycle. No observation (never spawned, or already
             //    retired) → nothing to poll. On an EXIT, read the agent's terminal
@@ -2470,11 +2496,7 @@ impl DriveLoop {
                         // never renders the bare banner). Read once, only on a crash
                         // — a healthy tick never touches either ring.
                         let event = event
-                            .with_stdout_error(
-                                self.stream_errs
-                                    .stream_error(agent)
-                                    .map(|e| e.text),
-                            )
+                            .with_stdout_error(self.stream_errs.stream_error(agent).map(|e| e.text))
                             .with_stderr_tail(filter_systemd_banner(
                                 &self.stderr.stderr_tail(agent),
                             ));
@@ -2610,9 +2632,8 @@ impl DriveLoop {
                                 }
                                 // A spin park pages as itself (report 170); a
                                 // member-declared block replaces a stale spin record.
-                                let spin = spin_guard.then(|| {
-                                    (STALL_LIMIT, repo_read.as_ref().map(|r| r.dirty))
-                                });
+                                let spin = spin_guard
+                                    .then(|| (STALL_LIMIT, repo_read.as_ref().map(|r| r.dirty)));
                                 self.v2_parks.insert(assignment.entry.clone(), spin);
                                 report.v2_parked.push(assignment);
                             }
@@ -2670,7 +2691,9 @@ impl DriveLoop {
                         // backend pins the fail-safe when the wire gave none), so the
                         // hold reliably elapses.
                         let reopen = self.samples.rate_limit_reopen(agent).or_else(|| {
-                            self.stream_errs.stream_error(agent).and_then(|e| e.resets_at)
+                            self.stream_errs
+                                .stream_error(agent)
+                                .and_then(|e| e.resets_at)
                         });
                         if let Some(reopen) = reopen {
                             // Key the hold on the reporting member's slot (slice
@@ -2679,7 +2702,10 @@ impl DriveLoop {
                                 .samples
                                 .profile_for(agent)
                                 .unwrap_or_else(|| "home".into());
-                            self.rate_limit_holds.lock().unwrap().extend(profile, reopen);
+                            self.rate_limit_holds
+                                .lock()
+                                .unwrap()
+                                .extend(profile, reopen);
                         }
                         if self.retiring.remove(agent) {
                             self.retire(agent, &mut report);
@@ -2793,12 +2819,16 @@ impl DriveLoop {
         // This tick's one v2 read (F7), shared with the v2 scheduling pass
         // below. Read when that pass runs or a v2 park needs its chain;
         // nothing between here and that pass writes the queue.
-        let any_v2_park = self.supervisor.agents_in_model_refused_park().iter().any(|agent| {
-            matches!(
-                self.model_refused_items.get(agent),
-                Some(ModelRefusedPart::V2 { .. }),
-            )
-        });
+        let any_v2_park = self
+            .supervisor
+            .agents_in_model_refused_park()
+            .iter()
+            .any(|agent| {
+                matches!(
+                    self.model_refused_items.get(agent),
+                    Some(ModelRefusedPart::V2 { .. }),
+                )
+            });
         let v2_load = if v2_mode || any_v2_park {
             self.v2.as_mut().map(|seams| seams.source.load())
         } else {
@@ -2901,9 +2931,9 @@ impl DriveLoop {
                 });
                 // An entry that left the list (archived or dropped) is never
                 // picked or spawned again: drop its backoff and model rows (F7).
-                let live: BTreeSet<&str> =
-                    snapshot.entries.iter().map(|e| e.id.as_str()).collect();
-                self.v2_claim_backoff.retain(|entry, _| live.contains(entry.as_str()));
+                let live: BTreeSet<&str> = snapshot.entries.iter().map(|e| e.id.as_str()).collect();
+                self.v2_claim_backoff
+                    .retain(|entry, _| live.contains(entry.as_str()));
                 self.v2_model_overrides
                     .retain(|(entry, _, _)| live.contains(entry.as_str()));
                 apply_v2_overlay(snapshot, &self.v2_overlay());
@@ -2929,10 +2959,17 @@ impl DriveLoop {
                 // scans below, so a follow-up restack they enqueue this tick
                 // renders the new bases rather than the pre-rebase ones.
                 let re_records_due = snapshot.re_records_due.clone();
-                self.v2_re_record_alerted.retain(|p| re_records_due.contains_key(p));
-                self.v2_fail_soft.retain_re_records(|p| re_records_due.contains_key(p));
+                self.v2_re_record_alerted
+                    .retain(|p| re_records_due.contains_key(p));
+                self.v2_fail_soft
+                    .retain_re_records(|p| re_records_due.contains_key(p));
                 for (project, restacks) in &re_records_due {
-                    self.re_record_restack(snapshot, project, restacks, &mut report.v2_restack_blocked);
+                    self.re_record_restack(
+                        snapshot,
+                        project,
+                        restacks,
+                        &mut report.v2_restack_blocked,
+                    );
                 }
 
                 // §8 restack detection (queue-v2-git slice 003): once at daemon
@@ -2996,11 +3033,9 @@ impl DriveLoop {
                         !self.retiring.contains(agent)
                             && !self.stopped.contains(agent)
                             && !matches!(admission(agent), Admission::Held(_))
-                            && !self
-                                .rate_limit_holds
-                                .lock()
-                                .unwrap()
-                                .member_fully_held(&self.profiles_resolver.admission_profiles(agent))
+                            && !self.rate_limit_holds.lock().unwrap().member_fully_held(
+                                &self.profiles_resolver.admission_profiles(agent),
+                            )
                     };
                     let free: Vec<&scheduler_v2::Member> = fleet
                         .iter()
@@ -3047,30 +3082,38 @@ impl DriveLoop {
                         let gate = v2_members.get(agent).map(|m| &m.schedule);
                         let resumes_own = assignments.get(agent).is_some_and(|a| {
                             gate.is_some_and(|g| g.admits(&a.entry))
-                                && snapshot.entries.iter().any(|e| {
-                                    e.id == a.entry && e.status == EntryStatus::Active
-                                })
+                                && snapshot
+                                    .entries
+                                    .iter()
+                                    .any(|e| e.id == a.entry && e.status == EntryStatus::Active)
                         });
                         resumes_own
-                            || v2_members
-                                .get(agent)
-                                .is_some_and(|m| {
-                                    pick_v2_reserving(snapshot, m, &reserved).picked.is_some()
-                                })
+                            || v2_members.get(agent).is_some_and(|m| {
+                                pick_v2_reserving(snapshot, m, &reserved).picked.is_some()
+                            })
                     };
                     // The boot dirty-tree guard before each re-roll's spawn
                     // (parity row 6) — the legacy `pre_spawn` twin: a
                     // re-rolled member boots onto its carried baton, whose last
                     // write is the handoff.
-                    let (repo_probe, baton, seeder) =
-                        (self.repo_probe.as_ref(), self.baton.as_ref(), self.seeder.as_ref());
+                    let (repo_probe, baton, seeder) = (
+                        self.repo_probe.as_ref(),
+                        self.baton.as_ref(),
+                        self.seeder.as_ref(),
+                    );
                     let pre_spawn = |spec: &mut AgentSpec| {
                         let agent = spec.agent.clone();
                         if let Some(assignment) = assignments.get(&agent)
                             && let Some(handoff) = baton.baton_mtime(&agent)
                         {
                             let read = v2_repo_read(repo_probe, assignment);
-                            boot_guard(seeder, &agent, &assignment.entry, read, Handoff::At(handoff));
+                            boot_guard(
+                                seeder,
+                                &agent,
+                                &assignment.entry,
+                                read,
+                                Handoff::At(handoff),
+                            );
                         }
                     };
                     report.rerolls =
@@ -3092,8 +3135,11 @@ impl DriveLoop {
                     // Entries already spoken for — every live member's recorded
                     // assignment (cross-tick), extended per-tick below — so the
                     // SAME entry is never assigned twice.
-                    let mut spoken_for: std::collections::BTreeSet<String> =
-                        self.v2_assignments.values().map(|a| a.entry.clone()).collect();
+                    let mut spoken_for: std::collections::BTreeSet<String> = self
+                        .v2_assignments
+                        .values()
+                        .map(|a| a.entry.clone())
+                        .collect();
                     for member in &fleet {
                         let agent = &member.spec.agent;
                         // Per-member rate-limit filter (slice 008): skip a
@@ -3207,7 +3253,9 @@ impl DriveLoop {
                         // restack or close-out.
                         let entry_top = pick.entry.split('/').next().unwrap_or(&pick.entry);
                         let (claim_entry, unit_arg) = match &pick.unit {
-                            Unit::Slice { milestone, slice } => (milestone.clone(), Some(slice.clone())),
+                            Unit::Slice { milestone, slice } => {
+                                (milestone.clone(), Some(slice.clone()))
+                            }
                             Unit::CloseOut { milestone } => (milestone.clone(), None),
                             Unit::Entry => (pick.entry.clone(), None),
                         };
@@ -3249,79 +3297,81 @@ impl DriveLoop {
                         // claim lands and the member spawns sees a holder
                         // (report 172).
                         self.daemon.claim_started(entry_top);
-                        let outcome = self.supervisor.start_claiming(
-                            spec,
-                            member_budget,
-                            rate,
-                            now,
-                            || {
-                                // Baton FIRST, then the claim — the legacy order
-                                // (seed before claim), so a baton failure aborts
-                                // before the keeperd write and never orphans an
-                                // `active` entry.
-                                //
-                                // First claim (§8, queue-v2-git slice 002): a
-                                // never-claimed entry gets its `parent`/`base`
-                                // computed from the stack here, its baton seeded
-                                // with the concrete `create <branch> from <base>`
-                                // line, and those values passed to the claim op.
-                                // A resume or re-claim (`claimed` already set, or
-                                // an `active` row, where keeperd records nothing)
-                                // computes nothing and passes `None`, so an
-                                // already-recorded base is never overwritten. A
-                                // git failure here fails the claim closed — no
-                                // spawn, retried next tick.
-                                let first = match snapshot
-                                    .entries
-                                    .iter()
-                                    .find(|e| e.id == entry_top)
-                                {
-                                    Some(ev)
-                                        if ev.claimed.is_empty()
-                                            && ev.status != EntryStatus::Active =>
+                        let outcome =
+                            self.supervisor
+                                .start_claiming(spec, member_budget, rate, now, || {
+                                    // Baton FIRST, then the claim — the legacy order
+                                    // (seed before claim), so a baton failure aborts
+                                    // before the keeperd write and never orphans an
+                                    // `active` entry.
+                                    //
+                                    // First claim (§8, queue-v2-git slice 002): a
+                                    // never-claimed entry gets its `parent`/`base`
+                                    // computed from the stack here, its baton seeded
+                                    // with the concrete `create <branch> from <base>`
+                                    // line, and those values passed to the claim op.
+                                    // A resume or re-claim (`claimed` already set, or
+                                    // an `active` row, where keeperd records nothing)
+                                    // computes nothing and passes `None`, so an
+                                    // already-recorded base is never overwritten. A
+                                    // git failure here fails the claim closed — no
+                                    // spawn, retried next tick.
+                                    let first =
+                                        match snapshot.entries.iter().find(|e| e.id == entry_top) {
+                                            Some(ev)
+                                                if ev.claimed.is_empty()
+                                                    && ev.status != EntryStatus::Active =>
+                                            {
+                                                let home = std::env::var_os("HOME")
+                                                    .map(std::path::PathBuf::from);
+                                                let user = std::env::var("USER").ok();
+                                                first_claim::first_claim(
+                                                    snapshot,
+                                                    ev,
+                                                    home.as_deref(),
+                                                    user.as_deref(),
+                                                    git_probes,
+                                                )
+                                                .map_err(|e| e.to_string())?
+                                            }
+                                            _ => None,
+                                        };
+                                    let base_line = first.as_ref().map(|fc| {
+                                        if fc.existing {
+                                            FirstStep::Resume { branch: &fc.branch }
+                                        } else {
+                                            FirstStep::Create {
+                                                branch: &fc.branch,
+                                                base: &fc.base,
+                                            }
+                                        }
+                                    });
+                                    let handoff = copy_entry_baton(
+                                        entries,
+                                        &**member_writer,
+                                        entry_top,
+                                        agent,
+                                        base_line,
+                                    )?;
+                                    v2_claimer.claim_v2(
+                                        &claim_entry,
+                                        unit_arg.as_deref(),
+                                        first.as_ref(),
+                                    )?;
+                                    // The boot dirty-tree guard (parity row 6), once the
+                                    // claim has landed and before the spawn — the legacy
+                                    // fresh start's placement. The entry baton says what
+                                    // the last handoff was. Read-only; best-effort.
+                                    if let Some(handoff) = handoff
+                                        && let Some(repo) = &repo
                                     {
-                                        let home =
-                                            std::env::var_os("HOME").map(std::path::PathBuf::from);
-                                        let user = std::env::var("USER").ok();
-                                        first_claim::first_claim(
-                                            snapshot,
-                                            ev,
-                                            home.as_deref(),
-                                            user.as_deref(),
-                                            git_probes,
-                                        )
-                                        .map_err(|e| e.to_string())?
+                                        let read = repo_probe
+                                            .probe_repo(repo)
+                                            .map(|state| (repo.clone(), state));
+                                        boot_guard(seeder, agent, &pick.entry, read, handoff);
                                     }
-                                    _ => None,
-                                };
-                                let base_line = first.as_ref().map(|fc| {
-                                    if fc.existing {
-                                        FirstStep::Resume { branch: &fc.branch }
-                                    } else {
-                                        FirstStep::Create { branch: &fc.branch, base: &fc.base }
-                                    }
+                                    Ok(())
                                 });
-                                let handoff = copy_entry_baton(
-                                    entries,
-                                    &**member_writer,
-                                    entry_top,
-                                    agent,
-                                    base_line,
-                                )?;
-                                v2_claimer.claim_v2(&claim_entry, unit_arg.as_deref(), first.as_ref())?;
-                                // The boot dirty-tree guard (parity row 6), once the
-                                // claim has landed and before the spawn — the legacy
-                                // fresh start's placement. The entry baton says what
-                                // the last handoff was. Read-only; best-effort.
-                                if let Some(handoff) = handoff
-                                    && let Some(repo) = &repo
-                                {
-                                    let read = repo_probe.probe_repo(repo).map(|state| (repo.clone(), state));
-                                    boot_guard(seeder, agent, &pick.entry, read, handoff);
-                                }
-                                Ok(())
-                            },
-                        );
                         // Anything but a started session leaves no holder.
                         if !matches!(outcome, StartOutcome::Started) {
                             self.daemon.claim_ended(entry_top);
@@ -3344,7 +3394,8 @@ impl DriveLoop {
                                     resolved_model: resolved,
                                     repo,
                                 };
-                                self.v2_assignments.insert(agent.clone(), assignment.clone());
+                                self.v2_assignments
+                                    .insert(agent.clone(), assignment.clone());
                                 // Hold it in the overlay at once; the end-of-tick
                                 // publish repeats this.
                                 self.daemon.publish_v2_overlay(self.v2_overlay());
@@ -3353,8 +3404,14 @@ impl DriveLoop {
 
                                 // §8 restack detection at claim (queue-v2-git
                                 // slice 003): check the claimed entry's repo.
-                                if let Some(ev) = snapshot.entries.iter().find(|e| e.id == entry_top) {
-                                    self.scan_restacks(snapshot, Some(&ev.project), &mut report.v2_restack_blocked);
+                                if let Some(ev) =
+                                    snapshot.entries.iter().find(|e| e.id == entry_top)
+                                {
+                                    self.scan_restacks(
+                                        snapshot,
+                                        Some(&ev.project),
+                                        &mut report.v2_restack_blocked,
+                                    );
                                 }
                             }
                             // The claim landed even though the spawn failed — keep
@@ -3382,15 +3439,11 @@ impl DriveLoop {
                             // pages on `SpawnFailed`.
                             StartOutcome::Hold { slots, until } => {
                                 spoken_for.insert(pick.entry.clone());
-                                let fallback = now
-                                    + crate::profile_budget::STALE_FLOOR_SECS;
+                                let fallback = now + crate::profile_budget::STALE_FLOOR_SECS;
                                 {
                                     let mut holds = self.rate_limit_holds.lock().unwrap();
                                     for slot in &slots {
-                                        holds.extend(
-                                            slot.clone(),
-                                            until.unwrap_or(fallback),
-                                        );
+                                        holds.extend(slot.clone(), until.unwrap_or(fallback));
                                     }
                                 }
                                 report.held_starts.push(HeldStart {
@@ -3438,481 +3491,510 @@ impl DriveLoop {
                 report.v2_read_failed = true;
             }
         } else {
-        // Read this tick's queue snapshot ONCE, before the re-roll: BOTH the
-        // re-roll's queue-gate (step 2) and the fresh-start claim (step 3) consult
-        // it, so they share one consistent view. Step 3 mutates a working copy
-        // (`mark_claimed`) as it claims; step 2 only reads it through `workable`.
-        let mut snapshot = self.queues.snapshot();
-        // Apply this tick's item-parks to the working snapshot BEFORE the parked-head
-        // alert and the re-roll/start picks read it, so the block is seen this tick
-        // regardless of snapshot freshness (the intra-tick half — `mark_claimed`'s
-        // sibling): the parked head surfaces to the §9 alert, and the just-released
-        // member's `pick` pivots past its own item-parked part to other work.
-        for (queue, part) in &to_block {
-            snapshot.mark_blocked(queue, part);
-        }
-        // Re-apply the claim holds still trusted (task 068) before anything picks or
-        // classifies; a stale one is dropped so step 3 reads its marker again.
-        self.holds.retain(|_, (_, read_at)| now - *read_at < HOLD_RECHECK_SECS);
-        for ((queue, part), (hold, _)) in &self.holds {
-            snapshot.mark_held(queue, part, hold.clone());
-        }
-        report.parked = parked(&snapshot);
-
-        // 2. Re-roll due agents ([`Intent::Roll`]). `pause` is the admission gate
-        //    (spec §8): a paused fleet attempts no rolls (and no starts, below).
-        //    The re-roll is ALSO queue-gated — a member is re-rolled only if its
-        //    OWN recorded assignment still stands (its part is its queue's
-        //    head-active row: the mid-item carry-forward) or its
-        //    pinned-with-fallback `pick` yields a workable part, so a clean
-        //    exit is never respawned into a drained queue (belt-and-suspenders to
-        //    slice 001's terminal-status retire).
-        //    ALSO connectivity-gated (`!offline`): a re-roll re-spawns a `claude -p`,
-        //    so an offline re-roll would instant-crash exactly like a fresh start —
-        //    the 2026-07-01 crash-loop path. Held here means no re-spawn, no backoff,
-        //    no crash; the member stays down (its `not_before` is absolute, so
-        //    skipping `Supervisor::tick` strands nothing) and re-rolls once online.
-        //    ALSO rate-limit-gated (`!rate_limited`, task 037): re-rolling a
-        //    HALTED_RATE_LIMIT/exited member into a still-exhausted window would
-        //    instant-trip it again — the spin the task-031 forget otherwise enables
-        //    once its pinning sample is dropped. Held here until the window's
-        //    `resetsAt`, then it re-rolls on the first tick past the boundary.
-        //    ALSO stale-binary-gated (`!superseded`, task 039): once growlightd's own
-        //    launch binary is replaced mid-run, re-rolling a member would spawn a fresh
-        //    session on the SUPERSEDED daemon build — the very thing the guard exists to
-        //    stop. Held here (TERMINAL, unlike the transient holds above) until a human
-        //    restarts the daemon onto the new binary.
-        if !paused && !offline && !superseded && !bound_reached {
-            // Map each configured member to its pin so the queue-gate can ask "is
-            // there workable work for this agent?" via the same `pick` a fresh
-            // start uses. A member not in the configured fleet (shouldn't happen)
-            // is treated as having no work, so it is never blindly re-rolled.
-            let pins: std::collections::BTreeMap<&str, Option<&str>> = fleet
-                .iter()
-                .map(|m| (m.spec.agent.as_str(), m.pin.as_deref()))
-                .collect();
-            // The `tasks = true` exception for a re-roll (slice 003, §3.5): a
-            // member the closed schedule admits only to due timed items may
-            // resume its own part only if that part is one. Read before the
-            // closure borrows the loop.
-            let timed_own: Vec<(String, (String, String))> = fleet
-                .iter()
-                .map(|m| &m.spec.agent)
-                .filter(|agent| admission(agent) == Admission::TimedOnly)
-                .filter_map(|agent| self.assignments.get(agent).map(|a| (agent.clone(), a.clone())))
-                .collect();
-            let mut timed_resume = BTreeSet::new();
-            for (agent, (queue, part)) in timed_own {
-                if self.timed_due_at(&queue, &part, now) {
-                    timed_resume.insert(agent);
-                }
+            // Read this tick's queue snapshot ONCE, before the re-roll: BOTH the
+            // re-roll's queue-gate (step 2) and the fresh-start claim (step 3) consult
+            // it, so they share one consistent view. Step 3 mutates a working copy
+            // (`mark_claimed`) as it claims; step 2 only reads it through `workable`.
+            let mut snapshot = self.queues.snapshot();
+            // Apply this tick's item-parks to the working snapshot BEFORE the parked-head
+            // alert and the re-roll/start picks read it, so the block is seen this tick
+            // regardless of snapshot freshness (the intra-tick half — `mark_claimed`'s
+            // sibling): the parked head surfaces to the §9 alert, and the just-released
+            // member's `pick` pivots past its own item-parked part to other work.
+            for (queue, part) in &to_block {
+                snapshot.mark_blocked(queue, part);
             }
-            let snap = &snapshot;
-            let assignments = &self.assignments;
-            let draining = draining_queues(&draining_at_start, &self.assignments);
-            let (retiring, stopped) = (&self.retiring, &self.stopped);
-            let holds = Arc::clone(&self.rate_limit_holds);
-            let profiles_resolver = self.profiles_resolver.as_ref();
-            let workable = |agent: &str| -> bool {
-                // The schedule (slice 003): a held member is not workable —
-                // `HeldNoWork`, like the rate-limit hold below — so an exit
-                // after the close is never re-rolled.
-                let gate = admission(agent);
-                if matches!(gate, Admission::Held(_)) {
-                    return false;
+            // Re-apply the claim holds still trusted (task 068) before anything picks or
+            // classifies; a stale one is dropped so step 3 reads its marker again.
+            self.holds
+                .retain(|_, (_, read_at)| now - *read_at < HOLD_RECHECK_SECS);
+            for ((queue, part), (hold, _)) in &self.holds {
+                snapshot.mark_held(queue, part, hold.clone());
+            }
+            report.parked = parked(&snapshot);
+
+            // 2. Re-roll due agents ([`Intent::Roll`]). `pause` is the admission gate
+            //    (spec §8): a paused fleet attempts no rolls (and no starts, below).
+            //    The re-roll is ALSO queue-gated — a member is re-rolled only if its
+            //    OWN recorded assignment still stands (its part is its queue's
+            //    head-active row: the mid-item carry-forward) or its
+            //    pinned-with-fallback `pick` yields a workable part, so a clean
+            //    exit is never respawned into a drained queue (belt-and-suspenders to
+            //    slice 001's terminal-status retire).
+            //    ALSO connectivity-gated (`!offline`): a re-roll re-spawns a `claude -p`,
+            //    so an offline re-roll would instant-crash exactly like a fresh start —
+            //    the 2026-07-01 crash-loop path. Held here means no re-spawn, no backoff,
+            //    no crash; the member stays down (its `not_before` is absolute, so
+            //    skipping `Supervisor::tick` strands nothing) and re-rolls once online.
+            //    ALSO rate-limit-gated (`!rate_limited`, task 037): re-rolling a
+            //    HALTED_RATE_LIMIT/exited member into a still-exhausted window would
+            //    instant-trip it again — the spin the task-031 forget otherwise enables
+            //    once its pinning sample is dropped. Held here until the window's
+            //    `resetsAt`, then it re-rolls on the first tick past the boundary.
+            //    ALSO stale-binary-gated (`!superseded`, task 039): once growlightd's own
+            //    launch binary is replaced mid-run, re-rolling a member would spawn a fresh
+            //    session on the SUPERSEDED daemon build — the very thing the guard exists to
+            //    stop. Held here (TERMINAL, unlike the transient holds above) until a human
+            //    restarts the daemon onto the new binary.
+            if !paused && !offline && !superseded && !bound_reached {
+                // Map each configured member to its pin so the queue-gate can ask "is
+                // there workable work for this agent?" via the same `pick` a fresh
+                // start uses. A member not in the configured fleet (shouldn't happen)
+                // is treated as having no work, so it is never blindly re-rolled.
+                let pins: std::collections::BTreeMap<&str, Option<&str>> = fleet
+                    .iter()
+                    .map(|m| (m.spec.agent.as_str(), m.pin.as_deref()))
+                    .collect();
+                // The `tasks = true` exception for a re-roll (slice 003, §3.5): a
+                // member the closed schedule admits only to due timed items may
+                // resume its own part only if that part is one. Read before the
+                // closure borrows the loop.
+                let timed_own: Vec<(String, (String, String))> = fleet
+                    .iter()
+                    .map(|m| &m.spec.agent)
+                    .filter(|agent| admission(agent) == Admission::TimedOnly)
+                    .filter_map(|agent| {
+                        self.assignments
+                            .get(agent)
+                            .map(|a| (agent.clone(), a.clone()))
+                    })
+                    .collect();
+                let mut timed_resume = BTreeSet::new();
+                for (agent, (queue, part)) in timed_own {
+                    if self.timed_due_at(&queue, &part, now) {
+                        timed_resume.insert(agent);
+                    }
                 }
-                // Per-member rate-limit filter (slice 008): a member whose
-                // every admission profile is held is not workable, emitted as
-                // `HeldNoWork` by `tick_with` — no re-roll, no backoff, no
-                // crash count. A sibling member on a different account keeps
-                // rolling.
-                if holds
-                    .lock()
-                    .unwrap()
-                    .member_fully_held(&profiles_resolver.admission_profiles(agent))
-                {
-                    return false;
-                }
-                // A down member's OWN in-progress part is workable — for itself.
-                // Its claim marked the part `active`, and `pick`'s fallback
-                // deliberately skips `active` heads (they are someone's work —
-                // here, its own), so an unpinned member (or a pinned one whose
-                // fallback pick landed in another queue) would otherwise read as
-                // "no work" and be held `HeldNoWork` every tick, stranding the
-                // item `active` with no agent forever (the 2026-07-06 stall,
-                // task 033). The loop recorded the assignment at claim time;
-                // the part still standing as its queue's head-active row is
-                // exactly the "resume own part" right `pick` gives a pinned
-                // member over its pinned queue.
-                let resumes_own = assignments.get(agent).is_some_and(|(queue, part)| {
-                    snap.queue(queue).is_some_and(|q| {
+                let snap = &snapshot;
+                let assignments = &self.assignments;
+                let draining = draining_queues(&draining_at_start, &self.assignments);
+                let (retiring, stopped) = (&self.retiring, &self.stopped);
+                let holds = Arc::clone(&self.rate_limit_holds);
+                let profiles_resolver = self.profiles_resolver.as_ref();
+                let workable = |agent: &str| -> bool {
+                    // The schedule (slice 003): a held member is not workable —
+                    // `HeldNoWork`, like the rate-limit hold below — so an exit
+                    // after the close is never re-rolled.
+                    let gate = admission(agent);
+                    if matches!(gate, Admission::Held(_)) {
+                        return false;
+                    }
+                    // Per-member rate-limit filter (slice 008): a member whose
+                    // every admission profile is held is not workable, emitted as
+                    // `HeldNoWork` by `tick_with` — no re-roll, no backoff, no
+                    // crash count. A sibling member on a different account keeps
+                    // rolling.
+                    if holds
+                        .lock()
+                        .unwrap()
+                        .member_fully_held(&profiles_resolver.admission_profiles(agent))
+                    {
+                        return false;
+                    }
+                    // A down member's OWN in-progress part is workable — for itself.
+                    // Its claim marked the part `active`, and `pick`'s fallback
+                    // deliberately skips `active` heads (they are someone's work —
+                    // here, its own), so an unpinned member (or a pinned one whose
+                    // fallback pick landed in another queue) would otherwise read as
+                    // "no work" and be held `HeldNoWork` every tick, stranding the
+                    // item `active` with no agent forever (the 2026-07-06 stall,
+                    // task 033). The loop recorded the assignment at claim time;
+                    // the part still standing as its queue's head-active row is
+                    // exactly the "resume own part" right `pick` gives a pinned
+                    // member over its pinned queue.
+                    let resumes_own = assignments.get(agent).is_some_and(|(queue, part)| {
+                        snap.queue(queue).is_some_and(|q| {
                         matches!(classify_queue(q), QueueState::Active(head) if head == *part)
                     })
-                });
-                // Outside its window with `tasks = true`: only its own part, and
-                // only if that part is a due timed item.
-                if gate == Admission::TimedOnly {
-                    return resumes_own && timed_resume.contains(agent);
-                }
-                resumes_own
-                    || pins.get(agent).is_some_and(|pin| {
-                        let reserved = reserved_queues(&fleet, retiring, stopped, &draining, agent);
-                        pick_for(snap, *pin, &reserved).is_some()
-                    })
-            };
-            // The boot dirty-tree guard (task 064), run before each re-roll's
-            // spawn (review 043 G64-1): a re-rolled member boots onto its
-            // carried baton, whose last write is the handoff. A baton with no
-            // readable time has nothing to compare against, so it stays silent.
-            let (repo_probe, baton, seeder) =
-                (self.repo_probe.as_ref(), self.baton.as_ref(), self.seeder.as_ref());
-            // The re-roll also re-reads the slice the carried baton names, so
-            // the new session's telemetry rows follow the member's handoff.
-            let pre_spawn = |spec: &mut AgentSpec| {
-                let agent = spec.agent.clone();
-                let Some((queue, part)) = assignments.get(&agent) else {
-                    return;
-                };
-                if let Some(handoff) = baton.baton_mtime(&agent) {
-                    let read = repo_probe.repo_state(queue, part);
-                    boot_guard(seeder, &agent, &format!("{queue}/{part}"), read, Handoff::At(handoff));
-                }
-                spec.telemetry.slice_id = baton.baton_slice(&agent, part);
-            };
-            report.rerolls =
-                self.supervisor
-                    .tick_with(&budget_for, rate, now, &workable, &pre_spawn);
-            // A member that re-rolled has consumed its pending-reconnect latch (slice
-            // 002): the fresh session's next exit is a NEW event to classify anew, so a
-            // genuine re-crash after a reconnect is never masked by a stale latch.
-            for outcome in &report.rerolls {
-                if let RerollOutcome::Rerolled { agent } = outcome {
-                    self.reconnecting.remove(agent);
-                    // A re-roll is a new session on the same claim: re-record
-                    // the holder before it can hand off (review 042 G74-5).
-                    self.reassert_claim(agent);
-                }
-            }
-            // Re-roll side of `StartOutcome::Hold` (claude-login-pool-wiring
-            // slice 009 F1). The symmetric site of drive_loop.rs:2776 and
-            // :3117: a re-roll into an exhausted pool extends
-            // `rate_limit_holds` per slot so next tick's admission check
-            // short-circuits via `member_fully_held` instead of re-running
-            // the picker. NOT paged `AgentCrashed` (the alert dispatcher at
-            // :3241 only fires on `SpawnFailed`); not crash-backed-off (the
-            // supervisor's Hold arm leaves `consecutive_failures` + `not_before`
-            // untouched). Before this handler the re-roll's Err path collapsed
-            // every `SpawnKind` into `SpawnFailed`, pageing the operator on
-            // every tick a pooled member found its slots exhausted.
-            for outcome in &report.rerolls {
-                if let RerollOutcome::HeldForSlot { slots, until, .. } = outcome {
-                    let fallback = now + crate::profile_budget::STALE_FLOOR_SECS;
-                    let mut holds = self.rate_limit_holds.lock().unwrap();
-                    for slot in slots {
-                        holds.extend(slot.clone(), until.unwrap_or(fallback));
-                    }
-                }
-            }
-        }
-
-        // 3. Schedule + claim + admit + spawn over the snapshot read above. Each
-        //    successful claim stamps the part `active` in the LOCAL working copy
-        //    (`mark_claimed`) so a later member's `pick` in the SAME tick flows
-        //    past it — the intra-tick half of the double-assignment fix. keeperd's
-        //    committed `active` write (the claim itself) is the cross-tick half:
-        //    the next tick's snapshot shows the part claimed, so every other
-        //    agent's fallback skips it.
-        //    Connectivity-gated (`!offline`) like the re-roll: the pre-spawn HOLD —
-        //    an offline fresh start is exactly the "spawn a headless `claude -p` with
-        //    no route" instant-crash this milestone exists to prevent, so it is held
-        //    (no claim, no spawn, no backoff) and retried next tick once online.
-        //    Rate-limit-gated (`!rate_limited`, task 037) for the same reason as the
-        //    re-roll above: a fresh start into an exhausted window instant-trips it,
-        //    so admission is held until the window's `resetsAt`, then resumes.
-        //    Stale-binary-gated (`!superseded`, task 039): a fresh start would claim +
-        //    seed + spawn a new part on a SUPERSEDED daemon build, so once the launch
-        //    binary is replaced mid-run no fresh start is admitted — terminally, until a
-        //    daemon restart. No claim, no seed, no spawn.
-        if !paused && !offline && !superseded && !bound_reached {
-            // Parts already SPOKEN FOR — excluded before a fresh start so the SAME
-            // `(queue, part)` is never assigned twice. SEEDED from the LIVE
-            // `assignments` (every part a registered member already holds, recorded on
-            // its fresh start and carried across re-rolls), so the cross-tick
-            // pinned-resume hole is closed (milestone `fleet-resume-double-claim`): a
-            // member PINNED to a queue whose head a live peer claimed last tick would
-            // otherwise re-resolve to that now-`active` head (`scheduler.rs:228` resume
-            // path, which fallback's `active`-skip does NOT cover) and double-claim it,
-            // since keeperd's claim of an already-`active` part is idempotent-`Ok`.
-            // Each this-tick claim is then inserted as before — the same-tick
-            // belt-and-suspenders for two members mis-pinned to one queue, where
-            // marking the head `active` would otherwise read as a *resume*. Resume
-            // after a daemon restart needs no `active` path: boot reconcile resets
-            // every orphaned `active` item to `queued` before the first pick, and the
-            // same-item seed keeps the member's baton (task 086).
-            let mut spoken_for: BTreeSet<(String, String)> =
-                self.assignments.values().cloned().collect();
-            for member in &fleet {
-                let agent = &member.spec.agent;
-                // A stopping/stopped agent is never (re-)started; a registered one
-                // re-rolls via step 2, it is not re-`start`ed.
-                if self.retiring.contains(agent)
-                    || self.stopped.contains(agent)
-                    || self.supervisor.is_registered(agent)
-                {
-                    continue;
-                }
-                // Per-member rate-limit filter (slice 008): a member whose
-                // every admission profile is held is not admitted this tick —
-                // no claim, no spawn, no backoff, no page. The hold elapses
-                // on its own at the window's `resets_at`.
-                if self
-                    .rate_limit_holds
-                    .lock()
-                    .unwrap()
-                    .member_fully_held(&self.profiles_resolver.admission_profiles(agent))
-                {
-                    continue;
-                }
-                // Schedule-held (slice 003): skipped exactly like the rate-limit
-                // hold above. A member admitted only to due timed items
-                // (`tasks = true`, §3.5) picks over a private view of the
-                // snapshot, on which every claimable part that isn't one is marked
-                // `OutsideWindow` — never on the shared snapshot, so a member the
-                // schedule admits still sees it.
-                let gate = admission(agent);
-                if matches!(gate, Admission::Held(_)) {
-                    continue;
-                }
-                let mut timed_view = (gate == Admission::TimedOnly).then(|| snapshot.clone());
-                // Fallback leaves a queue to the member pinned to it while that
-                // member is live on it or just exiting it (task 068).
-                let draining = draining_queues(&draining_at_start, &self.assignments);
-                let reserved =
-                    reserved_queues(&fleet, &self.retiring, &self.stopped, &draining, agent);
-                // The claim-time marker read (task 068): before a fresh claim, read
-                // the part's own doc. A held part is marked on the working snapshot
-                // (so no later member re-reads it this tick) and the member picks
-                // again, past it — each pass holds one more part, so this ends.
-                //
-                // An `active` head no live member holds is never this fleet's work
-                // (task 086): boot reconcile resets every `active` item at startup, and
-                // a live member's part is in `spoken_for`. It is a semi-auto session's
-                // self-pull, a human's claim, or a part whose member just exited
-                // without marking it — claiming it re-runs someone else's or finished
-                // work, and skips the `> Fleet:` marker read besides. The pin is
-                // occupied, so the member pivots to fallback, which never picks an
-                // `active` head: at most one extra pass.
-                let mut pin = member.pin.as_deref();
-                let picked = loop {
-                    let view = timed_view.as_ref().unwrap_or(&snapshot);
-                    let Some((queue, part)) = pick_for(view, pin, &reserved) else {
-                        break None;
-                    };
-                    let key = (queue.clone(), part.clone());
-                    if spoken_for.contains(&key) {
-                        break Some((queue, part));
-                    }
-                    let fresh = view.queue(&queue).is_some_and(|q| {
-                        q.parts.iter().any(|p| p.id == part && p.status == PartStatus::Queued)
                     });
-                    if !fresh {
-                        if self.announced_foreign.insert(key) {
-                            report.foreign_active.push((queue, part));
+                    // Outside its window with `tasks = true`: only its own part, and
+                    // only if that part is a due timed item.
+                    if gate == Admission::TimedOnly {
+                        return resumes_own && timed_resume.contains(agent);
+                    }
+                    resumes_own
+                        || pins.get(agent).is_some_and(|pin| {
+                            let reserved =
+                                reserved_queues(&fleet, retiring, stopped, &draining, agent);
+                            pick_for(snap, *pin, &reserved).is_some()
+                        })
+                };
+                // The boot dirty-tree guard (task 064), run before each re-roll's
+                // spawn (review 043 G64-1): a re-rolled member boots onto its
+                // carried baton, whose last write is the handoff. A baton with no
+                // readable time has nothing to compare against, so it stays silent.
+                let (repo_probe, baton, seeder) = (
+                    self.repo_probe.as_ref(),
+                    self.baton.as_ref(),
+                    self.seeder.as_ref(),
+                );
+                // The re-roll also re-reads the slice the carried baton names, so
+                // the new session's telemetry rows follow the member's handoff.
+                let pre_spawn = |spec: &mut AgentSpec| {
+                    let agent = spec.agent.clone();
+                    let Some((queue, part)) = assignments.get(&agent) else {
+                        return;
+                    };
+                    if let Some(handoff) = baton.baton_mtime(&agent) {
+                        let read = repo_probe.repo_state(queue, part);
+                        boot_guard(
+                            seeder,
+                            &agent,
+                            &format!("{queue}/{part}"),
+                            read,
+                            Handoff::At(handoff),
+                        );
+                    }
+                    spec.telemetry.slice_id = baton.baton_slice(&agent, part);
+                };
+                report.rerolls =
+                    self.supervisor
+                        .tick_with(&budget_for, rate, now, &workable, &pre_spawn);
+                // A member that re-rolled has consumed its pending-reconnect latch (slice
+                // 002): the fresh session's next exit is a NEW event to classify anew, so a
+                // genuine re-crash after a reconnect is never masked by a stale latch.
+                for outcome in &report.rerolls {
+                    if let RerollOutcome::Rerolled { agent } = outcome {
+                        self.reconnecting.remove(agent);
+                        // A re-roll is a new session on the same claim: re-record
+                        // the holder before it can hand off (review 042 G74-5).
+                        self.reassert_claim(agent);
+                    }
+                }
+                // Re-roll side of `StartOutcome::Hold` (claude-login-pool-wiring
+                // slice 009 F1). The symmetric site of drive_loop.rs:2776 and
+                // :3117: a re-roll into an exhausted pool extends
+                // `rate_limit_holds` per slot so next tick's admission check
+                // short-circuits via `member_fully_held` instead of re-running
+                // the picker. NOT paged `AgentCrashed` (the alert dispatcher at
+                // :3241 only fires on `SpawnFailed`); not crash-backed-off (the
+                // supervisor's Hold arm leaves `consecutive_failures` + `not_before`
+                // untouched). Before this handler the re-roll's Err path collapsed
+                // every `SpawnKind` into `SpawnFailed`, pageing the operator on
+                // every tick a pooled member found its slots exhausted.
+                for outcome in &report.rerolls {
+                    if let RerollOutcome::HeldForSlot { slots, until, .. } = outcome {
+                        let fallback = now + crate::profile_budget::STALE_FLOOR_SECS;
+                        let mut holds = self.rate_limit_holds.lock().unwrap();
+                        for slot in slots {
+                            holds.extend(slot.clone(), until.unwrap_or(fallback));
                         }
-                        pin = None;
+                    }
+                }
+            }
+
+            // 3. Schedule + claim + admit + spawn over the snapshot read above. Each
+            //    successful claim stamps the part `active` in the LOCAL working copy
+            //    (`mark_claimed`) so a later member's `pick` in the SAME tick flows
+            //    past it — the intra-tick half of the double-assignment fix. keeperd's
+            //    committed `active` write (the claim itself) is the cross-tick half:
+            //    the next tick's snapshot shows the part claimed, so every other
+            //    agent's fallback skips it.
+            //    Connectivity-gated (`!offline`) like the re-roll: the pre-spawn HOLD —
+            //    an offline fresh start is exactly the "spawn a headless `claude -p` with
+            //    no route" instant-crash this milestone exists to prevent, so it is held
+            //    (no claim, no spawn, no backoff) and retried next tick once online.
+            //    Rate-limit-gated (`!rate_limited`, task 037) for the same reason as the
+            //    re-roll above: a fresh start into an exhausted window instant-trips it,
+            //    so admission is held until the window's `resetsAt`, then resumes.
+            //    Stale-binary-gated (`!superseded`, task 039): a fresh start would claim +
+            //    seed + spawn a new part on a SUPERSEDED daemon build, so once the launch
+            //    binary is replaced mid-run no fresh start is admitted — terminally, until a
+            //    daemon restart. No claim, no seed, no spawn.
+            if !paused && !offline && !superseded && !bound_reached {
+                // Parts already SPOKEN FOR — excluded before a fresh start so the SAME
+                // `(queue, part)` is never assigned twice. SEEDED from the LIVE
+                // `assignments` (every part a registered member already holds, recorded on
+                // its fresh start and carried across re-rolls), so the cross-tick
+                // pinned-resume hole is closed (milestone `fleet-resume-double-claim`): a
+                // member PINNED to a queue whose head a live peer claimed last tick would
+                // otherwise re-resolve to that now-`active` head (`scheduler.rs:228` resume
+                // path, which fallback's `active`-skip does NOT cover) and double-claim it,
+                // since keeperd's claim of an already-`active` part is idempotent-`Ok`.
+                // Each this-tick claim is then inserted as before — the same-tick
+                // belt-and-suspenders for two members mis-pinned to one queue, where
+                // marking the head `active` would otherwise read as a *resume*. Resume
+                // after a daemon restart needs no `active` path: boot reconcile resets
+                // every orphaned `active` item to `queued` before the first pick, and the
+                // same-item seed keeps the member's baton (task 086).
+                let mut spoken_for: BTreeSet<(String, String)> =
+                    self.assignments.values().cloned().collect();
+                for member in &fleet {
+                    let agent = &member.spec.agent;
+                    // A stopping/stopped agent is never (re-)started; a registered one
+                    // re-rolls via step 2, it is not re-`start`ed.
+                    if self.retiring.contains(agent)
+                        || self.stopped.contains(agent)
+                        || self.supervisor.is_registered(agent)
+                    {
                         continue;
                     }
-                    let Some(hold) = self.queues.claim_hold(&queue, &part) else {
-                        self.announced_holds.remove(&key);
-                        if let Some(view) = timed_view.as_mut()
-                            && !self.timed_due_at(&queue, &part, now)
-                        {
-                            view.mark_held(&queue, &part, ClaimHold::OutsideWindow);
+                    // Per-member rate-limit filter (slice 008): a member whose
+                    // every admission profile is held is not admitted this tick —
+                    // no claim, no spawn, no backoff, no page. The hold elapses
+                    // on its own at the window's `resets_at`.
+                    if self
+                        .rate_limit_holds
+                        .lock()
+                        .unwrap()
+                        .member_fully_held(&self.profiles_resolver.admission_profiles(agent))
+                    {
+                        continue;
+                    }
+                    // Schedule-held (slice 003): skipped exactly like the rate-limit
+                    // hold above. A member admitted only to due timed items
+                    // (`tasks = true`, §3.5) picks over a private view of the
+                    // snapshot, on which every claimable part that isn't one is marked
+                    // `OutsideWindow` — never on the shared snapshot, so a member the
+                    // schedule admits still sees it.
+                    let gate = admission(agent);
+                    if matches!(gate, Admission::Held(_)) {
+                        continue;
+                    }
+                    let mut timed_view = (gate == Admission::TimedOnly).then(|| snapshot.clone());
+                    // Fallback leaves a queue to the member pinned to it while that
+                    // member is live on it or just exiting it (task 068).
+                    let draining = draining_queues(&draining_at_start, &self.assignments);
+                    let reserved =
+                        reserved_queues(&fleet, &self.retiring, &self.stopped, &draining, agent);
+                    // The claim-time marker read (task 068): before a fresh claim, read
+                    // the part's own doc. A held part is marked on the working snapshot
+                    // (so no later member re-reads it this tick) and the member picks
+                    // again, past it — each pass holds one more part, so this ends.
+                    //
+                    // An `active` head no live member holds is never this fleet's work
+                    // (task 086): boot reconcile resets every `active` item at startup, and
+                    // a live member's part is in `spoken_for`. It is a semi-auto session's
+                    // self-pull, a human's claim, or a part whose member just exited
+                    // without marking it — claiming it re-runs someone else's or finished
+                    // work, and skips the `> Fleet:` marker read besides. The pin is
+                    // occupied, so the member pivots to fallback, which never picks an
+                    // `active` head: at most one extra pass.
+                    let mut pin = member.pin.as_deref();
+                    let picked = loop {
+                        let view = timed_view.as_ref().unwrap_or(&snapshot);
+                        let Some((queue, part)) = pick_for(view, pin, &reserved) else {
+                            break None;
+                        };
+                        let key = (queue.clone(), part.clone());
+                        if spoken_for.contains(&key) {
+                            break Some((queue, part));
+                        }
+                        let fresh = view.queue(&queue).is_some_and(|q| {
+                            q.parts
+                                .iter()
+                                .any(|p| p.id == part && p.status == PartStatus::Queued)
+                        });
+                        if !fresh {
+                            if self.announced_foreign.insert(key) {
+                                report.foreign_active.push((queue, part));
+                            }
+                            pin = None;
                             continue;
                         }
-                        break Some((queue, part));
+                        let Some(hold) = self.queues.claim_hold(&queue, &part) else {
+                            self.announced_holds.remove(&key);
+                            if let Some(view) = timed_view.as_mut()
+                                && !self.timed_due_at(&queue, &part, now)
+                            {
+                                view.mark_held(&queue, &part, ClaimHold::OutsideWindow);
+                                continue;
+                            }
+                            break Some((queue, part));
+                        };
+                        if self
+                            .announced_holds
+                            .insert(key.clone(), hold.clone())
+                            .is_none()
+                        {
+                            report.skipped_for_human.push(HeldPart {
+                                queue: queue.clone(),
+                                part: part.clone(),
+                                reason: hold.reason(),
+                                waits_for: hold.waits_for(),
+                            });
+                        }
+                        snapshot.mark_held(&queue, &part, hold.clone());
+                        if let Some(view) = timed_view.as_mut() {
+                            view.mark_held(&queue, &part, hold.clone());
+                        }
+                        self.holds.insert(key, (hold, now));
                     };
-                    if self.announced_holds.insert(key.clone(), hold.clone()).is_none() {
-                        report.skipped_for_human.push(HeldPart {
+                    let Some((queue, part)) = picked else {
+                        // Nothing workable for this agent's pin right now. Before task 042
+                        // this `continue` was SILENT, so a held fleet-of-one (e.g. a
+                        // completed member whose next queued head has not yet surfaced)
+                        // left no journal trace — the 2026-07-07 4h stall. Narrate it as a
+                        // hold, edge-deduped like the re-roll `HeldNoWork`.
+                        report.held_fresh.push(HeldFresh {
+                            agent: agent.clone(),
+                            reason: if timed_view.is_some() {
+                                "outside the schedule window (no due timed item)"
+                            } else {
+                                "no workable part"
+                            },
+                        });
+                        continue;
+                    };
+                    // A part already spoken for — held by a live member (cross-tick) or
+                    // claimed earlier this tick — is taken; never double-assign it (the
+                    // resume-collision guard, now cross-tick as well as same-tick).
+                    if spoken_for.contains(&(queue.clone(), part.clone())) {
+                        report.held_fresh.push(HeldFresh {
+                            agent: agent.clone(),
+                            reason: "part already claimed",
+                        });
+                        continue;
+                    }
+                    // Seed the per-member baton, then claim the part (mark it `active`
+                    // in keeperd), both BETWEEN admission and the spawn (slice 002 +
+                    // 001). Order is deliberate: the local seed write comes FIRST so a
+                    // seed failure aborts the start before the keeperd claim — a claim
+                    // that landed before a later seed failure would orphan an `active`
+                    // part. The seed is fresh-start only (this step-3 path); a re-roll
+                    // re-spawns through `Supervisor::tick` without re-seeding, carrying
+                    // the member's own write-back forward. Either step's `Err` aborts
+                    // fail-closed ([`StartOutcome::ClaimFailed`]): nothing spawned, no
+                    // agent left running on an unclaimed part, retried next tick. The
+                    // claimer/seeder borrows are disjoint fields from `supervisor`.
+                    let claimer = &self.claimer;
+                    let seeder = self.seeder.as_ref();
+                    let repo_probe = self.repo_probe.as_ref();
+                    // Per-member admission budget (slice 001 M-A): fold on this
+                    // member's claude-login profile only.
+                    let member_budget = budget_for(agent);
+                    // The slice comes from the member's baton only while that baton
+                    // is on this part: a kept baton carries it, a fresh seed has none.
+                    let slice_id = self.baton.baton_slice(agent, &part);
+                    let slice_known = slice_id.is_some();
+                    let tags = TelemetryTags {
+                        item_id: Some(part.clone()),
+                        slice_id,
+                        queue: Some(queue.clone()),
+                    };
+                    let outcome = self.supervisor.start_claiming(
+                        member.spec.clone().with_telemetry(tags),
+                        member_budget,
+                        rate,
+                        now,
+                        || {
+                            let seeded = seeder.seed(agent, &queue, &part)?;
+                            claimer.claim(&queue, &part, agent)?;
+                            // The boot dirty-tree guard (task 064), once the claim
+                            // has landed and before the spawn (review 043 G64-2): the
+                            // seed says what the last handoff was — the member's kept
+                            // baton, or none under a fresh one. Read-only; best-effort.
+                            if let Some(handoff) = seeded.handoff() {
+                                let read = repo_probe.repo_state(&queue, &part);
+                                boot_guard(
+                                    seeder,
+                                    agent,
+                                    &format!("{queue}/{part}"),
+                                    read,
+                                    handoff,
+                                );
+                            }
+                            Ok(())
+                        },
+                    );
+                    match outcome {
+                        StartOutcome::Started => {
+                            snapshot.mark_claimed(&queue, &part);
+                            spoken_for.insert((queue.clone(), part.clone()));
+                            // Record the assignment so a later human-block exit knows
+                            // which item to park (the part lookup the supervisor can't
+                            // do). A re-roll keeps the member on the same part, so this
+                            // is overwritten only on its next fresh start.
+                            self.assignments
+                                .insert(agent.clone(), (queue.clone(), part.clone()));
+                            let assignment = Assignment {
+                                agent: agent.clone(),
+                                queue,
+                                part,
+                            };
+                            if !slice_known {
+                                report.unattributed.push(assignment.clone());
+                            }
+                            report.started.push(assignment);
+                        }
+                        // The claim landed (it precedes the spawn) even though the
+                        // spawn failed — keep the part excluded this tick so no peer
+                        // grabs the part keeperd now shows `active`; the agent retries
+                        // next tick via a re-pick of its (now `active`) part.
+                        outcome @ StartOutcome::SpawnFailed { .. } => {
+                            snapshot.mark_claimed(&queue, &part);
+                            spoken_for.insert((queue, part));
+                            report.held_starts.push(HeldStart {
+                                agent: agent.clone(),
+                                outcome,
+                            });
+                        }
+                        // Backend picker stalled on an exhausted claude-login pool
+                        // (slice 002 M-B part 2). Claim + baton seed already landed
+                        // inside the start_claiming closure, so mark the part held
+                        // (same as SpawnFailed above) and extend the per-slot
+                        // `rate_limit_holds` so the next tick's admission check
+                        // short-circuits via `member_fully_held` — no per-tick
+                        // preapproval rewrites, no `AgentCrashed` alert, no
+                        // crash-backoff streak.
+                        StartOutcome::Hold { slots, until } => {
+                            snapshot.mark_claimed(&queue, &part);
+                            spoken_for.insert((queue, part));
+                            let fallback = now + crate::profile_budget::STALE_FLOOR_SECS;
+                            {
+                                let mut holds = self.rate_limit_holds.lock().unwrap();
+                                for slot in &slots {
+                                    holds.extend(slot.clone(), until.unwrap_or(fallback));
+                                }
+                            }
+                            report.held_starts.push(HeldStart {
+                                agent: agent.clone(),
+                                outcome: StartOutcome::Hold { slots, until },
+                            });
+                        }
+                        // Queued / Refused (no claim attempted) or ClaimFailed (claim
+                        // refused, fail-closed): nothing claimed, nothing excluded.
+                        outcome => report.held_starts.push(HeldStart {
+                            agent: agent.clone(),
+                            outcome,
+                        }),
+                    }
+                }
+            }
+
+            // Publish the held parts to `growlight status` (task 068): every journaled
+            // hold whose part is still `queued`. An expired hold stays listed until a
+            // read frees it, so the list does not flicker while every member is busy.
+            // An empty snapshot is a failed read, which proves nothing either way.
+            if !snapshot.queues.is_empty() {
+                self.announced_holds.retain(|(queue, part), _| {
+                    snapshot.queue(queue).is_some_and(|q| {
+                        q.parts
+                            .iter()
+                            .any(|p| p.id == *part && p.status == PartStatus::Queued)
+                    })
+                });
+                // Task 086: a part is narrated again only after it stops being `active`.
+                self.announced_foreign.retain(|(queue, part)| {
+                    snapshot.queue(queue).is_some_and(|q| {
+                        q.parts
+                            .iter()
+                            .any(|p| p.id == *part && p.status == PartStatus::Active)
+                    })
+                });
+            }
+            self.daemon.record_held_parts(
+                self.announced_holds
+                    .iter()
+                    .map(
+                        |((queue, part), hold)| softfig_ipc::growlightd::HeldPartSummary {
                             queue: queue.clone(),
                             part: part.clone(),
                             reason: hold.reason(),
-                            waits_for: hold.waits_for(),
-                        });
-                    }
-                    snapshot.mark_held(&queue, &part, hold.clone());
-                    if let Some(view) = timed_view.as_mut() {
-                        view.mark_held(&queue, &part, hold.clone());
-                    }
-                    self.holds.insert(key, (hold, now));
-                };
-                let Some((queue, part)) = picked else {
-                    // Nothing workable for this agent's pin right now. Before task 042
-                    // this `continue` was SILENT, so a held fleet-of-one (e.g. a
-                    // completed member whose next queued head has not yet surfaced)
-                    // left no journal trace — the 2026-07-07 4h stall. Narrate it as a
-                    // hold, edge-deduped like the re-roll `HeldNoWork`.
-                    report.held_fresh.push(HeldFresh {
-                        agent: agent.clone(),
-                        reason: if timed_view.is_some() {
-                            "outside the schedule window (no due timed item)"
-                        } else {
-                            "no workable part"
                         },
-                    });
-                    continue;
-                };
-                // A part already spoken for — held by a live member (cross-tick) or
-                // claimed earlier this tick — is taken; never double-assign it (the
-                // resume-collision guard, now cross-tick as well as same-tick).
-                if spoken_for.contains(&(queue.clone(), part.clone())) {
-                    report.held_fresh.push(HeldFresh {
-                        agent: agent.clone(),
-                        reason: "part already claimed",
-                    });
-                    continue;
-                }
-                // Seed the per-member baton, then claim the part (mark it `active`
-                // in keeperd), both BETWEEN admission and the spawn (slice 002 +
-                // 001). Order is deliberate: the local seed write comes FIRST so a
-                // seed failure aborts the start before the keeperd claim — a claim
-                // that landed before a later seed failure would orphan an `active`
-                // part. The seed is fresh-start only (this step-3 path); a re-roll
-                // re-spawns through `Supervisor::tick` without re-seeding, carrying
-                // the member's own write-back forward. Either step's `Err` aborts
-                // fail-closed ([`StartOutcome::ClaimFailed`]): nothing spawned, no
-                // agent left running on an unclaimed part, retried next tick. The
-                // claimer/seeder borrows are disjoint fields from `supervisor`.
-                let claimer = &self.claimer;
-                let seeder = self.seeder.as_ref();
-                let repo_probe = self.repo_probe.as_ref();
-                // Per-member admission budget (slice 001 M-A): fold on this
-                // member's claude-login profile only.
-                let member_budget = budget_for(agent);
-                // The slice comes from the member's baton only while that baton
-                // is on this part: a kept baton carries it, a fresh seed has none.
-                let slice_id = self.baton.baton_slice(agent, &part);
-                let slice_known = slice_id.is_some();
-                let tags = TelemetryTags {
-                    item_id: Some(part.clone()),
-                    slice_id,
-                    queue: Some(queue.clone()),
-                };
-                let outcome = self.supervisor.start_claiming(
-                    member.spec.clone().with_telemetry(tags),
-                    member_budget,
-                    rate,
-                    now,
-                    || {
-                        let seeded = seeder.seed(agent, &queue, &part)?;
-                        claimer.claim(&queue, &part, agent)?;
-                        // The boot dirty-tree guard (task 064), once the claim
-                        // has landed and before the spawn (review 043 G64-2): the
-                        // seed says what the last handoff was — the member's kept
-                        // baton, or none under a fresh one. Read-only; best-effort.
-                        if let Some(handoff) = seeded.handoff() {
-                            let read = repo_probe.repo_state(&queue, &part);
-                            boot_guard(seeder, agent, &format!("{queue}/{part}"), read, handoff);
-                        }
-                        Ok(())
-                    },
-                );
-                match outcome {
-                    StartOutcome::Started => {
-                        snapshot.mark_claimed(&queue, &part);
-                        spoken_for.insert((queue.clone(), part.clone()));
-                        // Record the assignment so a later human-block exit knows
-                        // which item to park (the part lookup the supervisor can't
-                        // do). A re-roll keeps the member on the same part, so this
-                        // is overwritten only on its next fresh start.
-                        self.assignments
-                            .insert(agent.clone(), (queue.clone(), part.clone()));
-                        let assignment = Assignment {
-                            agent: agent.clone(),
-                            queue,
-                            part,
-                        };
-                        if !slice_known {
-                            report.unattributed.push(assignment.clone());
-                        }
-                        report.started.push(assignment);
-                    }
-                    // The claim landed (it precedes the spawn) even though the
-                    // spawn failed — keep the part excluded this tick so no peer
-                    // grabs the part keeperd now shows `active`; the agent retries
-                    // next tick via a re-pick of its (now `active`) part.
-                    outcome @ StartOutcome::SpawnFailed { .. } => {
-                        snapshot.mark_claimed(&queue, &part);
-                        spoken_for.insert((queue, part));
-                        report.held_starts.push(HeldStart {
-                            agent: agent.clone(),
-                            outcome,
-                        });
-                    }
-                    // Backend picker stalled on an exhausted claude-login pool
-                    // (slice 002 M-B part 2). Claim + baton seed already landed
-                    // inside the start_claiming closure, so mark the part held
-                    // (same as SpawnFailed above) and extend the per-slot
-                    // `rate_limit_holds` so the next tick's admission check
-                    // short-circuits via `member_fully_held` — no per-tick
-                    // preapproval rewrites, no `AgentCrashed` alert, no
-                    // crash-backoff streak.
-                    StartOutcome::Hold { slots, until } => {
-                        snapshot.mark_claimed(&queue, &part);
-                        spoken_for.insert((queue, part));
-                        let fallback = now
-                            + crate::profile_budget::STALE_FLOOR_SECS;
-                        {
-                            let mut holds = self.rate_limit_holds.lock().unwrap();
-                            for slot in &slots {
-                                holds.extend(
-                                    slot.clone(),
-                                    until.unwrap_or(fallback),
-                                );
-                            }
-                        }
-                        report.held_starts.push(HeldStart {
-                            agent: agent.clone(),
-                            outcome: StartOutcome::Hold { slots, until },
-                        });
-                    }
-                    // Queued / Refused (no claim attempted) or ClaimFailed (claim
-                    // refused, fail-closed): nothing claimed, nothing excluded.
-                    outcome => report.held_starts.push(HeldStart {
-                        agent: agent.clone(),
-                        outcome,
-                    }),
-                }
-            }
-        }
-
-        // Publish the held parts to `growlight status` (task 068): every journaled
-        // hold whose part is still `queued`. An expired hold stays listed until a
-        // read frees it, so the list does not flicker while every member is busy.
-        // An empty snapshot is a failed read, which proves nothing either way.
-        if !snapshot.queues.is_empty() {
-            self.announced_holds.retain(|(queue, part), _| {
-                snapshot.queue(queue).is_some_and(|q| {
-                    q.parts.iter().any(|p| p.id == *part && p.status == PartStatus::Queued)
-                })
-            });
-            // Task 086: a part is narrated again only after it stops being `active`.
-            self.announced_foreign.retain(|(queue, part)| {
-                snapshot.queue(queue).is_some_and(|q| {
-                    q.parts.iter().any(|p| p.id == *part && p.status == PartStatus::Active)
-                })
-            });
-        }
-        self.daemon.record_held_parts(
-            self.announced_holds
-                .iter()
-                .map(|((queue, part), hold)| softfig_ipc::growlightd::HeldPartSummary {
-                    queue: queue.clone(),
-                    part: part.clone(),
-                    reason: hold.reason(),
-                })
-                .collect(),
-        );
+                    )
+                    .collect(),
+            );
         }
 
         // The claim heartbeat (review 042 G74-5): re-record every live legacy
@@ -3945,17 +4027,23 @@ impl DriveLoop {
         // The `[schedule]` for `growlight status` (slice 006): this tick's
         // verdict, the members past their close grace, and the items still
         // waiting on their `> Not before:`.
-        self.daemon.record_schedule_summary(schedule.as_ref().map(|_| {
-            let held_items = self
-                .announced_holds
-                .iter()
-                .filter_map(|((queue, part), hold)| match hold {
-                    ClaimHold::NotYet(at) => Some(format!("{queue}/{part} at {at}")),
-                    _ => None,
-                })
-                .collect();
-            crate::schedule::summary(&verdict, &self.overrun, held_items, self.projection.clone())
-        }));
+        self.daemon
+            .record_schedule_summary(schedule.as_ref().map(|_| {
+                let held_items = self
+                    .announced_holds
+                    .iter()
+                    .filter_map(|((queue, part), hold)| match hold {
+                        ClaimHold::NotYet(at) => Some(format!("{queue}/{part} at {at}")),
+                        _ => None,
+                    })
+                    .collect();
+                crate::schedule::summary(
+                    &verdict,
+                    &self.overrun,
+                    held_items,
+                    self.projection.clone(),
+                )
+            }));
 
         // 4. Route this tick's events through the single owned dispatcher (spec
         //    §9). The report is still RETURNED for the caller (and tests) to
@@ -3984,7 +4072,10 @@ impl DriveLoop {
         };
         let members: Vec<MemberRef<'_>> = fleet
             .iter()
-            .map(|m| MemberRef { agent: &m.spec.agent, backend: m.backend.ipc_backend() })
+            .map(|m| MemberRef {
+                agent: &m.spec.agent,
+                backend: m.backend.ipc_backend(),
+            })
             .collect();
         let at = crate::schedule::clamp_to_last_close(self.schedule_closed_at, now);
         let was_open = self.schedule_last.as_ref().is_some_and(|(open, _)| *open);
@@ -4003,14 +4094,20 @@ impl DriveLoop {
         // reading, so every reserve is unknown and nothing is held.
         let pools: Vec<(&str, Vec<String>)> = fleet
             .iter()
-            .map(|m| (m.spec.agent.as_str(), self.profiles_resolver.admission_profiles(&m.spec.agent)))
+            .map(|m| {
+                (
+                    m.spec.agent.as_str(),
+                    self.profiles_resolver.admission_profiles(&m.spec.agent),
+                )
+            })
             .collect();
         let dir = self.usage_by_profile_dir.as_deref();
         // A slot two members share is read once: skip it once it is in the map.
         let mut readings: BTreeMap<&str, Vec<softfig_ipc::usage::UsageSnapshot>> = BTreeMap::new();
         for slot in pools.iter().flat_map(|(_, pool)| pool) {
             readings.entry(slot.as_str()).or_insert_with(|| {
-                dir.map(|dir| crate::profile_budget::slot_readings(dir, slot)).unwrap_or_default()
+                dir.map(|dir| crate::profile_budget::slot_readings(dir, slot))
+                    .unwrap_or_default()
             });
         }
         apply_reserve(&mut verdict, cfg, &pools, |slot| {
@@ -4018,7 +4115,10 @@ impl DriveLoop {
         });
         // The same readings feed the budget projection (slice 008, §3.11).
         self.projection = self.projections.tick(
-            verdict.reserves.iter().map(|(slot, r)| (slot.as_str(), r.reserve_pct)),
+            verdict
+                .reserves
+                .iter()
+                .map(|(slot, r)| (slot.as_str(), r.reserve_pct)),
             |slot| readings.get(slot).cloned().unwrap_or_default(),
             now,
         );
@@ -4034,14 +4134,23 @@ impl DriveLoop {
             self.schedule_last = None;
             return None;
         }
-        let last = self.schedule_last.replace((verdict.open, verdict.open_windows.clone()));
+        let last = self
+            .schedule_last
+            .replace((verdict.open, verdict.open_windows.clone()));
         let was_open = last.as_ref().map(|(open, _)| *open);
         if was_open == Some(verdict.open) {
             return None;
         }
         Some(if verdict.open {
-            format!("schedule: window {} opened", verdict.open_windows.join(", "))
-        } else if verdict.held.values().any(|r| *r == HoldReason::ZoneUnreadable) {
+            format!(
+                "schedule: window {} opened",
+                verdict.open_windows.join(", ")
+            )
+        } else if verdict
+            .held
+            .values()
+            .any(|r| *r == HoldReason::ZoneUnreadable)
+        {
             "schedule: closed (local time unreadable)".to_string()
         } else {
             match last {
@@ -4139,7 +4248,10 @@ impl DriveLoop {
         {
             for agent in &report.schedule_overrun {
                 let grace_minutes = cfg.close_grace_minutes;
-                let event = NotifyEvent::ScheduleOverrun { agent: agent.clone(), grace_minutes };
+                let event = NotifyEvent::ScheduleOverrun {
+                    agent: agent.clone(),
+                    grace_minutes,
+                };
                 self.dispatcher.notify(&event, now);
             }
         }
@@ -4162,9 +4274,8 @@ impl DriveLoop {
         // per-agent cooldown dedups a still-failing claim.
         for f in &report.v2_claim_failures {
             if f.streak >= V2_CLAIM_ALERT_STREAK {
-                let event = NotifyEvent::agent_crashed(f.agent.clone()).with_stdout_error(Some(
-                    format!("claim of {} failed: {}", f.entry, f.reason),
-                ));
+                let event = NotifyEvent::agent_crashed(f.agent.clone())
+                    .with_stdout_error(Some(format!("claim of {} failed: {}", f.entry, f.reason)));
                 self.dispatcher.notify(&event, now);
             }
         }
@@ -4181,8 +4292,11 @@ impl DriveLoop {
         // identity, so the ladder keeps stepping.
         // The v2 standing set rides the same reconcile (report 170): entries this
         // loop parked, and the items that stop an entry's walk.
-        let mut parked_items: Vec<&str> =
-            report.parked.iter().map(|(_, part)| part.as_str()).collect();
+        let mut parked_items: Vec<&str> = report
+            .parked
+            .iter()
+            .map(|(_, part)| part.as_str())
+            .collect();
         parked_items.extend(self.v2_parks.keys().map(String::as_str));
         parked_items.extend(self.v2_walk_blocked.values().map(String::as_str));
         self.dispatcher.reconcile_blocked(&parked_items);
@@ -4205,8 +4319,12 @@ impl DriveLoop {
         // parked legacy head.
         for end in &report.v2_handoffs {
             if let Some(alert) = &end.alert {
-                self.dispatcher
-                    .notify(&NotifyEvent::BlockedOnHuman { item: alert.clone() }, now);
+                self.dispatcher.notify(
+                    &NotifyEvent::BlockedOnHuman {
+                        item: alert.clone(),
+                    },
+                    now,
+                );
             }
         }
         // Every tick, like the legacy parked set: the dispatcher's ladder keeps a
@@ -4227,7 +4345,9 @@ impl DriveLoop {
                     sessions,
                     dirty,
                 },
-                None => NotifyEvent::BlockedOnHuman { item: entry.clone() },
+                None => NotifyEvent::BlockedOnHuman {
+                    item: entry.clone(),
+                },
             };
             self.dispatcher.notify(&event, now);
         }
@@ -4527,7 +4647,11 @@ impl DriveLoop {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let user = std::env::var("USER").ok();
         let want_repo = project.map(|want| {
-            snapshot.projects.iter().find(|p| p.name == want).map(|p| p.repo.as_str())
+            snapshot
+                .projects
+                .iter()
+                .find(|p| p.name == want)
+                .map(|p| p.repo.as_str())
         });
         // One bounded probe per repo (V13), all started before any is waited on,
         // so a boot scan over every project costs one deadline, not one each. The
@@ -4579,10 +4703,14 @@ impl DriveLoop {
             // next scan re-detects (a timed-out repo is held, not re-probed
             // every tick).
             let scan = probe.wait().map_err(|e| e.to_string());
-            match self.v2_fail_soft.note(FailSoft::RestackScan(name.clone()), scan) {
+            match self
+                .v2_fail_soft
+                .note(FailSoft::RestackScan(name.clone()), scan)
+            {
                 Some(Some((stack, None))) => {
                     let enqueued = seams.restacker.enqueue_restack(&name, &stack);
-                    self.v2_fail_soft.note(FailSoft::RestackEnqueue(name), enqueued);
+                    self.v2_fail_soft
+                        .note(FailSoft::RestackEnqueue(name), enqueued);
                 }
                 Some(Some((_, Some(branch)))) => {
                     blocked.push(restack_blocked_alert(&name, &branch));
@@ -4624,10 +4752,14 @@ impl DriveLoop {
         };
         let seam = FailSoft::ReRecord(project.to_string());
         let Some(proj) = snapshot.projects.iter().find(|p| p.name == project) else {
-            self.v2_fail_soft.note(seam, seams.re_recorder.re_record_bases(&[], restacks));
+            self.v2_fail_soft
+                .note(seam, seams.re_recorder.re_record_bases(&[], restacks));
             return;
         };
-        if snapshot.entries_in_repo(&proj.repo).any(|e| e.kind == EntryKind::Restack) {
+        if snapshot
+            .entries_in_repo(&proj.repo)
+            .any(|e| e.kind == EntryKind::Restack)
+        {
             return;
         }
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -4637,7 +4769,8 @@ impl DriveLoop {
             Repo::Local(path) => path.clone(),
             // A remote repo has no commit to resolve: the human re-records (§8).
             Repo::Remote => {
-                self.v2_fail_soft.note(seam, seams.re_recorder.re_record_bases(&[], restacks));
+                self.v2_fail_soft
+                    .note(seam, seams.re_recorder.re_record_bases(&[], restacks));
                 return;
             }
         };
@@ -4662,12 +4795,16 @@ impl DriveLoop {
         });
         let probed = probe.wait().map_err(|e| e.to_string());
         // Fail-soft: on an error the rows stay due, so the next tick retries.
-        let bases = match self.v2_fail_soft.note(FailSoft::ReRecordProbe(project.to_string()), probed) {
+        let bases = match self
+            .v2_fail_soft
+            .note(FailSoft::ReRecordProbe(project.to_string()), probed)
+        {
             Some(git_stack::ReRecord::Bases(bases)) => bases,
             // A branch tracks an upstream: the loop never rewrites it, so the
             // bases stay as recorded and the human is told.
             Some(git_stack::ReRecord::Upstream { branch }) => {
-                self.v2_fail_soft.note(seam, seams.re_recorder.re_record_bases(&[], restacks));
+                self.v2_fail_soft
+                    .note(seam, seams.re_recorder.re_record_bases(&[], restacks));
                 if self.v2_re_record_alerted.insert(project.to_string()) {
                     blocked.push(restack_blocked_alert(project, &branch));
                 }
@@ -4743,7 +4880,8 @@ impl DriveLoop {
             let unit = handoff.assignment.unit.clone();
             self.v2_model_overrides
                 .retain(|(e, u, _)| !(e == &entry && u == &unit));
-            self.v2_model_overrides.push((entry.clone(), unit, model.clone()));
+            self.v2_model_overrides
+                .push((entry.clone(), unit, model.clone()));
         }
         report.v2_handoffs.push(V2SessionEnd {
             agent: agent.to_string(),
@@ -4774,14 +4912,21 @@ impl DriveLoop {
             return;
         };
         let paused = seams.parker.pause_entry_v2(entry);
-        match self.v2_fail_soft.note(FailSoft::Pause(entry.to_string()), paused) {
+        match self
+            .v2_fail_soft
+            .note(FailSoft::Pause(entry.to_string()), paused)
+        {
             Some(()) => {
                 self.v2_to_pause.remove(entry);
-                self.v2_paused_by.insert(entry.to_string(), agent.to_string());
-                report.v2_paused.push((agent.to_string(), entry.to_string()));
+                self.v2_paused_by
+                    .insert(entry.to_string(), agent.to_string());
+                report
+                    .v2_paused
+                    .push((agent.to_string(), entry.to_string()));
             }
             None => {
-                self.v2_to_pause.insert(entry.to_string(), agent.to_string());
+                self.v2_to_pause
+                    .insert(entry.to_string(), agent.to_string());
             }
         }
     }
@@ -5059,7 +5204,11 @@ fn draining_queues(
     assignments: &std::collections::BTreeMap<String, (String, String)>,
 ) -> BTreeSet<(String, String)> {
     let mut draining = at_start.clone();
-    draining.extend(assignments.iter().map(|(agent, (queue, _))| (agent.clone(), queue.clone())));
+    draining.extend(
+        assignments
+            .iter()
+            .map(|(agent, (queue, _))| (agent.clone(), queue.clone())),
+    );
     draining
 }
 
@@ -5087,7 +5236,9 @@ fn reserved_queues(
         .filter(|m| !retiring.contains(&m.spec.agent) && !stopped.contains(&m.spec.agent))
         .filter_map(|m| {
             let pin = m.pin.clone()?;
-            draining.contains(&(m.spec.agent.clone(), pin.clone())).then_some(pin)
+            draining
+                .contains(&(m.spec.agent.clone(), pin.clone()))
+                .then_some(pin)
         })
         .collect()
 }
@@ -5104,7 +5255,9 @@ fn exit_disposition_label(outcome: &PollOutcome) -> &'static str {
         // across `STALL_LIMIT` re-rolls with no repo movement to excuse them, tasks
         // 038 + 069) — name it distinctly so a spin never reads as a member-declared
         // human block in the journal.
-        PollOutcome::Blocked { spin_guard: true, .. } => "stuck (spin guard — no progress)",
+        PollOutcome::Blocked {
+            spin_guard: true, ..
+        } => "stuck (spin guard — no progress)",
         PollOutcome::Blocked { .. } => "blocked on human",
         PollOutcome::ParkedRateLimited => "held (rate-limited)",
         // Task 070: a rate-limit DEATH reads as the hold it is — never "crashed".
@@ -5296,7 +5449,10 @@ impl TickLogger {
     fn lines(&mut self, r: &TickReport) -> Vec<String> {
         let mut out = Vec::new();
         for a in &r.started {
-            out.push(format!("fleet: started {} on {}/{}", a.agent, a.queue, a.part));
+            out.push(format!(
+                "fleet: started {} on {}/{}",
+                a.agent, a.queue, a.part
+            ));
         }
         for a in &r.unattributed {
             out.push(format!(
@@ -5336,7 +5492,9 @@ impl TickLogger {
         for roll in &r.rerolls {
             match roll {
                 RerollOutcome::Rerolled { agent } => {
-                    out.push(format!("fleet: re-rolled {agent} (fresh session, same part)"));
+                    out.push(format!(
+                        "fleet: re-rolled {agent} (fresh session, same part)"
+                    ));
                 }
                 // Alerted through the dispatcher (`AgentCrashed`) — no duplicate.
                 RerollOutcome::SpawnFailed { .. } => {}
@@ -5456,11 +5614,17 @@ impl TickLogger {
                 end.entry,
                 v2_unit_label(&end.unit),
                 end.verb,
-                if end.killed { "killed after the grace" } else { "exited" },
+                if end.killed {
+                    "killed after the grace"
+                } else {
+                    "exited"
+                },
             ));
         }
         for (agent, entry) in &r.v2_paused {
-            out.push(format!("fleet: {agent} moved on — v2 {entry} paused for any member to resume"));
+            out.push(format!(
+                "fleet: {agent} moved on — v2 {entry} paused for any member to resume"
+            ));
         }
         // Transient network exits (network-failsafe slice 002): a latched member
         // whose re-roll is gated by the connectivity hold is re-classified
@@ -5589,12 +5753,12 @@ mod tests {
     use crate::hub::EventHub;
     use crate::notifications::NotifyPolicy;
     use crate::notify_dispatch::{GuiNotifier, LogNotifier, LogSink};
-    use crate::scheduler::{classify_queue, PartView, QueueState, QueueView};
+    use crate::scheduler::{PartView, QueueState, QueueView, classify_queue};
     use crate::supervisor::{AgentBackend, Backoff, MemberLifecycle, SpawnError, SpawnKind};
     use softfig_ipc::growlightd::StopLevel;
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// A fake live child that records how many times it was killed.
     #[derive(Debug)]
@@ -5712,7 +5876,10 @@ mod tests {
         /// Script `agent`'s latched stdout stream error (task 070 — what the live
         /// backend latches off an in-band 429 / errored result line).
         fn set_stream_error(&self, agent: &str, err: StreamError) {
-            self.stream_errors.lock().unwrap().insert(agent.to_string(), err);
+            self.stream_errors
+                .lock()
+                .unwrap()
+                .insert(agent.to_string(), err);
         }
         /// Drop `agent`'s scripted stdout stream error — models a fresh session's
         /// stream, which the live backend would surface as "no error observed"
@@ -5838,7 +6005,10 @@ mod tests {
     impl AgentBackend for Arc<FakeFleet> {
         fn spawn(&self, spec: &AgentSpec) -> Result<Box<dyn AgentChild>, SpawnKind> {
             self.spawns.lock().unwrap().push(spec.agent.clone());
-            self.events.lock().unwrap().push(format!("spawn:{}", spec.agent));
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("spawn:{}", spec.agent));
             self.spawned_specs.lock().unwrap().push(spec.clone());
             if let Some((slots, until)) = self.spawn_hold.lock().unwrap().clone() {
                 return Err(SpawnKind::Hold { slots, until });
@@ -5876,7 +6046,12 @@ mod tests {
     }
     impl AgentStderrSource for Arc<FakeFleet> {
         fn stderr_tail(&self, agent: &str) -> Vec<String> {
-            self.stderr.lock().unwrap().get(agent).cloned().unwrap_or_default()
+            self.stderr
+                .lock()
+                .unwrap()
+                .get(agent)
+                .cloned()
+                .unwrap_or_default()
         }
     }
     impl AgentStreamErrSource for Arc<FakeFleet> {
@@ -5892,7 +6067,12 @@ mod tests {
             self.rate_limit_reopens.lock().unwrap().get(agent).copied()
         }
         fn profile_for(&self, agent: &str) -> Option<String> {
-            self.profile_tags.lock().unwrap().get(agent).cloned().flatten()
+            self.profile_tags
+                .lock()
+                .unwrap()
+                .get(agent)
+                .cloned()
+                .flatten()
         }
     }
     impl BatonStatusSource for Arc<FakeFleet> {
@@ -5912,18 +6092,24 @@ mod tests {
             if self.fail_seed.load(Ordering::SeqCst) {
                 return Err("seed refused".into());
             }
-            self.seeds
-                .lock()
-                .unwrap()
-                .push((agent.to_string(), queue.to_string(), part.to_string()));
+            self.seeds.lock().unwrap().push((
+                agent.to_string(),
+                queue.to_string(),
+                part.to_string(),
+            ));
             Ok(if self.seed_fresh.load(Ordering::SeqCst) {
                 SeedOutcome::Fresh
             } else {
-                SeedOutcome::Kept { handoff: self.baton_mtime.lock().unwrap().get(agent).copied() }
+                SeedOutcome::Kept {
+                    handoff: self.baton_mtime.lock().unwrap().get(agent).copied(),
+                }
             })
         }
         fn warn_dirty_tree(&self, agent: &str, signal: &str) -> Result<(), String> {
-            self.warns.lock().unwrap().push((agent.to_string(), signal.to_string()));
+            self.warns
+                .lock()
+                .unwrap()
+                .push((agent.to_string(), signal.to_string()));
             self.events.lock().unwrap().push(format!("warn:{agent}"));
             Ok(())
         }
@@ -6007,7 +6193,10 @@ mod tests {
         }
         /// Give a part's item doc a `> Fleet: no` line (task 068).
         fn mark_human_only(&self, part: &str) {
-            self.holds.lock().unwrap().insert(part.into(), ClaimHold::HumanOnly("no".into()));
+            self.holds
+                .lock()
+                .unwrap()
+                .insert(part.into(), ClaimHold::HumanOnly("no".into()));
         }
         /// Remove a part's `> Fleet:` line — the owner authorizes the fleet on it.
         fn clear_marker(&self, part: &str) {
@@ -6020,7 +6209,10 @@ mod tests {
         /// Script `part`'s item doc text (claude-login-pool-wiring slice 004
         /// M-E) — what the reconcile pass reads to walk the `> Model:` chain.
         fn set_item_doc(&self, part: &str, doc: &str) {
-            self.item_docs.lock().unwrap().insert(part.into(), doc.into());
+            self.item_docs
+                .lock()
+                .unwrap()
+                .insert(part.into(), doc.into());
         }
         /// Mark a part `blocked` in the shared snapshot — models keeperd's
         /// committed item-park write, so the NEXT `snapshot()` shows it blocked (the
@@ -6102,16 +6294,20 @@ mod tests {
             if self.fail.load(Ordering::SeqCst) {
                 return Err("claim refused".into());
             }
-            self.claims.lock().unwrap().push((queue.to_string(), part.to_string()));
+            self.claims
+                .lock()
+                .unwrap()
+                .push((queue.to_string(), part.to_string()));
             self.holders.lock().unwrap().push(holder.to_string());
             self.committed.mark_active(queue, part);
             Ok(())
         }
         fn reassert(&self, queue: &str, part: &str, holder: &str) -> Result<(), String> {
-            self.reasserts
-                .lock()
-                .unwrap()
-                .push((queue.to_string(), part.to_string(), holder.to_string()));
+            self.reasserts.lock().unwrap().push((
+                queue.to_string(),
+                part.to_string(),
+                holder.to_string(),
+            ));
             Ok(())
         }
     }
@@ -6144,7 +6340,10 @@ mod tests {
     }
     impl ItemParker for Arc<FakeParker> {
         fn park_item(&self, queue: &str, part: &str) -> Result<(), String> {
-            self.parks.lock().unwrap().push((queue.to_string(), part.to_string()));
+            self.parks
+                .lock()
+                .unwrap()
+                .push((queue.to_string(), part.to_string()));
             if self.fail.load(Ordering::SeqCst) {
                 return Err("block refused".into());
             }
@@ -6157,7 +6356,11 @@ mod tests {
         BudgetUsage::new(90, 5) // over the 85 5h halt
     }
     fn spec(id: &str) -> AgentSpec {
-        AgentSpec::new(id, format!("/cfg/{id}/loop.json"), format!("/cfg/{id}/mcp.json"))
+        AgentSpec::new(
+            id,
+            format!("/cfg/{id}/loop.json"),
+            format!("/cfg/{id}/mcp.json"),
+        )
     }
     fn member(id: &str, pin: &str) -> FleetMember {
         FleetMember::pinned(spec(id), pin)
@@ -6203,7 +6406,14 @@ mod tests {
         fleet: Vec<FleetMember>,
         snapshot: Vec<QueueView>,
         policy: Policy,
-    ) -> (DriveLoop, Daemon, Arc<FakeFleet>, Arc<FakeClaimer>, Arc<FixedQueues>, Probe) {
+    ) -> (
+        DriveLoop,
+        Daemon,
+        Arc<FakeFleet>,
+        Arc<FakeClaimer>,
+        Arc<FixedQueues>,
+        Probe,
+    ) {
         let (drive, d, backend, claimer, _parker, queues, probe) =
             make_full(fleet, snapshot, policy);
         (drive, d, backend, claimer, queues, probe)
@@ -6267,7 +6477,15 @@ mod tests {
             dispatcher,
             fleet,
         );
-        (drive, d, backend, claimer, parker, queues, Probe { alerts, log })
+        (
+            drive,
+            d,
+            backend,
+            claimer,
+            parker,
+            queues,
+            Probe { alerts, log },
+        )
     }
 
     /// SLICE 001 — offline at a FRESH START: the pre-spawn connectivity gate HOLDS
@@ -6285,9 +6503,15 @@ mod tests {
 
         backend.set_offline(true);
         let r = loop_.tick(0);
-        assert!(r.waiting_for_connectivity, "the tick reports the offline HOLD");
+        assert!(
+            r.waiting_for_connectivity,
+            "the tick reports the offline HOLD"
+        );
         assert!(r.started.is_empty(), "no start issued while offline");
-        assert!(backend.spawns().is_empty(), "no `claude -p` spawned while offline");
+        assert!(
+            backend.spawns().is_empty(),
+            "no `claude -p` spawned while offline"
+        );
         assert!(claimer.claims().is_empty(), "no part claimed while offline");
         assert!(r.crashes.is_empty(), "an offline hold is NOT a crash");
         assert_eq!(probe.gui_alerts(), 0, "a blip pages nobody");
@@ -6305,7 +6529,11 @@ mod tests {
             }],
             "the spawn proceeds the moment the link returns",
         );
-        assert_eq!(backend.spawns(), vec!["a1"], "exactly one spawn, on reconnect");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1"],
+            "exactly one spawn, on reconnect"
+        );
         assert_eq!(
             claimer.claims(),
             vec![("qa".into(), "p1".into())],
@@ -6379,8 +6607,15 @@ mod tests {
             size: 4096,
         }));
         let r0 = loop_.tick(0);
-        assert!(!r0.binary_superseded, "the baseline reading does not trip the guard");
-        assert_eq!(backend.spawns(), vec!["a1"], "a1 starts on the baseline tick");
+        assert!(
+            !r0.binary_superseded,
+            "the baseline reading does not trip the guard"
+        );
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1"],
+            "a1 starts on the baseline tick"
+        );
 
         // a1 exits clean on a continue baton → a down re-roll candidate (the offline
         // test proves this re-rolls absent a hold). A rebuild-and-redeploy replaces the
@@ -6395,11 +6630,24 @@ mod tests {
             size: 5120,
         }));
         let r1 = loop_.tick(1);
-        assert!(r1.binary_superseded, "a replaced launch binary trips the guard");
-        assert!(r1.rerolls.is_empty(), "no re-roll is attempted on the superseded build");
-        assert!(r1.started.is_empty(), "no fresh start is admitted on the superseded build");
+        assert!(
+            r1.binary_superseded,
+            "a replaced launch binary trips the guard"
+        );
+        assert!(
+            r1.rerolls.is_empty(),
+            "no re-roll is attempted on the superseded build"
+        );
+        assert!(
+            r1.started.is_empty(),
+            "no fresh start is admitted on the superseded build"
+        );
         assert!(r1.crashes.is_empty(), "a held spawn is NOT a crash");
-        assert_eq!(backend.spawn_count(), 1, "NO new spawn once the binary is superseded");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "NO new spawn once the binary is superseded"
+        );
 
         // The latch is TERMINAL: even a later reading that MATCHES the replaced binary
         // keeps the guard tripped and every spawn held — only a daemon restart (a fresh
@@ -6412,7 +6660,10 @@ mod tests {
             size: 5120,
         }));
         let r2 = loop_.tick(2);
-        assert!(r2.binary_superseded, "the guard latch is terminal — it does not un-stick");
+        assert!(
+            r2.binary_superseded,
+            "the guard latch is terminal — it does not un-stick"
+        );
         assert!(r2.rerolls.is_empty(), "still holding the re-roll on tick 2");
         assert_eq!(backend.spawn_count(), 1, "still no new spawn on tick 2");
     }
@@ -6430,7 +6681,10 @@ mod tests {
         );
         // Probe defaults to `None` (un-stattable) — never set an identity.
         let r0 = loop_.tick(0);
-        assert!(!r0.binary_superseded, "no reading → no baseline → the guard stays inert");
+        assert!(
+            !r0.binary_superseded,
+            "no reading → no baseline → the guard stays inert"
+        );
         assert_eq!(backend.spawns(), vec!["a1"], "a1 starts normally");
 
         // A clean exit still re-rolls (the guard is inert), proving spawns are not held.
@@ -6452,7 +6706,8 @@ mod tests {
     /// path reads `None`.
     #[test]
     fn stat_identity_distinguishes_a_replaced_binary_from_a_stable_one() {
-        let dir = std::env::temp_dir().join(format!("softfig-growlightd-exeid-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("softfig-growlightd-exeid-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bin");
 
@@ -6481,7 +6736,10 @@ mod tests {
 Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
 wlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
 wlan0\t0000A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0";
-        assert!(v4_has_default(with_default), "an UP default route is online");
+        assert!(
+            v4_has_default(with_default),
+            "an UP default route is online"
+        );
 
         let header_only =
             "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT";
@@ -6490,7 +6748,10 @@ wlan0\t0000A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0";
         let no_default = "\
 Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
 eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0";
-        assert!(!v4_has_default(no_default), "a non-default route only → offline");
+        assert!(
+            !v4_has_default(no_default),
+            "a non-default route only → offline"
+        );
 
         let down_default = "\
 Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
@@ -6546,12 +6807,26 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             &["API Error: Connection error (connection reset by peer)"],
         );
         let r = loop_.tick(1);
-        assert_eq!(r.reconnecting, vec!["a1".to_string()], "a network exit reconnects");
-        assert!(r.crashes.is_empty(), "NO AgentCrashed alert for a network blip");
+        assert_eq!(
+            r.reconnecting,
+            vec!["a1".to_string()],
+            "a network exit reconnects"
+        );
+        assert!(
+            r.crashes.is_empty(),
+            "NO AgentCrashed alert for a network blip"
+        );
         assert_eq!(probe.gui_alerts(), 0, "nobody is paged for a reconnect");
         // Re-rolled off the baton the SAME tick (online) — no backoff delay.
-        assert_eq!(r.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
-        assert_eq!(backend.spawns(), vec!["a1", "a1"], "reconnected off the baton");
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1", "a1"],
+            "reconnected off the baton"
+        );
     }
 
     /// SLICE 002 — an exit with NO network signature but OFFLINE at exit is still
@@ -6581,7 +6856,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "an offline exit is a reconnect, not a crash",
         );
         assert!(r1.crashes.is_empty(), "no crash alert");
-        assert!(r1.waiting_for_connectivity, "the gate holds the re-roll while offline");
+        assert!(
+            r1.waiting_for_connectivity,
+            "the gate holds the re-roll while offline"
+        );
         assert_eq!(backend.spawn_count(), 1, "no re-spawn while offline");
 
         // The link returns. step 1 RE-POLLS the same stale exit — now online, with no
@@ -6589,9 +6867,15 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // keeps it a reconnect, and step 2 re-rolls it off the baton.
         backend.set_offline(false);
         let r2 = loop_.tick(2);
-        assert!(r2.crashes.is_empty(), "the latch prevents a false crash on reconnect");
+        assert!(
+            r2.crashes.is_empty(),
+            "the latch prevents a false crash on reconnect"
+        );
         assert_eq!(probe.gui_alerts(), 0, "still nobody paged");
-        assert_eq!(r2.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
+        assert_eq!(
+            r2.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
         assert_eq!(backend.spawns(), vec!["a1", "a1"], "resumed on reconnect");
     }
 
@@ -6623,8 +6907,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             true,
         ));
         // The signature match is case-insensitive and specific to the connection layer.
-        assert!(stderr_matches_network_signature(&["ECONNRESET".to_string()]));
-        assert!(!stderr_matches_network_signature(&["clean shutdown".to_string()]));
+        assert!(stderr_matches_network_signature(
+            &["ECONNRESET".to_string()]
+        ));
+        assert!(!stderr_matches_network_signature(&[
+            "clean shutdown".to_string()
+        ]));
     }
 
     /// SLICE 003 — a connectivity BLIP stays quiet: offline for less than the
@@ -6667,7 +6955,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         loop_.tick(OFFLINE_ALERT_THRESHOLD_SECS);
         loop_.tick(OFFLINE_ALERT_THRESHOLD_SECS + 60);
         loop_.tick(OFFLINE_ALERT_THRESHOLD_SECS + 120);
-        assert_eq!(probe.gui_alerts(), 1, "a sustained outage pages exactly once, not per tick");
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "a sustained outage pages exactly once, not per tick"
+        );
 
         // Reconnect emits exactly one recovery event (the clear), so `watch` sees it.
         backend.set_offline(false);
@@ -6714,13 +7006,21 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }],
             "the third is queued behind the cap",
         );
-        assert_eq!(backend.spawns(), vec!["a1", "a2"], "only admitted starts spawn");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1", "a2"],
+            "only admitted starts spawn"
+        );
 
         // A second tick starts nothing new (the two are running; the third is still
         // capped) and re-rolls nothing (all healthy / no observation).
         let r2 = loop_.tick(1);
         assert!(r2.started.is_empty());
-        assert_eq!(backend.spawn_count(), 2, "no duplicate spawn of running agents");
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "no duplicate spawn of running agents"
+        );
     }
 
     /// A live `set_policy` change to the runtime policy takes effect at the next
@@ -6849,8 +7149,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// boundary instead of re-rolling, and is never re-started.
     #[test]
     fn honors_a_boundary_stop_then_never_re_starts_the_agent() {
-        let (mut loop_, d, backend, _budget) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, d, backend, _budget) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
 
         // Tick 1 starts a1.
         assert_eq!(loop_.tick(0).started.len(), 1);
@@ -6866,7 +7169,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
 
         let r = loop_.tick(1);
-        assert_eq!(r.retired, vec!["a1".to_string()], "the boundary stop retired a1");
+        assert_eq!(
+            r.retired,
+            vec!["a1".to_string()],
+            "the boundary stop retired a1"
+        );
         assert!(r.rerolls.is_empty(), "a retiring agent does not re-roll");
         assert_eq!(backend.spawn_count(), 1, "a1 was not re-spawned");
 
@@ -6874,7 +7181,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // later tick never re-starts a1.
         let r2 = loop_.tick(2);
         assert!(r2.started.is_empty() && r2.rerolls.is_empty());
-        assert_eq!(backend.spawn_count(), 1, "a stopped agent is never re-started");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "a stopped agent is never re-started"
+        );
     }
 
     /// TASK 040 — a bounded run stops after EXACTLY `max_iterations` completed member
@@ -6903,30 +7214,61 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r1 = loop_.tick(1);
         assert!(!r1.bounded_run_stopped, "iteration 1 is below the bound");
-        assert!(r1.retired.is_empty(), "a below-bound boundary re-rolls, not retires");
-        assert_eq!(backend.spawn_count(), 2, "iteration 1 re-rolled (session 2)");
+        assert!(
+            r1.retired.is_empty(),
+            "a below-bound boundary re-rolls, not retires"
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "iteration 1 re-rolled (session 2)"
+        );
 
         let r2 = loop_.tick(2);
-        assert!(!r2.bounded_run_stopped, "iteration 2 is still below the bound");
-        assert_eq!(backend.spawn_count(), 3, "iteration 2 re-rolled (session 3)");
+        assert!(
+            !r2.bounded_run_stopped,
+            "iteration 2 is still below the bound"
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            3,
+            "iteration 2 re-rolled (session 3)"
+        );
 
         // Iteration 3 REACHES the bound: a1 retires at this clean boundary instead of
         // re-rolling, and the tick reports the bounded-run stop.
         let r3 = loop_.tick(3);
-        assert_eq!(r3.retired, vec!["a1".to_string()], "the bound retired a1 cleanly");
-        assert!(r3.bounded_run_stopped, "the tick reports the bounded-run stop");
+        assert_eq!(
+            r3.retired,
+            vec!["a1".to_string()],
+            "the bound retired a1 cleanly"
+        );
         assert!(
-            r3.rerolls.iter().all(|o| !matches!(o, RerollOutcome::Rerolled { .. })),
+            r3.bounded_run_stopped,
+            "the tick reports the bounded-run stop"
+        );
+        assert!(
+            r3.rerolls
+                .iter()
+                .all(|o| !matches!(o, RerollOutcome::Rerolled { .. })),
             "the bounding iteration does not re-roll",
         );
-        assert_eq!(backend.spawn_count(), 3, "EXACTLY max=3 sessions ran, no 4th");
+        assert_eq!(
+            backend.spawn_count(),
+            3,
+            "EXACTLY max=3 sessions ran, no 4th"
+        );
 
         // The stop is TERMINAL: later ticks never re-spawn, even with p1 still workable,
         // and keep reporting the latch.
         let r4 = loop_.tick(4);
         assert!(r4.started.is_empty() && r4.rerolls.is_empty());
         assert!(r4.bounded_run_stopped, "the bounded-run latch is terminal");
-        assert_eq!(backend.spawn_count(), 3, "a spent bounded run is never re-started");
+        assert_eq!(
+            backend.spawn_count(),
+            3,
+            "a spent bounded run is never re-started"
+        );
     }
 
     /// TASK 040 — single-shot (`max_iterations = 1`): the fleet runs ONE work-chunk
@@ -6947,9 +7289,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // a1 completes its one chunk (continue baton) — single-shot stops here.
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
-        assert_eq!(r.retired, vec!["a1".to_string()], "single-shot retires after one chunk");
+        assert_eq!(
+            r.retired,
+            vec!["a1".to_string()],
+            "single-shot retires after one chunk"
+        );
         assert!(r.bounded_run_stopped);
-        assert!(r.rerolls.iter().all(|o| !matches!(o, RerollOutcome::Rerolled { .. })));
+        assert!(
+            r.rerolls
+                .iter()
+                .all(|o| !matches!(o, RerollOutcome::Rerolled { .. }))
+        );
         assert_eq!(backend.spawn_count(), 1, "exactly one session ran");
 
         let r2 = loop_.tick(2);
@@ -6978,10 +7328,21 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "ITEM_COMPLETE");
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
-        assert_eq!(r.retired, vec!["a1".to_string()], "the bound retired a1 at the item boundary");
-        assert!(r.completed.is_empty(), "a bounded item boundary is a retire, not a re-pickable completion");
+        assert_eq!(
+            r.retired,
+            vec!["a1".to_string()],
+            "the bound retired a1 at the item boundary"
+        );
+        assert!(
+            r.completed.is_empty(),
+            "a bounded item boundary is a retire, not a re-pickable completion"
+        );
         assert!(r.bounded_run_stopped);
-        assert_eq!(backend.spawn_count(), 1, "p2 is NOT re-claimed — the fleet stopped at the bound");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "p2 is NOT re-claimed — the fleet stopped at the bound"
+        );
     }
 
     /// TASK 040 — the default (`max_iterations` absent ⇒ `None`) is unbounded: the loop
@@ -6999,28 +7360,52 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         for t in 1..=5 {
             let r = loop_.tick(t);
-            assert!(!r.bounded_run_stopped, "an unbounded run never stops on a count");
-            assert!(r.retired.is_empty(), "an unbounded run never retires on a count");
+            assert!(
+                !r.bounded_run_stopped,
+                "an unbounded run never stops on a count"
+            );
+            assert!(
+                r.retired.is_empty(),
+                "an unbounded run never retires on a count"
+            );
         }
-        assert_eq!(backend.spawn_count(), 6, "unbounded: 1 start + 5 re-rolls, still going");
+        assert_eq!(
+            backend.spawn_count(),
+            6,
+            "unbounded: 1 start + 5 re-rolls, still going"
+        );
     }
 
     /// The inject lane is boundary-async: a queued message is invisible until the
     /// next tick drains it, and it is delivered exactly once.
     #[test]
     fn drains_the_inject_lane_at_the_boundary_once() {
-        let (mut loop_, d, _backend, _budget) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, d, _backend, _budget) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
         loop_.tick(0); // start a1
 
         // Queue two messages mid-run; nothing observes them yet.
-        d.inner.lock().unwrap().control.queue_inject("a1", "ping".into());
-        d.inner.lock().unwrap().control.queue_inject("a1", "pong".into());
+        d.inner
+            .lock()
+            .unwrap()
+            .control
+            .queue_inject("a1", "ping".into());
+        d.inner
+            .lock()
+            .unwrap()
+            .control
+            .queue_inject("a1", "pong".into());
 
         let r = loop_.tick(1);
         assert_eq!(
             r.injected,
-            vec![("a1".to_string(), vec!["ping".to_string(), "pong".to_string()])],
+            vec![(
+                "a1".to_string(),
+                vec!["ping".to_string(), "pong".to_string()]
+            )],
             "the lane drains in FIFO order at the boundary",
         );
 
@@ -7033,8 +7418,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// backoff window, then re-rolls when the window opens.
     #[test]
     fn re_rolls_a_crashed_agent_after_its_backoff() {
-        let (mut loop_, _d, backend, _budget) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, _d, backend, _budget) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
 
         // Tick 1 starts a1.
         loop_.tick(0);
@@ -7049,8 +7437,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(0);
         assert_eq!(
             r.crashes,
-            vec![NotifyEvent::agent_crashed("a1")
-                .with_stderr_tail(vec!["thread 'main' panicked at src/main.rs:12:5: boom".to_string()])],
+            vec![NotifyEvent::agent_crashed("a1").with_stderr_tail(vec![
+                "thread 'main' panicked at src/main.rs:12:5: boom".to_string()
+            ])],
             "the crash surfaces an alert carrying the stderr tail (crash-diagnostics slice 001)",
         );
         assert_eq!(
@@ -7068,7 +7457,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // this tick's health pass re-observes the consumed crash (the inert
         // `Down`, task 044) and must raise no new alert nor re-push the backoff.
         let r2 = loop_.tick(2);
-        assert!(r2.crashes.is_empty(), "a re-observed latched exit is not a new crash");
+        assert!(
+            r2.crashes.is_empty(),
+            "a re-observed latched exit is not a new crash"
+        );
         assert_eq!(
             r2.rerolls,
             vec![RerollOutcome::Rerolled { agent: "a1".into() }],
@@ -7100,7 +7492,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_budget_reset("a1", 1000);
         backend.set_health("a1", AgentHealth::Exited { code: 1 });
         let r = loop_.tick(10);
-        assert!(r.crashes.is_empty(), "a rate-limit death raises NO AgentCrashed");
+        assert!(
+            r.crashes.is_empty(),
+            "a rate-limit death raises NO AgentCrashed"
+        );
         assert_eq!(probe.gui_alerts(), 0, "nothing pages the human");
         assert!(
             probe.log_lines().iter().all(|l| !l.contains("crashed")),
@@ -7132,7 +7527,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             Some(1000),
             "still held inside the window",
         );
-        assert_eq!(backend.spawn_count(), 1, "no re-spawn into the exhausted window");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "no re-spawn into the exhausted window"
+        );
 
         // At the boundary the hold clears and the member re-rolls — no backoff
         // (a rate-limit death never bumped the crash streak).
@@ -7187,9 +7586,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         // Held until the stream's boundary, then re-rolled.
         assert_eq!(loop_.tick(1999).waiting_for_rate_limit_reset, Some(2000));
-        assert_eq!(backend.spawn_count(), 1, "no re-spawn while the hold stands");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "no re-spawn while the hold stands"
+        );
         assert!(
-            loop_.tick(2000).rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "a1")),
+            loop_
+                .tick(2000)
+                .rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "a1")),
         );
         assert_eq!(backend.spawns(), vec!["a1", "a1"]);
     }
@@ -7321,21 +7728,46 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // hold still shows the ORIGINAL backoff (base 2 → 33) — pre-fix this
         // re-ran the crash path and pushed the hold to 36, then 40, forever.
         let r2 = loop_.tick(32);
-        assert!(r2.crashes.is_empty(), "a re-observed exit is not a new crash");
+        assert!(
+            r2.crashes.is_empty(),
+            "a re-observed exit is not a new crash"
+        );
         assert_eq!(
             r2.rerolls,
-            vec![RerollOutcome::HeldForBackoff { agent: "a1".into(), not_before: 33 }],
+            vec![RerollOutcome::HeldForBackoff {
+                agent: "a1".into(),
+                not_before: 33
+            }],
             "held through the original backoff — the re-observation pushed nothing",
         );
 
         // The backoff elapses → the loop re-rolls the member onto its
         // still-`active` item: a re-spawn, no second claim, no re-seed.
         let r3 = loop_.tick(33);
-        assert_eq!(r3.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
-        assert_eq!(backend.spawns(), vec!["a1", "a1"], "re-rolled onto the same part");
-        assert_eq!(claimer.claims().len(), 1, "the standing claim is reused, not re-claimed");
-        assert_eq!(backend.seeds().len(), 1, "a re-roll never re-seeds (carry-forward)");
-        assert_eq!(probe.gui_alerts(), 1, "exactly one page across the whole episode");
+        assert_eq!(
+            r3.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1", "a1"],
+            "re-rolled onto the same part"
+        );
+        assert_eq!(
+            claimer.claims().len(),
+            1,
+            "the standing claim is reused, not re-claimed"
+        );
+        assert_eq!(
+            backend.seeds().len(),
+            1,
+            "a re-roll never re-seeds (carry-forward)"
+        );
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "exactly one page across the whole episode"
+        );
     }
 
     /// Review 042 G74-5: the loop re-asserts each live legacy member's claim —
@@ -7352,7 +7784,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let beat = ("qa".to_string(), "p1".to_string(), "a1".to_string());
 
         loop_.tick(0);
-        assert_eq!(claimer.reasserts(), vec![beat.clone()], "the first beat, on the claiming tick");
+        assert_eq!(
+            claimer.reasserts(),
+            vec![beat.clone()],
+            "the first beat, on the claiming tick"
+        );
         loop_.tick(10);
         assert_eq!(claimer.reasserts().len(), 1, "no beat inside the interval");
         loop_.tick(CLAIM_REASSERT_SECS);
@@ -7364,9 +7800,20 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         loop_.tick(31);
         loop_.tick(32);
         let r = loop_.tick(33);
-        assert_eq!(r.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
-        assert_eq!(claimer.reasserts(), vec![beat.clone(), beat.clone(), beat], "the re-roll's");
-        assert_eq!(claimer.claims().len(), 1, "a re-assert is not a fresh claim");
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
+        assert_eq!(
+            claimer.reasserts(),
+            vec![beat.clone(), beat.clone(), beat],
+            "the re-roll's"
+        );
+        assert_eq!(
+            claimer.claims().len(),
+            1,
+            "a re-assert is not a fresh claim"
+        );
     }
 
     /// TASK 044 — a boundary stop posted while a member is DOWN (crashed,
@@ -7391,11 +7838,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             .control
             .request_stop("a1", StopLevel::AfterSlice);
         let r = loop_.tick(2);
-        assert_eq!(r.retired, vec!["a1".to_string()], "retired at the down-boundary");
+        assert_eq!(
+            r.retired,
+            vec!["a1".to_string()],
+            "retired at the down-boundary"
+        );
 
         // Never re-spawned — not even well past every backoff.
         let r2 = loop_.tick(100);
-        assert!(r2.rerolls.is_empty() && r2.started.is_empty(), "stopped for good");
+        assert!(
+            r2.rerolls.is_empty() && r2.started.is_empty(),
+            "stopped for good"
+        );
         assert_eq!(backend.spawn_count(), 1, "no re-spawn after the stop");
     }
 
@@ -7422,25 +7876,40 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "QUEUE_EMPTY");
 
         let r = loop_.tick(1);
-        assert_eq!(r.retired, vec!["a1".to_string()], "the member retired to idle");
+        assert_eq!(
+            r.retired,
+            vec!["a1".to_string()],
+            "the member retired to idle"
+        );
         assert!(
             r.rerolls.is_empty(),
             "a QUEUE_EMPTY member is NOT re-rolled — the inverse of the old spin",
         );
         assert!(r.started.is_empty(), "nothing to start on a drained queue");
-        assert_eq!(backend.spawn_count(), 1, "NO fresh claude -p on the drained queue");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "NO fresh claude -p on the drained queue"
+        );
 
         // The daemon stays resident and idle — a tick on the still-drained queue
         // spawns nothing (zero agents running, no burn).
         let r2 = loop_.tick(2);
-        assert!(r2.rerolls.is_empty() && r2.started.is_empty(), "idle: zero agents");
+        assert!(
+            r2.rerolls.is_empty() && r2.started.is_empty(),
+            "idle: zero agents"
+        );
         assert_eq!(backend.spawn_count(), 1, "still no spin while idle");
 
         // New queued work appears → the loop re-starts a member.
         queues.set(vec![q("qa", &[("p2", "queued")])]);
         let r3 = loop_.tick(3);
         assert_eq!(r3.started.len(), 1, "new queued work re-starts a member");
-        assert_eq!(backend.spawns(), vec!["a1", "a1"], "a1 re-started on the new part");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1", "a1"],
+            "a1 re-started on the new part"
+        );
     }
 
     /// SLICE 003 — the headline: a `STUCK` / `BLOCKED_ON_HUMAN` member is RELEASED
@@ -7475,7 +7944,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(
             r.blocked,
-            vec![Assignment { agent: "a1".into(), queue: "qa".into(), part: "p1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qa".into(),
+                part: "p1".into()
+            }],
             "the release-on-block is reported with its item",
         );
         assert_eq!(
@@ -7483,16 +7956,27 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             vec![("qa".into(), "p1".into())],
             "the item-parked head is surfaced for the §9 alert this tick",
         );
-        assert_eq!(probe.gui_alerts(), 1, "the human is alerted on the item, once");
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "the human is alerted on the item, once"
+        );
         assert!(r.crashes.is_empty(), "a human-block is not a crash");
 
         // The freed member pivots onto the other queue's work the same tick.
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a1".into(), queue: "qb".into(), part: "o1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qb".into(),
+                part: "o1".into()
+            }],
             "the released member pivots past its blocked part to qb (pivot-on-block)",
         );
-        assert!(r.rerolls.is_empty(), "a released member re-starts, it is not re-rolled");
+        assert!(
+            r.rerolls.is_empty(),
+            "a released member re-starts, it is not re-rolled"
+        );
         assert_eq!(backend.spawn_count(), 2, "the pivot is a fresh spawn");
 
         // keeperd now holds p1 `blocked` (committed by the parker) — so a later
@@ -7533,8 +8017,16 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // First such exit: the streak only ARMS (1) — a1 re-rolls, not parked.
         let r1 = loop_.tick(1);
         assert!(r1.blocked.is_empty(), "the first repeat is not yet a stall");
-        assert_eq!(probe.gui_alerts(), 0, "no alert on the first continue re-roll");
-        assert_eq!(backend.spawn_count(), 2, "a1 re-rolled on the continue status");
+        assert_eq!(
+            probe.gui_alerts(),
+            0,
+            "no alert on the first continue re-roll"
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "a1 re-rolled on the continue status"
+        );
 
         // Second IDENTICAL exit (health + baton unchanged): no progress → the guard
         // trips (STALL_LIMIT = 2) and releases a1 exactly like an agent-written STUCK.
@@ -7546,19 +8038,38 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(
             r2.blocked,
-            vec![Assignment { agent: "a1".into(), queue: "qa".into(), part: "p1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qa".into(),
+                part: "p1".into()
+            }],
             "the spin-guard release is reported with its item",
         );
-        assert_eq!(probe.gui_alerts(), 1, "the human is alerted on the spun item, once");
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "the human is alerted on the spun item, once"
+        );
         assert!(r2.crashes.is_empty(), "a spin-guard park is not a crash");
         // The freed member pivots onto qb the same tick — NOT re-rolled onto the stall.
         assert_eq!(
             r2.started,
-            vec![Assignment { agent: "a1".into(), queue: "qb".into(), part: "o1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qb".into(),
+                part: "o1".into()
+            }],
             "the released member pivots past its stalled part (pivot-on-block)",
         );
-        assert!(r2.rerolls.is_empty(), "a released member re-starts, it is not re-rolled");
-        assert_eq!(backend.spawn_count(), 3, "the pivot is a fresh spawn, not a re-roll of the stall");
+        assert!(
+            r2.rerolls.is_empty(),
+            "a released member re-starts, it is not re-rolled"
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            3,
+            "the pivot is a fresh spawn, not a re-roll of the stall"
+        );
 
         // keeperd now holds p1 `blocked` — later snapshots keep pivoting past it.
         assert_eq!(
@@ -7588,7 +8099,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             });
         }
         /// Set a repo state with a concrete newest-dirty mtime (task 064).
-        fn set_dirty(&self, head: &str, dirty: usize, fingerprint: u64, mtime: std::time::SystemTime) {
+        fn set_dirty(
+            &self,
+            head: &str,
+            dirty: usize,
+            fingerprint: u64,
+            mtime: std::time::SystemTime,
+        ) {
             *self.0.lock().unwrap() = Some(RepoState {
                 head: Some(head.into()),
                 dirty,
@@ -7610,7 +8127,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     impl RepoProbe for Arc<ScriptedRepo> {
         fn repo_state(&self, queue: &str, part: &str) -> Option<(std::path::PathBuf, RepoState)> {
             self.1.lock().unwrap().push((queue.into(), part.into()));
-            let path = self.2.lock().unwrap().clone().unwrap_or_else(|| "/scripted-repo".into());
+            let path = self
+                .2
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "/scripted-repo".into());
             self.0.lock().unwrap().clone().map(|state| (path, state))
         }
         fn v2_repo(&self, project: &scheduler_v2::ProjectView) -> Option<std::path::PathBuf> {
@@ -7644,7 +8166,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton_mtime("a1", past);
         repo.set("h1", 0, 0);
         loop_.tick(0);
-        assert!(backend.warns().is_empty(), "a clean tree produces no warning");
+        assert!(
+            backend.warns().is_empty(),
+            "a clean tree produces no warning"
+        );
 
         // No baton mtime -> the guard is inert (it cannot prove "newer").
         let (loop_, _d, backend, _c, _p, _q, _pr) = make_full(
@@ -7656,7 +8181,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = loop_.with_repo_probe(Box::new(Arc::clone(&repo)));
         repo.set_dirty("h1", 3, 7, future);
         loop_.tick(0);
-        assert!(backend.warns().is_empty(), "no baton mtime reads as no signal");
+        assert!(
+            backend.warns().is_empty(),
+            "no baton mtime reads as no signal"
+        );
 
         // Dirt NEWER than the baton handoff: the guard fires and warns, naming the
         // repo and the dirty-path count.
@@ -7674,7 +8202,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let warns = backend.warns();
         assert_eq!(warns.len(), 1, "{warns:?}");
         assert!(
-            warns[0].1.contains("/repo has 3 uncommitted path(s)") && warns[0].1.contains("newer than the baton"),
+            warns[0].1.contains("/repo has 3 uncommitted path(s)")
+                && warns[0].1.contains("newer than the baton"),
             "the guard names the repo, the dirty-path count and the recency: {warns:?}",
         );
     }
@@ -7699,9 +8228,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         repo.set_path("/psy");
         loop_.tick(0);
         let warns = backend.warns();
-        assert_eq!(warns.len(), 1, "a fresh baton surfaces old dirt too: {warns:?}");
-        assert!(warns[0].1.contains("/psy has 2 uncommitted path(s)") && warns[0].1.contains("fresh"));
-        assert_eq!(backend.events(), vec!["warn:a1", "spawn:a1"], "before the spawn");
+        assert_eq!(
+            warns.len(),
+            1,
+            "a fresh baton surfaces old dirt too: {warns:?}"
+        );
+        assert!(
+            warns[0].1.contains("/psy has 2 uncommitted path(s)") && warns[0].1.contains("fresh")
+        );
+        assert_eq!(
+            backend.events(),
+            vec!["warn:a1", "spawn:a1"],
+            "before the spawn"
+        );
     }
 
     /// Review 043 G64-1: on a re-roll the guard runs in the supervisor's
@@ -7729,17 +8268,29 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_stderr("a1", &["error: getaddrinfo ENOTFOUND api.anthropic.com"]);
         let mut rerolled = false;
         for now in 1..40 {
-            if loop_.tick(now).rerolls.contains(&RerollOutcome::Rerolled { agent: "a1".into() }) {
+            if loop_
+                .tick(now)
+                .rerolls
+                .contains(&RerollOutcome::Rerolled { agent: "a1".into() })
+            {
                 rerolled = true;
                 break;
             }
         }
         assert!(rerolled, "the member re-rolls");
-        assert_eq!(backend.events(), vec!["spawn:a1", "warn:a1", "spawn:a1"], "warned, then spawned");
+        assert_eq!(
+            backend.events(),
+            vec!["spawn:a1", "warn:a1", "spawn:a1"],
+            "warned, then spawned"
+        );
     }
 
     fn alert_lines(probe: &Probe) -> Vec<String> {
-        probe.log_lines().into_iter().filter(|l| l.starts_with("growlightd alert:")).collect()
+        probe
+            .log_lines()
+            .into_iter()
+            .filter(|l| l.starts_with("growlightd alert:"))
+            .collect()
     }
 
     /// TASK 069 — the psy `booking` replay (2026-10-16 18:59): a member hands off
@@ -7768,12 +8319,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton_next_action("a1", "wire the booking form");
         let r1 = loop_.tick(1);
         assert!(r1.blocked.is_empty());
-        assert_eq!(repo.reads(), vec![("psy".into(), "booking".into())], "one read, for its part");
+        assert_eq!(
+            repo.reads(),
+            vec![("psy".into(), "booking".into())],
+            "one read, for its part"
+        );
 
         // Session 2 works and ends with no handoff: same NEXT ACTION, 5 files dirty.
         repo.set("h1", 5, 42);
         let r2 = loop_.tick(2);
-        assert!(r2.blocked.is_empty(), "the repo moved — progress, not a spin");
+        assert!(
+            r2.blocked.is_empty(),
+            "the repo moved — progress, not a spin"
+        );
         assert!(parker.parks().is_empty(), "booking is not parked");
         assert_eq!(probe.gui_alerts(), 0, "nothing pages");
         assert_eq!(backend.spawn_count(), 3, "a1 re-rolled onto booking");
@@ -7782,7 +8340,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r3 = loop_.tick(3);
         assert_eq!(
             r3.blocked,
-            vec![Assignment { agent: "a1".into(), queue: "psy".into(), part: "booking".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "psy".into(),
+                part: "booking".into()
+            }],
         );
         assert_eq!(probe.gui_alerts(), 1, "the spin park pages once");
         assert_eq!(
@@ -7793,7 +8355,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                     .to_string()
             ],
         );
-        assert_eq!(repo.reads().len(), 3, "one repo read per session exit, none per tick");
+        assert_eq!(
+            repo.reads().len(),
+            3,
+            "one repo read per session exit, none per tick"
+        );
 
         // While it stands, the tick-by-tick parked set never re-pages it.
         loop_.tick(4);
@@ -7883,16 +8449,30 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // part stays workable (`active`), so admission can resume it later.
         for t in 1..=4 {
             let r = loop_.tick(t);
-            assert!(r.blocked.is_empty(), "a budget-held member is never item-parked (tick {t})");
-            assert!(parker.parks().is_empty(), "nothing is written `blocked` in keeperd (tick {t})");
-            assert_eq!(probe.gui_alerts(), 0, "no blocked-on-human alert while merely held (tick {t})");
+            assert!(
+                r.blocked.is_empty(),
+                "a budget-held member is never item-parked (tick {t})"
+            );
+            assert!(
+                parker.parks().is_empty(),
+                "nothing is written `blocked` in keeperd (tick {t})"
+            );
+            assert_eq!(
+                probe.gui_alerts(),
+                0,
+                "no blocked-on-human alert while merely held (tick {t})"
+            );
             assert_eq!(
                 classify_queue(queues.snapshot.lock().unwrap().queue("qa").unwrap()),
                 QueueState::Active("p1".into()),
                 "a1's part stays active/workable while held (tick {t})",
             );
         }
-        assert_eq!(backend.spawn_count(), 2, "no re-roll while the shared budget is exhausted");
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "no re-roll while the shared budget is exhausted"
+        );
 
         // The co-member's window cools → admission recovers → a1 resumes on the next
         // window, with no park having ever happened.
@@ -7903,9 +8483,20 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             vec![RerollOutcome::Rerolled { agent: "a1".into() }],
             "a1 resumes via the next admission window",
         );
-        assert!(r.blocked.is_empty() && parker.parks().is_empty(), "resume parks nothing");
-        assert_eq!(probe.gui_alerts(), 0, "resume is silent — the mislabel-park nag never fired");
-        assert_eq!(backend.spawn_count(), 3, "a1 re-rolled: start a1 + start a2 + resume a1");
+        assert!(
+            r.blocked.is_empty() && parker.parks().is_empty(),
+            "resume parks nothing"
+        );
+        assert_eq!(
+            probe.gui_alerts(),
+            0,
+            "resume is silent — the mislabel-park nag never fired"
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            3,
+            "a1 re-rolled: start a1 + start a2 + resume a1"
+        );
     }
 
     /// Fail-soft: if the keeperd item-park WRITE can't be confirmed, the member is
@@ -7917,10 +8508,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn a_failed_item_park_still_releases_and_pivots() {
         let (mut loop_, _d, backend, _claimer, parker, queues, probe) = make_full(
             vec![member("a1", "qa")],
-            vec![
-                q("qa", &[("p1", "queued")]),
-                q("qb", &[("o1", "queued")]),
-            ],
+            vec![q("qa", &[("p1", "queued")]), q("qb", &[("o1", "queued")])],
             Policy::default(),
         );
 
@@ -7931,11 +8519,23 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "BLOCKED_ON_HUMAN");
 
         let r = loop_.tick(1);
-        assert_eq!(parker.parks(), vec![("qa".into(), "p1".into())], "the write was attempted");
-        assert_eq!(probe.gui_alerts(), 1, "the human is still alerted this tick");
+        assert_eq!(
+            parker.parks(),
+            vec![("qa".into(), "p1".into())],
+            "the write was attempted"
+        );
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "the human is still alerted this tick"
+        );
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a1".into(), queue: "qb".into(), part: "o1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qb".into(),
+                part: "o1".into()
+            }],
             "the member still pivots locally even though the block write failed",
         );
         // keeperd's qa/p1 was NOT committed blocked (the write failed) — it lingers
@@ -8022,13 +8622,24 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 "tick {now}: paused fleet (re-)spawns nothing",
             );
         }
-        assert_eq!(backend.spawn_count(), 1, "paused: zero spawns across 5 ticks");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "paused: zero spawns across 5 ticks"
+        );
 
         // Resume → the held re-roll finally fires (exactly once).
         d.inner.lock().unwrap().control.resume();
         let r = loop_.tick(6);
-        assert_eq!(r.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
-        assert_eq!(backend.spawn_count(), 2, "resume releases exactly one respawn");
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "resume releases exactly one respawn"
+        );
     }
 
     /// Slice-003 (c): atomic `max_agents` at the loop level. With cap 1, while one
@@ -8058,7 +8669,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 1 });
         let r1 = loop_.tick(1);
         assert!(
-            matches!(r1.rerolls.as_slice(), [RerollOutcome::HeldForBackoff { .. }]),
+            matches!(
+                r1.rerolls.as_slice(),
+                [RerollOutcome::HeldForBackoff { .. }]
+            ),
             "a1 is down, held inside its backoff: {:?}",
             r1.rerolls,
         );
@@ -8074,7 +8688,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "a2 stays queued behind the committed cap: {:?}",
             r1.held_starts,
         );
-        assert_eq!(backend.spawn_count(), 1, "never two concurrent against cap 1");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "never two concurrent against cap 1"
+        );
     }
 
     /// Slice-003 (2): the re-roll's queue-gate at the loop level. A member that
@@ -8104,13 +8722,24 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             vec![RerollOutcome::HeldNoWork { agent: "a1".into() }],
             "a continue-status exit into a drained queue is held, not respawned",
         );
-        assert_eq!(backend.spawn_count(), 1, "no fresh claude -p into an empty queue");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "no fresh claude -p into an empty queue"
+        );
 
         // New queued work appears → it re-rolls.
         queues.set(vec![q("qa", &[("p2", "queued")])]);
         let r2 = loop_.tick(2);
-        assert_eq!(r2.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
-        assert_eq!(backend.spawn_count(), 2, "work reappears → the member re-rolls");
+        assert_eq!(
+            r2.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "work reappears → the member re-rolls"
+        );
     }
 
     /// Task-033 regression (the 2026-07-06 stall): a fleet-of-one UNPINNED member
@@ -8218,7 +8847,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         };
         let lines = logger.lines(&unattributed);
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[1].starts_with("telemetry: a's first session on default/020 is unattributed"));
+        assert!(
+            lines[1].starts_with("telemetry: a's first session on default/020 is unattributed")
+        );
 
         // The stall shape: held (no workable part) tick after tick → one line.
         let held = TickReport {
@@ -8285,7 +8916,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             logger.lines(&offline),
             vec!["fleet: offline — holding spawns until the link returns".to_string()],
         );
-        assert!(logger.lines(&offline).is_empty(), "no per-tick offline spam");
+        assert!(
+            logger.lines(&offline).is_empty(),
+            "no per-tick offline spam"
+        );
         assert_eq!(
             logger.lines(&TickReport::default()),
             vec!["fleet: connectivity hold cleared — spawns resume".to_string()],
@@ -8491,7 +9125,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }],
             ..TickReport::default()
         };
-        assert_eq!(logger.lines(&started), vec!["fleet: started a on default/y".to_string()]);
+        assert_eq!(
+            logger.lines(&started),
+            vec!["fleet: started a on default/y".to_string()]
+        );
         // A NEW misrouted exit re-warns (both lines) — the edge re-armed.
         assert_eq!(
             logger.lines(&misrouted()),
@@ -8569,8 +9206,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// at its boundary crash is killed via the returned child, outside any lock.
     #[test]
     fn a_hung_retiring_agent_is_killed_on_retire() {
-        let (mut loop_, d, backend, _budget) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, d, backend, _budget) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
         loop_.tick(0); // start a1
         assert_eq!(backend.kill_count(), 0);
 
@@ -8591,7 +9231,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         // The supervisor's poll kills the hung child once; retire finds it already
         // taken, so no double kill.
-        assert_eq!(backend.kill_count(), 1, "the hung child was killed exactly once");
+        assert_eq!(
+            backend.kill_count(),
+            1,
+            "the hung child was killed exactly once"
+        );
         // Permanently stopped: never re-started.
         let r2 = loop_.tick(1001);
         assert!(r2.started.is_empty());
@@ -8654,7 +9298,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 },
             }],
         );
-        assert_eq!(backend.spawn_count(), 2, "the held re-roll did not spawn a third session");
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "the held re-roll did not spawn a third session"
+        );
     }
 
     /// TASK 031 finish-criterion (a) — the phantom-halt cure at the tick level: a
@@ -8668,8 +9316,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// indefinitely — the 2026-07-06 live phantom halt.
     #[test]
     fn a_crashed_agents_stale_reading_never_holds_its_reroll() {
-        let (mut loop_, _d, backend, _probe) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, _d, backend, _probe) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
 
         // Tick 0: a1 starts. It then reads the shared pool HOT while running, and the
         // per-tick refresh folds that reading into the fleet aggregate.
@@ -8702,7 +9353,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             vec![RerollOutcome::Rerolled { agent: "a1".into() }],
             "the crashed agent's stale reading does not block its own re-roll",
         );
-        assert_eq!(backend.spawns(), vec!["a1", "a1"], "a fresh session spawned");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1", "a1"],
+            "a fresh session spawned"
+        );
     }
 
     /// TASK 031 finish-criterion (b): an aggregate with NO live contributors reads a
@@ -8712,8 +9367,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// not the sample source, is what stops a dead reading from pinning admission.
     #[test]
     fn an_all_down_fleet_aggregate_reads_fresh_not_frozen_high() {
-        let (mut loop_, _d, backend, _probe) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, _d, backend, _probe) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
 
         loop_.tick(0); // start a1
         backend.set_budget("a1", hot_budget());
@@ -8729,7 +9387,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             Some(hot_budget()),
             "the sample source still holds the departed agent's stale reading",
         );
-        assert_eq!(loop_.aggregator.agent_count(), 0, "no live contributors remain");
+        assert_eq!(
+            loop_.aggregator.agent_count(),
+            0,
+            "no live contributors remain"
+        );
         assert_eq!(
             loop_.aggregator.aggregate_or_fresh_at(2),
             BudgetUsage::new(0, 0),
@@ -8748,8 +9410,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// is respected until it actually reopens (037).
     #[test]
     fn a_rate_limited_window_holds_the_reroll_until_reset_then_auto_resumes() {
-        let (mut loop_, _d, backend, _probe) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (mut loop_, _d, backend, _probe) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
 
         // Tick 0: a1 starts.
         loop_.tick(0);
@@ -8861,7 +9526,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         });
 
         let r = loop_.tick(1);
-        assert!(r.started.is_empty(), "the live fleet aggregate (88) is over the rail");
+        assert!(
+            r.started.is_empty(),
+            "the live fleet aggregate (88) is over the rail"
+        );
         assert_eq!(
             r.held_starts,
             vec![HeldStart {
@@ -8872,7 +9540,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }],
             "a3's fresh start is refused on the shared 5h budget (the max across live a1/a2), not the cap",
         );
-        assert_eq!(backend.spawn_count(), 2, "nothing new spawns over the budget rail");
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "nothing new spawns over the budget rail"
+        );
     }
 
     /// A retired agent's stale-hot reading is forgotten, so it stops pinning the
@@ -8953,7 +9625,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         loop_.tick(2);
         backend.set_budget("a1", BudgetUsage::new(99, 5));
         loop_.tick(3);
-        assert_eq!(probe.gui_alerts(), 1, "exactly one GUI alert across the crossing");
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "exactly one GUI alert across the crossing"
+        );
         assert_eq!(
             probe.log_lines(),
             vec!["growlightd alert: 5h budget at 98%".to_string()],
@@ -9030,7 +9706,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // The block clears — the human answered, keeperd's snapshot moves on.
         _queues.set(vec![q("mine", &[("p1", "queued"), ("p2", "active")])]);
         let r2 = loop_.tick(120);
-        assert!(r2.parked.is_empty(), "nothing parked once the block cleared");
+        assert!(
+            r2.parked.is_empty(),
+            "nothing parked once the block cleared"
+        );
         assert_eq!(blocked_lines(&probe), 1, "an un-block pages nobody");
 
         // Re-blocked later: pages again, immediately — the reconcile forgot p1.
@@ -9054,7 +9733,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     #[test]
     fn two_unpinned_members_in_one_tick_claim_different_parts() {
         let (mut loop_, _d, backend, claimer, _queues, _probe) = make_claiming(
-            vec![FleetMember::unpinned(spec("a1")), FleetMember::unpinned(spec("a2"))],
+            vec![
+                FleetMember::unpinned(spec("a1")),
+                FleetMember::unpinned(spec("a2")),
+            ],
             vec![q("qa", &[("p1", "queued")]), q("qb", &[("p2", "queued")])],
             Policy::default(),
         );
@@ -9062,8 +9744,16 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(
             r.started,
             vec![
-                Assignment { agent: "a1".into(), queue: "qa".into(), part: "p1".into() },
-                Assignment { agent: "a2".into(), queue: "qb".into(), part: "p2".into() },
+                Assignment {
+                    agent: "a1".into(),
+                    queue: "qa".into(),
+                    part: "p1".into()
+                },
+                Assignment {
+                    agent: "a2".into(),
+                    queue: "qb".into(),
+                    part: "p2".into()
+                },
             ],
             "each unpinned member claims a distinct (queue, part) — never the same",
         );
@@ -9088,19 +9778,37 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     #[test]
     fn a_lone_part_is_claimed_once_and_the_second_member_gets_none() {
         let (mut loop_, _d, backend, claimer, _queues, _probe) = make_claiming(
-            vec![FleetMember::unpinned(spec("a1")), FleetMember::unpinned(spec("a2"))],
+            vec![
+                FleetMember::unpinned(spec("a1")),
+                FleetMember::unpinned(spec("a2")),
+            ],
             vec![q("qa", &[("p1", "queued")])],
             Policy::default(),
         );
         let r = loop_.tick(0);
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a1".into(), queue: "qa".into(), part: "p1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qa".into(),
+                part: "p1".into()
+            }],
             "only one member starts on the lone part",
         );
-        assert!(r.held_starts.is_empty(), "the second member simply found nothing workable");
-        assert_eq!(claimer.claims(), vec![("qa".into(), "p1".into())], "claimed exactly once");
-        assert_eq!(backend.spawns(), vec!["a1"], "no second spawn on the same part");
+        assert!(
+            r.held_starts.is_empty(),
+            "the second member simply found nothing workable"
+        );
+        assert_eq!(
+            claimer.claims(),
+            vec![("qa".into(), "p1".into())],
+            "claimed exactly once"
+        );
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1"],
+            "no second spawn on the same part"
+        );
     }
 
     /// Cross-tick: a part claimed in one tick (keeperd shows it `active` on the
@@ -9114,7 +9822,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ..Policy::default()
         };
         let (mut loop_, d, backend, claimer, _queues, _probe) = make_claiming(
-            vec![FleetMember::unpinned(spec("a1")), FleetMember::unpinned(spec("a2"))],
+            vec![
+                FleetMember::unpinned(spec("a1")),
+                FleetMember::unpinned(spec("a2")),
+            ],
             vec![q("qa", &[("p1", "queued")]), q("qb", &[("p2", "queued")])],
             policy,
         );
@@ -9124,10 +9835,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r0 = loop_.tick(0);
         assert_eq!(
             r0.started,
-            vec![Assignment { agent: "a1".into(), queue: "qa".into(), part: "p1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qa".into(),
+                part: "p1".into()
+            }],
         );
         assert_eq!(backend.spawns(), vec!["a1"]);
-        assert_eq!(claimer.claims(), vec![("qa".into(), "p1".into())], "only a1 claimed in tick 0");
+        assert_eq!(
+            claimer.claims(),
+            vec![("qa".into(), "p1".into())],
+            "only a1 claimed in tick 0"
+        );
 
         // Lift the cap; the committed snapshot now shows qa/p1 `active` (a1's
         // claim), so a2's fallback skips qa and takes the still-free qb.
@@ -9138,7 +9857,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r1 = loop_.tick(1);
         assert_eq!(
             r1.started,
-            vec![Assignment { agent: "a2".into(), queue: "qb".into(), part: "p2".into() }],
+            vec![Assignment {
+                agent: "a2".into(),
+                queue: "qb".into(),
+                part: "p2".into()
+            }],
             "a2 flows past the cross-tick-claimed qa/p1 to the free qb",
         );
         assert_eq!(
@@ -9177,11 +9900,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let rn = loop_.tick(0);
         assert_eq!(
             rn.started,
-            vec![Assignment { agent: "a".into(), queue: "qb".into(), part: "p".into() }],
+            vec![Assignment {
+                agent: "a".into(),
+                queue: "qb".into(),
+                part: "p".into()
+            }],
             "tick N: only the fallback member claims the shared head",
         );
         assert_eq!(backend.spawns(), vec!["a"]);
-        assert_eq!(claimer.claims(), vec![("qb".into(), "p".into())], "qb/p claimed once at tick N");
+        assert_eq!(
+            claimer.claims(),
+            vec![("qb".into(), "p".into())],
+            "qb/p claimed once at tick N"
+        );
 
         // `a` keeps running — its claim left qb/p `active` on the committed snapshot.
         backend.set_health("a", AgentHealth::Alive { last_active: 0 });
@@ -9194,13 +9925,20 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "tick N+1: the pinned member must NOT resume the part its live peer holds, got {:?}",
             rn1.started,
         );
-        assert_eq!(backend.spawn_count(), 1, "exactly one spawn across both ticks (no double-assign)");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "exactly one spawn across both ticks (no double-assign)"
+        );
         assert_eq!(
             claimer.claims(),
             vec![("qb".into(), "p".into())],
             "qb/p claimed exactly once across both ticks — b never re-claimed a's part",
         );
-        assert!(!loop_.supervisor.is_registered("b"), "b never spawned, so it is not registered");
+        assert!(
+            !loop_.supervisor.is_registered("b"),
+            "b never spawned, so it is not registered"
+        );
     }
 
     /// TASK 068 repro — the 2026-10-16 17:34 sequence. `b` (pinned `psy`) set its
@@ -9214,7 +9952,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             vec![member("a", "fid"), member("b", "psy")],
             vec![
                 q("fid", &[("f1", "queued")]),
-                q("psy", &[("psy-events", "queued"), ("psy-booking", "queued")]),
+                q(
+                    "psy",
+                    &[("psy-events", "queued"), ("psy-booking", "queued")],
+                ),
             ],
             Policy::default(),
         );
@@ -9224,7 +9965,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // a finished fid and exited; b deferred psy-events but is still running.
         queues.set(vec![
             q("fid", &[("f1", "done")]),
-            q("psy", &[("psy-events", "deferred"), ("psy-booking", "queued")]),
+            q(
+                "psy",
+                &[("psy-events", "deferred"), ("psy-booking", "queued")],
+            ),
         ]);
         backend.set_health("a", AgentHealth::Exited { code: 0 });
         backend.set_baton("a", "ITEM_COMPLETE");
@@ -9243,7 +9987,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r2 = loop_.tick(2);
         assert_eq!(
             r2.started,
-            vec![Assignment { agent: "b".into(), queue: "psy".into(), part: "psy-booking".into() }],
+            vec![Assignment {
+                agent: "b".into(),
+                queue: "psy".into(),
+                part: "psy-booking".into()
+            }],
             "the pinned member takes its own queue's next part",
         );
         assert_eq!(
@@ -9264,7 +10012,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn a_pinned_member_busy_on_another_queue_reserves_nothing() {
         let (mut loop_, _d, backend, _claimer, queues, _probe) = make_claiming(
             vec![member("b", "psy"), member("a", "fid")],
-            vec![q("psy", &[]), q("other", &[("o1", "queued")]), q("fid", &[("f1", "queued")])],
+            vec![
+                q("psy", &[]),
+                q("other", &[("o1", "queued")]),
+                q("fid", &[("f1", "queued")]),
+            ],
             Policy::default(),
         );
         loop_.tick(0); // b falls back to other/o1; a on fid/f1
@@ -9282,7 +10034,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(1);
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a".into(), queue: "psy".into(), part: "p1".into() }],
+            vec![Assignment {
+                agent: "a".into(),
+                queue: "psy".into(),
+                part: "p1".into()
+            }],
         );
     }
 
@@ -9293,14 +10049,21 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn a_pinned_member_skips_a_human_only_part_for_the_next_one() {
         let (mut loop_, _d, backend, claimer, queues, probe) = make_claiming(
             vec![member("c", "default")],
-            vec![q("default", &[("queue-v2-scheduling", "queued"), ("068", "queued")])],
+            vec![q(
+                "default",
+                &[("queue-v2-scheduling", "queued"), ("068", "queued")],
+            )],
             Policy::default(),
         );
         queues.mark_human_only("queue-v2-scheduling");
         let r = loop_.tick(0);
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "c".into(), queue: "default".into(), part: "068".into() }],
+            vec![Assignment {
+                agent: "c".into(),
+                queue: "default".into(),
+                part: "068".into()
+            }],
         );
         assert_eq!(
             r.skipped_for_human,
@@ -9323,7 +10086,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// tick while its hold is trusted.
     #[test]
     fn a_fallback_member_never_claims_a_human_only_part() {
-        let human_only = ["queue-v2-scheduling", "roadeye-m1-spec-lock", "hover-view-sticky"];
+        let human_only = [
+            "queue-v2-scheduling",
+            "roadeye-m1-spec-lock",
+            "hover-view-sticky",
+        ];
         let (mut loop_, _d, backend, claimer, queues, probe) = make_claiming(
             vec![member("a", "fid")],
             vec![
@@ -9338,18 +10105,33 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             queues.mark_human_only(part);
         }
         let r0 = loop_.tick(0);
-        assert!(r0.started.is_empty(), "nothing claimable, got {:?}", r0.started);
-        let skipped: Vec<&str> = r0.skipped_for_human.iter().map(|h| h.part.as_str()).collect();
+        assert!(
+            r0.started.is_empty(),
+            "nothing claimable, got {:?}",
+            r0.started
+        );
+        let skipped: Vec<&str> = r0
+            .skipped_for_human
+            .iter()
+            .map(|h| h.part.as_str())
+            .collect();
         assert_eq!(skipped, human_only);
         assert_eq!(backend.spawn_count(), 0);
-        assert!(claimer.claims().is_empty(), "no human-only item was claimed");
+        assert!(
+            claimer.claims().is_empty(),
+            "no human-only item was claimed"
+        );
         assert!(r0.parked.is_empty());
         assert_eq!(probe.gui_alerts(), 0);
 
         let reads = queues.marker_reads();
         let r1 = loop_.tick(1);
         assert!(r1.started.is_empty() && r1.skipped_for_human.is_empty());
-        assert_eq!(queues.marker_reads(), reads, "a trusted hold is not re-read each tick");
+        assert_eq!(
+            queues.marker_reads(),
+            reads,
+            "a trusted hold is not re-read each tick"
+        );
     }
 
     /// TASK 068 — the marker is per-item and removable: once the owner drops the
@@ -9371,7 +10153,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(HOLD_RECHECK_SECS);
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a".into(), queue: "default".into(), part: "h1".into() }],
+            vec![Assignment {
+                agent: "a".into(),
+                queue: "default".into(),
+                part: "h1".into()
+            }],
         );
         assert_eq!(claimer.claims(), vec![("default".into(), "h1".into())]);
     }
@@ -9390,15 +10176,29 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         queues.mark_human_only("x");
         let r = loop_.tick(0);
-        assert!(r.started.is_empty(), "an active part with no fleet holder is not ours: {:?}", r.started);
-        assert_eq!(r.foreign_active, vec![("default".to_string(), "x".to_string())]);
+        assert!(
+            r.started.is_empty(),
+            "an active part with no fleet holder is not ours: {:?}",
+            r.started
+        );
+        assert_eq!(
+            r.foreign_active,
+            vec![("default".to_string(), "x".to_string())]
+        );
         assert!(r.skipped_for_human.is_empty());
-        assert_eq!(queues.marker_reads(), 0, "not a claim candidate, so its doc isn't read");
+        assert_eq!(
+            queues.marker_reads(),
+            0,
+            "not a claim candidate, so its doc isn't read"
+        );
         assert!(claimer.claims().is_empty());
 
         let r1 = loop_.tick(1);
         assert!(r1.started.is_empty());
-        assert!(r1.foreign_active.is_empty(), "narrated once while it stays active");
+        assert!(
+            r1.foreign_active.is_empty(),
+            "narrated once while it stays active"
+        );
     }
 
     /// TASK 086, the 2026-10-21 shape: a semi-auto session finished `066` and its
@@ -9417,10 +10217,21 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(0);
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a".into(), queue: "qb".into(), part: "p".into() }],
+            vec![Assignment {
+                agent: "a".into(),
+                queue: "qb".into(),
+                part: "p".into()
+            }],
         );
-        assert_eq!(r.foreign_active, vec![("default".to_string(), "067".to_string())]);
-        assert_eq!(claimer.claims(), vec![("qb".into(), "p".into())], "067 is never claimed");
+        assert_eq!(
+            r.foreign_active,
+            vec![("default".to_string(), "067".to_string())]
+        );
+        assert_eq!(
+            claimer.claims(),
+            vec![("qb".into(), "p".into())],
+            "067 is never claimed"
+        );
     }
 
     /// TASK 086, the same hole from the member's side (report 084's failure mode):
@@ -9441,18 +10252,32 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         backend.set_baton("a1", "ITEM_COMPLETE");
         let r1 = loop_.tick(1);
-        assert!(r1.started.is_empty(), "no relaunch onto the finished part: {:?}", r1.started);
+        assert!(
+            r1.started.is_empty(),
+            "no relaunch onto the finished part: {:?}",
+            r1.started
+        );
         assert_eq!(backend.spawn_count(), 1);
-        assert_eq!(r1.foreign_active, vec![("qa".to_string(), "p1".to_string())]);
+        assert_eq!(
+            r1.foreign_active,
+            vec![("qa".to_string(), "p1".to_string())]
+        );
 
         // Once the status write shows up, the member moves on to the next part.
         queues.set(vec![q("qa", &[("p1", "done"), ("p2", "queued")])]);
         let r2 = loop_.tick(2);
         assert_eq!(
             r2.started,
-            vec![Assignment { agent: "a1".into(), queue: "qa".into(), part: "p2".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qa".into(),
+                part: "p2".into()
+            }],
         );
-        assert_eq!(claimer.claims().last(), Some(&("qa".to_string(), "p2".to_string())));
+        assert_eq!(
+            claimer.claims().last(),
+            Some(&("qa".to_string(), "p2".to_string()))
+        );
     }
 
     /// TASK 068 — `growlight status` lists what the fleet left for the human. The
@@ -9478,12 +10303,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(held(&d), listed);
         let reads = queues.marker_reads();
         loop_.tick(HOLD_RECHECK_SECS + 1);
-        assert_eq!(queues.marker_reads(), reads, "c is busy on w, so nobody re-reads h1");
+        assert_eq!(
+            queues.marker_reads(),
+            reads,
+            "c is busy on w, so nobody re-reads h1"
+        );
         assert_eq!(held(&d), listed, "and the expired hold stays listed");
 
         queues.set(vec![q("default", &[("h1", "done"), ("w", "active")])]);
         loop_.tick(HOLD_RECHECK_SECS + 2);
-        assert!(held(&d).is_empty(), "a part no longer queued leaves the list");
+        assert!(
+            held(&d).is_empty(),
+            "a part no longer queued leaves the list"
+        );
     }
 
     /// A claim failure is fail-closed: admission cleared but the part could not be
@@ -9498,7 +10330,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         claimer.set_fail(true);
         let r = loop_.tick(0);
-        assert!(r.started.is_empty(), "a start whose claim failed never reports as started");
+        assert!(
+            r.started.is_empty(),
+            "a start whose claim failed never reports as started"
+        );
         assert_eq!(r.held_starts.len(), 1);
         assert!(
             matches!(r.held_starts[0].outcome, StartOutcome::ClaimFailed { .. }),
@@ -9523,19 +10358,36 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_fail_spawn(true);
         let r = loop_.tick(0);
 
-        assert!(r.started.is_empty(), "a spawn failure never reports as started");
-        assert_eq!(backend.spawn_count(), 1, "the spawn was attempted (and failed)");
+        assert!(
+            r.started.is_empty(),
+            "a spawn failure never reports as started"
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "the spawn was attempted (and failed)"
+        );
         assert!(
             matches!(
                 r.held_starts.as_slice(),
-                [HeldStart { outcome: StartOutcome::SpawnFailed { .. }, .. }]
+                [HeldStart {
+                    outcome: StartOutcome::SpawnFailed { .. },
+                    ..
+                }]
             ),
             "the failed start is held SpawnFailed, got {:?}",
             r.held_starts,
         );
-        assert!(!loop_.supervisor.is_registered("a1"), "no doomed agent registered");
+        assert!(
+            !loop_.supervisor.is_registered("a1"),
+            "no doomed agent registered"
+        );
         // Operator-visible: exactly one alert reached the GUI hub.
-        assert_eq!(probe.gui_alerts(), 1, "a spawn failure alerts the operator once");
+        assert_eq!(
+            probe.gui_alerts(),
+            1,
+            "a spawn failure alerts the operator once"
+        );
         assert!(
             probe.log_lines().iter().any(|l| l.contains("a1")),
             "the audit log records the failing agent: {:?}",
@@ -9559,11 +10411,23 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(0);
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a1".into(), queue: "qa".into(), part: "p1".into() }],
+            vec![Assignment {
+                agent: "a1".into(),
+                queue: "qa".into(),
+                part: "p1".into()
+            }],
             "only the first member claims and starts on the shared head",
         );
-        assert_eq!(claimer.claims(), vec![("qa".into(), "p1".into())], "the head is claimed exactly once");
-        assert_eq!(backend.spawns(), vec!["a1"], "the mis-pinned peer does not also spawn on p1");
+        assert_eq!(
+            claimer.claims(),
+            vec![("qa".into(), "p1".into())],
+            "the head is claimed exactly once"
+        );
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1"],
+            "the mis-pinned peer does not also spawn on p1"
+        );
     }
 
     /// SLICE 002: a fresh start seeds the member's per-member baton from the claimed
@@ -9632,11 +10496,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_fail_seed(true);
 
         let r = loop_.tick(0);
-        assert!(r.started.is_empty(), "a start whose seed failed never reports as started");
+        assert!(
+            r.started.is_empty(),
+            "a start whose seed failed never reports as started"
+        );
         assert!(
             matches!(
                 r.held_starts.as_slice(),
-                [HeldStart { outcome: StartOutcome::ClaimFailed { .. }, .. }]
+                [HeldStart {
+                    outcome: StartOutcome::ClaimFailed { .. },
+                    ..
+                }]
             ),
             "the held start records a fail-closed seed (as ClaimFailed), got {:?}",
             r.held_starts,
@@ -9661,13 +10531,20 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         loop_.tick(0); // start a1 on p1, seeding it
-        assert_eq!(backend.seeds(), vec![("a1".into(), "qa".into(), "p1".into())]);
+        assert_eq!(
+            backend.seeds(),
+            vec![("a1".into(), "qa".into(), "p1".into())]
+        );
 
         // a1 drained the queue → QUEUE_EMPTY → retire to idle (not re-rolled).
         queues.set(vec![q("qa", &[("p1", "done")])]);
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         backend.set_baton("a1", "QUEUE_EMPTY");
-        assert_eq!(loop_.tick(1).retired, vec!["a1".to_string()], "the member retired");
+        assert_eq!(
+            loop_.tick(1).retired,
+            vec!["a1".to_string()],
+            "the member retired"
+        );
 
         // New queued work → a fresh start, which re-seeds with the NEW part.
         queues.set(vec![q("qa", &[("p2", "queued")])]);
@@ -9700,7 +10577,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         loop_.tick(0); // a1 starts on p1 (claimed `active`, seeded)
         assert_eq!(backend.spawns(), vec!["a1"]);
-        assert_eq!(backend.seeds(), vec![("a1".into(), "qa".into(), "p1".into())]);
+        assert_eq!(
+            backend.seeds(),
+            vec![("a1".into(), "qa".into(), "p1".into())]
+        );
 
         // a1 completed p1 (wrote `set_item_status p1 done`) and exited ITEM_COMPLETE.
         // The next snapshot shows p1 done, p2 still queued.
@@ -9709,7 +10589,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "ITEM_COMPLETE");
 
         let r = loop_.tick(1);
-        assert_eq!(r.completed, vec!["a1".to_string()], "the member released its slot");
+        assert_eq!(
+            r.completed,
+            vec!["a1".to_string()],
+            "the member released its slot"
+        );
         assert!(
             r.rerolls.is_empty(),
             "a completed member is NOT re-rolled — no same-part carry-forward",
@@ -9723,7 +10607,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }],
             "the orchestrator re-claimed the member's NEXT part the same tick",
         );
-        assert_eq!(backend.spawns(), vec!["a1", "a1"], "re-spawned on the new part");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1", "a1"],
+            "re-spawned on the new part"
+        );
         assert_eq!(
             backend.seeds(),
             vec![
@@ -9759,7 +10647,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         loop_.tick(0); // a1 → qa/p1, a2 → qb/p2 (distinct parts, proven elsewhere)
-        assert_eq!(backend.spawn_count(), 2, "both members started on their own part");
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "both members started on their own part"
+        );
 
         // Both finish in the same window; across BOTH queues only ONE next part
         // (qa/p3) remains workable (qb is drained).
@@ -9809,7 +10701,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let r = loop_.tick(1);
         assert_eq!(r.completed, vec!["a1".to_string()], "released its slot");
-        assert!(r.started.is_empty(), "no next part → idle, slot freed (not re-claimed)");
+        assert!(
+            r.started.is_empty(),
+            "no next part → idle, slot freed (not re-claimed)"
+        );
         assert!(r.rerolls.is_empty());
         assert_eq!(backend.spawn_count(), 1, "no respawn into a drained queue");
 
@@ -9817,7 +10712,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         queues.set(vec![q("qa", &[("p2", "queued")])]);
         backend.set_health("a1", AgentHealth::Alive { last_active: 2 });
         let r2 = loop_.tick(2);
-        assert_eq!(r2.started.len(), 1, "new work re-starts the released member");
+        assert_eq!(
+            r2.started.len(),
+            1,
+            "new work re-starts the released member"
+        );
         assert_eq!(backend.spawns(), vec!["a1", "a1"]);
     }
 
@@ -9837,7 +10736,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         loop_.tick(0); // a starts on x (claimed `active`, seeded)
-        assert_eq!(backend.spawns(), vec!["a"], "the sole member starts on the head");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a"],
+            "the sole member starts on the head"
+        );
 
         // a completed x (`set_item_status x done`) and exited ITEM_COMPLETE; the
         // next snapshot shows x done, y still queued behind it.
@@ -9846,16 +10749,31 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a", "ITEM_COMPLETE");
 
         let r = loop_.tick(1);
-        assert_eq!(r.completed, vec!["a".to_string()], "the member released its slot");
+        assert_eq!(
+            r.completed,
+            vec!["a".to_string()],
+            "the member released its slot"
+        );
         assert_eq!(
             r.started,
-            vec![Assignment { agent: "a".into(), queue: "default".into(), part: "y".into() }],
+            vec![Assignment {
+                agent: "a".into(),
+                queue: "default".into(),
+                part: "y".into()
+            }],
             "the fleet-of-one auto-advances to the next queued head (no manual restart)",
         );
-        assert_eq!(backend.spawns(), vec!["a", "a"], "re-spawned on the next item");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a", "a"],
+            "re-spawned on the next item"
+        );
         assert_eq!(
             claimer.claims(),
-            vec![("default".into(), "x".into()), ("default".into(), "y".into())],
+            vec![
+                ("default".into(), "x".into()),
+                ("default".into(), "y".into())
+            ],
             "x claimed tick 0, y re-claimed the same handshake tick 1",
         );
     }
@@ -9885,7 +10803,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a", AgentHealth::Exited { code: 0 });
         backend.set_baton("a", "ITEM_COMPLETE");
         let r1 = loop_.tick(1);
-        assert_eq!(r1.completed, vec!["a".to_string()], "the member released its slot");
+        assert_eq!(
+            r1.completed,
+            vec!["a".to_string()],
+            "the member released its slot"
+        );
         assert!(
             r1.started.is_empty(),
             "the head still reads `active` (done not landed), so the fallback holds",
@@ -9897,10 +10819,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r2 = loop_.tick(2);
         assert_eq!(
             r2.started,
-            vec![Assignment { agent: "a".into(), queue: "default".into(), part: "y".into() }],
+            vec![Assignment {
+                agent: "a".into(),
+                queue: "default".into(),
+                part: "y".into()
+            }],
             "once the freed head is visible the fleet-of-one auto-advances — no stall",
         );
-        assert_eq!(backend.spawns(), vec!["a", "a"], "re-spawned on the next item");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a", "a"],
+            "re-spawned on the next item"
+        );
     }
 
     /// TASK 042 finish-criterion 5 (the diagnosability half), end to end: when a
@@ -9938,7 +10868,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(
             r.held_fresh,
-            vec![HeldFresh { agent: "a".into(), reason: "no workable part" }],
+            vec![HeldFresh {
+                agent: "a".into(),
+                reason: "no workable part"
+            }],
             "the fresh-start hold is recorded, not skipped silently",
         );
 
@@ -9963,7 +10896,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     // assignment carries the resolved model, the §3.6 baton copy happens at
     // spawn, the claim op is issued — and the legacy path stays untouched.
 
-    use softfig_ipc::model_choice::{parse_declaration, Backend as IpcBackend, Declaration};
+    use softfig_ipc::model_choice::{Backend as IpcBackend, Declaration, parse_declaration};
     use softfig_ipc::queue_v2::{EntryKind, EntryStatus, Lane, SliceKind, SliceStatus};
 
     use crate::fleet::FleetConfig;
@@ -10048,7 +10981,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 .lock()
                 .unwrap()
                 .push((entry.to_string(), unit.map(str::to_string)));
-            self.bases.lock().unwrap().push(first.map(|f| f.base.clone()));
+            self.bases
+                .lock()
+                .unwrap()
+                .push(first.map(|f| f.base.clone()));
             if self.fail.load(Ordering::SeqCst) {
                 Err("claim refused".into())
             } else {
@@ -10149,7 +11085,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     }
 
     impl V2BaseReRecorder for FakeV2BaseReRecorder {
-        fn re_record_bases(&self, entries: &[(String, String)], settled: &[String]) -> Result<(), String> {
+        fn re_record_bases(
+            &self,
+            entries: &[(String, String)],
+            settled: &[String],
+        ) -> Result<(), String> {
             if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("refused".into());
             }
@@ -10160,7 +11100,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     }
 
     impl V2BaseReRecorder for Arc<FakeV2BaseReRecorder> {
-        fn re_record_bases(&self, entries: &[(String, String)], settled: &[String]) -> Result<(), String> {
+        fn re_record_bases(
+            &self,
+            entries: &[(String, String)],
+            settled: &[String],
+        ) -> Result<(), String> {
             (**self).re_record_bases(entries, settled)
         }
     }
@@ -10238,12 +11182,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         claimer: Arc<FakeV2Claimer>,
         parker: Arc<FakeV2Parker>,
         policy: Policy,
-    ) -> (
-        DriveLoop,
-        Daemon,
-        Arc<FakeFleet>,
-        Probe,
-    ) {
+    ) -> (DriveLoop, Daemon, Arc<FakeFleet>, Probe) {
         let (drive, d, backend, _legacy_claimer, _legacy_parker, _queues, probe) =
             make_full(fleet, vec![], policy);
         let mut cfg = FleetConfig::disabled();
@@ -10287,7 +11226,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let carried_entry = |tag: &str| {
             let dir = v2_entries_dir(tag);
             let store = FsEntryBatonStore::new(&dir, "garden");
-            store.write("m1", "---\nitem: m1\n---\n# NEXT ACTION\ncarry on\n").unwrap();
+            store
+                .write("m1", "---\nitem: m1\n---\n# NEXT ACTION\ncarry on\n")
+                .unwrap();
             std::fs::File::options()
                 .write(true)
                 .open(dir.join("m1").join("baton.md"))
@@ -10311,8 +11252,16 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = loop_.with_repo_probe(Box::new(Arc::clone(&repo)));
         repo.set_dirty("h1", 3, 7, t(1_060));
         let r = loop_.tick(0);
-        assert_eq!(r.v2_started[0].repo, Some(PathBuf::from("/garden")), "resolved at claim");
-        assert_eq!(repo.v2_reads(), vec![PathBuf::from("/garden")], "the project's repo is probed");
+        assert_eq!(
+            r.v2_started[0].repo,
+            Some(PathBuf::from("/garden")),
+            "resolved at claim"
+        );
+        assert_eq!(
+            repo.v2_reads(),
+            vec![PathBuf::from("/garden")],
+            "the project's repo is probed"
+        );
         let warns = backend.warns();
         assert_eq!(warns.len(), 1, "{warns:?}");
         assert!(
@@ -10321,7 +11270,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 && warns[0].1.contains("newer than the baton"),
             "the guard names the entry, the repo, the count and the recency: {warns:?}",
         );
-        assert_eq!(backend.events(), vec!["warn:a1", "spawn:a1"], "before the spawn");
+        assert_eq!(
+            backend.events(),
+            vec!["warn:a1", "spawn:a1"],
+            "before the spawn"
+        );
 
         // Fresh start, dirt OLDER than the entry's handoff: the baton knows it.
         let source = FakeV2Source::with(snapshot(EntryStatus::Queued));
@@ -10337,7 +11290,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = loop_.with_repo_probe(Box::new(Arc::clone(&repo)));
         repo.set_dirty("h1", 3, 7, t(900));
         loop_.tick(0);
-        assert!(backend.warns().is_empty(), "dirt older than the handoff is not a cut-off session");
+        assert!(
+            backend.warns().is_empty(),
+            "dirt older than the handoff is not a cut-off session"
+        );
         assert_eq!(backend.events(), vec!["spawn:a1"]);
 
         // The session is cut off by the network, leaving work newer than the
@@ -10348,11 +11304,22 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 1 });
         backend.set_stderr("a1", &["error: getaddrinfo ENOTFOUND api.anthropic.com"]);
         let rerolled = (1..40).any(|now| {
-            loop_.tick(now).rerolls.contains(&RerollOutcome::Rerolled { agent: "a1".into() })
+            loop_
+                .tick(now)
+                .rerolls
+                .contains(&RerollOutcome::Rerolled { agent: "a1".into() })
         });
         assert!(rerolled, "the member re-rolls");
-        assert_eq!(backend.events(), vec!["spawn:a1", "warn:a1", "spawn:a1"], "warned, then spawned");
-        assert!(backend.warns()[0].1.contains("/garden has 4 uncommitted path(s)"));
+        assert_eq!(
+            backend.events(),
+            vec!["spawn:a1", "warn:a1", "spawn:a1"],
+            "warned, then spawned"
+        );
+        assert!(
+            backend.warns()[0]
+                .1
+                .contains("/garden has 4 uncommitted path(s)")
+        );
     }
 
     /// QUEUE-V2-PARITY ROW 6 — a remote entry gives no repo signal, as legacy
@@ -10376,8 +11343,15 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = loop_.with_repo_probe(Box::new(Arc::clone(&repo)));
         repo.set_dirty("h1", 3, 7, std::time::UNIX_EPOCH);
         let r = loop_.tick(0);
-        assert_eq!(r.v2_started.len(), 1, "the claude member takes the remote entry");
-        assert_eq!(r.v2_started[0].repo, None, "a remote repo resolves to no path");
+        assert_eq!(
+            r.v2_started.len(),
+            1,
+            "the claude member takes the remote entry"
+        );
+        assert_eq!(
+            r.v2_started[0].repo, None,
+            "a remote repo resolves to no path"
+        );
         assert!(repo.v2_reads().is_empty(), "nothing is probed");
         assert!(backend.warns().is_empty());
         assert_eq!(backend.events(), vec!["spawn:c1"]);
@@ -10423,14 +11397,27 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // Session 2 works and ends with no handoff: same NEXT ACTION, 5 files dirty.
         repo.set("h1", 5, 42);
         let r2 = loop_.tick(2);
-        assert!(r2.v2_parked.is_empty(), "the repo moved — progress, not a spin");
+        assert!(
+            r2.v2_parked.is_empty(),
+            "the repo moved — progress, not a spin"
+        );
         assert!(parker.parked.lock().unwrap().is_empty(), "m1 is not parked");
         assert_eq!(backend.spawn_count(), 3, "a1 re-rolled onto m1");
-        assert_eq!(repo.v2_reads().len() - start_reads, 2, "one repo read per session exit");
+        assert_eq!(
+            repo.v2_reads().len() - start_reads,
+            2,
+            "one repo read per session exit"
+        );
 
         // Session 3 moves nothing: now it is a spin.
         let r3 = loop_.tick(3);
-        assert_eq!(r3.v2_parked.iter().map(|a| a.entry.as_str()).collect::<Vec<_>>(), ["m1"]);
+        assert_eq!(
+            r3.v2_parked
+                .iter()
+                .map(|a| a.entry.as_str())
+                .collect::<Vec<_>>(),
+            ["m1"]
+        );
         assert_eq!(*parker.parked.lock().unwrap(), ["m1"]);
     }
 
@@ -10439,7 +11426,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// backend and the probe.
     fn v2_park_page_rig(
         name: &str,
-    ) -> (DriveLoop, FakeV2Source, Arc<FakeFleet>, Probe, Arc<ScriptedRepo>) {
+    ) -> (
+        DriveLoop,
+        FakeV2Source,
+        Arc<FakeFleet>,
+        Probe,
+        Arc<ScriptedRepo>,
+    ) {
         let snapshot = |status| v2_milestone("m1", status, "001", None);
         let source = FakeV2Source::with(snapshot(EntryStatus::Queued));
         let (loop_, _d, backend, probe) = make_v2(
@@ -10466,13 +11459,28 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         backend.set_baton("a1", "IN_PROGRESS");
         backend.set_baton_next_action("a1", "compile it (can't fix)");
-        assert!(loop_.tick(1).v2_parked.is_empty(), "the first repeat only arms the streak");
+        assert!(
+            loop_.tick(1).v2_parked.is_empty(),
+            "the first repeat only arms the streak"
+        );
         let r2 = loop_.tick(2);
-        assert_eq!(r2.v2_parked.iter().map(|a| a.entry.as_str()).collect::<Vec<_>>(), ["m1"]);
+        assert_eq!(
+            r2.v2_parked
+                .iter()
+                .map(|a| a.entry.as_str())
+                .collect::<Vec<_>>(),
+            ["m1"]
+        );
         let lines = alert_lines(&probe);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("`m1` stuck (spin guard): 2 sessions ended"), "{lines:?}");
-        assert!(!lines[0].contains("blocked on a human decision"), "{lines:?}");
+        assert!(
+            lines[0].contains("`m1` stuck (spin guard): 2 sessions ended"),
+            "{lines:?}"
+        );
+        assert!(
+            !lines[0].contains("blocked on a human decision"),
+            "{lines:?}"
+        );
     }
 
     /// Report 170 — a member-declared v2 block is a human decision; blocked,
@@ -10516,9 +11524,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         for now in [101, 600, 1200, 1899] {
             loop_.tick(now);
         }
-        assert_eq!(alert_lines(&probe).len(), 1, "once inside the 30-minute window");
+        assert_eq!(
+            alert_lines(&probe).len(),
+            1,
+            "once inside the 30-minute window"
+        );
         loop_.tick(1900);
-        assert_eq!(alert_lines(&probe).len(), 2, "the first reminder lands at 30 minutes");
+        assert_eq!(
+            alert_lines(&probe).len(),
+            2,
+            "the first reminder lands at 30 minutes"
+        );
     }
 
     /// Review 061 F5 — a snapshot read that fails freezes the standing park set,
@@ -10543,16 +11559,30 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // and 2-hour reminders must not fire from the frozen set.
         source.failed.store(true, Ordering::SeqCst);
         for now in [200, 1900, 3600, 7400] {
-            assert!(loop_.tick(now).v2_read_failed, "tick {now} read no snapshot");
+            assert!(
+                loop_.tick(now).v2_read_failed,
+                "tick {now} read no snapshot"
+            );
         }
-        assert_eq!(alert_lines(&probe), vec![human.clone()], "an outage pages nothing");
+        assert_eq!(
+            alert_lines(&probe),
+            vec![human.clone()],
+            "an outage pages nothing"
+        );
 
         // The human resolved the block meanwhile; the next good read forgets it.
         source.set(snapshot(EntryStatus::Queued));
         let recovered = loop_.tick(7500);
         assert!(!recovered.v2_read_failed);
-        assert!(loop_.v2_parks.is_empty(), "the resolved park left with the block");
-        assert_eq!(alert_lines(&probe).len(), 1, "recovery pages nothing either");
+        assert!(
+            loop_.v2_parks.is_empty(),
+            "the resolved park left with the block"
+        );
+        assert_eq!(
+            alert_lines(&probe).len(),
+            1,
+            "recovery pages nothing either"
+        );
 
         // A re-block after recovery is a new incident and pages once.
         source.set(snapshot(EntryStatus::Active));
@@ -10613,10 +11643,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         for now in [200, 900] {
             loop_.tick(now);
         }
-        assert_eq!(alert_lines(&probe).len(), 1, "paged at the park, quiet after");
+        assert_eq!(
+            alert_lines(&probe).len(),
+            1,
+            "paged at the park, quiet after"
+        );
         source.set(v2_milestone("m1", EntryStatus::Blocked, "001", None));
         loop_.tick(1000); // still inside the ladder's first 30-minute window
-        assert_eq!(alert_lines(&probe).len(), 1, "the confirming read does not re-page");
+        assert_eq!(
+            alert_lines(&probe).len(),
+            1,
+            "the confirming read does not re-page"
+        );
         assert_eq!(loop_.v2_parks.len(), 1, "the park stands");
     }
 
@@ -10645,7 +11683,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             );
             let r = loop_.tick(0);
             assert_eq!(
-                r.v2_started.iter().map(|a| a.agent.as_str()).collect::<Vec<_>>(),
+                r.v2_started
+                    .iter()
+                    .map(|a| a.agent.as_str())
+                    .collect::<Vec<_>>(),
                 ["b"],
                 "roster {roster:?}: only the pinned member starts",
             );
@@ -10707,7 +11748,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let r = loop_.tick(0);
         assert_eq!(
-            r.v2_started.iter().map(|s| (s.agent.as_str(), s.entry.as_str())).collect::<Vec<_>>(),
+            r.v2_started
+                .iter()
+                .map(|s| (s.agent.as_str(), s.entry.as_str()))
+                .collect::<Vec<_>>(),
             [("a", "e2")],
             "the held member's project is open to a fallback",
         );
@@ -10735,7 +11779,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         let first = loop_.tick(0);
         assert_eq!(
-            first.v2_started.iter().map(|s| (s.agent.as_str(), s.entry.as_str())).collect::<Vec<_>>(),
+            first
+                .v2_started
+                .iter()
+                .map(|s| (s.agent.as_str(), s.entry.as_str()))
+                .collect::<Vec<_>>(),
             [("b", "u")],
             "free and pinned, b takes the urgent entry; a is held off softfig",
         );
@@ -10746,7 +11794,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         ]));
         let second = loop_.tick(1);
         assert_eq!(
-            second.v2_started.iter().map(|s| (s.agent.as_str(), s.entry.as_str())).collect::<Vec<_>>(),
+            second
+                .v2_started
+                .iter()
+                .map(|s| (s.agent.as_str(), s.entry.as_str()))
+                .collect::<Vec<_>>(),
             [("a", "n")],
             "b is busy on u and reserves nothing, so a takes n",
         );
@@ -10780,7 +11832,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         ]));
 
         let r = loop_.tick(1);
-        assert!(r.v2_started.is_empty(), "a must not take e2: {:?}", r.v2_started);
+        assert!(
+            r.v2_started.is_empty(),
+            "a must not take e2: {:?}",
+            r.v2_started
+        );
         assert_eq!(backend.spawns(), vec!["b"]);
     }
 
@@ -10791,10 +11847,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// (reasoning), NOT the member's roster default (flash).
     #[test]
     fn v2_mode_picks_claims_copies_the_baton_and_spawns_with_the_resolved_model() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-{}",
-            std::process::id()
-        ));
+        let entries_dir = std::env::temp_dir().join(format!("v2-entries-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
@@ -10822,7 +11875,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                     milestone: "m1".into(),
                     slice: "001".into(),
                 },
-                resolved_model: ModelChoice::opencode(softfig_ipc::model_choice::DEEPSEEK_REASONING),
+                resolved_model: ModelChoice::opencode(
+                    softfig_ipc::model_choice::DEEPSEEK_REASONING
+                ),
                 repo: None,
             }],
             "the assignment names the entry, the walked unit, and the resolved model",
@@ -10839,7 +11894,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(specs.len(), 1, "exactly one spawn: {specs:?}");
         assert_eq!(
             specs[0].model,
-            Some(ModelChoice::opencode(softfig_ipc::model_choice::DEEPSEEK_REASONING)),
+            Some(ModelChoice::opencode(
+                softfig_ipc::model_choice::DEEPSEEK_REASONING
+            )),
             "the unit's declared reasoning model overrides the flash roster default",
         );
         // The §3.6 copy: the never-claimed entry was seeded from the template
@@ -10881,10 +11938,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     #[test]
     fn v2_mode_a_claude_members_precedence_is_item_then_roster_then_default() {
         // ---- 1. Item declaration overrides the roster.
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-cms-item-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-cms-item-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_with("c1", Some("opus"), Some("high"))],
@@ -10914,10 +11969,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         // ---- 2. No item declaration → the roster's (opus, high) is the default.
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-cms-roster-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-cms-roster-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_with("c1", Some("opus"), Some("high"))],
@@ -10937,15 +11990,16 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let specs = backend.spawned_specs();
         assert_eq!(
             specs[0].model,
-            Some(ModelChoice::claude_on(Some("opus".into()), Some("high".into()))),
+            Some(ModelChoice::claude_on(
+                Some("opus".into()),
+                Some("high".into())
+            )),
             "the spawn carries the roster's claude:opus effort=high",
         );
 
         // ---- 3. Neither roster nor item → harness default (no override).
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-cms-default-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-cms-default-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_with("c1", None, None)],
@@ -10970,10 +12024,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// model override (claude's model is the harness's own).
     #[test]
     fn v2_mode_a_claude_member_runs_claude() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-claude-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-claude-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let (mut loop_, _d, backend, _probe) = make_v2(
@@ -10991,7 +12043,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         let r = loop_.tick(0);
-        assert_eq!(r.v2_started.len(), 1, "the claude member is assigned: {r:?}");
+        assert_eq!(
+            r.v2_started.len(),
+            1,
+            "the claude member is assigned: {r:?}"
+        );
         let assignment = &r.v2_started[0];
         assert_eq!(
             assignment.resolved_model.backend,
@@ -11042,7 +12098,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn stale_stack_repo(track: bool) -> (tempfile::TempDir, String) {
         fn git(repo: &std::path::Path, args: &[&str]) -> String {
             let out = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .arg("-C")
                 .arg(repo)
                 .args(args)
@@ -11064,9 +12127,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         git(repo, &["commit", "-q", "-m", "one"]);
         git(repo, &["checkout", "-q", "main"]);
         if track {
-            git(repo, &["update-ref", "refs/remotes/origin/feat/one", "feat/one"]);
-            git(repo, &["remote", "add", "origin", "https://example.invalid/origin"]);
-            git(repo, &["branch", "--set-upstream-to", "origin/feat/one", "feat/one"]);
+            git(
+                repo,
+                &["update-ref", "refs/remotes/origin/feat/one", "feat/one"],
+            );
+            git(
+                repo,
+                &["remote", "add", "origin", "https://example.invalid/origin"],
+            );
+            git(
+                repo,
+                &["branch", "--set-upstream-to", "origin/feat/one", "feat/one"],
+            );
         }
         std::fs::write(repo.join("a.txt"), "amended\n").unwrap();
         git(repo, &["add", "."]);
@@ -11081,7 +12153,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             projects: vec![ProjectView {
                 name: "softfig".into(),
                 repo: repo.display().to_string(),
-                locality: softfig_ipc::queue_v2::RepoLocality::of(&repo.display().to_string(), None),
+                locality: softfig_ipc::queue_v2::RepoLocality::of(
+                    &repo.display().to_string(),
+                    None,
+                ),
                 main: "main".into(),
             }],
             entries: vec![EntryView {
@@ -11154,7 +12229,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
     fn git_in(repo: &std::path::Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -11177,7 +12259,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let mut blocked = Vec::new();
         loop_.scan_restacks(&snapshot, None, &mut blocked);
-        assert_eq!(*enq.enqueued.lock().unwrap(), vec![("softfig".to_string(), 2)]);
+        assert_eq!(
+            *enq.enqueued.lock().unwrap(),
+            vec![("softfig".to_string(), 2)]
+        );
 
         enq.enqueued.lock().unwrap().clear();
         loop_.scan_restacks(&snapshot, Some("mirror"), &mut blocked);
@@ -11214,9 +12299,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = v2_loop_with_restacker(&enq);
         let rec = spy_re_recorder(&mut loop_);
 
-        loop_.re_record_restack(&mut snapshot, "softfig", &["072".to_string()], &mut Vec::new());
+        loop_.re_record_restack(
+            &mut snapshot,
+            "softfig",
+            &["072".to_string()],
+            &mut Vec::new(),
+        );
 
-        assert!(rec.settled.lock().unwrap().is_empty(), "the live row holds it back");
+        assert!(
+            rec.settled.lock().unwrap().is_empty(),
+            "the live row holds it back"
+        );
     }
 
     /// The re-record of a restack covers the repo's stack: a branch of the
@@ -11236,7 +12329,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = v2_loop_with_restacker(&enq);
         let rec = spy_re_recorder(&mut loop_);
 
-        loop_.re_record_restack(&mut snapshot, "softfig", &["072".to_string()], &mut Vec::new());
+        loop_.re_record_restack(
+            &mut snapshot,
+            "softfig",
+            &["072".to_string()],
+            &mut Vec::new(),
+        );
 
         let recorded = rec.recorded.lock().unwrap();
         assert!(recorded.iter().any(|(id, _)| id == "two"), "{recorded:?}");
@@ -11257,11 +12355,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             enq.enqueued.lock().unwrap().is_empty(),
             "no restack is enqueued over a pushed branch",
         );
-        assert_eq!(blocked, vec!["restack softfig: feat/one tracks an upstream".to_string()]);
-        let r = TickReport { v2_restack_blocked: blocked, ..TickReport::default() };
+        assert_eq!(
+            blocked,
+            vec!["restack softfig: feat/one tracks an upstream".to_string()]
+        );
+        let r = TickReport {
+            v2_restack_blocked: blocked,
+            ..TickReport::default()
+        };
         let lines = TickLogger::default().lines(&r);
         assert!(
-            lines.iter().any(|l| l.contains("feat/one") && l.contains("upstream")),
+            lines
+                .iter()
+                .any(|l| l.contains("feat/one") && l.contains("upstream")),
             "the journal names the branch: {lines:?}",
         );
     }
@@ -11284,10 +12390,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ["restack enqueue for softfig failed (refused); will retry"],
         );
 
-        enq.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+        enq.refuse
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         loop_.scan_restacks(&snapshot, None, &mut blocked);
         loop_.scan_restacks(&snapshot, None, &mut blocked);
-        assert_eq!(loop_.v2_fail_soft.lines, ["restack enqueue for softfig recovered"]);
+        assert_eq!(
+            loop_.v2_fail_soft.lines,
+            ["restack enqueue for softfig recovered"]
+        );
     }
 
     /// V20: a repo git can't read fails its scan, and the tick's report carries
@@ -11308,7 +12418,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(report.v2_fail_soft.len(), 1, "{:?}", report.v2_fail_soft);
         assert!(report.v2_fail_soft[0].starts_with("restack scan of softfig failed ("));
         let lines = TickLogger::default().lines(&report);
-        assert!(lines.contains(&format!("fleet: {}", report.v2_fail_soft[0])), "{lines:?}");
+        assert!(
+            lines.contains(&format!("fleet: {}", report.v2_fail_soft[0])),
+            "{lines:?}"
+        );
 
         loop_.restack_boot_done = false; // the next scan, as a handoff would ask for
         assert!(loop_.tick(501).v2_fail_soft.is_empty());
@@ -11340,7 +12453,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ["base re-record for softfig recovered"],
         );
         loop_.re_record_restack(&mut snapshot, "softfig", &due, &mut Vec::new());
-        assert_eq!(loop_.v2_fail_soft.lines.len(), 1, "{:?}", loop_.v2_fail_soft.lines);
+        assert_eq!(
+            loop_.v2_fail_soft.lines.len(),
+            1,
+            "{:?}",
+            loop_.v2_fail_soft.lines
+        );
     }
 
     /// V20: a pause that failed is retried every tick, silently until it lands.
@@ -11388,7 +12506,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         loop_.git_probes.begin_tick(501);
         loop_.scan_restacks(&snapshot, None, &mut blocked);
-        assert_eq!(loop_.git_probes.spawned(dir.path()), first, "a new tick asks git again");
+        assert_eq!(
+            loop_.git_probes.spawned(dir.path()),
+            first,
+            "a new tick asks git again"
+        );
     }
 
     /// V13: a git that never answers costs the tick one overall deadline, not a
@@ -11408,7 +12530,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut blocked = Vec::new();
         loop_.scan_restacks(&snapshot, None, &mut blocked);
         loop_.scan_restacks(&snapshot, Some("softfig"), &mut blocked);
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         assert!(enq.enqueued.lock().unwrap().is_empty());
         assert!(blocked.is_empty());
     }
@@ -11423,7 +12549,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut blocked = Vec::new();
         loop_.scan_restacks(&restack_snapshot(dir.path(), &base), None, &mut blocked);
 
-        assert_eq!(*enq.enqueued.lock().unwrap(), vec![("softfig".to_string(), 1)]);
+        assert_eq!(
+            *enq.enqueued.lock().unwrap(),
+            vec![("softfig".to_string(), 1)]
+        );
         assert!(blocked.is_empty(), "{blocked:?}");
     }
 
@@ -11438,9 +12567,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let mut blocked = Vec::new();
         let due = ["r".to_string()];
-        loop_.re_record_restack(&mut restack_snapshot(dir.path(), &base), "softfig", &due, &mut blocked);
+        loop_.re_record_restack(
+            &mut restack_snapshot(dir.path(), &base),
+            "softfig",
+            &due,
+            &mut blocked,
+        );
 
-        assert_eq!(blocked, vec!["restack softfig: feat/one tracks an upstream".to_string()]);
+        assert_eq!(
+            blocked,
+            vec!["restack softfig: feat/one tracks an upstream".to_string()]
+        );
         // Waiting changes nothing for a pushed branch, so the row stops being due.
         assert!(rec.recorded.lock().unwrap().is_empty());
         assert_eq!(*rec.settled.lock().unwrap(), due);
@@ -11474,7 +12611,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut snapshot = restack_snapshot(dir.path(), &base);
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .arg("-C")
                 .arg(dir.path())
                 .args(args)
@@ -11489,11 +12633,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let due = ["r".to_string()];
         loop_.re_record_restack(&mut snapshot, "softfig", &due, &mut Vec::new());
-        assert_eq!(snapshot.entries[0].base, base, "the list still holds the old base");
+        assert_eq!(
+            snapshot.entries[0].base, base,
+            "the list still holds the old base"
+        );
 
-        rec.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+        rec.refuse
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         loop_.re_record_restack(&mut snapshot, "softfig", &due, &mut Vec::new());
-        assert_eq!(snapshot.entries[0].base, main, "the retry lands and patches");
+        assert_eq!(
+            snapshot.entries[0].base, main,
+            "the retry lands and patches"
+        );
         assert_eq!(*rec.settled.lock().unwrap(), due);
     }
 
@@ -11506,7 +12657,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let repo = dir.path();
         let git = |args: &[&str]| {
             std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .arg("-C")
                 .arg(repo)
                 .args(args)
@@ -11516,7 +12674,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         std::fs::write(repo.join("one.txt"), "main\n").unwrap();
         assert!(git(&["add", "."]).status.success());
         assert!(git(&["commit", "-q", "-m", "main moved"]).status.success());
-        assert!(!git(&["rebase", "main", "feat/one"]).status.success(), "stops on the conflict");
+        assert!(
+            !git(&["rebase", "main", "feat/one"]).status.success(),
+            "stops on the conflict"
+        );
 
         let enq = Arc::new(FakeV2RestackEnqueuer::default());
         let mut loop_ = v2_loop_with_restacker(&enq);
@@ -11566,20 +12727,30 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut logger = TickLogger::default();
         let lines = logger.lines(&r);
         assert!(
-            lines.iter().any(|l| l.contains("m1") && l.contains("claim refused")),
+            lines
+                .iter()
+                .any(|l| l.contains("m1") && l.contains("claim refused")),
             "the journal line names the reason: {lines:?}",
         );
 
         // The next tick, inside the backoff: no claim is attempted.
         let r = loop_.tick(1);
-        assert_eq!(claimer.claims.lock().unwrap().len(), 1, "no re-claim while backing off");
+        assert_eq!(
+            claimer.claims.lock().unwrap().len(),
+            1,
+            "no re-claim while backing off"
+        );
         assert!(r.v2_claim_failures.is_empty());
         assert_eq!(r.held_fresh.len(), 1);
         assert_eq!(r.held_fresh[0].reason, "claim backing off");
 
         // Past the backoff the claim is retried, and the delay grows.
         let r = loop_.tick(v2_claim_backoff_secs(1) + 1);
-        assert_eq!(claimer.claims.lock().unwrap().len(), 2, "retried after the backoff");
+        assert_eq!(
+            claimer.claims.lock().unwrap().len(),
+            2,
+            "retried after the backoff"
+        );
         assert_eq!(r.v2_claim_failures[0].streak, 2);
         assert!(r.v2_claim_failures[0].retry_secs > v2_claim_backoff_secs(1));
         assert_eq!(backend.spawn_count(), 0);
@@ -11588,7 +12759,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         claimer.fail.store(false, Ordering::SeqCst);
         let r = loop_.tick(1_000);
         assert_eq!(r.v2_started.len(), 1, "{r:?}");
-        assert!(loop_.v2_claim_backoff.is_empty(), "success clears the backoff");
+        assert!(
+            loop_.v2_claim_backoff.is_empty(),
+            "success clears the backoff"
+        );
     }
 
     /// F7: an entry that leaves the list takes its backoff and model-override
@@ -11607,7 +12781,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             Policy::default(),
         );
         loop_.tick(0);
-        assert!(loop_.v2_claim_backoff.contains_key("m1"), "preamble: m1 backs off");
+        assert!(
+            loop_.v2_claim_backoff.contains_key("m1"),
+            "preamble: m1 backs off"
+        );
         let unit = Unit::Slice {
             milestone: "m1".into(),
             slice: "001".into(),
@@ -11652,25 +12829,32 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         let r = loop_.tick(0);
-        assert!(r.v2_started.is_empty(), "nothing scheduled with no v2 state");
+        assert!(
+            r.v2_started.is_empty(),
+            "nothing scheduled with no v2 state"
+        );
         assert_eq!(backend.spawn_count(), 0, "no spawn with no v2 state");
 
         // Seams never installed (a v2-mode daemon, a legacy-built loop): the same
         // fail-closed silence — no panic, no legacy fallback.
         let (mut loop2, _d2, backend2, _probe2) = {
-            let (drive, d, b, _c, _q, probe) = make_claiming(
-                vec![opencode_member("a1")],
-                vec![],
-                Policy::default(),
-            );
+            let (drive, d, b, _c, _q, probe) =
+                make_claiming(vec![opencode_member("a1")], vec![], Policy::default());
             (drive, d, b, probe)
         };
         let mut cfg = FleetConfig::disabled();
         cfg.queue = QueueMode::V2;
         _d2.set_fleet_config(cfg);
         let r2 = loop2.tick(0);
-        assert!(r2.v2_started.is_empty(), "no seams ⇒ nothing scheduled from v2");
-        assert_eq!(backend2.spawn_count(), 0, "never a legacy fallback under v2");
+        assert!(
+            r2.v2_started.is_empty(),
+            "no seams ⇒ nothing scheduled from v2"
+        );
+        assert_eq!(
+            backend2.spawn_count(),
+            0,
+            "never a legacy fallback under v2"
+        );
     }
 
     /// SLICE 006 — the holder overlay: an `active` entry whose member is still
@@ -11678,20 +12862,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// 006), so a second member's pick skips it instead of double-claiming.
     #[test]
     fn v2_mode_an_entry_held_by_a_registered_member_is_not_repicked() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-holder-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-holder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         // The source starts with the entry `queued`; after a1's claim the test
         // flips it to `active` (the committed state) and the overlay must make a2
         // skip it.
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, _backend, _probe) = make_v2(
             vec![opencode_member("a1"), opencode_member("a2")],
             source.clone(),
@@ -11727,10 +12904,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// before a mode flip), and lifting the hold drops the row at the next read.
     #[test]
     fn v2_mode_status_lists_a_human_only_entry_until_the_hold_is_lifted() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-held-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let human_only = |status| {
             let mut snapshot = v2_milestone("m1", status, "001", None);
@@ -11782,10 +12957,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn v2_mode_status_lists_a_not_yet_entry_until_its_start_time() {
         const START: &str = "2026-10-31 02:00 -04:00";
         let at = softfig_ipc::fleet::parse_not_before(START).expect("valid start time");
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-not-yet-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-not-yet-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let mut snapshot = v2_milestone("m1", EntryStatus::Queued, "001", None);
         snapshot.entries[0].not_before = Some(START.into());
@@ -11800,7 +12973,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         let held = |d: &Daemon| d.inner.lock().unwrap().held_parts.clone();
 
-        assert!(loop_.tick(at - 1).v2_started.is_empty(), "a1 waits for m1's time");
+        assert!(
+            loop_.tick(at - 1).v2_started.is_empty(),
+            "a1 waits for m1's time"
+        );
         assert_eq!(
             held(&d),
             vec![softfig_ipc::growlightd::HeldPartSummary {
@@ -11810,7 +12986,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }],
         );
 
-        assert_eq!(loop_.tick(at).v2_started.len(), 1, "a1 claims m1 at its time");
+        assert_eq!(
+            loop_.tick(at).v2_started.len(),
+            1,
+            "a1 claims m1 at its time"
+        );
         assert_eq!(held(&d), vec![], "nothing is held any more");
     }
 
@@ -11822,10 +13002,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// stranding the entry and its repo.
     #[test]
     fn v2_mode_after_a_restart_an_orphaned_active_entry_is_resumed() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-orphan-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-orphan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let mut snapshot = v2_milestone("m1", EntryStatus::Active, "001", None);
         snapshot.trees.get_mut("m1").unwrap().items[0].status = SliceStatus::Active;
@@ -11841,7 +13019,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let report = loop_.tick(0);
         assert_eq!(
-            report.v2_started.iter().map(|a| (a.agent.as_str(), a.entry.as_str())).collect::<Vec<_>>(),
+            report
+                .v2_started
+                .iter()
+                .map(|a| (a.agent.as_str(), a.entry.as_str()))
+                .collect::<Vec<_>>(),
             vec![("a1", "m1")],
             "the orphan is resumed, not held: {:?}",
             report.held_fresh,
@@ -11859,10 +13041,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// walk moves on, the next block is a new incident and alerts again.
     #[test]
     fn v2_mode_a_blocked_walk_alerts_once_per_incident() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-walk-blocked-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-walk-blocked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let blocked = || {
             let mut snapshot = v2_milestone("m1", EntryStatus::Queued, "001", None);
@@ -11880,9 +13060,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
 
         let first = loop_.tick(0);
-        assert_eq!(first.v2_walk_blocked, vec!["m1:001".to_string()], "alerted on first sight");
-        assert!(first.v2_started.is_empty(), "the stopped entry is ineligible");
-        assert!(loop_.tick(1).v2_walk_blocked.is_empty(), "a persisting block stays quiet");
+        assert_eq!(
+            first.v2_walk_blocked,
+            vec!["m1:001".to_string()],
+            "alerted on first sight"
+        );
+        assert!(
+            first.v2_started.is_empty(),
+            "the stopped entry is ineligible"
+        );
+        assert!(
+            loop_.tick(1).v2_walk_blocked.is_empty(),
+            "a persisting block stays quiet"
+        );
 
         // The human unblocks the slice: the walk moves on, the memory clears.
         source.set(v2_milestone("m1", EntryStatus::Queued, "001", None));
@@ -11900,18 +13090,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// journal — the v2 twin of the legacy item-park.
     #[test]
     fn v2_mode_a_human_block_exit_parks_the_entry() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-blocked-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-blocked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![opencode_member("a1")],
             source.clone(),
@@ -11959,10 +13142,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// keeps its assignment. (A pass is validation only: the handshake's
     /// execution half is not built, so it too leaves the session alone.)
     #[test]
-    fn v2_member_verbs_validate_against_the_live_assignment_and_a_refusal_leaves_the_session_running() {
-        use softfig_ipc::growlightd::{op as gop, MemberVerbReply, RefusalCode, MEMBER_VERB_REFUSED};
+    fn v2_member_verbs_validate_against_the_live_assignment_and_a_refusal_leaves_the_session_running()
+     {
+        use softfig_ipc::growlightd::{
+            MEMBER_VERB_REFUSED, MemberVerbReply, RefusalCode, op as gop,
+        };
         use softfig_ipc::queue_v2::{
-            slices_file, Entry, Project, QueueToml, SliceItem, SlicesToml, QUEUE_FILE,
+            Entry, Project, QUEUE_FILE, QueueToml, SliceItem, SlicesToml, slices_file,
         };
         use softfig_ipc::{Request, Response};
 
@@ -12031,7 +13217,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         d.inner.lock().unwrap().config.garden_root = root.clone();
 
-        assert!(d.v2_assignment("a1").is_none(), "nothing assigned before the first tick");
+        assert!(
+            d.v2_assignment("a1").is_none(),
+            "nothing assigned before the first tick"
+        );
         let r = loop_.tick(0);
         assert_eq!(r.v2_started.len(), 1, "a1 is spawned on m1/001: {r:?}");
         assert_eq!(
@@ -12053,9 +13242,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let baton = "---\nstatus: IN_PROGRESS\nitem: m1\n---\n# NEXT ACTION\nnext\n";
 
         // A non-member, and a member holding no assignment, are refused.
-        let reply = call(None, gop::GROWLIGHT_COMPLETE_SLICE, serde_json::json!({ "summary": "s", "baton": baton }));
+        let reply = call(
+            None,
+            gop::GROWLIGHT_COMPLETE_SLICE,
+            serde_json::json!({ "summary": "s", "baton": baton }),
+        );
         assert_eq!(reply.code, Some(RefusalCode::NotAMember));
-        let reply = call(Some("a9"), gop::GROWLIGHT_COMPLETE_SLICE, serde_json::json!({ "summary": "s", "baton": baton }));
+        let reply = call(
+            Some("a9"),
+            gop::GROWLIGHT_COMPLETE_SLICE,
+            serde_json::json!({ "summary": "s", "baton": baton }),
+        );
         assert_eq!(reply.code, Some(RefusalCode::NotYourSession));
 
         // a1's own call, refused on its reason …
@@ -12071,7 +13268,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // nor re-spawns a1, and its assignment stands.
         let r = loop_.tick(1);
         assert!(r.v2_started.is_empty(), "no new spawn: {r:?}");
-        assert!(r.exit_dispositions.is_empty() && r.rerolls.is_empty() && r.retired.is_empty(), "{r:?}");
+        assert!(
+            r.exit_dispositions.is_empty() && r.rerolls.is_empty() && r.retired.is_empty(),
+            "{r:?}"
+        );
         assert_eq!(backend.spawned_specs().len(), 1, "still the one spawn");
         assert_eq!(backend.kill_count(), 0, "nothing killed");
         assert!(d.v2_assignment("a1").is_some(), "a1 still holds m1/001");
@@ -12079,8 +13279,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // A well-formed call validates against the live assignment; with no
         // handshake seams installed it can't commit, so it errors and the
         // session keeps its assignment (slice 009's fail-closed path).
-        let envelope = serde_json::json!({ "member": "a1", "args": { "summary": "s", "baton": baton } });
-        match crate::server::member_verb(&d, &Request::new(gop::GROWLIGHT_COMPLETE_SLICE, envelope)) {
+        let envelope =
+            serde_json::json!({ "member": "a1", "args": { "summary": "s", "baton": baton } });
+        match crate::server::member_verb(&d, &Request::new(gop::GROWLIGHT_COMPLETE_SLICE, envelope))
+        {
             Response::Err { error, .. } => assert!(error.contains("no handshake seams"), "{error}"),
             Response::Ok { data, .. } => panic!("committed without seams: {data}"),
         }
@@ -12097,10 +13299,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
     use crate::member_handoff::tests::SpyKeeper;
     use crate::member_handoff::{HandoffSeams, KeeperOp};
-    use softfig_ipc::growlightd::{op as gop, MemberVerbReply, NextUnit, RefusalCode, MEMBER_VERB_OK};
+    use softfig_ipc::growlightd::{
+        MEMBER_VERB_OK, MemberVerbReply, NextUnit, RefusalCode, op as gop,
+    };
     use softfig_ipc::queue_v2::{
-        slices_file, ArchivedEntry, Entry, FinalStatus, Project, QueueArchiveToml, QueueToml,
-        SliceItem, SlicesToml, QUEUE_ARCHIVE_FILE, QUEUE_FILE,
+        ArchivedEntry, Entry, FinalStatus, Project, QUEUE_ARCHIVE_FILE, QUEUE_FILE,
+        QueueArchiveToml, QueueToml, SliceItem, SlicesToml, slices_file,
     };
     use softfig_ipc::verbs::DaemonStatusArg;
 
@@ -12115,10 +13319,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
     impl TestGarden {
         fn new(tag: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "v2-handshake-{tag}-{}",
-                std::process::id()
-            ));
+            let root =
+                std::env::temp_dir().join(format!("v2-handshake-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let repo = root.join("repo");
@@ -12161,7 +13363,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         /// Commit on `main` and return the new tip.
         fn advance_main(&self) -> String {
             let ok = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .arg("-C")
                 .arg(&self.repo)
                 .args(["commit", "-q", "--allow-empty", "-m", "moved"])
@@ -12187,7 +13396,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 repo: repo.display().to_string(),
                 main: "main".into(),
             };
-            self.write(QUEUE_FILE, &QueueToml::new(vec![project], entries).to_toml().unwrap());
+            self.write(
+                QUEUE_FILE,
+                &QueueToml::new(vec![project], entries).to_toml().unwrap(),
+            );
         }
         /// `m`'s `slices.toml`: `(id, status, follow_ups)` in order.
         fn slices(&self, m: &str, items: &[(&str, SliceStatus, u64)]) {
@@ -12200,7 +13412,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                     follow_ups: Some(*follow_ups),
                 })
                 .collect();
-            self.write(&slices_file(m), &SlicesToml::new(m.into(), items).to_toml().unwrap());
+            self.write(
+                &slices_file(m),
+                &SlicesToml::new(m.into(), items).to_toml().unwrap(),
+            );
         }
         /// `m`'s `slices.toml` with slices and sub-milestones mixed:
         /// `(kind, id, status, follow_ups)`, a sub's count ignored.
@@ -12214,7 +13429,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                     follow_ups: (*kind == SliceKind::Slice).then_some(*follow_ups),
                 })
                 .collect();
-            self.write(&slices_file(m), &SlicesToml::new(m.into(), items).to_toml().unwrap());
+            self.write(
+                &slices_file(m),
+                &SlicesToml::new(m.into(), items).to_toml().unwrap(),
+            );
         }
     }
 
@@ -12319,7 +13537,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn v2_complete_slice_commits_stores_the_baton_and_rolls_after_the_grace() {
         let garden = TestGarden::new("complete-slice");
         garden.queue(vec![milestone_row("m1", EntryStatus::Queued)]);
-        garden.slices("m1", &[("001", SliceStatus::Queued, 0), ("002", SliceStatus::Queued, 0)]);
+        garden.slices(
+            "m1",
+            &[
+                ("001", SliceStatus::Queued, 0),
+                ("002", SliceStatus::Queued, 0),
+            ],
+        );
         let (mut loop_, d, backend, claimer, parker, keeper) =
             make_handshake(vec![opencode_member("a1")], &garden);
 
@@ -12327,7 +13551,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(r.v2_started.len(), 1, "a1 starts on m1/001: {r:?}");
         // keeperd's claim, as the files show it.
         garden.queue(vec![milestone_row("m1", EntryStatus::Active)]);
-        garden.slices("m1", &[("001", SliceStatus::Active, 0), ("002", SliceStatus::Queued, 0)]);
+        garden.slices(
+            "m1",
+            &[
+                ("001", SliceStatus::Active, 0),
+                ("002", SliceStatus::Queued, 0),
+            ],
+        );
 
         let baton = handoff_baton("m1", "IN_PROGRESS", "start slice 002");
         let reply = verb_call(
@@ -12342,7 +13572,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 gop::GROWLIGHT_COMPLETE_SLICE,
                 "m1",
                 "001",
-                Some(NextUnit { entry: "m1".into(), unit: "002".into() }),
+                Some(NextUnit {
+                    entry: "m1".into(),
+                    unit: "002".into()
+                }),
                 vec![],
             ),
         );
@@ -12375,21 +13608,37 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(again.code, Some(RefusalCode::NotYourSession), "{again:?}");
         // keeperd's commit, as the files show it.
-        garden.slices("m1", &[("001", SliceStatus::Done, 0), ("002", SliceStatus::Queued, 0)]);
+        garden.slices(
+            "m1",
+            &[
+                ("001", SliceStatus::Done, 0),
+                ("002", SliceStatus::Queued, 0),
+            ],
+        );
 
         // The agent is still ending its turn: inside the grace, nothing happens.
         backend.set_health("a1", AgentHealth::Alive { last_active: 1 });
         let r = loop_.tick(1);
         assert!(r.v2_handoffs.is_empty() && r.v2_started.is_empty(), "{r:?}");
         assert_eq!(backend.kill_count(), 0);
-        assert!(d.v2_assignment("a1").is_none(), "the handed-off session is not re-mirrored");
+        assert!(
+            d.v2_assignment("a1").is_none(),
+            "the handed-off session is not re-mirrored"
+        );
 
         // The grace runs out: the session is killed and a1 re-picked onto m1/002.
         let r = loop_.tick(1 + crate::fleet::DEFAULT_ROLL_GRACE_SECS as i64);
-        assert_eq!(backend.kill_count(), 1, "the lingering session is terminated");
+        assert_eq!(
+            backend.kill_count(),
+            1,
+            "the lingering session is terminated"
+        );
         assert_eq!(r.v2_handoffs.len(), 1, "{r:?}");
         assert!(r.v2_handoffs[0].killed);
-        assert!(r.v2_paused.is_empty(), "a1 resumed its own entry: nothing paused");
+        assert!(
+            r.v2_paused.is_empty(),
+            "a1 resumed its own entry: nothing paused"
+        );
         assert!(parker.paused.lock().unwrap().is_empty());
         assert_eq!(
             r.v2_started
@@ -12407,10 +13656,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             Some(&("a1".to_string(), baton.clone())),
             "the stored baton is copied into the member's path at the re-spawn",
         );
-        assert_eq!(d.v2_assignment("a1").map(|a| a.unit), Some(Unit::Slice {
-            milestone: "m1".into(),
-            slice: "002".into(),
-        }));
+        assert_eq!(
+            d.v2_assignment("a1").map(|a| a.unit),
+            Some(Unit::Slice {
+                milestone: "m1".into(),
+                slice: "002".into(),
+            })
+        );
     }
 
     /// SLICE 009 — follow-ups count across successive handshakes (§7): each
@@ -12439,7 +13691,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
                 }),
             );
             assert_eq!(reply.state, MEMBER_VERB_OK, "{reply:?}");
-            assert_eq!(reply.next, Some(NextUnit { entry: "m1".into(), unit: "001".into() }));
+            assert_eq!(
+                reply.next,
+                Some(NextUnit {
+                    entry: "m1".into(),
+                    unit: "001".into()
+                })
+            );
             assert_eq!(
                 keeper.ops.lock().unwrap().last(),
                 Some(&KeeperOp::FollowUps {
@@ -12498,14 +13756,24 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
 
-        assert_eq!(*parker.paused.lock().unwrap(), vec!["m1".to_string()], "the rolled entry pauses");
+        assert_eq!(
+            *parker.paused.lock().unwrap(),
+            vec!["m1".to_string()],
+            "the rolled entry pauses"
+        );
         assert_eq!(r.v2_paused, vec![("a1".to_string(), "m1".to_string())]);
         assert_eq!(
-            r.v2_started.iter().map(|a| (a.entry.as_str(), &a.unit)).collect::<Vec<_>>(),
+            r.v2_started
+                .iter()
+                .map(|a| (a.entry.as_str(), &a.unit))
+                .collect::<Vec<_>>(),
             vec![("070", &Unit::Entry)],
             "the urgent task runs",
         );
-        assert_eq!(claimer.claims.lock().unwrap().last(), Some(&("070".to_string(), None)));
+        assert_eq!(
+            claimer.claims.lock().unwrap().last(),
+            Some(&("070".to_string(), None))
+        );
     }
 
     /// V18: a first claim failed and left its seed behind, then the stack moved
@@ -12525,7 +13793,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(r.v2_claim_failures.len(), 1, "{r:?}");
         let old = garden.main_tip();
         let seeded = std::fs::read_to_string(&stored).expect("the failed attempt seeded");
-        assert!(seeded.contains(&format!("create feat/m1 from {old}")), "{seeded}");
+        assert!(
+            seeded.contains(&format!("create feat/m1 from {old}")),
+            "{seeded}"
+        );
 
         let new = garden.advance_main();
         claimer.fail.store(false, Ordering::SeqCst);
@@ -12540,7 +13811,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let baton = std::fs::read_to_string(&stored).unwrap();
         assert_eq!(baton, seeded.replace(&old, &new), "only the line changes");
         let writes = backend.member_writes();
-        assert_eq!(writes.last().unwrap().1, baton, "the member boots from the rewritten baton");
+        assert_eq!(
+            writes.last().unwrap().1,
+            baton,
+            "the member boots from the rewritten baton"
+        );
     }
 
     /// Report 171: the entry's branch already exists with work on it. The first
@@ -12550,9 +13825,20 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn v2_a_first_claim_of_an_existing_branch_seeds_resume_not_create() {
         let garden = TestGarden::new("existing-branch");
         let base = garden.main_tip();
-        for args in [&["checkout", "-q", "-b", "feat/m1"][..], &["commit", "-q", "--allow-empty", "-m", "work"][..], &["checkout", "-q", "main"][..]] {
+        for args in [
+            &["checkout", "-q", "-b", "feat/m1"][..],
+            &["commit", "-q", "--allow-empty", "-m", "work"][..],
+            &["checkout", "-q", "main"][..],
+        ] {
             let ok = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .arg("-C")
                 .arg(&garden.repo)
                 .args(args)
@@ -12597,13 +13883,23 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(r.v2_claim_failures.len(), 1, "{r:?}");
         let f = &r.v2_claim_failures[0];
         assert!(f.reason.contains("m1"), "{}", f.reason);
-        assert!(f.reason.contains(&plain.display().to_string()), "{}", f.reason);
+        assert!(
+            f.reason.contains(&plain.display().to_string()),
+            "{}",
+            f.reason
+        );
         assert!(f.reason.contains("not a git repository"), "{}", f.reason);
-        assert!(claimer.bases.lock().unwrap().is_empty(), "nothing was claimed");
+        assert!(
+            claimer.bases.lock().unwrap().is_empty(),
+            "nothing was claimed"
+        );
         assert_eq!(backend.spawn_count(), 0);
 
         let r = loop_.tick(1);
-        assert!(r.v2_claim_failures.is_empty(), "backing off, not retried every tick: {r:?}");
+        assert!(
+            r.v2_claim_failures.is_empty(),
+            "backing off, not retried every tick: {r:?}"
+        );
     }
 
     /// V18: a restack has no branch, so its seed tells the session to create
@@ -12619,7 +13915,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         let r = loop_.tick(0);
         assert_eq!(r.v2_started.len(), 1, "{r:?}");
-        assert_eq!(*claimer.bases.lock().unwrap(), vec![None], "a restack records no base");
+        assert_eq!(
+            *claimer.bases.lock().unwrap(),
+            vec![None],
+            "a restack records no base"
+        );
         let baton = std::fs::read_to_string(garden.root.join("entries/072/baton.md")).unwrap();
         assert!(baton.contains("item: 072"), "{baton}");
         for gone in ["create ", "<branch>", "<base>", "# FIRST STEP"] {
@@ -12640,7 +13940,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             r
         };
         for (tag, entry, slice) in [
-            ("resume", milestone_row("m1", EntryStatus::Paused), SliceStatus::Queued),
+            (
+                "resume",
+                milestone_row("m1", EntryStatus::Paused),
+                SliceStatus::Queued,
+            ),
             ("active", unclaimed_active, SliceStatus::Active),
         ] {
             let garden = TestGarden::new(&format!("keep-base-{tag}"));
@@ -12675,10 +13979,16 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         };
         let task = |status| row("071", EntryKind::Task, Lane::Normal, status);
         let started = |r: &TickReport| {
-            r.v2_started.iter().map(|a| a.entry.clone()).collect::<Vec<_>>()
+            r.v2_started
+                .iter()
+                .map(|a| a.entry.clone())
+                .collect::<Vec<_>>()
         };
         let garden = TestGarden::new("restack-waits");
-        garden.queue(vec![task(EntryStatus::Queued), milestone_row("m2", EntryStatus::Queued)]);
+        garden.queue(vec![
+            task(EntryStatus::Queued),
+            milestone_row("m2", EntryStatus::Queued),
+        ]);
         garden.slices("m2", &[("001", SliceStatus::Queued, 0)]);
         let (mut loop_, d, backend, claimer, parker, _keeper) =
             make_handshake(vec![opencode_member("a1"), opencode_member("a2")], &garden);
@@ -12692,7 +14002,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             milestone_row("m2", EntryStatus::Queued),
         ]);
         let r = loop_.tick(1);
-        assert!(r.v2_started.is_empty(), "a2 stays free, a1 holds the child: {r:?}");
+        assert!(
+            r.v2_started.is_empty(),
+            "a2 stays free, a1 holds the child: {r:?}"
+        );
 
         // A re-roll is not a hand-off: the child keeps going, unpaused.
         let reply = verb_call(
@@ -12708,7 +14021,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(2);
         assert_eq!(started(&r), vec!["071".to_string()], "{r:?}");
-        assert!(parker.paused.lock().unwrap().is_empty(), "the restack preempts nothing");
+        assert!(
+            parker.paused.lock().unwrap().is_empty(),
+            "the restack preempts nothing"
+        );
 
         // The child hands off, and the restack takes the repo.
         let reply = verb_call(
@@ -12722,14 +14038,24 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }),
         );
         assert_eq!(reply.state, MEMBER_VERB_OK, "{reply:?}");
-        garden.queue(vec![restack(EntryStatus::Queued), milestone_row("m2", EntryStatus::Queued)]);
+        garden.queue(vec![
+            restack(EntryStatus::Queued),
+            milestone_row("m2", EntryStatus::Queued),
+        ]);
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(3);
-        assert_eq!(started(&r), vec!["072".to_string()], "the restack, and only it: {r:?}");
+        assert_eq!(
+            started(&r),
+            vec!["072".to_string()],
+            "the restack, and only it: {r:?}"
+        );
         let holder = r.v2_started[0].agent.clone();
 
         // While it runs, the other member is free and m2 still waits.
-        garden.queue(vec![restack(EntryStatus::Active), milestone_row("m2", EntryStatus::Queued)]);
+        garden.queue(vec![
+            restack(EntryStatus::Active),
+            milestone_row("m2", EntryStatus::Queued),
+        ]);
         let r = loop_.tick(4);
         assert!(r.v2_started.is_empty(), "{r:?}");
 
@@ -12751,7 +14077,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(started(&r), vec!["m2".to_string()], "{r:?}");
         let claims = claimer.claims.lock().unwrap();
         assert_eq!(
-            claims.iter().map(|(entry, _)| entry.as_str()).collect::<Vec<_>>(),
+            claims
+                .iter()
+                .map(|(entry, _)| entry.as_str())
+                .collect::<Vec<_>>(),
             vec!["071", "071", "072", "m2"],
             "one claim each, in order",
         );
@@ -12760,7 +14089,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// `git` in the garden's repo, asserting it worked; returns its stdout.
     fn garden_git(garden: &TestGarden, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .arg("-C")
             .arg(&garden.repo)
             .args(args)
@@ -12802,7 +14138,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// What a restack session does to [`stale_garden_stack`]'s branches.
     fn restack_garden_stack(garden: &TestGarden, one_tip: &str) {
         garden_git(garden, &["rebase", "-q", "main", "feat/one"]);
-        garden_git(garden, &["rebase", "-q", "--onto", "feat/one", one_tip, "feat/two"]);
+        garden_git(
+            garden,
+            &["rebase", "-q", "--onto", "feat/one", one_tip, "feat/two"],
+        );
         garden_git(garden, &["checkout", "-q", "main"]);
     }
 
@@ -12838,14 +14177,22 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let rec = spy_re_recorder(&mut loop_);
 
         loop_.tick(0);
-        assert_eq!(*enq.enqueued.lock().unwrap(), vec![("softfig".to_string(), 2)]);
+        assert_eq!(
+            *enq.enqueued.lock().unwrap(),
+            vec![("softfig".to_string(), 2)]
+        );
 
         // The session restacks and completes: its row is archived, still due.
         // A queued entry is claimed in the same tick the re-record runs in.
         restack_garden_stack(&garden, &one_tip);
         archive_restack(&garden, "072", true);
         let mut with_three = rows.clone();
-        with_three.push(row("three", EntryKind::Task, Lane::Normal, EntryStatus::Queued));
+        with_three.push(row(
+            "three",
+            EntryKind::Task,
+            Lane::Normal,
+            EntryStatus::Queued,
+        ));
         garden.queue(with_three);
         let r = loop_.tick(1);
         assert_eq!(r.v2_started.len(), 1, "the claim scan ran this tick: {r:?}");
@@ -12854,7 +14201,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let one = garden_git(&garden, &["rev-parse", "feat/one"]);
         assert_eq!(
             *rec.recorded.lock().unwrap(),
-            vec![("one".to_string(), main.clone()), ("two".to_string(), one.clone())],
+            vec![
+                ("one".to_string(), main.clone()),
+                ("two".to_string(), one.clone())
+            ],
         );
         assert_eq!(*rec.settled.lock().unwrap(), vec!["072".to_string()]);
 
@@ -12866,7 +14216,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         archive_restack(&garden, "072", false);
         loop_.tick(2);
         loop_.tick(3);
-        assert_eq!(enq.enqueued.lock().unwrap().len(), 1, "no spurious follow-up");
+        assert_eq!(
+            enq.enqueued.lock().unwrap().len(),
+            1,
+            "no spurious follow-up"
+        );
         assert_eq!(rec.settled.lock().unwrap().len(), 1, "one re-record");
     }
 
@@ -12880,8 +14234,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         garden.queue(rows);
         archive_restack(&garden, "072", true);
 
-        let (mut loop_, _d, _backend, _claimer, _parker, _keeper) =
-            make_handshake(vec![], &garden);
+        let (mut loop_, _d, _backend, _claimer, _parker, _keeper) = make_handshake(vec![], &garden);
         let rec = spy_re_recorder(&mut loop_);
         loop_.tick(0);
 
@@ -12930,7 +14283,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         loop_.tick(1);
         loop_.tick(2);
-        assert!(rec.recorded.lock().unwrap().is_empty(), "deferred is not done");
+        assert!(
+            rec.recorded.lock().unwrap().is_empty(),
+            "deferred is not done"
+        );
 
         // The human's `done` archives the row, and that is what triggers it.
         garden.queue(rows.clone());
@@ -12952,7 +14308,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         loop_.v2.as_mut().unwrap().restacker = Box::new(Arc::clone(&enq));
         let r = loop_.tick(0);
         assert_eq!(r.v2_started.len(), 1, "{r:?}");
-        assert!(enq.enqueued.lock().unwrap().is_empty(), "nothing is stale at boot");
+        assert!(
+            enq.enqueued.lock().unwrap().is_empty(),
+            "nothing is stale at boot"
+        );
 
         // The stack goes stale while 071 runs, and only its handoff can see it.
         let (rows, _) = stale_garden_stack(&garden);
@@ -12986,7 +14345,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         loop_.tick(1);
 
-        assert_eq!(*enq.enqueued.lock().unwrap(), vec![("softfig".to_string(), 2)]);
+        assert_eq!(
+            *enq.enqueued.lock().unwrap(),
+            vec![("softfig".to_string(), 2)]
+        );
     }
 
     /// The boot scan has passed and no entry has handed off, so only the claim
@@ -13001,16 +14363,27 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         loop_.v2.as_mut().unwrap().restacker = Box::new(Arc::clone(&enq));
         let r = loop_.tick(0);
         assert!(r.v2_started.is_empty(), "{r:?}");
-        assert!(enq.enqueued.lock().unwrap().is_empty(), "the boot scan found nothing");
+        assert!(
+            enq.enqueued.lock().unwrap().is_empty(),
+            "the boot scan found nothing"
+        );
 
         let (rows, _) = stale_garden_stack(&garden);
-        let mut list = vec![row("071", EntryKind::Task, Lane::Normal, EntryStatus::Queued)];
+        let mut list = vec![row(
+            "071",
+            EntryKind::Task,
+            Lane::Normal,
+            EntryStatus::Queued,
+        )];
         list.extend(rows);
         garden.queue(list);
         let r = loop_.tick(1);
 
         assert_eq!(r.v2_started.len(), 1, "{r:?}");
-        assert_eq!(*enq.enqueued.lock().unwrap(), vec![("softfig".to_string(), 2)]);
+        assert_eq!(
+            *enq.enqueued.lock().unwrap(),
+            vec![("softfig".to_string(), 2)]
+        );
     }
 
     /// A live restack row holds a due re-record back: a drop's child keeps a base
@@ -13020,18 +14393,25 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let garden = TestGarden::new("re-record-waits");
         let (rows, one_tip) = stale_garden_stack(&garden);
         restack_garden_stack(&garden, &one_tip);
-        let mut restack = row("073", EntryKind::Restack, Lane::Urgent, EntryStatus::Blocked);
+        let mut restack = row(
+            "073",
+            EntryKind::Restack,
+            Lane::Urgent,
+            EntryStatus::Blocked,
+        );
         restack.branch = String::new();
         let mut list = vec![restack];
         list.extend(rows.clone());
         garden.queue(list);
         archive_restack(&garden, "072", true);
-        let (mut loop_, _d, _backend, _claimer, _parker, _keeper) =
-            make_handshake(vec![], &garden);
+        let (mut loop_, _d, _backend, _claimer, _parker, _keeper) = make_handshake(vec![], &garden);
         let rec = spy_re_recorder(&mut loop_);
 
         loop_.tick(0);
-        assert!(rec.settled.lock().unwrap().is_empty(), "the live row holds it back");
+        assert!(
+            rec.settled.lock().unwrap().is_empty(),
+            "the live row holds it back"
+        );
         assert!(rec.recorded.lock().unwrap().is_empty());
 
         garden.queue(rows);
@@ -13051,8 +14431,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         garden_commit(&garden, "urgent-two.txt");
         garden.queue(rows);
         archive_restack(&garden, "072", true);
-        let (mut loop_, _d, _backend, _claimer, _parker, _keeper) =
-            make_handshake(vec![], &garden);
+        let (mut loop_, _d, _backend, _claimer, _parker, _keeper) = make_handshake(vec![], &garden);
         let enq = Arc::new(FakeV2RestackEnqueuer::default());
         loop_.v2.as_mut().unwrap().restacker = Box::new(Arc::clone(&enq));
         let rec = spy_re_recorder(&mut loop_);
@@ -13061,7 +14440,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         // `feat/one` isn't on the new `main`, so only `feat/two` re-records.
         let one = garden_git(&garden, &["rev-parse", "feat/one"]);
-        assert_eq!(*rec.recorded.lock().unwrap(), vec![("two".to_string(), one.clone())]);
+        assert_eq!(
+            *rec.recorded.lock().unwrap(),
+            vec![("two".to_string(), one.clone())]
+        );
         let stacks = enq.stacks.lock().unwrap();
         assert_eq!(stacks.len(), 1, "{stacks:?}");
         let two = stacks[0].iter().find(|b| b.branch == "feat/two").unwrap();
@@ -13098,15 +14480,29 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
         assert!(r.v2_paused.is_empty(), "the pause did not land: {r:?}");
-        let starts: Vec<(&str, &str)> =
-            r.v2_started.iter().map(|a| (a.agent.as_str(), a.entry.as_str())).collect();
-        assert_eq!(starts, vec![("a1", "070")], "a1 takes the urgent task; a2 can't take m1");
+        let starts: Vec<(&str, &str)> = r
+            .v2_started
+            .iter()
+            .map(|a| (a.agent.as_str(), a.entry.as_str()))
+            .collect();
+        assert_eq!(
+            starts,
+            vec![("a1", "070")],
+            "a1 takes the urgent task; a2 can't take m1"
+        );
 
         let r = loop_.tick(2);
-        assert!(r.v2_started.is_empty(), "m1 is still held for the pending pause: {r:?}");
+        assert!(
+            r.v2_started.is_empty(),
+            "m1 is still held for the pending pause: {r:?}"
+        );
         parker.fail_pause.store(false, Ordering::SeqCst);
         loop_.tick(3);
-        assert_eq!(*parker.paused.lock().unwrap(), vec!["m1".to_string()], "the retry lands");
+        assert_eq!(
+            *parker.paused.lock().unwrap(),
+            vec!["m1".to_string()],
+            "the retry lands"
+        );
         // keeperd's pause, as the files show it: any member may resume it now.
         garden.queue(vec![
             row("070", EntryKind::Task, Lane::Urgent, EntryStatus::Active),
@@ -13114,7 +14510,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         ]);
         let r = loop_.tick(4);
         assert_eq!(
-            r.v2_started.iter().map(|a| (a.agent.as_str(), a.entry.as_str())).collect::<Vec<_>>(),
+            r.v2_started
+                .iter()
+                .map(|a| (a.agent.as_str(), a.entry.as_str()))
+                .collect::<Vec<_>>(),
             vec![("a2", "m1")],
         );
     }
@@ -13137,7 +14536,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             make_handshake(vec![opencode_member("a1"), claude_member], &garden);
         let r = loop_.tick(0);
         assert_eq!(
-            r.v2_started.iter().map(|a| a.agent.as_str()).collect::<Vec<_>>(),
+            r.v2_started
+                .iter()
+                .map(|a| a.agent.as_str())
+                .collect::<Vec<_>>(),
             vec!["a1"],
             "a1 (first in the roster) runs the slice on flash; b1 waits",
         );
@@ -13157,8 +14559,15 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(reply.state, MEMBER_VERB_OK, "{reply:?}");
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
-        assert_eq!(*parker.paused.lock().unwrap(), vec!["m1".to_string()], "paused on the mismatch");
-        assert!(r.v2_started.is_empty(), "a1 can't run claude and nothing else is open: {r:?}");
+        assert_eq!(
+            *parker.paused.lock().unwrap(),
+            vec!["m1".to_string()],
+            "paused on the mismatch"
+        );
+        assert!(
+            r.v2_started.is_empty(),
+            "a1 can't run claude and nothing else is open: {r:?}"
+        );
         assert!(
             r.held_fresh.iter().any(|h| h.agent == "a1"),
             "a1 idles: {:?}",
@@ -13215,7 +14624,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         garden.queue(vec![milestone_row("m1", EntryStatus::Blocked)]);
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
-        assert_eq!(r.v2_handoffs[0].alert.as_deref(), Some("m1 (human: which license?)"));
+        assert_eq!(
+            r.v2_handoffs[0].alert.as_deref(),
+            Some("m1 (human: which license?)")
+        );
         assert!(r.v2_started.is_empty() && r.v2_paused.is_empty(), "{r:?}");
         assert!(parker.paused.lock().unwrap().is_empty());
     }
@@ -13232,13 +14644,25 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         use SliceKind::{Slice as S, Sub};
         let garden = TestGarden::new("sub-milestone");
         garden.queue(vec![milestone_row("m1", EntryStatus::Queued)]);
-        garden.slices("m1", &[("001", SliceStatus::Queued, 0), ("002", SliceStatus::Queued, 0)]);
+        garden.slices(
+            "m1",
+            &[
+                ("001", SliceStatus::Queued, 0),
+                ("002", SliceStatus::Queued, 0),
+            ],
+        );
         let (mut loop_, d, backend, claimer, parker, keeper) =
             make_handshake(vec![opencode_member("a1")], &garden);
         loop_.tick(0);
         garden.queue(vec![milestone_row("m1", EntryStatus::Active)]);
         // Slice 001 has spent the cap.
-        garden.slices("m1", &[("001", SliceStatus::Active, 5), ("002", SliceStatus::Queued, 0)]);
+        garden.slices(
+            "m1",
+            &[
+                ("001", SliceStatus::Active, 5),
+                ("002", SliceStatus::Queued, 0),
+            ],
+        );
 
         let reply = verb_call(
             &d,
@@ -13250,9 +14674,20 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }),
         );
         assert_eq!(reply.code, Some(RefusalCode::CapReached), "{reply:?}");
-        assert!(reply.message.unwrap().contains("growlight_add_sub_milestone"));
-        assert!(keeper.ops.lock().unwrap().is_empty(), "a refusal writes nothing");
-        assert!(d.v2_assignment("a1").is_some(), "and the session keeps its work");
+        assert!(
+            reply
+                .message
+                .unwrap()
+                .contains("growlight_add_sub_milestone")
+        );
+        assert!(
+            keeper.ops.lock().unwrap().is_empty(),
+            "a refusal writes nothing"
+        );
+        assert!(
+            d.v2_assignment("a1").is_some(),
+            "and the session keeps its work"
+        );
 
         let baton = handoff_baton("m1", "IN_PROGRESS", "start the sub");
         let reply = verb_call(
@@ -13269,7 +14704,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }),
         );
         assert_eq!(reply.state, MEMBER_VERB_OK, "{reply:?}");
-        assert_eq!(reply.next, Some(NextUnit { entry: "m1/rest".into(), unit: "001".into() }));
+        assert_eq!(
+            reply.next,
+            Some(NextUnit {
+                entry: "m1/rest".into(),
+                unit: "001".into()
+            })
+        );
         let ops = keeper.ops.lock().unwrap().clone();
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert!(
@@ -13283,18 +14724,41 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "{ops:?}"
         );
         // keeperd's commit, as the files show it.
-        garden.tree("m1", &[(S, "001", SliceStatus::Split, 5), (Sub, "rest", SliceStatus::Queued, 0), (S, "002", SliceStatus::Queued, 0)]);
+        garden.tree(
+            "m1",
+            &[
+                (S, "001", SliceStatus::Split, 5),
+                (Sub, "rest", SliceStatus::Queued, 0),
+                (S, "002", SliceStatus::Queued, 0),
+            ],
+        );
         garden.slices("m1/rest", &[("001", SliceStatus::Queued, 0)]);
 
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(1);
         assert_eq!(
-            r.v2_started.iter().map(|a| (a.entry.as_str(), &a.unit)).collect::<Vec<_>>(),
-            vec![("m1", &Unit::Slice { milestone: "m1/rest".into(), slice: "001".into() })],
+            r.v2_started
+                .iter()
+                .map(|a| (a.entry.as_str(), &a.unit))
+                .collect::<Vec<_>>(),
+            vec![(
+                "m1",
+                &Unit::Slice {
+                    milestone: "m1/rest".into(),
+                    slice: "001".into()
+                }
+            )],
             "the sub runs next",
         );
-        assert_eq!(claimer.claims.lock().unwrap().last(), Some(&("m1/rest".to_string(), Some("001".to_string()))));
-        assert_eq!(backend.member_writes().last(), Some(&("a1".to_string(), baton)), "the sub shares the entry's baton");
+        assert_eq!(
+            claimer.claims.lock().unwrap().last(),
+            Some(&("m1/rest".to_string(), Some("001".to_string())))
+        );
+        assert_eq!(
+            backend.member_writes().last(),
+            Some(&("a1".to_string(), baton)),
+            "the sub shares the entry's baton"
+        );
 
         // The sub's slice completes: its close-out is next.
         garden.slices("m1/rest", &[("001", SliceStatus::Active, 0)]);
@@ -13304,11 +14768,22 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             gop::GROWLIGHT_COMPLETE_SLICE,
             serde_json::json!({ "summary": "finished", "baton": handoff_baton("m1", "IN_PROGRESS", "close the sub") }),
         );
-        assert_eq!(reply.next, Some(NextUnit { entry: "m1/rest".into(), unit: "close-out".into() }));
+        assert_eq!(
+            reply.next,
+            Some(NextUnit {
+                entry: "m1/rest".into(),
+                unit: "close-out".into()
+            })
+        );
         garden.slices("m1/rest", &[("001", SliceStatus::Done, 0)]);
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(2);
-        assert_eq!(r.v2_started[0].unit, Unit::CloseOut { milestone: "m1/rest".into() });
+        assert_eq!(
+            r.v2_started[0].unit,
+            Unit::CloseOut {
+                milestone: "m1/rest".into()
+            }
+        );
 
         // The sub's close-out completes the sub; the entry runs on.
         keeper.ops.lock().unwrap().clear();
@@ -13323,7 +14798,13 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }),
         );
         assert_eq!(reply.state, MEMBER_VERB_OK, "{reply:?}");
-        assert_eq!(reply.next, Some(NextUnit { entry: "m1".into(), unit: "002".into() }));
+        assert_eq!(
+            reply.next,
+            Some(NextUnit {
+                entry: "m1".into(),
+                unit: "002".into()
+            })
+        );
         assert_eq!(
             keeper.ops.lock().unwrap().last(),
             Some(&KeeperOp::SetStatus {
@@ -13333,14 +14814,33 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             }),
             "the sub's item closes; nothing archives the entry",
         );
-        garden.tree("m1", &[(S, "001", SliceStatus::Split, 5), (Sub, "rest", SliceStatus::Done, 0), (S, "002", SliceStatus::Queued, 0)]);
+        garden.tree(
+            "m1",
+            &[
+                (S, "001", SliceStatus::Split, 5),
+                (Sub, "rest", SliceStatus::Done, 0),
+                (S, "002", SliceStatus::Queued, 0),
+            ],
+        );
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         let r = loop_.tick(3);
         assert_eq!(
-            r.v2_started.iter().map(|a| (a.entry.as_str(), &a.unit)).collect::<Vec<_>>(),
-            vec![("m1", &Unit::Slice { milestone: "m1".into(), slice: "002".into() })],
+            r.v2_started
+                .iter()
+                .map(|a| (a.entry.as_str(), &a.unit))
+                .collect::<Vec<_>>(),
+            vec![(
+                "m1",
+                &Unit::Slice {
+                    milestone: "m1".into(),
+                    slice: "002".into()
+                }
+            )],
         );
-        assert!(parker.paused.lock().unwrap().is_empty(), "the member never left its entry");
+        assert!(
+            parker.paused.lock().unwrap().is_empty(),
+            "the member never left its entry"
+        );
     }
 
     // ------------------------------------------------------------------
@@ -13398,10 +14898,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn a_on_slot1_rejected_leaves_d_pool_slot1_slot2_admitted_on_slot2() {
         let (mut loop_, _d, backend, _probe) = make(
             vec![member("a1", "qa"), member("d1", "qd")],
-            vec![
-                q("qa", &[("pa", "queued")]),
-                q("qd", &[("pd", "queued")]),
-            ],
+            vec![q("qa", &[("pa", "queued")]), q("qd", &[("pd", "queued")])],
             Policy::default(),
         );
         // a1 is unpooled on slot1; d1 is pooled on [slot1, slot2].
@@ -13509,7 +15006,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             alerts.push(ev);
         }
         assert!(
-            alerts.iter().all(|a| !format!("{a:?}").contains("AgentCrashed")),
+            alerts
+                .iter()
+                .all(|a| !format!("{a:?}").contains("AgentCrashed")),
             "no `AgentCrashed` page for a rate-held member (B3/S4): {alerts:?}",
         );
     }
@@ -13562,12 +15061,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         // F1 — the re-roll surfaces as `HeldForSlot`, never `SpawnFailed`.
         assert!(
-            r1.rerolls
-                .iter()
-                .any(|o| matches!(o, RerollOutcome::HeldForSlot { agent, slots, until }
+            r1.rerolls.iter().any(
+                |o| matches!(o, RerollOutcome::HeldForSlot { agent, slots, until }
                     if agent == "a1"
                         && slots == &vec!["slot2".to_string()]
-                        && *until == Some(50_000))),
+                        && *until == Some(50_000))
+            ),
             "the re-roll's Stall surfaces as HeldForSlot: {:?}",
             r1.rerolls,
         );
@@ -13586,7 +15085,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             alerts.push(ev);
         }
         assert!(
-            alerts.iter().all(|a| !format!("{a:?}").contains("AgentCrashed")),
+            alerts
+                .iter()
+                .all(|a| !format!("{a:?}").contains("AgentCrashed")),
             "no `AgentCrashed` page for a pool-stall re-roll (slice 009 F1): {alerts:?}",
         );
 
@@ -13634,7 +15135,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ts: 0.0,
             profile: None,
         }
-        .write_atomic(&crate::profile_budget::profile_budget_path(tmp.path(), "slot1"))
+        .write_atomic(&crate::profile_budget::profile_budget_path(
+            tmp.path(),
+            "slot1",
+        ))
         .unwrap();
 
         let (mut loop_, _d, backend, probe) = make(
@@ -13684,7 +15188,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ts: 0.0,
             profile: None,
         }
-        .write_atomic(&crate::profile_budget::profile_budget_path(tmp.path(), "slot1"))
+        .write_atomic(&crate::profile_budget::profile_budget_path(
+            tmp.path(),
+            "slot1",
+        ))
         .unwrap();
 
         let (mut loop_, _d, backend, probe) = make(
@@ -13710,8 +15217,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         // the hold check lands first.
         assert!(backend.spawns().is_empty(), "no spawn on a held slot");
         assert!(
-            !r.held_starts.iter().any(|h| matches!(h.outcome, StartOutcome::Hold { .. })
-                || matches!(h.outcome, StartOutcome::SpawnFailed { .. })),
+            !r.held_starts
+                .iter()
+                .any(|h| matches!(h.outcome, StartOutcome::Hold { .. })
+                    || matches!(h.outcome, StartOutcome::SpawnFailed { .. })),
             "no Hold/SpawnFailed in held_starts — the hold short-circuit ran first: {:?}",
             r.held_starts,
         );
@@ -13720,7 +15229,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         while let Ok(ev) = probe.alerts.try_recv() {
             alerts.push(ev);
         }
-        assert!(alerts.is_empty(), "quiet seeded hold emits no alerts: {alerts:?}");
+        assert!(
+            alerts.is_empty(),
+            "quiet seeded hold emits no alerts: {alerts:?}"
+        );
     }
 
     /// Slice 002 M-B part 1 — a live-updated per-slot file reaches admission
@@ -13762,7 +15274,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ts: 0.0,
             profile: None,
         }
-        .write_atomic(&crate::profile_budget::profile_budget_path(tmp.path(), "slot1"))
+        .write_atomic(&crate::profile_budget::profile_budget_path(
+            tmp.path(),
+            "slot1",
+        ))
         .unwrap();
 
         // Mark a1 Down so step 3 would try to re-roll it (the fresh-start
@@ -13791,7 +15306,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             alerts.push(ev);
         }
         assert!(
-            alerts.iter().all(|a| !format!("{a:?}").contains("AgentCrashed")),
+            alerts
+                .iter()
+                .all(|a| !format!("{a:?}").contains("AgentCrashed")),
             "live-write hold is quiet, no AgentCrashed: {alerts:?}",
         );
     }
@@ -13819,7 +15336,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             ts: 0.0,
             profile: None,
         }
-        .write_atomic(&crate::profile_budget::profile_budget_path(tmp.path(), "slot1"))
+        .write_atomic(&crate::profile_budget::profile_budget_path(
+            tmp.path(),
+            "slot1",
+        ))
         .unwrap();
 
         // Seed the hold map directly through the public verb (also exercised
@@ -13859,10 +15379,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn no_pools_anywhere_equals_the_old_global_hold() {
         let (mut loop_, _d, backend, _probe) = make(
             vec![member("a1", "qa"), member("b1", "qb")],
-            vec![
-                q("qa", &[("pa", "queued")]),
-                q("qb", &[("pb", "queued")]),
-            ],
+            vec![q("qa", &[("pa", "queued")]), q("qb", &[("pb", "queued")])],
             Policy::default(),
         );
         // Deliberately NO `with_profile_resolver` — every member reads
@@ -13931,10 +15448,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn a_warning_on_slot1_admits_d_pool_rolling_on_slot2() {
         let (mut loop_, _d, backend, _probe) = make(
             vec![member("a1", "qa"), member("d1", "qd")],
-            vec![
-                q("qa", &[("pa", "queued")]),
-                q("qd", &[("pd", "queued")]),
-            ],
+            vec![q("qa", &[("pa", "queued")]), q("qd", &[("pd", "queued")])],
             Policy::default(),
         );
         loop_ = loop_.with_profile_resolver(Box::new(ScriptedResolver::new(&[
@@ -14047,7 +15561,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// loop would. Different from `claude_member_with`, which only sets the
     /// roster side (useful for v2 picks that resolve freshly each tick).
     fn claude_member_prod(id: &str, model: Option<&str>, effort: Option<&str>) -> FleetMember {
-        let base = AgentSpec::new(id, format!("/cfg/{id}/loop.json"), format!("/cfg/{id}/mcp.json"));
+        let base = AgentSpec::new(
+            id,
+            format!("/cfg/{id}/loop.json"),
+            format!("/cfg/{id}/mcp.json"),
+        );
         let spec = if model.is_some() || effort.is_some() {
             base.with_model(ModelChoice::claude_on(
                 model.map(str::to_string),
@@ -14118,7 +15636,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(
             loop_.supervisor.refused_model("c1"),
-            Some(&ModelChoice::claude_on(Some("claude-bogus-9-9".into()), None)),
+            Some(&ModelChoice::claude_on(
+                Some("claude-bogus-9-9".into()),
+                None
+            )),
             "the latch records the exact choice the backend refused",
         );
         assert_eq!(
@@ -14172,7 +15693,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "an idle reconcile does NOT spuriously un-park",
         );
         assert!(
-            !r2.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r2.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "the still-parked member is not re-rolled either",
         );
 
@@ -14212,7 +15735,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "no new claim: p1 stays blocked, and nothing else is queued",
         );
         assert!(
-            !r3.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r3.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "slice 008 invariant: the un-park tick's rerolls never contain the released agent",
         );
     }
@@ -14276,7 +15801,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "no new claim: p1 stays blocked, and nothing else is queued",
         );
         assert!(
-            !r2.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r2.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "slice 008 invariant: the un-park tick's rerolls never contain the released agent",
         );
     }
@@ -14322,10 +15849,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     #[test]
     fn v2_model_refused_parks_entry_latches_v2_and_stable_tick_keeps_the_park() {
         // A unique entries dir per test — a sibling slice-006 pattern.
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-slice005-stable-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-slice005-stable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
@@ -14389,7 +15914,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(
             loop_.supervisor.refused_model("c1"),
-            Some(&ModelChoice::claude_on(Some("claude-bogus-9-9".into()), None)),
+            Some(&ModelChoice::claude_on(
+                Some("claude-bogus-9-9".into()),
+                None
+            )),
             "the latch records the exact choice the backend refused",
         );
         assert_eq!(
@@ -14451,12 +15979,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -14507,11 +16030,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "the v2 latch is dropped alongside the park clear",
         );
         assert!(
-            !r2.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r2.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "slice 008 invariant: no stale-baton re-roll on the un-park tick",
         );
         let claims_after: Vec<_> = claimer.claims.lock().unwrap().clone();
-        assert_eq!(claims_before.len(), 1, "preamble: one claim recorded at tick 0");
+        assert_eq!(
+            claims_before.len(),
+            1,
+            "preamble: one claim recorded at tick 0"
+        );
         assert_eq!(
             claims_after.len(),
             2,
@@ -14546,19 +16075,12 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// a config change produces); the reconcile reads it fresh each tick.
     #[test]
     fn v2_roster_model_edit_unparks_the_member_on_next_tick() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-slice005-roster-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-slice005-roster-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -14603,11 +16125,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "the v2 latch is dropped alongside the park clear",
         );
         assert!(
-            !r2.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r2.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "slice 008 invariant: no stale-baton re-roll on the un-park tick",
         );
         let claims_after: Vec<_> = claimer.claims.lock().unwrap().clone();
-        assert_eq!(claims_before.len(), 1, "preamble: one claim recorded at tick 0");
+        assert_eq!(
+            claims_before.len(),
+            1,
+            "preamble: one claim recorded at tick 0"
+        );
         assert_eq!(
             claims_after.len(),
             2,
@@ -14649,12 +16177,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -14717,12 +16240,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -14776,10 +16294,8 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// park's reconcile and the v2 scheduling pass.
     #[test]
     fn v2_mode_a_tick_with_a_v2_park_reads_the_source_once() {
-        let entries_dir = std::env::temp_dir().join(format!(
-            "v2-entries-f7-one-read-{}",
-            std::process::id()
-        ));
+        let entries_dir =
+            std::env::temp_dir().join(format!("v2-entries-f7-one-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&entries_dir);
         let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
@@ -14818,12 +16334,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -14881,8 +16392,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     /// whatever the roster resolved to. The keep-park twin is
     /// `v2_model_refused_snapshot_absent_keeps_the_park_when_member_default_is_the_refusal`.
     #[test]
-    fn v2_model_refused_snapshot_fail_falls_through_to_member_default_and_unparks_when_different()
-    {
+    fn v2_model_refused_snapshot_fail_falls_through_to_member_default_and_unparks_when_different() {
         let entries_dir = std::env::temp_dir().join(format!(
             "v2-entries-slice007-snapshot-fail-fallthrough-{}",
             std::process::id()
@@ -14890,12 +16400,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -14949,7 +16454,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "no second ModelRefused alert on the un-park tick",
         );
         assert!(
-            !r2.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r2.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "slice 008 invariant: no stale-baton re-roll on the un-park tick",
         );
         assert!(
@@ -15018,12 +16525,7 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let _ = std::fs::remove_dir_all(&entries_dir);
         let claimer = Arc::new(FakeV2Claimer::default());
         let parker = Arc::new(FakeV2Parker::default());
-        let source = FakeV2Source::with(v2_milestone(
-            "m1",
-            EntryStatus::Queued,
-            "001",
-            None,
-        ));
+        let source = FakeV2Source::with(v2_milestone("m1", EntryStatus::Queued, "001", None));
         let (mut loop_, _d, backend, _probe) = make_v2(
             vec![claude_member_v2_prod("c1", Some("claude-bogus-9-9"), None)],
             source.clone(),
@@ -15070,11 +16572,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             "no second ModelRefused alert on the un-park tick",
         );
         assert!(
-            !r2.rerolls.iter().any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
+            !r2.rerolls
+                .iter()
+                .any(|o| matches!(o, RerollOutcome::Rerolled { agent } if agent == "c1")),
             "slice 008 invariant: no stale-baton re-roll on the un-park tick",
         );
         let claims_after: Vec<_> = claimer.claims.lock().unwrap().clone();
-        assert_eq!(claims_before.len(), 1, "preamble: one claim recorded at tick 0 on m1");
+        assert_eq!(
+            claims_before.len(),
+            1,
+            "preamble: one claim recorded at tick 0 on m1"
+        );
         assert_eq!(
             claims_after.len(),
             2,
@@ -15261,7 +16769,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         );
         assert_eq!(
             backend.spawned_specs().last().and_then(|s| s.model.clone()),
-            Some(ModelChoice::claude_on(Some("claude-bogus-9-9".into()), None)),
+            Some(ModelChoice::claude_on(
+                Some("claude-bogus-9-9".into()),
+                None
+            )),
             "the fresh spawn still carries the refused model — nothing resolved it",
         );
         // No second alert on this tick: the scripted stream error is
@@ -15303,9 +16814,17 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
     fn make_scheduled(
         rows: &[(&str, &str)],
         body: &str,
-    ) -> (DriveLoop, Arc<FakeFleet>, Arc<FakeClaimer>, Arc<FixedQueues>) {
-        let (loop_, d, backend, claimer, queues, _probe) =
-            make_claiming(vec![member("a1", "qa")], vec![q("qa", rows)], Policy::default());
+    ) -> (
+        DriveLoop,
+        Arc<FakeFleet>,
+        Arc<FakeClaimer>,
+        Arc<FixedQueues>,
+    ) {
+        let (loop_, d, backend, claimer, queues, _probe) = make_claiming(
+            vec![member("a1", "qa")],
+            vec![q("qa", rows)],
+            Policy::default(),
+        );
         set_schedule(&d, body);
         let loop_ = loop_.with_zone(Box::new(FixedZone(Ok(softfig_ipc::tz::Zone::utc()))));
         (loop_, backend, claimer, queues)
@@ -15320,13 +16839,22 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r0 = loop_.tick(0);
         assert!(backend.spawns().is_empty(), "closed: no fresh start");
         assert!(claimer.claims().is_empty(), "closed: no claim");
-        assert_eq!(r0.schedule_held, vec![("a1".to_string(), HoldReason::OutsideWindow)]);
-        assert_eq!(r0.schedule_edge.as_deref(), Some("schedule: closed (no window open)"));
+        assert_eq!(
+            r0.schedule_held,
+            vec![("a1".to_string(), HoldReason::OutsideWindow)]
+        );
+        assert_eq!(
+            r0.schedule_edge.as_deref(),
+            Some("schedule: closed (no window open)")
+        );
         // `tasks` defaults on (the interim table's meaning), so a1 looked for a
         // due timed item and found none — narrated as the schedule, not as an
         // empty queue.
         assert_eq!(r0.held_fresh.len(), 1);
-        assert_eq!(r0.held_fresh[0].reason, "outside the schedule window (no due timed item)");
+        assert_eq!(
+            r0.held_fresh[0].reason,
+            "outside the schedule window (no due timed item)"
+        );
 
         let r1 = loop_.tick(1);
         assert_eq!(r1.schedule_edge, None, "one line per edge, not per tick");
@@ -15337,7 +16865,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(backend.spawns(), vec!["a1"]);
         assert_eq!(claimer.claims(), vec![("qa".to_string(), "p1".to_string())]);
         assert!(r.schedule_held.is_empty());
-        assert_eq!(r.schedule_edge.as_deref(), Some("schedule: window daily 10:00-12:00 opened"));
+        assert_eq!(
+            r.schedule_edge.as_deref(),
+            Some("schedule: window daily 10:00-12:00 opened")
+        );
     }
 
     #[test]
@@ -15345,16 +16876,25 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let (mut loop_, _backend, _claimer, _q) = make_scheduled(&[], WINDOW);
         assert_eq!(loop_.tick(OPEN + 60).schedule_held, vec![]);
         let r = loop_.tick(CLOSE + 1200);
-        assert_eq!(r.schedule_edge.as_deref(), Some("schedule: window daily 10:00-12:00 closed"));
+        assert_eq!(
+            r.schedule_edge.as_deref(),
+            Some("schedule: window daily 10:00-12:00 closed")
+        );
         // NTP pulls the clock back to 11:50, inside the window it just closed:
         // the close stands, and the journal sees no second edge.
         let r = loop_.tick(CLOSE - 600);
-        assert_eq!(r.schedule_held, vec![("a1".to_string(), HoldReason::OutsideWindow)]);
+        assert_eq!(
+            r.schedule_held,
+            vec![("a1".to_string(), HoldReason::OutsideWindow)]
+        );
         assert_eq!(r.schedule_edge, None);
         // The next day's window opens as usual.
         let r = loop_.tick(DAY + OPEN);
         assert!(r.schedule_held.is_empty());
-        assert_eq!(r.schedule_edge.as_deref(), Some("schedule: window daily 10:00-12:00 opened"));
+        assert_eq!(
+            r.schedule_edge.as_deref(),
+            Some("schedule: window daily 10:00-12:00 opened")
+        );
     }
 
     #[test]
@@ -15365,8 +16905,15 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         // The close: a1 is mid-iteration and keeps running — nothing is killed.
         let r = loop_.tick(CLOSE);
-        assert_eq!(r.schedule_edge.as_deref(), Some("schedule: window daily 10:00-12:00 closed"));
-        assert_eq!(backend.kill_count(), 0, "a close finishes the iteration, it kills nothing");
+        assert_eq!(
+            r.schedule_edge.as_deref(),
+            Some("schedule: window daily 10:00-12:00 closed")
+        );
+        assert_eq!(
+            backend.kill_count(),
+            0,
+            "a close finishes the iteration, it kills nothing"
+        );
         assert_eq!(backend.spawn_count(), 1);
 
         // a1 hands off and exits after the close: held, not re-rolled.
@@ -15374,7 +16921,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "IN_PROGRESS");
         backend.set_baton_next_action("a1", "the next step");
         let r = loop_.tick(CLOSE + 60);
-        assert_eq!(r.rerolls, vec![RerollOutcome::HeldNoWork { agent: "a1".into() }]);
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::HeldNoWork { agent: "a1".into() }]
+        );
         assert_eq!(backend.spawn_count(), 1, "no re-roll while closed");
         let r = loop_.tick(CLOSE + 120);
         assert_eq!(backend.spawn_count(), 1, "still none a tick later");
@@ -15382,19 +16932,35 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
         // Next day's window: a1 resumes its own part.
         let r = loop_.tick(DAY + OPEN);
-        assert_eq!(r.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
         assert_eq!(backend.spawn_count(), 2);
     }
 
     #[test]
     fn a_member_running_past_its_close_grace_is_flagged_overrun_once_and_never_killed() {
-        let (loop_, d, backend, _claimer, _queues, _probe) =
-            make_claiming(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (loop_, d, backend, _claimer, _queues, _probe) = make_claiming(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
         set_schedule(&d, &format!("{WINDOW}close_grace_minutes = 30\n"));
         let mut loop_ = loop_.with_zone(Box::new(FixedZone(Ok(softfig_ipc::tz::Zone::utc()))));
         let reason = |d: &Daemon| {
-            let summary = d.inner.lock().unwrap().schedule_summary.clone().expect("recorded");
-            summary.held_members.iter().map(|h| (h.agent.clone(), h.reason.clone())).collect::<Vec<_>>()
+            let summary = d
+                .inner
+                .lock()
+                .unwrap()
+                .schedule_summary
+                .clone()
+                .expect("recorded");
+            summary
+                .held_members
+                .iter()
+                .map(|h| (h.agent.clone(), h.reason.clone()))
+                .collect::<Vec<_>>()
         };
         let mut tick = |at: i64| {
             backend.set_health("a1", AgentHealth::Alive { last_active: at });
@@ -15404,19 +16970,41 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         assert_eq!(backend.spawn_count(), 1);
         assert!(reason(&d).is_empty(), "open: nobody held");
 
-        assert!(tick(CLOSE).schedule_overrun.is_empty(), "the close starts the clock");
-        assert!(tick(CLOSE + 30 * 60).schedule_overrun.is_empty(), "the grace itself is not past it");
-        assert_eq!(tick(CLOSE + 30 * 60 + 1).schedule_overrun, vec!["a1".to_string()]);
-        assert_eq!(reason(&d), vec![("a1".to_string(), crate::schedule::OVERRUN.to_string())]);
-        assert!(tick(CLOSE + 3600).schedule_overrun.is_empty(), "one flag per overrun");
-        assert_eq!(backend.kill_count(), 0, "an overrun is information, never a kill");
+        assert!(
+            tick(CLOSE).schedule_overrun.is_empty(),
+            "the close starts the clock"
+        );
+        assert!(
+            tick(CLOSE + 30 * 60).schedule_overrun.is_empty(),
+            "the grace itself is not past it"
+        );
+        assert_eq!(
+            tick(CLOSE + 30 * 60 + 1).schedule_overrun,
+            vec!["a1".to_string()]
+        );
+        assert_eq!(
+            reason(&d),
+            vec![("a1".to_string(), crate::schedule::OVERRUN.to_string())]
+        );
+        assert!(
+            tick(CLOSE + 3600).schedule_overrun.is_empty(),
+            "one flag per overrun"
+        );
+        assert_eq!(
+            backend.kill_count(),
+            0,
+            "an overrun is information, never a kill"
+        );
 
         // a1 hands off: the clock stops and status shows the window again.
         backend.set_health("a1", AgentHealth::Exited { code: 0 });
         backend.set_baton("a1", "IN_PROGRESS");
         backend.set_baton_next_action("a1", "the next step");
         loop_.tick(CLOSE + 3660);
-        assert_eq!(reason(&d), vec![("a1".to_string(), "outside window".to_string())]);
+        assert_eq!(
+            reason(&d),
+            vec![("a1".to_string(), "outside window".to_string())]
+        );
     }
 
     #[test]
@@ -15438,9 +17026,16 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = loop_.with_zone(Box::new(FixedZone(Ok(softfig_ipc::tz::Zone::utc()))));
 
         let r = loop_.tick(OPEN);
-        assert_eq!(backend.spawns(), vec!["a1"], "only the claude member starts");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1"],
+            "only the claude member starts"
+        );
         assert_eq!(claimer.claims(), vec![("qa".to_string(), "p1".to_string())]);
-        assert_eq!(r.schedule_held, vec![("b1".to_string(), HoldReason::NotInWindow)]);
+        assert_eq!(
+            r.schedule_held,
+            vec![("b1".to_string(), HoldReason::NotInWindow)]
+        );
 
         // Outside the window both are held, for the other reason.
         let r = loop_.tick(CLOSE);
@@ -15479,9 +17074,18 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let shared = runtime.path().join(crate::fleet::USAGE_FILE);
         reading(Some(95)).write_atomic(&shared).unwrap();
         let r = loop_.tick(OPEN);
-        assert!(backend.spawns().is_empty(), "the reserve holds inside the window");
-        assert_eq!(r.schedule_held, vec![("a1".to_string(), HoldReason::Reserve)]);
-        assert_eq!(*loop_.reserve_held.lock().unwrap(), BTreeSet::from(["home".to_string()]));
+        assert!(
+            backend.spawns().is_empty(),
+            "the reserve holds inside the window"
+        );
+        assert_eq!(
+            r.schedule_held,
+            vec![("a1".to_string(), HoldReason::Reserve)]
+        );
+        assert_eq!(
+            *loop_.reserve_held.lock().unwrap(),
+            BTreeSet::from(["home".to_string()])
+        );
 
         // The same reading without a percentage can't vouch: not held.
         reading(None).write_atomic(&shared).unwrap();
@@ -15493,8 +17097,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
     #[test]
     fn a_disabled_schedule_gates_nothing_and_reads_no_zone() {
-        let (loop_, d, backend, _probe) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (loop_, d, backend, _probe) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
         set_schedule(&d, "enabled = false\nwindows = [\"10:00-12:00\"]\n");
         // An unreadable zone would hold everyone — if it were read.
         let mut loop_ = loop_.with_zone(Box::new(FixedZone(Err("no zone".into()))));
@@ -15506,14 +17113,26 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
 
     #[test]
     fn an_unreadable_zone_closes_an_enabled_schedule() {
-        let (loop_, d, backend, _probe) =
-            make(vec![member("a1", "qa")], vec![q("qa", &[("p1", "queued")])], Policy::default());
+        let (loop_, d, backend, _probe) = make(
+            vec![member("a1", "qa")],
+            vec![q("qa", &[("p1", "queued")])],
+            Policy::default(),
+        );
         set_schedule(&d, "enabled = true\nwindows = [\"00:00-00:00\"]\n");
         let mut loop_ = loop_.with_zone(Box::new(FixedZone(Err("no zone".into()))));
         let r = loop_.tick(OPEN);
-        assert!(backend.spawns().is_empty(), "fail-closed: no start without local time");
-        assert_eq!(r.schedule_held, vec![("a1".to_string(), HoldReason::ZoneUnreadable)]);
-        assert_eq!(r.schedule_edge.as_deref(), Some("schedule: closed (local time unreadable)"));
+        assert!(
+            backend.spawns().is_empty(),
+            "fail-closed: no start without local time"
+        );
+        assert_eq!(
+            r.schedule_held,
+            vec![("a1".to_string(), HoldReason::ZoneUnreadable)]
+        );
+        assert_eq!(
+            r.schedule_edge.as_deref(),
+            Some("schedule: closed (local time unreadable)")
+        );
     }
 
     #[test]
@@ -15529,8 +17148,14 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(0);
         assert_eq!(claimer.claims(), vec![("qa".to_string(), "p1".to_string())]);
         assert_eq!(backend.spawns(), vec!["a1"]);
-        assert_eq!(r.schedule_held, vec![("a1".to_string(), HoldReason::OutsideWindow)]);
-        assert!(r.skipped_for_human.is_empty(), "the window view is private, never announced");
+        assert_eq!(
+            r.schedule_held,
+            vec![("a1".to_string(), HoldReason::OutsideWindow)]
+        );
+        assert!(
+            r.skipped_for_human.is_empty(),
+            "the window view is private, never announced"
+        );
 
         // A timed item that is not yet due opens nothing.
         let (mut loop_, backend, _c, queues) =
@@ -15539,7 +17164,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let r = loop_.tick(0);
         assert!(backend.spawns().is_empty());
         assert_eq!(r.held_fresh.len(), 1, "narrated as a schedule hold");
-        assert_eq!(r.held_fresh[0].reason, "outside the schedule window (no due timed item)");
+        assert_eq!(
+            r.held_fresh[0].reason,
+            "outside the schedule window (no due timed item)"
+        );
 
         // tasks = false: the due timed item waits for the window too.
         let (mut loop_, backend, claimer, queues) =
@@ -15561,7 +17189,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "IN_PROGRESS");
         backend.set_baton_next_action("a1", "the next step");
         let r = loop_.tick(CLOSE + 60);
-        assert_eq!(r.rerolls, vec![RerollOutcome::Rerolled { agent: "a1".into() }]);
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::Rerolled { agent: "a1".into() }]
+        );
 
         // An untimed part: held like any closed member.
         let (mut loop_, backend, _c, _q) = make_scheduled(&[("p1", "queued")], &body);
@@ -15570,7 +17201,10 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         backend.set_baton("a1", "IN_PROGRESS");
         backend.set_baton_next_action("a1", "the next step");
         let r = loop_.tick(CLOSE + 60);
-        assert_eq!(r.rerolls, vec![RerollOutcome::HeldNoWork { agent: "a1".into() }]);
+        assert_eq!(
+            r.rerolls,
+            vec![RerollOutcome::HeldNoWork { agent: "a1".into() }]
+        );
     }
 
     #[test]
@@ -15580,7 +17214,11 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             schedule_edge: Some("schedule: window daily 10:00-12:00 opened".into()),
             ..TickReport::default()
         };
-        assert!(logger.lines(&r).contains(&"schedule: window daily 10:00-12:00 opened".to_string()));
+        assert!(
+            logger
+                .lines(&r)
+                .contains(&"schedule: window daily 10:00-12:00 opened".to_string())
+        );
         assert!(logger.lines(&TickReport::default()).is_empty());
     }
 
@@ -15589,7 +17227,9 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let entry = |id: &str, not_before: Option<&str>, fleet: bool| EntryView {
             not_before: not_before.map(str::to_string),
             fleet,
-            ..v2_milestone(id, EntryStatus::Queued, "001", None).entries.remove(0)
+            ..v2_milestone(id, EntryStatus::Queued, "001", None)
+                .entries
+                .remove(0)
         };
         let entries = [
             entry("arrived", Some("2026-11-08 09:00 Z"), true),
@@ -15600,14 +17240,19 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
             entry("human", Some("2026-11-08 09:00 Z"), false),
         ];
         let now = softfig_ipc::fleet::parse_not_before("2026-11-08 12:00 Z").unwrap();
-        assert_eq!(v2_schedule_gate(Admission::Open, &entries, now), ScheduleGate::Open);
+        assert_eq!(
+            v2_schedule_gate(Admission::Open, &entries, now),
+            ScheduleGate::Open
+        );
         assert_eq!(
             v2_schedule_gate(Admission::Held(HoldReason::Reserve), &entries, now),
             ScheduleGate::Held,
         );
         assert_eq!(
             v2_schedule_gate(Admission::TimedOnly, &entries, now),
-            ScheduleGate::TimedOnly { due: ["arrived".to_string(), "at-now".to_string()].into() },
+            ScheduleGate::TimedOnly {
+                due: ["arrived".to_string(), "at-now".to_string()].into()
+            },
             "due: a start time that parses and has arrived, on an entry the fleet may take",
         );
     }
@@ -15642,8 +17287,15 @@ fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000
         let mut loop_ = loop_.with_zone(Box::new(FixedZone(Ok(softfig_ipc::tz::Zone::utc()))));
 
         let r = loop_.tick(now);
-        assert_eq!(r.schedule_held, vec![("a1".to_string(), HoldReason::OutsideWindow)], "closed");
-        assert_eq!(*claimer.claims.lock().unwrap(), vec![("arrived".to_string(), Some("001".to_string()))]);
+        assert_eq!(
+            r.schedule_held,
+            vec![("a1".to_string(), HoldReason::OutsideWindow)],
+            "closed"
+        );
+        assert_eq!(
+            *claimer.claims.lock().unwrap(),
+            vec![("arrived".to_string(), Some("001".to_string()))]
+        );
         assert_eq!(backend.spawns(), vec!["a1"]);
     }
 }

@@ -140,7 +140,10 @@ mod tests {
         assert_eq!(parse_command("v"), Command::Vault);
         assert_eq!(parse_command("reveal"), Command::Reveal);
         assert_eq!(parse_command("x"), Command::Reveal);
-        assert_eq!(parse_command("seal"), Command::Action(ActionKind::VaultSeal));
+        assert_eq!(
+            parse_command("seal"),
+            Command::Action(ActionKind::VaultSeal)
+        );
         assert_eq!(
             parse_command("unseal"),
             Command::Action(ActionKind::VaultUnseal)
@@ -175,6 +178,9 @@ mod tests {
 
     #[test]
     fn unknown_passthrough() {
-        assert_eq!(parse_command("frobnicate"), Command::Unknown("frobnicate".into()));
+        assert_eq!(
+            parse_command("frobnicate"),
+            Command::Unknown("frobnicate".into())
+        );
     }
 }

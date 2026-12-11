@@ -317,7 +317,11 @@ impl WriteTurn {
             holder: None,
             waiters: Vec::new(),
             scope,
-            cfg: if cfg.sane() { cfg } else { LeaseConfig::DEFAULT },
+            cfg: if cfg.sane() {
+                cfg
+            } else {
+                LeaseConfig::DEFAULT
+            },
             epoch: 1,
         }
     }
@@ -371,7 +375,11 @@ impl WriteTurn {
     pub fn next_grant(&self) -> Option<([u8; 32], u64)> {
         self.waiters
             .iter()
-            .min_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.device_id.cmp(&b.device_id)))
+            .min_by(|a, b| {
+                a.seq
+                    .cmp(&b.seq)
+                    .then_with(|| a.device_id.cmp(&b.device_id))
+            })
             .map(|w| (w.device_id, w.seq))
     }
 
@@ -401,15 +409,16 @@ impl WriteTurn {
     pub fn renew(&mut self, device_id: &[u8; 32], now: i64) -> bool {
         let ceiling = self.cfg.max_lease;
         if let Some(h) = self.holder.as_mut()
-            && &h.device_id == device_id {
-                let hard = h.granted_at.saturating_add(ceiling);
-                if now >= hard {
-                    return false; // at/over the ceiling — cannot extend past it
-                }
-                let want = now.saturating_add(self.cfg.lease_ttl);
-                h.revoke_deadline = want.min(hard);
-                return true;
+            && &h.device_id == device_id
+        {
+            let hard = h.granted_at.saturating_add(ceiling);
+            if now >= hard {
+                return false; // at/over the ceiling — cannot extend past it
             }
+            let want = now.saturating_add(self.cfg.lease_ttl);
+            h.revoke_deadline = want.min(hard);
+            return true;
+        }
         false
     }
 
@@ -482,30 +491,32 @@ impl WriteTurn {
         let mut events = Vec::new();
 
         if let Some(h) = self.holder
-            && now >= h.revoke_deadline {
-                self.holder = None;
-                events.push(LeaseEvent::Revoked {
-                    device_id: h.device_id,
-                    epoch: h.epoch,
-                });
-            }
+            && now >= h.revoke_deadline
+        {
+            self.holder = None;
+            events.push(LeaseEvent::Revoked {
+                device_id: h.device_id,
+                epoch: h.epoch,
+            });
+        }
 
         if self.holder.is_none()
-            && let Some(winner) = self.next_in_line() {
-                self.waiters.retain(|w| w.device_id != winner);
-                let epoch = self.epoch;
-                self.epoch = self.epoch.wrapping_add(1);
-                self.holder = Some(Holder {
-                    device_id: winner,
-                    granted_at: now,
-                    revoke_deadline: now.saturating_add(self.cfg.lease_ttl),
-                    epoch,
-                });
-                events.push(LeaseEvent::Granted {
-                    device_id: winner,
-                    epoch,
-                });
-            }
+            && let Some(winner) = self.next_in_line()
+        {
+            self.waiters.retain(|w| w.device_id != winner);
+            let epoch = self.epoch;
+            self.epoch = self.epoch.wrapping_add(1);
+            self.holder = Some(Holder {
+                device_id: winner,
+                granted_at: now,
+                revoke_deadline: now.saturating_add(self.cfg.lease_ttl),
+                epoch,
+            });
+            events.push(LeaseEvent::Granted {
+                device_id: winner,
+                epoch,
+            });
+        }
 
         events
     }
@@ -701,7 +712,12 @@ impl ChainRejection {
     /// Decode a wire frame. Fails only on a malformed `device_id` length — a
     /// chain ref is taken as lossy utf-8 (it is only ever compared and printed)
     /// and an unknown reason decodes to `Other`.
-    pub fn from_wire(chain_id: &[u8], device_id: &[u8], reason: u32, signature: &[u8]) -> Option<Self> {
+    pub fn from_wire(
+        chain_id: &[u8],
+        device_id: &[u8],
+        reason: u32,
+        signature: &[u8],
+    ) -> Option<Self> {
         let device_id = <[u8; 32]>::try_from(device_id).ok()?;
         Some(Self {
             chain: String::from_utf8_lossy(chain_id).into_owned(),
@@ -1223,13 +1239,36 @@ mod tests {
         let k = SigningKey::from_bytes(&[5u8; 32]);
         let id = k.verifying_key().to_bytes();
         let sig = k
-            .sign(&turn_request_signing_bytes(b"chain-a", &id, 1, LeaseScope::WholeSubtree))
+            .sign(&turn_request_signing_bytes(
+                b"chain-a",
+                &id,
+                1,
+                LeaseScope::WholeSubtree,
+            ))
             .to_bytes();
         // Same signature, different chain / seq -> rejected (no cross-chain or
         // cross-request replay).
-        assert!(verify_turn_request_sig(b"chain-a", &id, 1, LeaseScope::WholeSubtree, &sig));
-        assert!(!verify_turn_request_sig(b"chain-b", &id, 1, LeaseScope::WholeSubtree, &sig));
-        assert!(!verify_turn_request_sig(b"chain-a", &id, 2, LeaseScope::WholeSubtree, &sig));
+        assert!(verify_turn_request_sig(
+            b"chain-a",
+            &id,
+            1,
+            LeaseScope::WholeSubtree,
+            &sig
+        ));
+        assert!(!verify_turn_request_sig(
+            b"chain-b",
+            &id,
+            1,
+            LeaseScope::WholeSubtree,
+            &sig
+        ));
+        assert!(!verify_turn_request_sig(
+            b"chain-a",
+            &id,
+            2,
+            LeaseScope::WholeSubtree,
+            &sig
+        ));
     }
 
     #[test]
@@ -1255,13 +1294,42 @@ mod tests {
         let k = SigningKey::from_bytes(&[7u8; 32]);
         let id = k.verifying_key().to_bytes();
         let sig = k
-            .sign(&device_state_signing_bytes(&id, DeviceState::OnlineActive, true, 3))
+            .sign(&device_state_signing_bytes(
+                &id,
+                DeviceState::OnlineActive,
+                true,
+                3,
+            ))
             .to_bytes();
-        assert!(verify_device_state_sig(&id, DeviceState::OnlineActive, true, 3, &sig));
+        assert!(verify_device_state_sig(
+            &id,
+            DeviceState::OnlineActive,
+            true,
+            3,
+            &sig
+        ));
         // Any field change invalidates it.
-        assert!(!verify_device_state_sig(&id, DeviceState::OnlineIdle, true, 3, &sig));
-        assert!(!verify_device_state_sig(&id, DeviceState::OnlineActive, false, 3, &sig));
-        assert!(!verify_device_state_sig(&id, DeviceState::OnlineActive, true, 4, &sig));
+        assert!(!verify_device_state_sig(
+            &id,
+            DeviceState::OnlineIdle,
+            true,
+            3,
+            &sig
+        ));
+        assert!(!verify_device_state_sig(
+            &id,
+            DeviceState::OnlineActive,
+            false,
+            3,
+            &sig
+        ));
+        assert!(!verify_device_state_sig(
+            &id,
+            DeviceState::OnlineActive,
+            true,
+            4,
+            &sig
+        ));
     }
 
     #[test]
@@ -1294,7 +1362,15 @@ mod tests {
             chain, "proj", &new_tree, &other, &id, "peerbox", &files, ts, &sig
         ));
         assert!(!verify_shared_chain_push_sig(
-            b"chain/other", "proj", &new_tree, &base_tree, &id, "peerbox", &files, ts, &sig
+            b"chain/other",
+            "proj",
+            &new_tree,
+            &base_tree,
+            &id,
+            "peerbox",
+            &files,
+            ts,
+            &sig
         ));
         assert!(!verify_shared_chain_push_sig(
             chain, "other", &new_tree, &base_tree, &id, "peerbox", &files, ts, &sig
@@ -1310,7 +1386,15 @@ mod tests {
         // The signed edit timestamp is bound too — a captured push can't be
         // re-stamped to make a stale edit win the LWW compare.
         assert!(!verify_shared_chain_push_sig(
-            chain, "proj", &new_tree, &base_tree, &id, "peerbox", &files, ts + 1, &sig
+            chain,
+            "proj",
+            &new_tree,
+            &base_tree,
+            &id,
+            "peerbox",
+            &files,
+            ts + 1,
+            &sig
         ));
 
         // A forger who re-signs with their own key over the member's claimed id

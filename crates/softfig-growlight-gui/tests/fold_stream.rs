@@ -9,7 +9,7 @@ use std::io::{self, Cursor};
 use std::time::Duration;
 
 use softfig_growlight_gui::{
-    drive_messages, update, App, ConnState, Connector, Message, ReconnectPolicy, Sleeper,
+    App, ConnState, Connector, Message, ReconnectPolicy, Sleeper, drive_messages, update,
 };
 use softfig_protocol_growlightd::{AgentDeltaKind, Event};
 
@@ -46,7 +46,11 @@ fn a_dropped_then_reconnected_stream_folds_into_the_view_model() {
     // Session 1: a thinking delta + a fleet-wide 5h budget, then the daemon
     // drops. Session 2 (after a reconnect): a bus message. Then it's gone.
     let s1 = vec![
-        line(&Event::agent_delta("loop-1", AgentDeltaKind::Thinking, "planning")),
+        line(&Event::agent_delta(
+            "loop-1",
+            AgentDeltaKind::Thinking,
+            "planning",
+        )),
         line(&Event::BudgetChanged {
             agent: None,
             ctx_pct: None,
@@ -54,7 +58,12 @@ fn a_dropped_then_reconnected_stream_folds_into_the_view_model() {
             session_7d_pct: None,
         }),
     ];
-    let s2 = vec![line(&Event::bus_message("loop-1", "all", "note", "slice 001 underway"))];
+    let s2 = vec![line(&Event::bus_message(
+        "loop-1",
+        "all",
+        "note",
+        "slice 001 underway",
+    ))];
 
     let mut connector = ScriptedConnector {
         scripts: VecDeque::from(vec![
@@ -82,8 +91,16 @@ fn a_dropped_then_reconnected_stream_folds_into_the_view_model() {
     // Both sessions' events landed across the reconnect.
     assert_eq!(app.thoughts.len(), 1, "session-1 thought folded");
     assert_eq!(app.thoughts.back().unwrap().text, "planning");
-    assert_eq!(app.budgets.session_5h_pct, Some(40), "session-1 budget folded");
-    assert_eq!(app.chat.len(), 1, "session-2 chat folded after the reconnect");
+    assert_eq!(
+        app.budgets.session_5h_pct,
+        Some(40),
+        "session-1 budget folded"
+    );
+    assert_eq!(
+        app.chat.len(),
+        1,
+        "session-2 chat folded after the reconnect"
+    );
     assert_eq!(app.chat.back().unwrap().body, "slice 001 underway");
     assert!(app.agents.iter().any(|a| a.id == "loop-1"));
 

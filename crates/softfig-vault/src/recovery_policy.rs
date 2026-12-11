@@ -342,11 +342,7 @@ impl Wrappings {
     /// if intent were read off the filesystem. Used only where no declaration
     /// exists, and always reported as *inferred*.
     pub fn as_policy(&self) -> RecoveryPolicy {
-        RecoveryPolicy::new(
-            RecoveryPath::ALL
-                .into_iter()
-                .filter(|p| self.contains(*p)),
-        )
+        RecoveryPolicy::new(RecoveryPath::ALL.into_iter().filter(|p| self.contains(*p)))
     }
 
     /// How many doors are actually on disk. One is the number this whole
@@ -480,7 +476,10 @@ mod tests {
         let cases = [
             (RecoveryPolicy::default(), "none"),
             (RecoveryPolicy::passphrase_only(), "passphrase-only"),
-            (RecoveryPolicy::new([Passphrase, Phrase]), "passphrase+phrase"),
+            (
+                RecoveryPolicy::new([Passphrase, Phrase]),
+                "passphrase+phrase",
+            ),
             (RecoveryPolicy::new([Passphrase, Peers]), "passphrase+peers"),
             (
                 RecoveryPolicy::new([Passphrase, Phrase, Peers]),

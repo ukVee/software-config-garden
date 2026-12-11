@@ -280,9 +280,11 @@ impl UsageAggregator {
     /// bound; [`aggregate_at`](Self::aggregate_at) is the expiry half.
     pub fn observe(&mut self, mut sample: UsageSample) {
         if let Some(prev) = self.latest.get(&sample.agent)
-            && prev.budget == sample.budget && prev.resets_at == sample.resets_at {
-                sample.read_at = prev.read_at;
-            }
+            && prev.budget == sample.budget
+            && prev.resets_at == sample.resets_at
+        {
+            sample.read_at = prev.read_at;
+        }
         self.latest.insert(sample.agent.clone(), sample);
     }
 
@@ -332,14 +334,8 @@ impl UsageAggregator {
     ///
     /// `None` when no reading contributes (no sample at all for this profile and
     /// no untagged sample); `Some((0, 0))` when every contributing reading is void.
-    pub fn aggregate_for_profile_at(
-        &self,
-        profile: &str,
-        now: i64,
-    ) -> Option<BudgetUsage> {
-        self.aggregate_filtered_at(now, |s| {
-            s.profile.as_deref().is_none_or(|p| p == profile)
-        })
+    pub fn aggregate_for_profile_at(&self, profile: &str, now: i64) -> Option<BudgetUsage> {
+        self.aggregate_filtered_at(now, |s| s.profile.as_deref().is_none_or(|p| p == profile))
     }
 
     /// The reserve as of `now` for a specific profile, defaulting to a fresh pool
@@ -403,9 +399,7 @@ impl UsageAggregator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admission::{
-        AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason,
-    };
+    use crate::admission::{AdmissionDecision, AdmissionGovernor, Intent, RateState, RefuseReason};
     use crate::config::Policy;
     use crate::notifications::{NotifyEvent, NotifyPolicy};
     use crate::notify_dispatch::NotifyDispatcher;
@@ -437,7 +431,10 @@ mod tests {
         assert_eq!(agg.aggregate_at(0), None);
         assert_eq!(agg.aggregate_or_fresh_at(0), BudgetUsage::new(0, 0));
         assert_eq!(agg.agent_count(), 0);
-        assert!(!agg.fleet_alert_at(0), "an empty fleet has not reached the rung");
+        assert!(
+            !agg.fleet_alert_at(0),
+            "an empty fleet has not reached the rung"
+        );
     }
 
     /// The fold is the per-field MAX across agents — the freshest-vouchable view
@@ -504,7 +501,12 @@ mod tests {
         // WITHIN the 5h window the reading still gates — the under-count safety holds.
         let within = t0 + FIVE_H_WINDOW_SECS - 1;
         assert_eq!(
-            g.decide(Intent::Start, 0, agg.aggregate_or_fresh_at(within), fresh_rate()),
+            g.decide(
+                Intent::Start,
+                0,
+                agg.aggregate_or_fresh_at(within),
+                fresh_rate()
+            ),
             AdmissionDecision::Refuse {
                 reason: RefuseReason::Budget5h
             },
@@ -519,11 +521,19 @@ mod tests {
         // from the fold and admission reopens (no spawn can ever lower it otherwise).
         let after = t0 + FIVE_H_WINDOW_SECS;
         assert!(
-            g.decide(Intent::Start, 0, agg.aggregate_or_fresh_at(after), fresh_rate())
-                .is_admit(),
+            g.decide(
+                Intent::Start,
+                0,
+                agg.aggregate_or_fresh_at(after),
+                fresh_rate()
+            )
+            .is_admit(),
             "the stale 97% reading no longer pins the 5h admission gate",
         );
-        assert!(!agg.fleet_alert_at(after), "a stale reading cannot trip the §9 alert");
+        assert!(
+            !agg.fleet_alert_at(after),
+            "a stale reading cannot trip the §9 alert"
+        );
         // The 7d field (a 7-day window) is NOT yet stale, so it still contributes.
         assert_eq!(agg.aggregate_at(after), Some(BudgetUsage::new(0, 20)));
     }
@@ -591,8 +601,13 @@ mod tests {
             "a passed resets_at voids the 7d field regardless of the reading's age",
         );
         assert!(
-            g.decide(Intent::Start, 0, agg.aggregate_or_fresh_at(now), fresh_rate())
-                .is_admit(),
+            g.decide(
+                Intent::Start,
+                0,
+                agg.aggregate_or_fresh_at(now),
+                fresh_rate()
+            )
+            .is_admit(),
             "admission reopens — the m5f phantom hold does not recur",
         );
     }
@@ -722,7 +737,9 @@ mod tests {
         for five_h in [80u8, 90, 96, 98, 99] {
             agg.observe(UsageSample::new("a1", BudgetUsage::new(five_h, 5), now));
             if agg.fleet_alert_at(now)
-                && !d.notify(&NotifyEvent::Usage { pct: five_h }, now).is_empty()
+                && !d
+                    .notify(&NotifyEvent::Usage { pct: five_h }, now)
+                    .is_empty()
             {
                 fires += 1;
             }
@@ -739,12 +756,10 @@ mod tests {
     fn aggregate_for_profile_folds_only_matching_readings() {
         let mut agg = UsageAggregator::new();
         agg.observe(
-            UsageSample::new("a", BudgetUsage::new(98, 20), 0)
-                .with_profile(Some("slot1".into())),
+            UsageSample::new("a", BudgetUsage::new(98, 20), 0).with_profile(Some("slot1".into())),
         );
         agg.observe(
-            UsageSample::new("d", BudgetUsage::new(10, 5), 0)
-                .with_profile(Some("slot2".into())),
+            UsageSample::new("d", BudgetUsage::new(10, 5), 0).with_profile(Some("slot2".into())),
         );
         // The fleet-wide view (§9 alert) still sees max 98/20.
         assert_eq!(agg.aggregate_at(0), Some(BudgetUsage::new(98, 20)));
@@ -790,8 +805,7 @@ mod tests {
         let g = AdmissionGovernor::new(Policy::default()); // 5h halt 85
         let mut agg = UsageAggregator::new();
         agg.observe(
-            UsageSample::new("a", BudgetUsage::new(98, 20), 0)
-                .with_profile(Some("slot1".into())),
+            UsageSample::new("a", BudgetUsage::new(98, 20), 0).with_profile(Some("slot1".into())),
         );
         // slot1 breaches the 5h rail; a start keyed on slot1 is refused.
         assert_eq!(
@@ -806,14 +820,15 @@ mod tests {
             }
         );
         // slot2 has no reading at all → a fresh (0, 0) pool → admit.
-        assert!(g
-            .decide(
+        assert!(
+            g.decide(
                 Intent::Start,
                 0,
                 agg.aggregate_or_fresh_for_profile_at("slot2", 0),
                 fresh_rate(),
             )
-            .is_admit());
+            .is_admit()
+        );
     }
 
     /// A jump straight past the rung announces it once, then stays quiet.
@@ -847,9 +862,10 @@ mod tests {
         agg.observe(sample("a1", 50, 10));
         agg.observe(sample("a2", 70, 10));
         // Aggregate 5h = 70 < 85 → admit.
-        assert!(g
-            .decide(Intent::Start, 0, agg.aggregate_or_fresh_at(0), fresh_rate())
-            .is_admit());
+        assert!(
+            g.decide(Intent::Start, 0, agg.aggregate_or_fresh_at(0), fresh_rate())
+                .is_admit()
+        );
         // A third agent sees the shared pool deeper (88%) → the fleet aggregate
         // breaches the rail → refuse.
         agg.observe(sample("a3", 88, 10));

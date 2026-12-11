@@ -87,7 +87,10 @@ fn ingest(args: IngestArgs, now: i64) -> Result<usize> {
                 return Err(anyhow!("no --path and no hook input on stdin"));
             }
             let mut raw = String::new();
-            stdin.lock().read_to_string(&mut raw).context("reading hook stdin")?;
+            stdin
+                .lock()
+                .read_to_string(&mut raw)
+                .context("reading hook stdin")?;
             let hook: HookInput = serde_json::from_str(&raw).context("parsing hook stdin")?;
             let path = hook
                 .transcript_path
@@ -102,12 +105,20 @@ fn ingest(args: IngestArgs, now: i64) -> Result<usize> {
     let keys = TranscriptKeys {
         member: SEMI_AUTO_MEMBER.to_string(),
         session_id: args.session_id.or(hook_session).or_else(|| {
-            transcript.file_stem().map(|s| s.to_string_lossy().into_owned())
+            transcript
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
         }),
-        profile: profile_slot(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref().map(Path::new)),
+        profile: profile_slot(
+            std::env::var_os("CLAUDE_CONFIG_DIR")
+                .as_deref()
+                .map(Path::new),
+        ),
         item_id: baton.as_ref().and_then(|b| b.item.clone()),
         // A baton head may quote the slice (`slice: "005"`); the key is bare.
-        slice_id: baton.and_then(|b| b.slice).map(|s| s.trim_matches('"').to_string()),
+        slice_id: baton
+            .and_then(|b| b.slice)
+            .map(|s| s.trim_matches('"').to_string()),
         queue: None,
     };
     let db = args
@@ -179,7 +190,9 @@ fn transcript_files(transcript: &Path) -> Vec<PathBuf> {
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
         .collect();
     subs.sort();
-    std::iter::once(transcript.to_path_buf()).chain(subs).collect()
+    std::iter::once(transcript.to_path_buf())
+        .chain(subs)
+        .collect()
 }
 
 /// Price each row from the garden's `config/pricing.toml`. A garden that can't
@@ -230,7 +243,10 @@ mod tests {
     #[test]
     fn the_profile_is_the_config_dirs_slot_and_home_is_none() {
         let store = "/home/u/.local/share/softfig/claude-profiles/slot2";
-        assert_eq!(profile_slot(Some(Path::new(store))).as_deref(), Some("slot2"));
+        assert_eq!(
+            profile_slot(Some(Path::new(store))).as_deref(),
+            Some("slot2")
+        );
         assert_eq!(profile_slot(Some(Path::new("/x/home"))), None);
         assert_eq!(profile_slot(None), None);
     }
@@ -247,7 +263,11 @@ mod tests {
         }
         assert_eq!(
             transcript_files(&main),
-            [main.clone(), subs.join("agent-a.jsonl"), subs.join("agent-b.jsonl")]
+            [
+                main.clone(),
+                subs.join("agent-a.jsonl"),
+                subs.join("agent-b.jsonl")
+            ]
         );
         assert_eq!(transcript_files(&dir.path().join("none.jsonl")).len(), 1);
     }
@@ -286,7 +306,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            (member.as_str(), item.as_str(), slice.as_str(), settled.as_str()),
+            (
+                member.as_str(),
+                item.as_str(),
+                slice.as_str(),
+                settled.as_str()
+            ),
             ("semi-auto", "token-telemetry-p1", "005", "transcript")
         );
     }
@@ -307,7 +332,11 @@ mod tests {
         // No flusher runs here, as on a disarmed device: the verb sweeps.
         let later = NOW + 100 * 86_400;
         assert_eq!(ingest(args(), later).unwrap(), 3);
-        assert_eq!(ingest(args(), later).unwrap(), 0, "rolled-up history is not re-counted");
+        assert_eq!(
+            ingest(args(), later).unwrap(),
+            0,
+            "rolled-up history is not re-counted"
+        );
         let conn = rusqlite::Connection::open(&db).unwrap();
         let (raw, rolled): (i64, i64) = conn
             .query_row(
@@ -317,7 +346,11 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((raw, rolled), (0, 3), "all three requests are in the rollup, once");
+        assert_eq!(
+            (raw, rolled),
+            (0, 3),
+            "all three requests are in the rollup, once"
+        );
     }
 
     #[test]
@@ -340,7 +373,8 @@ mod tests {
         conn.execute("DELETE FROM requests", []).unwrap();
         assert_eq!(ingest(args(), NOW).unwrap(), 0);
         let rows = || -> i64 {
-            conn.query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0)).unwrap()
+            conn.query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
+                .unwrap()
         };
         assert_eq!(rows(), 0, "an unchanged transcript was not read again");
         // A transcript that has grown is read again, whole.
@@ -354,13 +388,16 @@ mod tests {
     #[test]
     fn a_missing_transcript_is_an_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
-        let err = ingest(IngestArgs {
-            path: Some(dir.path().join("gone.jsonl")),
-            session_id: None,
-            db: Some(dir.path().join("t.db")),
-            garden_root: Some(dir.path().to_path_buf()),
-            config_dir: Some(dir.path().to_path_buf()),
-        }, NOW)
+        let err = ingest(
+            IngestArgs {
+                path: Some(dir.path().join("gone.jsonl")),
+                session_id: None,
+                db: Some(dir.path().join("t.db")),
+                garden_root: Some(dir.path().to_path_buf()),
+                config_dir: Some(dir.path().to_path_buf()),
+            },
+            NOW,
+        )
         .unwrap_err();
         assert!(err.to_string().contains("gone.jsonl"), "{err}");
     }

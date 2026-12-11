@@ -63,38 +63,36 @@
 //! `active → …` transition.
 
 use softfig_ipc::queue_v2::{
-    sub_depth, sub_doc_violation, ArchivedEntry, EntryKind, EntryStatus, FinalStatus,
-    QueueRefusal, SliceItem, SliceKind, SliceStatus, SlicesToml, SubSliceText,
-    QUEUE_ARCHIVE_FILE,
+    ArchivedEntry, EntryKind, EntryStatus, FinalStatus, QUEUE_ARCHIVE_FILE, QueueRefusal,
+    SliceItem, SliceKind, SliceStatus, SlicesToml, SubSliceText, sub_depth, sub_doc_violation,
 };
 use std::collections::BTreeMap;
 
+use softfig_fuse::SealedQuery;
 use softfig_ipc::backlog_doc::BACKLOG_DOC;
 use softfig_ipc::queue_v2::migrate::{self, ApplyRefusal};
 use softfig_ipc::verbs::{
     DaemonStatusArg, QueueV2AddSubArgs, QueueV2AddSubReply, QueueV2ClaimArgs, QueueV2ClaimReply,
-    QueueV2DeferredArgs,
-    QueueV2DeferredReply, QueueV2FollowUpsArgs, QueueV2FollowUpsReply,
-    QueueV2MigrateApplyArgs, QueueV2MigrateApplyReply,
-    QueueV2ReRecordBasesArgs, QueueV2ReRecordBasesReply, QueueV2SessionLogArgs,
-    QueueV2SessionLogReply, QueueV2SetStatusArgs, QueueV2SetStatusReply,
+    QueueV2DeferredArgs, QueueV2DeferredReply, QueueV2FollowUpsArgs, QueueV2FollowUpsReply,
+    QueueV2MigrateApplyArgs, QueueV2MigrateApplyReply, QueueV2ReRecordBasesArgs,
+    QueueV2ReRecordBasesReply, QueueV2SessionLogArgs, QueueV2SessionLogReply, QueueV2SetStatusArgs,
+    QueueV2SetStatusReply,
 };
 use softfig_ipc::{ErrorKind, GARDEN_CONFIG_DIR, GROWLIGHT_CONFIG_FILE};
-use softfig_fuse::SealedQuery;
 
 use softfig_ipc::queue_v2::{milestone_doc, sessions_file};
 
 use super::{
-    apply, load_queue_state, load_slices, milestone_path, queue_view, queue_view_host, slices_file,
-    slices_view, slices_view_host, ExtraWrites, FileWrite, ViewWrite, QUEUE_FILE, QUEUE_V2_TAG,
-    SLICES_V2_TAG,
+    ExtraWrites, FileWrite, QUEUE_FILE, QUEUE_V2_TAG, SLICES_V2_TAG, ViewWrite, apply,
+    load_queue_state, load_slices, milestone_path, queue_view, queue_view_host, slices_file,
+    slices_view, slices_view_host,
 };
 use crate::actions::growlight::paths;
 use crate::actions::numbering;
 use crate::actions::sections::{self, edit};
-use crate::actions::{conventions, WorkTree};
+use crate::actions::{WorkTree, conventions};
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 use crate::layer_b::LayerBHook;
 use crate::server::err_to_response;
 
@@ -112,9 +110,7 @@ fn refuse(r: QueueRefusal) -> (ErrorKind, String) {
     let kind = match &r {
         QueueRefusal::Exists { .. } => ErrorKind::PathAlreadyExists,
         QueueRefusal::BadName { .. } => ErrorKind::InvalidSlug,
-        QueueRefusal::UnknownProject { .. } | QueueRefusal::UnknownId { .. } => {
-            ErrorKind::NotFound
-        }
+        QueueRefusal::UnknownProject { .. } | QueueRefusal::UnknownId { .. } => ErrorKind::NotFound,
         _ => ErrorKind::BadArgs,
     };
     (kind, r.to_string())
@@ -264,8 +260,10 @@ fn load_unit_doc(
     if !wt.exists(rel) {
         return Err((ErrorKind::NotFound, format!("{rel}: unit doc missing")));
     }
-    let content = sections::read_if_unprotected(wt, inner, rel)
-        .ok_or((ErrorKind::VaultProtected, format!("{rel}: unreadable or vault-protected")))?;
+    let content = sections::read_if_unprotected(wt, inner, rel).ok_or((
+        ErrorKind::VaultProtected,
+        format!("{rel}: unreadable or vault-protected"),
+    ))?;
     let version = softfig_store::Hash::of(content.as_bytes()).to_hex();
     Ok((content, version))
 }
@@ -311,9 +309,10 @@ pub fn queue_v2_claim(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
         return Err((ErrorKind::BadArgs, "entry must be non-empty".to_string()));
     }
     if let Some(u) = args.unit.as_deref()
-        && u.trim().is_empty() {
-            return Err((ErrorKind::BadArgs, "unit must be non-empty".to_string()));
-        }
+        && u.trim().is_empty()
+    {
+        return Err((ErrorKind::BadArgs, "unit must be non-empty".to_string()));
+    }
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
@@ -381,7 +380,10 @@ pub fn queue_v2_claim(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
         if kind != EntryKind::Milestone {
             return Err((
                 ErrorKind::BadArgs,
-                format!("entry {:?} is a {kind}; only milestones have slices", args.entry),
+                format!(
+                    "entry {:?} is a {kind}; only milestones have slices",
+                    args.entry
+                ),
             ));
         }
         let (mut model, version) = {
@@ -389,7 +391,9 @@ pub fn queue_v2_claim(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             match load_slices(&wt, &inner, &args.entry) {
                 Ok(Some(l)) => (l.model, l.version),
                 Ok(None) => {
-                    return Err(refuse(QueueRefusal::UnknownId { id: args.entry.clone() }))
+                    return Err(refuse(QueueRefusal::UnknownId {
+                        id: args.entry.clone(),
+                    }));
                 }
                 Err(e) => return Err((ErrorKind::Internal, e.to_string())),
             }
@@ -398,14 +402,20 @@ pub fn queue_v2_claim(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             .items
             .iter()
             .position(|i| i.id == unit)
-            .ok_or_else(|| refuse(QueueRefusal::UnknownId { id: unit.to_string() }))?;
+            .ok_or_else(|| {
+                refuse(QueueRefusal::UnknownId {
+                    id: unit.to_string(),
+                })
+            })?;
         if let Some(other) = model
             .items
             .iter()
             .enumerate()
             .find(|(i, it)| *i != sidx && it.status == SliceStatus::Active)
         {
-            return Err(refuse(QueueRefusal::Started { id: other.1.id.clone() }));
+            return Err(refuse(QueueRefusal::Started {
+                id: other.1.id.clone(),
+            }));
         }
         match model.items[sidx].status {
             SliceStatus::Queued => {
@@ -503,9 +513,10 @@ pub fn queue_v2_set_status(daemon: &Daemon, args: serde_json::Value) -> HandlerR
         return Err((ErrorKind::BadArgs, "entry must be non-empty".to_string()));
     }
     if let Some(u) = args.unit.as_deref()
-        && u.trim().is_empty() {
-            return Err((ErrorKind::BadArgs, "unit must be non-empty".to_string()));
-        }
+        && u.trim().is_empty()
+    {
+        return Err((ErrorKind::BadArgs, "unit must be non-empty".to_string()));
+    }
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
@@ -518,7 +529,9 @@ pub fn queue_v2_set_status(daemon: &Daemon, args: serde_json::Value) -> HandlerR
                 match load_slices(&wt, &inner, &args.entry) {
                     Ok(Some(l)) => (l.model, l.version),
                     Ok(None) => {
-                        return Err(refuse(QueueRefusal::UnknownId { id: args.entry.clone() }))
+                        return Err(refuse(QueueRefusal::UnknownId {
+                            id: args.entry.clone(),
+                        }));
                     }
                     Err(e) => return Err((ErrorKind::Internal, e.to_string())),
                 }
@@ -527,7 +540,11 @@ pub fn queue_v2_set_status(daemon: &Daemon, args: serde_json::Value) -> HandlerR
                 .items
                 .iter()
                 .position(|i| i.id == unit)
-                .ok_or_else(|| refuse(QueueRefusal::UnknownId { id: unit.to_string() }))?;
+                .ok_or_else(|| {
+                    refuse(QueueRefusal::UnknownId {
+                        id: unit.to_string(),
+                    })
+                })?;
             let new = slice_status_of(args.new).ok_or_else(|| {
                 (
                     ErrorKind::BadArgs,
@@ -548,7 +565,14 @@ pub fn queue_v2_set_status(daemon: &Daemon, args: serde_json::Value) -> HandlerR
                 }
                 SliceKind::Sub => {
                     let wt = WorkTree::new(daemon, &inner);
-                    check_sub_close(&wt, &inner, &args.entry, unit, model.items[sidx].status, new)?;
+                    check_sub_close(
+                        &wt,
+                        &inner,
+                        &args.entry,
+                        unit,
+                        model.items[sidx].status,
+                        new,
+                    )?;
                 }
             }
             model.items[sidx].status = new;
@@ -754,13 +778,21 @@ fn check_sub_close(
     let open: Vec<&str> = tree
         .items
         .iter()
-        .filter(|i| !matches!(i.status, SliceStatus::Done | SliceStatus::Split | SliceStatus::Deferred))
+        .filter(|i| {
+            !matches!(
+                i.status,
+                SliceStatus::Done | SliceStatus::Split | SliceStatus::Deferred
+            )
+        })
         .map(|i| i.id.as_str())
         .collect();
     if !open.is_empty() {
         return Err((
             ErrorKind::BadArgs,
-            format!("open_items: sub-milestone {identity} still has open items: {}", open.join(", ")),
+            format!(
+                "open_items: sub-milestone {identity} still has open items: {}",
+                open.join(", ")
+            ),
         ));
     }
     Ok(())
@@ -775,9 +807,10 @@ pub fn queue_v2_follow_ups(daemon: &Daemon, args: serde_json::Value) -> HandlerR
         return Err((ErrorKind::BadArgs, "entry must be non-empty".to_string()));
     }
     if let Some(u) = args.unit.as_deref()
-        && u.trim().is_empty() {
-            return Err((ErrorKind::BadArgs, "unit must be non-empty".to_string()));
-        }
+        && u.trim().is_empty()
+    {
+        return Err((ErrorKind::BadArgs, "unit must be non-empty".to_string()));
+    }
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
@@ -790,7 +823,9 @@ pub fn queue_v2_follow_ups(daemon: &Daemon, args: serde_json::Value) -> HandlerR
                 match load_slices(&wt, &inner, &args.entry) {
                     Ok(Some(l)) => (l.model, l.version),
                     Ok(None) => {
-                        return Err(refuse(QueueRefusal::UnknownId { id: args.entry.clone() }))
+                        return Err(refuse(QueueRefusal::UnknownId {
+                            id: args.entry.clone(),
+                        }));
                     }
                     Err(e) => return Err((ErrorKind::Internal, e.to_string())),
                 }
@@ -799,7 +834,11 @@ pub fn queue_v2_follow_ups(daemon: &Daemon, args: serde_json::Value) -> HandlerR
                 .items
                 .iter()
                 .position(|i| i.id == unit)
-                .ok_or_else(|| refuse(QueueRefusal::UnknownId { id: unit.to_string() }))?;
+                .ok_or_else(|| {
+                    refuse(QueueRefusal::UnknownId {
+                        id: unit.to_string(),
+                    })
+                })?;
             if model.items[sidx].kind != SliceKind::Slice {
                 return Err((
                     ErrorKind::BadArgs,
@@ -902,8 +941,12 @@ pub fn queue_v2_follow_ups(daemon: &Daemon, args: serde_json::Value) -> HandlerR
 // ---- queue_v2_session_log -----------------------------------------------------
 
 pub fn queue_v2_session_log(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: QueueV2SessionLogArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("queue_v2_session_log args: {e}")))?;
+    let args: QueueV2SessionLogArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("queue_v2_session_log args: {e}"),
+        )
+    })?;
     if args.entry.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "entry must be non-empty".to_string()));
     }
@@ -933,8 +976,10 @@ pub fn queue_v2_session_log(daemon: &Daemon, args: serde_json::Value) -> Handler
     let stamped = format!("- {} · {}", session_ts(), args.line.trim());
     let new = match edit::append_to_section(&content, "## Sessions", &stamped) {
         Ok(n) => n,
-        Err(edit::SectionError::NotFound) => edit::add_section(&content, "## Sessions", &stamped)
-            .map_err(|e| sections::section_err(&rel, "Sessions", e))?,
+        Err(edit::SectionError::NotFound) => {
+            edit::add_section(&content, "## Sessions", &stamped)
+                .map_err(|e| sections::section_err(&rel, "Sessions", e))?
+        }
         Err(e) => return Err(sections::section_err(&rel, "Sessions", e)),
     };
 
@@ -996,7 +1041,11 @@ pub fn queue_v2_deferred(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
     // §6.5/protocol §7b: what to run + the expected result, one bullet each.
     let mut body = String::new();
     for t in &args.tests {
-        body.push_str(&format!("- {} — expected: {}\n", t.what.trim(), t.expected.trim()));
+        body.push_str(&format!(
+            "- {} — expected: {}\n",
+            t.what.trim(),
+            t.expected.trim()
+        ));
     }
     let body = body.trim_end().to_string();
 
@@ -1038,7 +1087,14 @@ pub fn queue_v2_deferred(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
 /// A sub-milestone's `CLAUDE.md`, written from the member's structured fields
 /// (§6.7: keeperd writes it; the member never authors the file). It declares
 /// no `> Model:`, so the sub's slices inherit the parent's chain (§6.4).
-fn sub_doc(identity: &str, parent: &str, slice: &str, title: &str, mission: &str, finish: &str) -> String {
+fn sub_doc(
+    identity: &str,
+    parent: &str,
+    slice: &str,
+    title: &str,
+    mission: &str,
+    finish: &str,
+) -> String {
     format!(
         "# backlog: {title}\n\n\
          > Sub-milestone `{identity}`, filed from slice {slice} of `{parent}` when its work \
@@ -1068,14 +1124,21 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         }
     }
     if conventions::validate_slug(&args.slug).is_err() {
-        return Err(refuse(QueueRefusal::BadName { name: args.slug.clone() }));
+        return Err(refuse(QueueRefusal::BadName {
+            name: args.slug.clone(),
+        }));
     }
     if args.slices.is_empty() {
-        return Err((ErrorKind::BadArgs, "a sub-milestone needs at least one slice".to_string()));
+        return Err((
+            ErrorKind::BadArgs,
+            "a sub-milestone needs at least one slice".to_string(),
+        ));
     }
     for spec in &args.slices {
         if conventions::validate_slug(&spec.slug).is_err() {
-            return Err(refuse(QueueRefusal::BadName { name: spec.slug.clone() }));
+            return Err(refuse(QueueRefusal::BadName {
+                name: spec.slug.clone(),
+            }));
         }
         if spec.body.trim().is_empty() {
             return Err((
@@ -1098,7 +1161,10 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         })
         .collect();
     if let Some(v) = sub_doc_violation(&args.mission, &args.finish_criteria, &texts) {
-        return Err((ErrorKind::BadArgs, format!("field_not_allowed: {}", v.message())));
+        return Err((
+            ErrorKind::BadArgs,
+            format!("field_not_allowed: {}", v.message()),
+        ));
     }
 
     let mut inner = daemon.inner.lock().unwrap();
@@ -1111,11 +1177,17 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         // The sub's main doc is its dir's canary, as a milestone's is: every
         // file under it is a first-creation write.
         if wt.exists(&doc_rel) {
-            return Err(refuse(QueueRefusal::Exists { id: identity.clone() }));
+            return Err(refuse(QueueRefusal::Exists {
+                id: identity.clone(),
+            }));
         }
         match load_slices(&wt, &inner, &args.milestone) {
             Ok(Some(l)) => (l.model, l.version),
-            Ok(None) => return Err(refuse(QueueRefusal::UnknownId { id: args.milestone.clone() })),
+            Ok(None) => {
+                return Err(refuse(QueueRefusal::UnknownId {
+                    id: args.milestone.clone(),
+                }));
+            }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
     };
@@ -1125,7 +1197,11 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         .items
         .iter()
         .position(|i| i.id == args.slice)
-        .ok_or_else(|| refuse(QueueRefusal::UnknownId { id: args.slice.clone() }))?;
+        .ok_or_else(|| {
+            refuse(QueueRefusal::UnknownId {
+                id: args.slice.clone(),
+            })
+        })?;
     let item = &parent.items[sidx];
     if item.kind != SliceKind::Slice || item.status != SliceStatus::Active {
         return Err((
@@ -1140,7 +1216,11 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
     // §7 placement. The split slice was the walk's first open item, so right
     // after it is the front of the parent's remaining items (it runs next);
     // `do_not_prioritize` appends at the end instead.
-    let at = if args.at_end { parent.items.len() } else { sidx + 1 };
+    let at = if args.at_end {
+        parent.items.len()
+    } else {
+        sidx + 1
+    };
     parent.items.insert(
         at,
         SliceItem {
@@ -1161,10 +1241,17 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
     for (i, spec) in args.slices.iter().enumerate() {
         let number = i as u32 + 1;
         slice_docs.push(FileWrite {
-            rel: format!("{slices_dir}/{}", conventions::note_filename(number, &spec.slug)),
+            rel: format!(
+                "{slices_dir}/{}",
+                conventions::note_filename(number, &spec.slug)
+            ),
             expected: None,
-            bytes: conventions::note_doc(spec.title.as_deref().unwrap_or(&spec.slug), &date, &spec.body)
-                .into_bytes(),
+            bytes: conventions::note_doc(
+                spec.title.as_deref().unwrap_or(&spec.slug),
+                &date,
+                &spec.body,
+            )
+            .into_bytes(),
         });
         items.push(SliceItem {
             kind: SliceKind::Slice,
@@ -1267,10 +1354,17 @@ pub fn queue_v2_add_sub(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
 /// write (every `base` already the given value, nothing due) mints no commit.
 /// One commit, `queue_v2_bases_rerecorded`; the derived view re-renders.
 pub fn queue_v2_re_record_bases(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: QueueV2ReRecordBasesArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("queue_v2_re_record_bases args: {e}")))?;
+    let args: QueueV2ReRecordBasesArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("queue_v2_re_record_bases args: {e}"),
+        )
+    })?;
     if args.entries.is_empty() && args.settled.is_empty() {
-        return Err((ErrorKind::BadArgs, "entries and settled are both empty".to_string()));
+        return Err((
+            ErrorKind::BadArgs,
+            "entries and settled are both empty".to_string(),
+        ));
     }
 
     let mut inner = daemon.inner.lock().unwrap();
@@ -1279,12 +1373,17 @@ pub fn queue_v2_re_record_bases(daemon: &Daemon, args: serde_json::Value) -> Han
     let (mut queue, queue_version, mut archive, archive_version) = {
         let wt = WorkTree::new(daemon, &inner);
         match load_queue_state(&wt, &inner) {
-            Ok(Some(qs)) => (qs.queue.model, qs.queue.version, qs.archive.model, qs.archive.version),
+            Ok(Some(qs)) => (
+                qs.queue.model,
+                qs.queue.version,
+                qs.archive.model,
+                qs.archive.version,
+            ),
             Ok(None) => {
                 return Err((
                     ErrorKind::NotFound,
                     "no queue.toml — there is no v2 state".to_string(),
-                ))
+                ));
             }
             Err(e) => return Err((ErrorKind::Internal, e.to_string())),
         }
@@ -1293,7 +1392,9 @@ pub fn queue_v2_re_record_bases(daemon: &Daemon, args: serde_json::Value) -> Han
     let mut changed = false;
     for rec in &args.entries {
         let Some(e) = queue.entries.iter_mut().find(|e| e.id == rec.entry) else {
-            return Err(refuse(QueueRefusal::UnknownId { id: rec.entry.clone() }));
+            return Err(refuse(QueueRefusal::UnknownId {
+                id: rec.entry.clone(),
+            }));
         };
         if e.base != rec.base {
             e.base = rec.base.clone();
@@ -1346,7 +1447,10 @@ pub fn queue_v2_re_record_bases(daemon: &Daemon, args: serde_json::Value) -> Han
         &ExtraWrites::NONE,
     )?;
 
-    Ok(serde_json::to_value(QueueV2ReRecordBasesReply { hash: hash.to_string() }).unwrap())
+    Ok(serde_json::to_value(QueueV2ReRecordBasesReply {
+        hash: hash.to_string(),
+    })
+    .unwrap())
 }
 
 // ---- queue_v2_migrate_apply ----------------------------------------------
@@ -1375,7 +1479,10 @@ struct BacklogSnapshot {
     v2_present: Vec<String>,
 }
 
-fn migrate_snapshot(wt: &WorkTree, hook: &LayerBHook) -> Result<BacklogSnapshot, (ErrorKind, String)> {
+fn migrate_snapshot(
+    wt: &WorkTree,
+    hook: &LayerBHook,
+) -> Result<BacklogSnapshot, (ErrorKind, String)> {
     fn walk(
         wt: &WorkTree,
         hook: &LayerBHook,
@@ -1389,17 +1496,25 @@ fn migrate_snapshot(wt: &WorkTree, hook: &LayerBHook) -> Result<BacklogSnapshot,
             let rel = format!("{dir}/{}", child.name);
             if child.is_dir {
                 walk(wt, hook, &rel, md, v2)?;
-            } else if rel == QUEUE_FILE || rel == QUEUE_ARCHIVE_FILE || child.name == "slices.toml" {
+            } else if rel == QUEUE_FILE || rel == QUEUE_ARCHIVE_FILE || child.name == "slices.toml"
+            {
                 v2.push(rel);
             } else if child.name.ends_with(".md") {
-                let text = read_view(wt, hook, &rel).ok_or_else(|| (ErrorKind::Io, format!("{rel}: unreadable")))?;
+                let text = read_view(wt, hook, &rel)
+                    .ok_or_else(|| (ErrorKind::Io, format!("{rel}: unreadable")))?;
                 md.insert(rel, text);
             }
         }
         Ok(())
     }
-    let dir = BACKLOG_DOC.rsplit_once('/').expect("BACKLOG_DOC has a parent").0;
-    let mut snap = BacklogSnapshot { md: BTreeMap::new(), v2_present: Vec::new() };
+    let dir = BACKLOG_DOC
+        .rsplit_once('/')
+        .expect("BACKLOG_DOC has a parent")
+        .0;
+    let mut snap = BacklogSnapshot {
+        md: BTreeMap::new(),
+        v2_present: Vec::new(),
+    };
     walk(wt, hook, dir, &mut snap.md, &mut snap.v2_present)?;
     Ok(snap)
 }
@@ -1429,8 +1544,12 @@ fn read_view(wt: &WorkTree, hook: &LayerBHook, rel: &str) -> Option<String> {
 /// tables are never edited and the switch is never flipped; the reply's baton
 /// copies are the caller's to make.
 pub fn queue_v2_migrate_apply(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: QueueV2MigrateApplyArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("queue_v2_migrate_apply args: {e}")))?;
+    let args: QueueV2MigrateApplyArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("queue_v2_migrate_apply args: {e}"),
+        )
+    })?;
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
@@ -1446,7 +1565,10 @@ pub fn queue_v2_migrate_apply(daemon: &Daemon, args: serde_json::Value) -> Handl
             false => None,
         };
         let switches = crate::growlight_unit::migrate_switches(text.as_deref()).map_err(|e| {
-            (ErrorKind::BadArgs, format!("{config}: {e}; the apply refuses under a config it cannot read"))
+            (
+                ErrorKind::BadArgs,
+                format!("{config}: {e}; the apply refuses under a config it cannot read"),
+            )
         })?;
         if switches.fleet_enabled {
             return Err(apply_refusal(
@@ -1457,17 +1579,28 @@ pub fn queue_v2_migrate_apply(daemon: &Daemon, args: serde_json::Value) -> Handl
         if switches.queue_v2 {
             return Err(apply_refusal(
                 ApplyRefusal::SwitchIsV2,
-                format!("{config} already says `queue = \"v2\"`; the migration runs before the flip"),
+                format!(
+                    "{config} already says `queue = \"v2\"`; the migration runs before the flip"
+                ),
             ));
         }
-        let BacklogSnapshot { md: garden, v2_present } = migrate_snapshot(&wt, &inner.layer_b)?;
+        let BacklogSnapshot {
+            md: garden,
+            v2_present,
+        } = migrate_snapshot(&wt, &inner.layer_b)?;
         if !v2_present.is_empty() {
-            return Err(apply_refusal(ApplyRefusal::V2FilesPresent, v2_present.join(", ")));
+            return Err(apply_refusal(
+                ApplyRefusal::V2FilesPresent,
+                v2_present.join(", "),
+            ));
         }
         if !garden.contains_key(BACKLOG_DOC) {
             return Err((ErrorKind::NotFound, format!("no {BACKLOG_DOC}")));
         }
-        let files = migrate::LegacyFiles { garden, batons: args.batons };
+        let files = migrate::LegacyFiles {
+            garden,
+            batons: args.batons,
+        };
         let version = files.digest();
         if version != args.expect {
             return Err(apply_refusal(
@@ -1481,8 +1614,8 @@ pub fn queue_v2_migrate_apply(daemon: &Daemon, args: serde_json::Value) -> Handl
                 ),
             ));
         }
-        let legacy =
-            migrate::read_legacy(&files).map_err(|e| apply_refusal(ApplyRefusal::NotApplicable, e))?;
+        let legacy = migrate::read_legacy(&files)
+            .map_err(|e| apply_refusal(ApplyRefusal::NotApplicable, e))?;
         let plan = migrate::plan(&legacy, &args.answers, &conventions::now_rfc3339());
         if !plan.applicable() {
             return Err(apply_refusal(
@@ -1527,8 +1660,11 @@ pub fn queue_v2_migrate_apply(daemon: &Daemon, args: serde_json::Value) -> Handl
             body: Some(slices_view(slices)),
         });
     }
-    let (entries, archived, slices) =
-        (plan.queue.entries.len(), plan.archive.entries.len(), plan.slices.len());
+    let (entries, archived, slices) = (
+        plan.queue.entries.len(),
+        plan.archive.entries.len(),
+        plan.slices.len(),
+    );
     let hash = apply(
         daemon,
         &mut inner,
@@ -1564,7 +1700,7 @@ mod tests {
     use crate::actions::managed;
     use softfig_ipc::queue_v2::{Lane, Project, QueueToml, SlicesToml};
     use softfig_ipc::verbs::QueueAddEntryReply;
-    use softfig_vcs::{log, TIP_REF};
+    use softfig_vcs::{TIP_REF, log};
 
     fn commit_count(daemon: &Daemon) -> usize {
         let inner = daemon.inner.lock().unwrap();
@@ -1609,7 +1745,10 @@ mod tests {
     fn seed_running_milestone(daemon: &Daemon, slug: &str) {
         // `Exists` is fine when a helper runs twice in one garden; a missing
         // project surfaces later as `unknown_project` on the add.
-        let _ = queue_add_project(daemon, serde_json::json!({ "name": "softfig", "repo": "~/p" }));
+        let _ = queue_add_project(
+            daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/p" }),
+        );
         queue_add_entry(
             daemon,
             serde_json::json!({
@@ -1631,7 +1770,10 @@ mod tests {
 
     /// Seed the project + a single-slice milestone, left `queued`.
     fn seed_queued_milestone(daemon: &Daemon, slug: &str) {
-        let _ = queue_add_project(daemon, serde_json::json!({ "name": "softfig", "repo": "~/p" }));
+        let _ = queue_add_project(
+            daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/p" }),
+        );
         queue_add_entry(
             daemon,
             serde_json::json!({
@@ -1649,7 +1791,10 @@ mod tests {
 
     /// Seed the project + a task; returns the task's NNN id.
     fn seed_task(daemon: &Daemon, slug: &str) -> String {
-        let _ = queue_add_project(daemon, serde_json::json!({ "name": "softfig", "repo": "~/p" }));
+        let _ = queue_add_project(
+            daemon,
+            serde_json::json!({ "name": "softfig", "repo": "~/p" }),
+        );
         let reply: QueueAddEntryReply = serde_json::from_value(
             queue_add_entry(
                 daemon,
@@ -1668,7 +1813,11 @@ mod tests {
         reply.id
     }
 
-    fn claim(daemon: &Daemon, entry: &str, unit: Option<&str>) -> Result<QueueV2ClaimReply, (ErrorKind, String)> {
+    fn claim(
+        daemon: &Daemon,
+        entry: &str,
+        unit: Option<&str>,
+    ) -> Result<QueueV2ClaimReply, (ErrorKind, String)> {
         let v = queue_v2_claim(daemon, serde_json::json!({ "entry": entry, "unit": unit }))?;
         Ok(serde_json::from_value(v).unwrap())
     }
@@ -1695,36 +1844,67 @@ mod tests {
         unit: Option<&str>,
         new: &str,
     ) -> Result<QueueV2SetStatusReply, (ErrorKind, String)> {
-        let v = queue_v2_set_status(daemon, serde_json::json!({ "entry": entry, "unit": unit, "new": new }))?;
+        let v = queue_v2_set_status(
+            daemon,
+            serde_json::json!({ "entry": entry, "unit": unit, "new": new }),
+        )?;
         Ok(serde_json::from_value(v).unwrap())
     }
 
-    fn follow_ups(daemon: &Daemon, entry: &str, unit: Option<&str>, count: u64) -> Result<QueueV2FollowUpsReply, (ErrorKind, String)> {
-        let v = queue_v2_follow_ups(daemon, serde_json::json!({ "entry": entry, "unit": unit, "count": count }))?;
+    fn follow_ups(
+        daemon: &Daemon,
+        entry: &str,
+        unit: Option<&str>,
+        count: u64,
+    ) -> Result<QueueV2FollowUpsReply, (ErrorKind, String)> {
+        let v = queue_v2_follow_ups(
+            daemon,
+            serde_json::json!({ "entry": entry, "unit": unit, "count": count }),
+        )?;
         Ok(serde_json::from_value(v).unwrap())
     }
 
-    fn session_log(daemon: &Daemon, entry: &str, unit: Option<&str>, line: &str) -> Result<QueueV2SessionLogReply, (ErrorKind, String)> {
-        let v = queue_v2_session_log(daemon, serde_json::json!({ "entry": entry, "unit": unit, "line": line }))?;
+    fn session_log(
+        daemon: &Daemon,
+        entry: &str,
+        unit: Option<&str>,
+        line: &str,
+    ) -> Result<QueueV2SessionLogReply, (ErrorKind, String)> {
+        let v = queue_v2_session_log(
+            daemon,
+            serde_json::json!({ "entry": entry, "unit": unit, "line": line }),
+        )?;
         Ok(serde_json::from_value(v).unwrap())
     }
 
-    fn deferred(daemon: &Daemon, entry: &str, tests: serde_json::Value) -> Result<QueueV2DeferredReply, (ErrorKind, String)> {
-        let v = queue_v2_deferred(daemon, serde_json::json!({ "entry": entry, "tests": tests }))?;
+    fn deferred(
+        daemon: &Daemon,
+        entry: &str,
+        tests: serde_json::Value,
+    ) -> Result<QueueV2DeferredReply, (ErrorKind, String)> {
+        let v = queue_v2_deferred(
+            daemon,
+            serde_json::json!({ "entry": entry, "tests": tests }),
+        )?;
         Ok(serde_json::from_value(v).unwrap())
     }
 
     fn loaded_queue(daemon: &Daemon) -> (QueueToml, softfig_ipc::queue_v2::QueueArchiveToml) {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(daemon, &inner);
-        let qs = load_queue_state(&wt, &inner).unwrap().expect("queue exists");
+        let qs = load_queue_state(&wt, &inner)
+            .unwrap()
+            .expect("queue exists");
         (qs.queue.model, qs.archive.model)
     }
 
     fn loaded_slices(daemon: &Daemon, milestone: &str) -> SlicesToml {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(daemon, &inner);
-        load_slices(&wt, &inner, milestone).unwrap().expect("slices exist").model
+        load_slices(&wt, &inner, milestone)
+            .unwrap()
+            .expect("slices exist")
+            .model
     }
 
     /// Write a file straight into the garden behind the worktree — the
@@ -1771,7 +1951,11 @@ mod tests {
 
         let reply = claim(&daemon, "m", Some("001")).expect("claim");
 
-        assert_eq!(commit_count(&daemon), before + 1, "one commit for both files");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one commit for both files"
+        );
         let (queue, _archive) = loaded_queue(&daemon);
         assert_eq!(queue.entries[0].status, EntryStatus::Active);
         let slices = loaded_slices(&daemon, "m");
@@ -1784,7 +1968,10 @@ mod tests {
         assert!(queue_region.contains("| active |"), "{queue_region}");
         let claude = wt.read_to_string(&slices_view_host("m")).unwrap();
         let slices_region = managed::region_body(&claude, SLICES_V2_TAG).unwrap();
-        assert!(slices_region.contains("| slice | 001 | active |"), "{slices_region}");
+        assert!(
+            slices_region.contains("| slice | 001 | active |"),
+            "{slices_region}"
+        );
         assert!(!reply.hash.is_empty());
     }
 
@@ -1848,7 +2035,10 @@ mod tests {
         v.expect("resuming claim");
         let (queue, _) = loaded_queue(&daemon);
         let m = queue.entries.iter().find(|e| e.id == "m").unwrap();
-        assert!(!m.auto_restack, "a resumed branch is held out of the auto restack");
+        assert!(
+            !m.auto_restack,
+            "a resumed branch is held out of the auto restack"
+        );
         assert_eq!(m.base, "deadbeef");
         let text = queue.to_toml().unwrap();
         assert!(text.contains("auto_restack = false"), "{text}");
@@ -1858,7 +2048,14 @@ mod tests {
         set_status(&daemon, "m", None, "paused").expect("pause");
         claim(&daemon, "m", None).expect("resume");
         let (queue, _) = loaded_queue(&daemon);
-        assert!(!queue.entries.iter().find(|e| e.id == "m").unwrap().auto_restack);
+        assert!(
+            !queue
+                .entries
+                .iter()
+                .find(|e| e.id == "m")
+                .unwrap()
+                .auto_restack
+        );
     }
 
     #[test]
@@ -1891,7 +2088,11 @@ mod tests {
 
         // A re-claim of the same unit is a no-op — no new commit.
         let reply = claim(&daemon, "m", Some("001")).expect("re-claim");
-        assert_eq!(commit_count(&daemon), before, "idempotent re-claim mints no commit");
+        assert_eq!(
+            commit_count(&daemon),
+            before,
+            "idempotent re-claim mints no commit"
+        );
         assert!(!reply.hash.is_empty(), "the no-op still reports the tip");
 
         // Pause the entry, then resume it through a claim (§2: any eligible
@@ -1899,7 +2100,11 @@ mod tests {
         set_status(&daemon, "m", None, "paused").expect("pause");
         claim(&daemon, "m", None).expect("entry resume");
         let (queue, _) = loaded_queue(&daemon);
-        assert_eq!(queue.entries[0].status, EntryStatus::Active, "paused → active");
+        assert_eq!(
+            queue.entries[0].status,
+            EntryStatus::Active,
+            "paused → active"
+        );
         // The still-active slice 001 blocks a claim of a *different* unit
         // (one active unit per tree), which is exactly the double-assignment
         // guard; finish 001 first, then 002 claims cleanly.
@@ -1907,7 +2112,11 @@ mod tests {
         claim(&daemon, "m", Some("002")).expect("next slice");
         let slices = loaded_slices(&daemon, "m");
         assert_eq!(
-            slices.items.iter().map(|i| (i.id.as_str(), i.status)).collect::<Vec<_>>(),
+            slices
+                .items
+                .iter()
+                .map(|i| (i.id.as_str(), i.status))
+                .collect::<Vec<_>>(),
             vec![("001", SliceStatus::Done), ("002", SliceStatus::Active)],
         );
     }
@@ -1931,8 +2140,11 @@ mod tests {
 
         // A blocked entry cannot be claimed.
         seed_queued_milestone(&daemon, "b");
-        queue_update_entry(&daemon, serde_json::json!({ "id": "b", "status": "blocked" }))
-            .expect("human block");
+        queue_update_entry(
+            &daemon,
+            serde_json::json!({ "id": "b", "status": "blocked" }),
+        )
+        .expect("human block");
         let err = claim(&daemon, "b", Some("001")).unwrap_err();
         assert!(err.1.contains("is blocked"), "{err:?}");
     }
@@ -1956,8 +2168,11 @@ mod tests {
         child.claimed = "2026-10-11T12:10:00Z".to_string();
         seed_queue_rows(&daemon, vec![parent, child]);
 
-        queue_drop(&daemon, serde_json::json!({ "id": "a", "reason": "abandoned" }))
-            .expect("the drop proceeds over an active child");
+        queue_drop(
+            &daemon,
+            serde_json::json!({ "id": "a", "reason": "abandoned" }),
+        )
+        .expect("the drop proceeds over an active child");
         let (queue, _) = loaded_queue(&daemon);
         let restack = queue
             .entries
@@ -1967,8 +2182,15 @@ mod tests {
             .id
             .clone();
         let child = queue.entries.iter().find(|e| e.id == "b").unwrap();
-        assert_eq!(child.status, EntryStatus::Active, "the live session runs on");
-        assert_eq!((child.parent.as_str(), child.base.as_str()), ("", "a-commit"));
+        assert_eq!(
+            child.status,
+            EntryStatus::Active,
+            "the live session runs on"
+        );
+        assert_eq!(
+            (child.parent.as_str(), child.base.as_str()),
+            ("", "a-commit")
+        );
 
         let err = claim(&daemon, &restack, None).unwrap_err();
         assert!(err.1.contains("started"), "{err:?}");
@@ -2006,22 +2228,34 @@ mod tests {
         // deferred → (human unblock) → queued.
         let reply = set_status(&daemon, "m", None, "paused").expect("pause");
         assert_eq!(reply.status, "paused");
-        assert_eq!(loaded_queue(&daemon).0.entries[0].status, EntryStatus::Paused);
+        assert_eq!(
+            loaded_queue(&daemon).0.entries[0].status,
+            EntryStatus::Paused
+        );
         // The from-status guard: a paused row refuses a further daemon write.
         let err = set_status(&daemon, "m", None, "blocked").unwrap_err();
         assert!(err.1.contains("requires active"), "{err:?}");
 
         claim(&daemon, "m", None).expect("resume");
         set_status(&daemon, "m", None, "blocked").expect("block");
-        queue_update_entry(&daemon, serde_json::json!({ "id": "m", "status": "queued" }))
-            .expect("human unblock");
+        queue_update_entry(
+            &daemon,
+            serde_json::json!({ "id": "m", "status": "queued" }),
+        )
+        .expect("human unblock");
         claim(&daemon, "m", None).expect("resume");
         set_status(&daemon, "m", None, "deferred").expect("defer");
-        queue_update_entry(&daemon, serde_json::json!({ "id": "m", "status": "queued" }))
-            .expect("human un-defer");
+        queue_update_entry(
+            &daemon,
+            serde_json::json!({ "id": "m", "status": "queued" }),
+        )
+        .expect("human un-defer");
         claim(&daemon, "m", None).expect("resume");
         set_status(&daemon, "m", None, "queued").expect("queued");
-        assert_eq!(loaded_queue(&daemon).0.entries[0].status, EntryStatus::Queued);
+        assert_eq!(
+            loaded_queue(&daemon).0.entries[0].status,
+            EntryStatus::Queued
+        );
 
         // Slice: active → done resets follow_ups; blocked/deferred/queued/split
         // keep them (the human re-queues between daemon writes).
@@ -2030,21 +2264,34 @@ mod tests {
         set_status(&daemon, "m", Some("001"), "done").expect("slice done");
         let slices = loaded_slices(&daemon, "m");
         assert_eq!(slices.items[0].status, SliceStatus::Done);
-        assert_eq!(slices.items[0].follow_ups, Some(0), "done resets the counter");
+        assert_eq!(
+            slices.items[0].follow_ups,
+            Some(0),
+            "done resets the counter"
+        );
 
         claim(&daemon, "m", Some("002")).expect("next slice");
         set_status(&daemon, "m", Some("002"), "blocked").expect("slice blocked");
-        slice_update(&daemon, serde_json::json!({ "milestone": "m", "id": "002", "status": "queued" }))
-            .expect("human slice unblock");
+        slice_update(
+            &daemon,
+            serde_json::json!({ "milestone": "m", "id": "002", "status": "queued" }),
+        )
+        .expect("human slice unblock");
         claim(&daemon, "m", Some("002")).expect("re-activate");
         set_status(&daemon, "m", Some("002"), "deferred").expect("slice deferred");
-        slice_update(&daemon, serde_json::json!({ "milestone": "m", "id": "002", "status": "queued" }))
-            .expect("human slice un-defer");
+        slice_update(
+            &daemon,
+            serde_json::json!({ "milestone": "m", "id": "002", "status": "queued" }),
+        )
+        .expect("human slice un-defer");
         claim(&daemon, "m", Some("002")).expect("re-activate");
         set_status(&daemon, "m", Some("002"), "queued").expect("slice queued");
         claim(&daemon, "m", Some("002")).expect("re-activate");
         set_status(&daemon, "m", Some("002"), "split").expect("slice split");
-        assert_eq!(loaded_slices(&daemon, "m").items[1].status, SliceStatus::Split);
+        assert_eq!(
+            loaded_slices(&daemon, "m").items[1].status,
+            SliceStatus::Split
+        );
     }
 
     #[test]
@@ -2056,14 +2303,21 @@ mod tests {
 
         let reply = set_status(&daemon, "m", None, "done").expect("close out");
         assert_eq!(reply.status, "done");
-        assert_eq!(commit_count(&daemon), before + 1, "one commit for both files");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one commit for both files"
+        );
 
         let (queue, archive) = loaded_queue(&daemon);
         assert!(queue.entries.is_empty(), "the row left the live list");
         assert_eq!(archive.entries.len(), 1);
         assert_eq!(archive.entries[0].final_status, FinalStatus::Done);
         assert_eq!(archive.entries[0].row.id, "m");
-        assert!(archive.entries[0].finished.starts_with("20"), "finished stamped");
+        assert!(
+            archive.entries[0].finished.starts_with("20"),
+            "finished stamped"
+        );
     }
 
     /// §8: a restack's re-record is owed from the commit that archives it, so
@@ -2079,11 +2333,19 @@ mod tests {
             row.branch = String::new();
             seed_queue_rows(&daemon, vec![row]);
             set_status(&daemon, "r", None, status).expect("status");
-            loaded_queue(&daemon).1.entries.first().map(|a| a.re_record_due)
+            loaded_queue(&daemon)
+                .1
+                .entries
+                .first()
+                .map(|a| a.re_record_due)
         };
         assert_eq!(run(EntryKind::Restack, "done"), Some(true));
         assert_eq!(run(EntryKind::Task, "done"), Some(false));
-        assert_eq!(run(EntryKind::Restack, "deferred"), None, "the row stays live");
+        assert_eq!(
+            run(EntryKind::Restack, "deferred"),
+            None,
+            "the row stays live"
+        );
     }
 
     #[test]
@@ -2110,7 +2372,10 @@ mod tests {
         assert_eq!(reply.status, "blocked", "the reply reports what landed");
         let (queue, _) = loaded_queue(&daemon);
         assert_eq!(queue.entries[0].status, EntryStatus::Blocked);
-        assert_eq!(queue.entries[0].pending_status, None, "pending cleared in the same commit");
+        assert_eq!(
+            queue.entries[0].pending_status, None,
+            "pending cleared in the same commit"
+        );
     }
 
     /// Review R4: a member's own `blocked` (its stop on a question for the
@@ -2129,7 +2394,10 @@ mod tests {
         assert_eq!(reply.status, "blocked", "the member's block lands");
         let (queue, _) = loaded_queue(&daemon);
         assert_eq!(queue.entries[0].status, EntryStatus::Blocked);
-        assert_eq!(queue.entries[0].pending_status, None, "the pending change is dropped");
+        assert_eq!(
+            queue.entries[0].pending_status, None,
+            "the pending change is dropped"
+        );
     }
 
     #[test]
@@ -2146,7 +2414,10 @@ mod tests {
         assert_eq!(reply.status, "done");
         let (queue, archive) = loaded_queue(&daemon);
         assert!(queue.entries.is_empty());
-        assert_eq!(archive.entries[0].row.pending_status, None, "archive rows carry no pending");
+        assert_eq!(
+            archive.entries[0].row.pending_status, None,
+            "archive rows carry no pending"
+        );
     }
 
     #[test]
@@ -2162,8 +2433,14 @@ mod tests {
         let err = set_status(&daemon, "m", Some("001"), "paused").unwrap_err();
         assert!(err.1.contains("slice status"), "{err:?}");
         // An unknown entry/slice.
-        assert_eq!(set_status(&daemon, "ghost", None, "paused").unwrap_err().0, ErrorKind::NotFound);
-        assert_eq!(set_status(&daemon, "m", Some("999"), "done").unwrap_err().0, ErrorKind::NotFound);
+        assert_eq!(
+            set_status(&daemon, "ghost", None, "paused").unwrap_err().0,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            set_status(&daemon, "m", Some("999"), "done").unwrap_err().0,
+            ErrorKind::NotFound
+        );
     }
 
     // ---- follow_ups -----------------------------------------------------------
@@ -2229,8 +2506,14 @@ mod tests {
         }
         let err = follow_ups(&daemon, "m", Some("sub-a"), 1).unwrap_err();
         assert!(err.1.contains("slice-only"), "{err:?}");
-        assert_eq!(follow_ups(&daemon, "ghost", None, 1).unwrap_err().0, ErrorKind::NotFound);
-        assert_eq!(follow_ups(&daemon, "m", Some("999"), 1).unwrap_err().0, ErrorKind::NotFound);
+        assert_eq!(
+            follow_ups(&daemon, "ghost", None, 1).unwrap_err().0,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            follow_ups(&daemon, "m", Some("999"), 1).unwrap_err().0,
+            ErrorKind::NotFound
+        );
     }
 
     // ---- session_log -----------------------------------------------------------
@@ -2248,7 +2531,10 @@ mod tests {
             "context_full · deepseek/deepseek-v4-pro#high · member oc · $0.04",
         )
         .expect("slice log");
-        assert_eq!(reply.path, "growlight/backlog/milestones/m/slices/001-first.md");
+        assert_eq!(
+            reply.path,
+            "growlight/backlog/milestones/m/slices/001-first.md"
+        );
 
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
@@ -2256,13 +2542,23 @@ mod tests {
         assert!(doc.contains("## Sessions"), "{doc}");
         // The §3.5 shape: `- <utc> · <reason> · <model> · member <id> · $cost`,
         // keeperd-stamped at minute precision (the spec's example form).
-        let line = doc.lines().find(|l| l.starts_with("- 20")).expect("a stamped line");
+        let line = doc
+            .lines()
+            .find(|l| l.starts_with("- 20"))
+            .expect("a stamped line");
         // The keeperd stamp is exactly `- YYYY-MM-DDTHH:MMZ · ` — minute
         // precision, the spec's §3.5 example form.
         assert!(line.len() > 18);
         let ts = &line[2..18];
-        assert!(ts[4..5] == *"-" && ts[7..8] == *"-" && ts[10..11] == *"T" && ts[13..14] == *":", "{line}");
-        assert!(ts.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'T' || c == ':'), "{line}");
+        assert!(
+            ts[4..5] == *"-" && ts[7..8] == *"-" && ts[10..11] == *"T" && ts[13..14] == *":",
+            "{line}"
+        );
+        assert!(
+            ts.chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c == 'T' || c == ':'),
+            "{line}"
+        );
         assert_eq!(line.as_bytes()[18], b'Z', "{line}");
         assert!(
             line.contains("· context_full · deepseek/deepseek-v4-pro#high · member oc · $0.04"),
@@ -2271,8 +2567,13 @@ mod tests {
         drop(inner);
 
         // A second log appends after the first (order preserved).
-        session_log(&daemon, "m", Some("001"), "completed · reasoning · member oc · $0.01")
-            .expect("second log");
+        session_log(
+            &daemon,
+            "m",
+            Some("001"),
+            "completed · reasoning · member oc · $0.01",
+        )
+        .expect("second log");
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let doc = wt.read_to_string(&reply.path).unwrap();
@@ -2289,23 +2590,38 @@ mod tests {
         let claude = "growlight/backlog/milestones/m/CLAUDE.md";
         let doc_before = {
             let inner = daemon.inner.lock().unwrap();
-            WorkTree::new(&daemon, &inner).read_to_string(claude).unwrap()
+            WorkTree::new(&daemon, &inner)
+                .read_to_string(claude)
+                .unwrap()
         };
         // Close-out: the milestone's `sessions.md` (task 104), created by the
         // first line and appended to by the next; the milestone doc is left
         // alone.
-        let reply = session_log(&daemon, "m", None, "deferred · reasoning · member oc · $0.02")
-            .expect("close-out log");
+        let reply = session_log(
+            &daemon,
+            "m",
+            None,
+            "deferred · reasoning · member oc · $0.02",
+        )
+        .expect("close-out log");
         assert_eq!(reply.path, "growlight/backlog/milestones/m/sessions.md");
-        session_log(&daemon, "m", None, "completed · reasoning · member oc · $0.03")
-            .expect("second close-out log");
+        session_log(
+            &daemon,
+            "m",
+            None,
+            "completed · reasoning · member oc · $0.03",
+        )
+        .expect("second close-out log");
         {
             let inner = daemon.inner.lock().unwrap();
             let wt = WorkTree::new(&daemon, &inner);
             let log = wt.read_to_string(&reply.path).unwrap();
             assert!(log.starts_with(SESSIONS_DOC_STUB), "{log}");
             assert_eq!(log.matches("## Sessions").count(), 1, "{log}");
-            assert!(log.contains("· deferred ·") && log.contains("· completed ·"), "{log}");
+            assert!(
+                log.contains("· deferred ·") && log.contains("· completed ·"),
+                "{log}"
+            );
             assert_eq!(wt.read_to_string(claude).unwrap(), doc_before);
         }
 
@@ -2328,7 +2644,10 @@ mod tests {
         let daemon = unlocked(garden.path());
         seed_running_milestone(&daemon, "m");
 
-        assert_eq!(session_log(&daemon, "ghost", None, "x").unwrap_err().0, ErrorKind::NotFound);
+        assert_eq!(
+            session_log(&daemon, "ghost", None, "x").unwrap_err().0,
+            ErrorKind::NotFound
+        );
         let err = session_log(&daemon, "m", Some("abc"), "x").unwrap_err();
         assert!(err.1.contains("NNN"), "{err:?}");
         let err = session_log(&daemon, "m", Some("999"), "x").unwrap_err();
@@ -2367,10 +2686,15 @@ mod tests {
             let doc = wt.read_to_string(&reply.path).unwrap();
             assert!(doc.contains("## Deferred verification"), "{doc}");
             assert!(
-                doc.contains("- run the two-device pair smoke — expected: the offer lands on the peer"),
+                doc.contains(
+                    "- run the two-device pair smoke — expected: the offer lands on the peer"
+                ),
                 "{doc}"
             );
-            assert!(doc.contains("— expected: the backlog tree renders"), "{doc}");
+            assert!(
+                doc.contains("— expected: the backlog tree renders"),
+                "{doc}"
+            );
         }
 
         // A re-write replaces, never duplicates.
@@ -2383,7 +2707,11 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let doc = wt.read_to_string(&reply.path).unwrap();
-        assert_eq!(doc.matches("— expected:").count(), 1, "replaced in place: {doc}");
+        assert_eq!(
+            doc.matches("— expected:").count(),
+            1,
+            "replaced in place: {doc}"
+        );
         assert!(!doc.contains("two-device pair smoke"), "{doc}");
     }
 
@@ -2402,7 +2730,12 @@ mod tests {
 
         let err = deferred(&daemon, &id, serde_json::json!([])).unwrap_err();
         assert!(err.1.contains("tests"), "{err:?}");
-        let err = deferred(&daemon, &id, serde_json::json!([{ "what": "", "expected": "x" }])).unwrap_err();
+        let err = deferred(
+            &daemon,
+            &id,
+            serde_json::json!([{ "what": "", "expected": "x" }]),
+        )
+        .unwrap_err();
         assert!(err.1.contains("non-empty"), "{err:?}");
     }
 
@@ -2429,7 +2762,11 @@ mod tests {
 
         let err = set_status(&daemon, "m", Some("001"), "blocked").unwrap_err();
         assert!(err.1.contains("requires active"), "{err:?}");
-        assert_eq!(commit_count(&daemon), before, "a refused write mints no commit");
+        assert_eq!(
+            commit_count(&daemon),
+            before,
+            "a refused write mints no commit"
+        );
         // The hand-edited bytes stand.
         let on_disk = std::fs::read_to_string(garden.path().join(slices_file("m"))).unwrap();
         assert!(on_disk.contains("status = \"done\""), "{on_disk}");
@@ -2451,7 +2788,12 @@ mod tests {
             set_status(&daemon, "m", None, "paused").unwrap_err(),
             follow_ups(&daemon, "m", None, 3).unwrap_err(),
             session_log(&daemon, "m", Some("001"), "x").unwrap_err(),
-            deferred(&daemon, "m", serde_json::json!([{ "what": "w", "expected": "e" }])).unwrap_err(),
+            deferred(
+                &daemon,
+                "m",
+                serde_json::json!([{ "what": "w", "expected": "e" }]),
+            )
+            .unwrap_err(),
         ] {
             assert_eq!(err.0, ErrorKind::Internal, "{err:?}");
         }
@@ -2520,12 +2862,27 @@ mod tests {
         claim(&daemon, "m", Some("001")).expect("claim top slice");
         claim(&daemon, "m/sub-a", Some("001")).expect("claim sub slice");
         let (queue, _) = loaded_queue(&daemon);
-        assert_eq!(queue.entries[0].status, EntryStatus::Active, "the top-level row is active");
-        assert_eq!(loaded_slices(&daemon, "m/sub-a").items[0].status, SliceStatus::Active);
+        assert_eq!(
+            queue.entries[0].status,
+            EntryStatus::Active,
+            "the top-level row is active"
+        );
+        assert_eq!(
+            loaded_slices(&daemon, "m/sub-a").items[0].status,
+            SliceStatus::Active
+        );
         // The sub's close-out session-log lands in the sub's own sessions.md.
-        let reply = session_log(&daemon, "m/sub-a", None, "completed · reasoning · member oc · $0.00")
-            .expect("sub close-out log");
-        assert_eq!(reply.path, "growlight/backlog/milestones/m/subs/sub-a/sessions.md");
+        let reply = session_log(
+            &daemon,
+            "m/sub-a",
+            None,
+            "completed · reasoning · member oc · $0.00",
+        )
+        .expect("sub close-out log");
+        assert_eq!(
+            reply.path,
+            "growlight/backlog/milestones/m/subs/sub-a/sessions.md"
+        );
     }
 
     // ---- view hosts (task 104) ---------------------------------------------
@@ -2541,7 +2898,12 @@ mod tests {
                 if path.is_dir() {
                     walk(root, &path, out);
                 } else if path.extension().is_some_and(|x| x == "md") {
-                    out.push(path.strip_prefix(root).unwrap().to_string_lossy().into_owned());
+                    out.push(
+                        path.strip_prefix(root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
                 }
             }
         }
@@ -2560,14 +2922,23 @@ mod tests {
         let task = seed_task(&daemon, "fix-x");
         add_sub(&daemon, sub_args("m", "001", "deeper", false)).expect("add_sub");
         follow_ups(&daemon, "m", Some("002"), 1).expect("follow_ups");
-        session_log(&daemon, "m", None, "completed · reasoning · member oc · $0.01").expect("close-out");
+        session_log(
+            &daemon,
+            "m",
+            None,
+            "completed · reasoning · member oc · $0.01",
+        )
+        .expect("close-out");
         session_log(&daemon, &task, None, "blocked · claude · member a · $0.00").expect("task log");
 
         let docs = garden_docs(garden.path());
         for rel in docs.iter().filter(|r| r.ends_with("CLAUDE.md")) {
             let text = std::fs::read_to_string(garden.path().join(rel)).unwrap();
             for tag in [QUEUE_V2_TAG, SLICES_V2_TAG] {
-                assert!(!managed::has_region(&text, tag), "{rel} carries softfig:{tag}:\n{text}");
+                assert!(
+                    !managed::has_region(&text, tag),
+                    "{rel} carries softfig:{tag}:\n{text}"
+                );
             }
         }
         // The views live in their own docs instead.
@@ -2576,14 +2947,30 @@ mod tests {
             managed::has_region(&text, tag)
         };
         assert!(has("growlight/backlog/queue.md", QUEUE_V2_TAG), "{docs:?}");
-        assert!(has("growlight/backlog/milestones/m/slices.md", SLICES_V2_TAG), "{docs:?}");
-        assert!(has("growlight/backlog/milestones/m/subs/deeper/slices.md", SLICES_V2_TAG), "{docs:?}");
-        assert!(docs.iter().any(|r| r == "growlight/backlog/milestones/m/sessions.md"), "{docs:?}");
+        assert!(
+            has("growlight/backlog/milestones/m/slices.md", SLICES_V2_TAG),
+            "{docs:?}"
+        );
+        assert!(
+            has(
+                "growlight/backlog/milestones/m/subs/deeper/slices.md",
+                SLICES_V2_TAG
+            ),
+            "{docs:?}"
+        );
+        assert!(
+            docs.iter()
+                .any(|r| r == "growlight/backlog/milestones/m/sessions.md"),
+            "{docs:?}"
+        );
     }
 
     // ---- add_sub (slice 010) ----------------------------------------------
 
-    fn add_sub(daemon: &Daemon, args: serde_json::Value) -> Result<QueueV2AddSubReply, (ErrorKind, String)> {
+    fn add_sub(
+        daemon: &Daemon,
+        args: serde_json::Value,
+    ) -> Result<QueueV2AddSubReply, (ErrorKind, String)> {
         let v = queue_v2_add_sub(daemon, args)?;
         Ok(serde_json::from_value(v).unwrap())
     }
@@ -2605,7 +2992,11 @@ mod tests {
     }
 
     fn kinds(model: &SlicesToml) -> Vec<(SliceKind, String, SliceStatus)> {
-        model.items.iter().map(|i| (i.kind, i.id.clone(), i.status)).collect()
+        model
+            .items
+            .iter()
+            .map(|i| (i.kind, i.id.clone(), i.status))
+            .collect()
     }
 
     #[test]
@@ -2617,10 +3008,17 @@ mod tests {
 
         let reply = add_sub(&daemon, sub_args("m", "001", "deeper", false)).expect("add_sub");
 
-        assert_eq!(commit_count(&daemon), before + 1, "one commit for the whole sub");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one commit for the whole sub"
+        );
         assert_eq!(reply.milestone, "m/deeper");
         assert_eq!(reply.slices, vec!["001".to_string(), "002".to_string()]);
-        assert_eq!(reply.path, "growlight/backlog/milestones/m/subs/deeper/CLAUDE.md");
+        assert_eq!(
+            reply.path,
+            "growlight/backlog/milestones/m/subs/deeper/CLAUDE.md"
+        );
         assert_eq!(
             kinds(&loaded_slices(&daemon, "m")),
             vec![
@@ -2644,27 +3042,45 @@ mod tests {
         let wt = WorkTree::new(&daemon, &inner);
         let doc = wt.read_to_string(&reply.path).unwrap();
         assert!(doc.starts_with("# backlog: deeper title\n"), "{doc}");
-        assert!(doc.contains("## Mission\n\nfinish what the slice could not"), "{doc}");
-        assert!(doc.contains("## Finish criteria\n\n- [ ] it is done"), "{doc}");
+        assert!(
+            doc.contains("## Mission\n\nfinish what the slice could not"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("## Finish criteria\n\n- [ ] it is done"),
+            "{doc}"
+        );
         assert_eq!(
             softfig_ipc::model_choice::item_model_field(&doc),
             None,
             "the generated doc declares no model, so the sub inherits the parent's chain",
         );
-        assert!(!managed::has_region(&doc, SLICES_V2_TAG), "the view is in slices.md: {doc}");
+        assert!(
+            !managed::has_region(&doc, SLICES_V2_TAG),
+            "the view is in slices.md: {doc}"
+        );
         let view = wt.read_to_string(&slices_view_host("m/deeper")).unwrap();
         let region = managed::region_body(&view, SLICES_V2_TAG).unwrap();
         assert!(region.contains("| slice | 001 | queued |"), "{region}");
         let parent = wt.read_to_string(&slices_view_host("m")).unwrap();
         let region = managed::region_body(&parent, SLICES_V2_TAG).unwrap();
-        assert!(region.contains("| slice | 001 | split |") && region.contains("| sub | deeper | queued |"), "{region}");
+        assert!(
+            region.contains("| slice | 001 | split |")
+                && region.contains("| sub | deeper | queued |"),
+            "{region}"
+        );
         let first = wt
             .read_to_string("growlight/backlog/milestones/m/subs/deeper/slices/001-first.md")
             .unwrap();
-        assert!(first.contains("> Model: flash") && first.contains("work one"), "{first}");
+        assert!(
+            first.contains("> Model: flash") && first.contains("work one"),
+            "{first}"
+        );
         assert!(wt.exists("growlight/backlog/milestones/m/subs/deeper/slices/002-second.md"));
         assert_eq!(
-            wt.read_to_string("growlight/backlog/milestones/m/subs/deeper/slices/.seq").unwrap().trim(),
+            wt.read_to_string("growlight/backlog/milestones/m/subs/deeper/slices/.seq")
+                .unwrap()
+                .trim(),
             "2",
         );
     }
@@ -2688,7 +3104,10 @@ mod tests {
         // One level down: a running slice of m/later splits into m/later/x …
         claim(&daemon, "m/later", Some("001")).expect("claim the sub's slice");
         let reply = add_sub(&daemon, sub_args("m/later", "001", "x", false)).expect("2 deep");
-        assert_eq!(reply.path, "growlight/backlog/milestones/m/subs/later/subs/x/CLAUDE.md");
+        assert_eq!(
+            reply.path,
+            "growlight/backlog/milestones/m/subs/later/subs/x/CLAUDE.md"
+        );
         // … and that is the §3.3 bound: m/later/x can't file m/later/x/y.
         claim(&daemon, "m/later/x", Some("001")).expect("claim 2 deep");
         let before = commit_count(&daemon);
@@ -2717,24 +3136,44 @@ mod tests {
         let mut args = sub_args("m", "001", "s", false);
         args["mission"] = serde_json::json!("do it\n> Model: claude");
         let err = add_sub(&daemon, args).unwrap_err();
-        assert!(err.0 == ErrorKind::BadArgs && err.1.starts_with("field_not_allowed: `mission`"), "{err:?}");
+        assert!(
+            err.0 == ErrorKind::BadArgs && err.1.starts_with("field_not_allowed: `mission`"),
+            "{err:?}"
+        );
         let mut args = sub_args("m", "001", "s", false);
         args["slices"][1]["body"] = serde_json::json!("> Grants: ~/projects/x\n\nwork");
         let err = add_sub(&daemon, args).unwrap_err();
-        assert!(err.1.starts_with("field_not_allowed: `slices[1].body`"), "{err:?}");
+        assert!(
+            err.1.starts_with("field_not_allowed: `slices[1].body`"),
+            "{err:?}"
+        );
         // No slices.
         let mut args = sub_args("m", "001", "s", false);
         args["slices"] = serde_json::json!([]);
         assert_eq!(add_sub(&daemon, args).unwrap_err().0, ErrorKind::BadArgs);
 
-        assert_eq!(commit_count(&daemon), before, "every refusal writes nothing");
-        assert_eq!(loaded_slices(&daemon, "m").items[0].status, SliceStatus::Active);
+        assert_eq!(
+            commit_count(&daemon),
+            before,
+            "every refusal writes nothing"
+        );
+        assert_eq!(
+            loaded_slices(&daemon, "m").items[0].status,
+            SliceStatus::Active
+        );
 
         // A sub folder already on disk, though not in the list, is refused too.
-        hand_write(garden.path(), "growlight/backlog/milestones/m/subs/orphan/CLAUDE.md", "# stray\n");
+        hand_write(
+            garden.path(),
+            "growlight/backlog/milestones/m/subs/orphan/CLAUDE.md",
+            "# stray\n",
+        );
         let err = add_sub(&daemon, sub_args("m", "001", "orphan", false)).unwrap_err();
         assert_eq!(err.0, ErrorKind::PathAlreadyExists, "{err:?}");
-        assert_eq!(loaded_slices(&daemon, "m").items[0].status, SliceStatus::Active);
+        assert_eq!(
+            loaded_slices(&daemon, "m").items[0].status,
+            SliceStatus::Active
+        );
     }
 
     #[test]
@@ -2748,7 +3187,10 @@ mod tests {
         // Open items: refused, nothing written.
         let before = commit_count(&daemon);
         let err = set_status(&daemon, "m", Some("s"), "done").unwrap_err();
-        assert!(err.0 == ErrorKind::BadArgs && err.1.starts_with("open_items:"), "{err:?}");
+        assert!(
+            err.0 == ErrorKind::BadArgs && err.1.starts_with("open_items:"),
+            "{err:?}"
+        );
         assert_eq!(commit_count(&daemon), before);
 
         set_status(&daemon, "m/s", Some("001"), "done").expect("slice 001 done");
@@ -2770,7 +3212,11 @@ mod tests {
             ],
         );
         let (queue, _) = loaded_queue(&daemon);
-        assert_eq!(queue.entries[0].status, EntryStatus::Active, "the entry stays active work");
+        assert_eq!(
+            queue.entries[0].status,
+            EntryStatus::Active,
+            "the entry stays active work"
+        );
         // Closed is closed.
         let err = set_status(&daemon, "m", Some("s"), "deferred").unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs, "{err:?}");
@@ -2782,7 +3228,11 @@ mod tests {
     #[test]
     fn session_ts_shape_is_minute_precision_rfc3339() {
         let ts = session_ts();
-        assert_eq!(ts.len(), 17, "minute-precision RFC3339 must be 17 bytes, got {ts:?}");
+        assert_eq!(
+            ts.len(),
+            17,
+            "minute-precision RFC3339 must be 17 bytes, got {ts:?}"
+        );
         for (i, c) in ts.bytes().enumerate() {
             match i {
                 4 | 7 => assert_eq!(c, b'-', "`-` separator at byte {i} in {ts:?}"),
@@ -2873,16 +3323,26 @@ mod tests {
     /// live-shaped legacy backlog, its runtime batons and the answers that
     /// settle every call it raises.
     fn migrate_fixture() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../softfig-ipc/tests/fixtures/migrate")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../softfig-ipc/tests/fixtures/migrate")
     }
 
-    fn load_tree(root: &std::path::Path, dir: &std::path::Path, into: &mut BTreeMap<String, String>) {
+    fn load_tree(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        into: &mut BTreeMap<String, String>,
+    ) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 load_tree(root, &path, into);
             } else {
-                let key = path.strip_prefix(root).unwrap().to_str().unwrap().to_string();
+                let key = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_string();
                 into.insert(key, std::fs::read_to_string(&path).unwrap());
             }
         }
@@ -2893,8 +3353,16 @@ mod tests {
     fn fixture_files() -> migrate::LegacyFiles {
         let mut files = migrate::LegacyFiles::default();
         let root = migrate_fixture();
-        load_tree(&root.join("garden"), &root.join("garden"), &mut files.garden);
-        load_tree(&root.join("batons"), &root.join("batons"), &mut files.batons);
+        load_tree(
+            &root.join("garden"),
+            &root.join("garden"),
+            &mut files.garden,
+        );
+        load_tree(
+            &root.join("batons"),
+            &root.join("batons"),
+            &mut files.batons,
+        );
         files
     }
 
@@ -2906,22 +3374,30 @@ mod tests {
             hand_write(garden, rel, text);
         }
         let mut inner = daemon.inner.lock().unwrap();
-        crate::actions::commit_now(&mut inner, softfig_vcs::Intent::init("seed legacy backlog")).unwrap();
+        crate::actions::commit_now(&mut inner, softfig_vcs::Intent::init("seed legacy backlog"))
+            .unwrap();
         files.digest()
     }
 
     fn migrate_args(expect: &str, answers: bool) -> serde_json::Value {
         let batons = fixture_files().batons;
         let answers: migrate::Answers = match answers {
-            true => toml::from_str(&std::fs::read_to_string(migrate_fixture().join("answers.toml")).unwrap())
-                .unwrap(),
+            true => toml::from_str(
+                &std::fs::read_to_string(migrate_fixture().join("answers.toml")).unwrap(),
+            )
+            .unwrap(),
             false => migrate::Answers {
                 schema: migrate::ANSWERS_SCHEMA_VERSION,
                 class: Default::default(),
                 call: Default::default(),
             },
         };
-        serde_json::to_value(QueueV2MigrateApplyArgs { answers, expect: expect.to_string(), batons }).unwrap()
+        serde_json::to_value(QueueV2MigrateApplyArgs {
+            answers,
+            expect: expect.to_string(),
+            batons,
+        })
+        .unwrap()
     }
 
     /// The version a dry run would print now: keeperd's own read of the garden
@@ -2929,11 +3405,21 @@ mod tests {
     fn snapshot_version(daemon: &Daemon) -> String {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(daemon, &inner);
-        let garden = migrate_snapshot(&wt, &inner.layer_b).map_err(|e| e.1).unwrap().md;
-        migrate::LegacyFiles { garden, batons: fixture_files().batons }.digest()
+        let garden = migrate_snapshot(&wt, &inner.layer_b)
+            .map_err(|e| e.1)
+            .unwrap()
+            .md;
+        migrate::LegacyFiles {
+            garden,
+            batons: fixture_files().batons,
+        }
+        .digest()
     }
 
-    fn migrate_apply(daemon: &Daemon, args: serde_json::Value) -> Result<QueueV2MigrateApplyReply, (ErrorKind, String)> {
+    fn migrate_apply(
+        daemon: &Daemon,
+        args: serde_json::Value,
+    ) -> Result<QueueV2MigrateApplyReply, (ErrorKind, String)> {
         queue_v2_migrate_apply(daemon, args).map(|v| serde_json::from_value(v).unwrap())
     }
 
@@ -2986,30 +3472,57 @@ mod tests {
         // The written files are the plan the dry run computes.
         let fixture = {
             let files = fixture_files();
-            let args: QueueV2MigrateApplyArgs = serde_json::from_value(migrate_args(&expect, true)).unwrap();
-            migrate::plan(&migrate::read_legacy(&files).unwrap(), &args.answers, "2026-11-01T00:00:00Z")
+            let args: QueueV2MigrateApplyArgs =
+                serde_json::from_value(migrate_args(&expect, true)).unwrap();
+            migrate::plan(
+                &migrate::read_legacy(&files).unwrap(),
+                &args.answers,
+                "2026-11-01T00:00:00Z",
+            )
         };
         let (queue, archive) = loaded_queue(&daemon);
         let ids = |q: &QueueToml| q.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&queue), ids(&fixture.queue));
         assert_eq!(archive.entries.len(), fixture.archive.entries.len());
-        assert_eq!((reply.entries, reply.archived), (fixture.queue.entries.len(), fixture.archive.entries.len()));
+        assert_eq!(
+            (reply.entries, reply.archived),
+            (fixture.queue.entries.len(), fixture.archive.entries.len())
+        );
         assert_eq!(reply.slices, fixture.slices.len());
         assert!(reply.slices > 0, "the fixture has live milestones");
         for (milestone, slices) in &fixture.slices {
-            assert_eq!(&loaded_slices(&daemon, milestone).items, &slices.items, "{milestone}");
-            let doc = std::fs::read_to_string(garden.path().join(slices_view_host(milestone))).unwrap();
-            assert!(managed::has_region(&doc, SLICES_V2_TAG), "{milestone}: slices view rendered");
+            assert_eq!(
+                &loaded_slices(&daemon, milestone).items,
+                &slices.items,
+                "{milestone}"
+            );
+            let doc =
+                std::fs::read_to_string(garden.path().join(slices_view_host(milestone))).unwrap();
+            assert!(
+                managed::has_region(&doc, SLICES_V2_TAG),
+                "{milestone}: slices view rendered"
+            );
         }
         assert_eq!(reply.batons, fixture.batons, "the caller's baton copies");
 
         // Legacy untouched: no `CLAUDE.md` changed at all (task 104) — the
         // views went to `queue.md` and each milestone's `slices.md`.
-        assert!(before_claude.iter().any(|(r, _)| r == "growlight/backlog/CLAUDE.md"));
-        assert_eq!(claude_docs(garden.path()), before_claude, "no CLAUDE.md changes");
+        assert!(
+            before_claude
+                .iter()
+                .any(|(r, _)| r == "growlight/backlog/CLAUDE.md")
+        );
+        assert_eq!(
+            claude_docs(garden.path()),
+            before_claude,
+            "no CLAUDE.md changes"
+        );
         let view = std::fs::read_to_string(garden.path().join(queue_view_host())).unwrap();
         assert!(managed::has_region(&view, QUEUE_V2_TAG), "{view}");
-        assert!(!garden.path().join("config/growlight.toml").exists(), "the switch is never written");
+        assert!(
+            !garden.path().join("config/growlight.toml").exists(),
+            "the switch is never written"
+        );
 
         // A second apply refuses: the v2 files exist now.
         let (kind, msg) = migrate_apply(&daemon, migrate_args(&expect, true)).unwrap_err();
@@ -3051,23 +3564,52 @@ mod tests {
         let failed = migrate_apply(&daemon, migrate_args(&expect, true));
         set_mode(&objects, 0o755);
         let (_, msg) = failed.unwrap_err();
-        assert!(msg.ends_with("; nothing was committed and the staged files were put back"), "{msg}");
+        assert!(
+            msg.ends_with("; nothing was committed and the staged files were put back"),
+            "{msg}"
+        );
         assert_eq!(commit_count(&daemon), before, "nothing landed");
-        assert!(!garden.path().join(QUEUE_FILE).exists(), "queue.toml unstaged");
-        assert!(!garden.path().join(QUEUE_ARCHIVE_FILE).exists(), "queue-archive.toml unstaged");
-        assert_eq!(backlog_doc(garden.path()), before_doc, "the backlog doc untouched");
-        assert!(!garden.path().join(queue_view_host()).exists(), "queue.md unstaged");
+        assert!(
+            !garden.path().join(QUEUE_FILE).exists(),
+            "queue.toml unstaged"
+        );
+        assert!(
+            !garden.path().join(QUEUE_ARCHIVE_FILE).exists(),
+            "queue-archive.toml unstaged"
+        );
+        assert_eq!(
+            backlog_doc(garden.path()),
+            before_doc,
+            "the backlog doc untouched"
+        );
+        assert!(
+            !garden.path().join(queue_view_host()).exists(),
+            "queue.md unstaged"
+        );
         let fixture_slices = {
             let files = fixture_files();
-            let args: QueueV2MigrateApplyArgs = serde_json::from_value(migrate_args(&expect, true)).unwrap();
-            migrate::plan(&migrate::read_legacy(&files).unwrap(), &args.answers, "2026-11-01T00:00:00Z").slices
+            let args: QueueV2MigrateApplyArgs =
+                serde_json::from_value(migrate_args(&expect, true)).unwrap();
+            migrate::plan(
+                &migrate::read_legacy(&files).unwrap(),
+                &args.answers,
+                "2026-11-01T00:00:00Z",
+            )
+            .slices
         };
         for (milestone, _) in &fixture_slices {
-            assert!(!garden.path().join(slices_file(milestone)).exists(), "{milestone}: slices.toml unstaged");
+            assert!(
+                !garden.path().join(slices_file(milestone)).exists(),
+                "{milestone}: slices.toml unstaged"
+            );
             let host = slices_view_host(milestone);
             assert!(!garden.path().join(&host).exists(), "{host}: view unstaged");
         }
-        assert_eq!(snapshot_version(&daemon), expect, "the tree is back at the dry run's snapshot");
+        assert_eq!(
+            snapshot_version(&daemon),
+            expect,
+            "the tree is back at the dry run's snapshot"
+        );
 
         // The same args now apply, and a landed apply is what refuses.
         migrate_apply(&daemon, migrate_args(&expect, true)).unwrap();
@@ -3088,21 +3630,44 @@ mod tests {
             assert_eq!(kind, want, "{code}: {msg}");
             assert!(msg.starts_with(&format!("{code}: ")), "{msg}");
             assert_eq!(commit_count(&daemon), at, "{code} mints no commit");
-            assert!(!garden.path().join(QUEUE_FILE).exists(), "{code} stages nothing");
+            assert!(
+                !garden.path().join(QUEUE_FILE).exists(),
+                "{code} stages nothing"
+            );
         };
 
-        hand_write(garden.path(), "config/growlight.toml", "fleet_enabled = true\nqueue = \"legacy\"\n");
-        refused(migrate_args(&expect, true), "fleet_armed", ErrorKind::BadArgs);
+        hand_write(
+            garden.path(),
+            "config/growlight.toml",
+            "fleet_enabled = true\nqueue = \"legacy\"\n",
+        );
+        refused(
+            migrate_args(&expect, true),
+            "fleet_armed",
+            ErrorKind::BadArgs,
+        );
         hand_write(garden.path(), "config/growlight.toml", "queue = \"v2\"\n");
-        refused(migrate_args(&expect, true), "switch_is_v2", ErrorKind::BadArgs);
+        refused(
+            migrate_args(&expect, true),
+            "switch_is_v2",
+            ErrorKind::BadArgs,
+        );
         // A config the apply cannot read is refused too, never defaulted.
         hand_write(garden.path(), "config/growlight.toml", "queue = \"v3\"\n");
         let (kind, _) = migrate_apply(&daemon, migrate_args(&expect, true)).unwrap_err();
         assert_eq!(kind, ErrorKind::BadArgs);
         std::fs::remove_file(&config).unwrap();
 
-        refused(migrate_args("0000", true), "legacy_changed", ErrorKind::Conflict);
-        refused(migrate_args(&expect, false), "not_applicable", ErrorKind::BadArgs);
+        refused(
+            migrate_args("0000", true),
+            "legacy_changed",
+            ErrorKind::Conflict,
+        );
+        refused(
+            migrate_args(&expect, false),
+            "not_applicable",
+            ErrorKind::BadArgs,
+        );
 
         // Any one v2 file — here a lone sub-milestone's slices.toml.
         let stray = "growlight/backlog/milestones/folder-grants/subs/x/slices.toml";
@@ -3129,10 +3694,19 @@ mod tests {
         let refused = |args: serde_json::Value, what: &str| {
             let (kind, msg) = migrate_apply(&daemon, args).unwrap_err();
             assert_eq!(kind, ErrorKind::Conflict, "{what}: {msg}");
-            assert!(msg.starts_with("legacy_changed: the snapshot ("), "{what}: {msg}");
-            assert!(msg.contains(&format!("not --expect {expect}")), "{what}: {msg}");
+            assert!(
+                msg.starts_with("legacy_changed: the snapshot ("),
+                "{what}: {msg}"
+            );
+            assert!(
+                msg.contains(&format!("not --expect {expect}")),
+                "{what}: {msg}"
+            );
             assert_eq!(commit_count(&daemon), at, "{what} mints no commit");
-            assert!(!garden.path().join(QUEUE_FILE).exists(), "{what} stages nothing");
+            assert!(
+                !garden.path().join(QUEUE_FILE).exists(),
+                "{what} stages nothing"
+            );
         };
 
         let item = "growlight/backlog/milestones/roadeye-m2-daemon-core/CLAUDE.md";
@@ -3150,7 +3724,11 @@ mod tests {
         args["batons"]["baton.md"] = serde_json::json!("moved since the dry run\n");
         refused(args, "baton moved");
 
-        assert_eq!(snapshot_version(&daemon), expect, "put back, the snapshot is the dry run's");
+        assert_eq!(
+            snapshot_version(&daemon),
+            expect,
+            "put back, the snapshot is the dry run's"
+        );
         migrate_apply(&daemon, migrate_args(&expect, true)).unwrap();
     }
 
@@ -3165,9 +3743,15 @@ mod tests {
         seed_legacy(&daemon, garden.path());
         let rel = "growlight/backlog/milestones/roadeye-m2-daemon-core/CLAUDE.md";
         let session = daemon.inner.lock().unwrap().layer_b.session().unwrap();
-        let ct = session.encrypt_layer_b_region(rel, "h", b"> Fleet: no").unwrap();
+        let ct = session
+            .encrypt_layer_b_region(rel, "h", b"> Fleet: no")
+            .unwrap();
         let region = base64::engine::general_purpose::STANDARD.encode(ct);
-        hand_write(garden.path(), rel, &format!("# roadeye\n\n<vault id=\"h\">{region}</vault>\n"));
+        hand_write(
+            garden.path(),
+            rel,
+            &format!("# roadeye\n\n<vault id=\"h\">{region}</vault>\n"),
+        );
         let at = commit_count(&daemon);
         let expect = snapshot_version(&daemon);
 
@@ -3194,7 +3778,10 @@ mod tests {
         entries: serde_json::Value,
         settled: &[&str],
     ) -> Result<serde_json::Value, (ErrorKind, String)> {
-        queue_v2_re_record_bases(daemon, serde_json::json!({ "entries": entries, "settled": settled }))
+        queue_v2_re_record_bases(
+            daemon,
+            serde_json::json!({ "entries": entries, "settled": settled }),
+        )
     }
 
     #[test]
@@ -3204,10 +3791,18 @@ mod tests {
         seed_due_restack(&daemon);
         let before = commit_count(&daemon);
 
-        settle(&daemon, serde_json::json!([{ "entry": "a", "base": "111aaa" }]), &["r"])
-            .expect("re-record");
+        settle(
+            &daemon,
+            serde_json::json!([{ "entry": "a", "base": "111aaa" }]),
+            &["r"],
+        )
+        .expect("re-record");
 
-        assert_eq!(commit_count(&daemon), before + 1, "one commit for both files");
+        assert_eq!(
+            commit_count(&daemon),
+            before + 1,
+            "one commit for both files"
+        );
         let (queue, archive) = loaded_queue(&daemon);
         assert_eq!(queue.entries[0].base, "111aaa");
         assert!(!archive.entries[0].re_record_due);
@@ -3237,8 +3832,12 @@ mod tests {
         seed_due_restack(&daemon);
         let before = commit_count(&daemon);
 
-        let err = settle(&daemon, serde_json::json!([{ "entry": "a", "base": "111aaa" }]), &["ghost"])
-            .unwrap_err();
+        let err = settle(
+            &daemon,
+            serde_json::json!([{ "entry": "a", "base": "111aaa" }]),
+            &["ghost"],
+        )
+        .unwrap_err();
 
         assert_eq!(err.0, ErrorKind::NotFound, "{err:?}");
         assert_eq!(commit_count(&daemon), before, "a refusal mints no commit");

@@ -35,7 +35,9 @@ pub enum SingletonError {
 }
 
 fn holder_suffix(holder: Option<u32>) -> String {
-    holder.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
+    holder
+        .map(|pid| format!(" (pid {pid})"))
+        .unwrap_or_default()
 }
 
 /// The held lock. Keep it alive for the whole run; dropping it (or exiting)
@@ -57,7 +59,10 @@ impl InstanceLock {
     /// the socket itself.
     pub fn acquire(socket: &Path) -> Result<InstanceLock, SingletonError> {
         let lock = lock_path(socket);
-        let io_err = |source| SingletonError::Io { lock: lock.clone(), source };
+        let io_err = |source| SingletonError::Io {
+            lock: lock.clone(),
+            source,
+        };
         if let Some(parent) = lock.parent() {
             std::fs::create_dir_all(parent).map_err(io_err)?;
         }
@@ -136,7 +141,11 @@ mod tests {
         match &err {
             SingletonError::Held { socket: s, holder } => {
                 assert_eq!(s, &socket);
-                assert_eq!(*holder, Some(std::process::id()), "the holder wrote its pid");
+                assert_eq!(
+                    *holder,
+                    Some(std::process::id()),
+                    "the holder wrote its pid"
+                );
             }
             other => panic!("expected Held, got {other:?}"),
         }
@@ -157,7 +166,11 @@ mod tests {
 
         assert_eq!(std::fs::read(&socket).unwrap(), b"live socket stand-in");
         let pid = std::fs::read_to_string(lock_path(&socket)).unwrap();
-        assert_eq!(pid, std::process::id().to_string(), "a loser never truncates the pid");
+        assert_eq!(
+            pid,
+            std::process::id().to_string(),
+            "a loser never truncates the pid"
+        );
     }
 
     #[test]

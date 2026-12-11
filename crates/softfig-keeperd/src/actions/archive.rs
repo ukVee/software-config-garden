@@ -5,13 +5,15 @@
 
 use std::path::Path;
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{ArchiveArgs, ArchiveReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{ArchiveArgs, ArchiveReply};
+use softfig_vcs::Intent;
 
-use super::{commit_now, conventions, WorkTree};
+use super::{WorkTree, commit_now, conventions};
 use crate::daemon::Daemon;
-use crate::handlers::{path_to_repo_rel_string, require_unlocked, validate_repo_path, HandlerResult};
+use crate::handlers::{
+    HandlerResult, path_to_repo_rel_string, require_unlocked, validate_repo_path,
+};
 
 pub fn archive(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: ArchiveArgs = serde_json::from_value(args)
@@ -21,7 +23,8 @@ pub fn archive(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     require_unlocked(&inner)?;
     let garden_root = inner.config.garden_root.clone();
 
-    let src_abs = validate_repo_path(&garden_root, &args.src).map_err(|m| (ErrorKind::BadArgs, m))?;
+    let src_abs =
+        validate_repo_path(&garden_root, &args.src).map_err(|m| (ErrorKind::BadArgs, m))?;
     let src_rel = path_to_repo_rel_string(&garden_root, &src_abs)
         .ok_or((ErrorKind::BadArgs, "src outside garden root".into()))?;
 
@@ -31,7 +34,10 @@ pub fn archive(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         .ok_or((ErrorKind::BadArgs, "src has no basename".into()))?
         .to_string();
 
-    let archive_name = args.archive_name.clone().unwrap_or_else(|| basename.clone());
+    let archive_name = args
+        .archive_name
+        .clone()
+        .unwrap_or_else(|| basename.clone());
     if archive_name.is_empty()
         || archive_name.contains('/')
         || archive_name.contains('\\')
@@ -49,10 +55,16 @@ pub fn archive(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     {
         let wt = WorkTree::new(daemon, &inner);
         if !wt.exists(&src_rel) {
-            return Err((ErrorKind::SourceNotFound, format!("{src_rel}: no such path")));
+            return Err((
+                ErrorKind::SourceNotFound,
+                format!("{src_rel}: no such path"),
+            ));
         }
         if wt.exists(&dst_rel) {
-            return Err((ErrorKind::PathAlreadyExists, format!("{dst_rel}: already exists")));
+            return Err((
+                ErrorKind::PathAlreadyExists,
+                format!("{dst_rel}: already exists"),
+            ));
         }
         wt.rename(&src_rel, &dst_rel)?;
 
@@ -60,14 +72,15 @@ pub fn archive(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         // table just lost a row — refresh it in the parent CLAUDE.md (best-effort,
         // folded into this commit).
         if conventions::parse_note_number(&basename).is_some()
-            && let Some(parent) = Path::new(&src_rel).parent().and_then(|p| p.to_str()) {
-                if conventions::is_accretive_dir(parent) {
-                    super::index::refresh_folder_index(&wt, &inner, parent);
-                }
-                if parent == super::growlight::reports::reports_dir() {
-                    super::growlight::reports::refresh_index(&wt, &inner);
-                }
+            && let Some(parent) = Path::new(&src_rel).parent().and_then(|p| p.to_str())
+        {
+            if conventions::is_accretive_dir(parent) {
+                super::index::refresh_folder_index(&wt, &inner, parent);
             }
+            if parent == super::growlight::reports::reports_dir() {
+                super::growlight::reports::refresh_index(&wt, &inner);
+            }
+        }
         // Slice 5: repoint inbound `[[…]]` references at the archived location so
         // they don't dangle, then recompute the backlink graph (any doc can be a
         // backlink target, so this runs for every archive, not just notes).

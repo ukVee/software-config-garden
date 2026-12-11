@@ -1467,11 +1467,19 @@ impl QueueShowEntry {
             && crate::fleet::holds(line) == self.fleet
         {
             let (fix, now) = if self.fleet {
-                (format!("softfig growlight queue fleet {} no", self.id), "fleet = true")
+                (
+                    format!("softfig growlight queue fleet {} no", self.id),
+                    "fleet = true",
+                )
             } else {
-                (format!("softfig growlight queue fleet {} yes", self.id), "fleet = false")
+                (
+                    format!("softfig growlight queue fleet {} yes", self.id),
+                    "fleet = false",
+                )
             };
-            parts.push(format!("`> Fleet: {line}` but the entry has {now} (to match the line: `{fix}`)"));
+            parts.push(format!(
+                "`> Fleet: {line}` but the entry has {now} (to match the line: `{fix}`)"
+            ));
         }
         if let Some(line) = &self.doc_not_before {
             let parse = crate::fleet::parse_not_before;
@@ -1716,7 +1724,12 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(project.stack_unknown, None);
-        assert!(serde_json::to_value(&project).unwrap().get("stack_unknown").is_none());
+        assert!(
+            serde_json::to_value(&project)
+                .unwrap()
+                .get("stack_unknown")
+                .is_none()
+        );
 
         let entry: QueueShowEntry = serde_json::from_value(serde_json::json!({
             "id": "e", "kind": "task", "project": "p", "lane": "normal", "status": "active",
@@ -1724,7 +1737,12 @@ mod tests {
         }))
         .unwrap();
         assert!(!entry.open_unknown);
-        assert!(serde_json::to_value(&entry).unwrap().get("open_unknown").is_none());
+        assert!(
+            serde_json::to_value(&entry)
+                .unwrap()
+                .get("open_unknown")
+                .is_none()
+        );
     }
 
     /// An older daemon's entry carries no hold fields: it decodes as no hold
@@ -1739,11 +1757,18 @@ mod tests {
         });
         let entry: QueueShowEntry = serde_json::from_value(old.clone()).unwrap();
         assert!(entry.fleet, "an older reply reads as no hold");
-        assert_eq!((entry.not_before.as_deref(), entry.doc_fleet.as_deref()), (None, None));
+        assert_eq!(
+            (entry.not_before.as_deref(), entry.doc_fleet.as_deref()),
+            (None, None)
+        );
         assert_eq!(entry.doc_not_before, None);
         assert_eq!(entry.hold_annotation(), "");
         assert_eq!(entry.doc_hold_warning(), None);
-        assert_eq!(serde_json::to_value(&entry).unwrap(), old, "defaults stay off the wire");
+        assert_eq!(
+            serde_json::to_value(&entry).unwrap(),
+            old,
+            "defaults stay off the wire"
+        );
 
         let held = QueueShowEntry {
             fleet: false,
@@ -1756,12 +1781,19 @@ mod tests {
         let wire = serde_json::to_value(&held).unwrap();
         assert_eq!(wire["fleet"], false);
         assert_eq!(wire["auto_restack"], false);
-        assert_eq!(serde_json::from_value::<QueueShowEntry>(wire).unwrap(), held);
+        assert_eq!(
+            serde_json::from_value::<QueueShowEntry>(wire).unwrap(),
+            held
+        );
         assert_eq!(
             held.hold_annotation(),
             " (human-only) (not before 2026-11-08 09:00 +01:00) (no auto-restack)"
         );
-        assert_eq!(held.doc_hold_warning(), None, "the line and the entry agree, as instants");
+        assert_eq!(
+            held.doc_hold_warning(),
+            None,
+            "the line and the entry agree, as instants"
+        );
     }
 
     /// `queue show`'s one line per entry: a doc line that disagrees with the
@@ -1769,59 +1801,112 @@ mod tests {
     /// both lines land in the same one line. A doc with no lines never warns.
     #[test]
     fn a_doc_hold_line_that_disagrees_with_its_entry_warns_in_one_line() {
-        let entry = |fleet: bool, nb: Option<&str>, doc_fleet: Option<&str>, doc_nb: Option<&str>| {
-            QueueShowEntry {
-                id: "m1".into(),
-                kind: "milestone".into(),
-                project: "p".into(),
-                lane: "normal".into(),
-                status: "queued".into(),
-                after: vec![],
-                branch: "feat/m1".into(),
-                base: String::new(),
-                claimed: String::new(),
-                pending_status: None,
-                open: false,
-                open_unknown: false,
-                fleet,
-                auto_restack: true,
-                not_before: nb.map(str::to_string),
-                doc_fleet: doc_fleet.map(str::to_string),
-                doc_not_before: doc_nb.map(str::to_string),
-            }
-        };
+        let entry =
+            |fleet: bool, nb: Option<&str>, doc_fleet: Option<&str>, doc_nb: Option<&str>| {
+                QueueShowEntry {
+                    id: "m1".into(),
+                    kind: "milestone".into(),
+                    project: "p".into(),
+                    lane: "normal".into(),
+                    status: "queued".into(),
+                    after: vec![],
+                    branch: "feat/m1".into(),
+                    base: String::new(),
+                    claimed: String::new(),
+                    pending_status: None,
+                    open: false,
+                    open_unknown: false,
+                    fleet,
+                    auto_restack: true,
+                    not_before: nb.map(str::to_string),
+                    doc_fleet: doc_fleet.map(str::to_string),
+                    doc_not_before: doc_nb.map(str::to_string),
+                }
+            };
         // A human's `> Fleet: no` by habit: the entry holds nothing.
-        let w = entry(true, None, Some("no"), None).doc_hold_warning().expect("warns");
+        let w = entry(true, None, Some("no"), None)
+            .doc_hold_warning()
+            .expect("warns");
         assert!(w.starts_with("warning: m1: "), "{w}");
-        assert!(w.contains("`> Fleet: no` but the entry has fleet = true"), "{w}");
+        assert!(
+            w.contains("`> Fleet: no` but the entry has fleet = true"),
+            "{w}"
+        );
         assert!(w.contains("`softfig growlight queue fleet m1 no`"), "{w}");
         assert!(!w.contains('\n'), "one line: {w}");
         // Any non-`yes` value holds, as the legacy reader reads it (a typo too).
-        assert!(entry(true, None, Some("nope"), None).doc_hold_warning().is_some());
-        assert!(entry(true, None, Some(""), None).doc_hold_warning().is_some());
+        assert!(
+            entry(true, None, Some("nope"), None)
+                .doc_hold_warning()
+                .is_some()
+        );
+        assert!(
+            entry(true, None, Some(""), None)
+                .doc_hold_warning()
+                .is_some()
+        );
         // The other way round: the doc frees, the entry holds.
-        let w = entry(false, None, Some("YES"), None).doc_hold_warning().expect("warns");
-        assert!(w.contains("but the entry has fleet = false"), "{w}");
-        // Agreement, and no line at all, are silent.
-        assert_eq!(entry(false, None, Some("no"), None).doc_hold_warning(), None);
-        assert_eq!(entry(true, None, Some("yes"), None).doc_hold_warning(), None);
-        assert_eq!(entry(false, Some("2026-11-08 09:00Z"), None, None).doc_hold_warning(), None);
-
-        // A start time only the doc carries, or a different one.
-        let w = entry(true, None, None, Some("2026-11-08 09:00Z")).doc_hold_warning().expect("warns");
-        assert!(w.contains("`> Not before: 2026-11-08 09:00Z` but the entry has no not_before"), "{w}");
-        assert!(w.contains("`softfig growlight queue not-before m1 \"2026-11-08 09:00Z\"`"), "{w}");
-        let w = entry(true, Some("2026-11-09 09:00Z"), None, Some("2026-11-08 09:00Z"))
+        let w = entry(false, None, Some("YES"), None)
             .doc_hold_warning()
             .expect("warns");
-        assert!(w.contains("the entry has not_before = \"2026-11-09 09:00Z\""), "{w}");
+        assert!(w.contains("but the entry has fleet = false"), "{w}");
+        // Agreement, and no line at all, are silent.
+        assert_eq!(
+            entry(false, None, Some("no"), None).doc_hold_warning(),
+            None
+        );
+        assert_eq!(
+            entry(true, None, Some("yes"), None).doc_hold_warning(),
+            None
+        );
+        assert_eq!(
+            entry(false, Some("2026-11-08 09:00Z"), None, None).doc_hold_warning(),
+            None
+        );
+
+        // A start time only the doc carries, or a different one.
+        let w = entry(true, None, None, Some("2026-11-08 09:00Z"))
+            .doc_hold_warning()
+            .expect("warns");
+        assert!(
+            w.contains("`> Not before: 2026-11-08 09:00Z` but the entry has no not_before"),
+            "{w}"
+        );
+        assert!(
+            w.contains("`softfig growlight queue not-before m1 \"2026-11-08 09:00Z\"`"),
+            "{w}"
+        );
+        let w = entry(
+            true,
+            Some("2026-11-09 09:00Z"),
+            None,
+            Some("2026-11-08 09:00Z"),
+        )
+        .doc_hold_warning()
+        .expect("warns");
+        assert!(
+            w.contains("the entry has not_before = \"2026-11-09 09:00Z\""),
+            "{w}"
+        );
         // An unparseable pair compares as written.
-        assert_eq!(entry(true, Some("soon"), None, Some(" soon")).doc_hold_warning(), None);
-        assert!(entry(true, Some("soon"), None, Some("later")).doc_hold_warning().is_some());
+        assert_eq!(
+            entry(true, Some("soon"), None, Some(" soon")).doc_hold_warning(),
+            None
+        );
+        assert!(
+            entry(true, Some("soon"), None, Some("later"))
+                .doc_hold_warning()
+                .is_some()
+        );
 
         // Both lines disagree: still one line, naming both.
-        let w = entry(true, None, Some("no"), Some("2026-11-08 09:00Z")).doc_hold_warning().unwrap();
-        assert!(w.contains("`> Fleet: no`") && w.contains("`> Not before:"), "{w}");
+        let w = entry(true, None, Some("no"), Some("2026-11-08 09:00Z"))
+            .doc_hold_warning()
+            .unwrap();
+        assert!(
+            w.contains("`> Fleet: no`") && w.contains("`> Not before:"),
+            "{w}"
+        );
         assert_eq!(w.lines().count(), 1, "{w}");
     }
 
@@ -1834,7 +1919,10 @@ mod tests {
             assert_eq!(serde_json::to_value(r).unwrap(), r.as_str());
             assert_eq!(RollReason::parse(r.as_str()), Some(r));
             assert_eq!(r.counts_toward_cap(true), r != RollReason::Preempted);
-            assert!(r.counts_toward_cap(false), "an unrequested {r} always counts");
+            assert!(
+                r.counts_toward_cap(false),
+                "an unrequested {r} always counts"
+            );
         }
         for bad in ["", "Context_Full", "context-full", "rate_limited", "crash"] {
             assert_eq!(RollReason::parse(bad), None, "{bad:?}");
@@ -1857,14 +1945,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(call.member.as_deref(), Some("oc"));
-        assert!(serde_json::from_value::<MemberCall<CompleteSliceArgs>>(serde_json::json!({
-            "args": { "summary": "s", "baton": "b", "member": "forged" },
-        }))
-        .is_err());
-        assert!(serde_json::from_value::<MemberCall<CompleteSliceArgs>>(serde_json::json!({
-            "member": "oc", "extra": 1, "args": { "summary": "s", "baton": "b" },
-        }))
-        .is_err());
+        assert!(
+            serde_json::from_value::<MemberCall<CompleteSliceArgs>>(serde_json::json!({
+                "args": { "summary": "s", "baton": "b", "member": "forged" },
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<MemberCall<CompleteSliceArgs>>(serde_json::json!({
+                "member": "oc", "extra": 1, "args": { "summary": "s", "baton": "b" },
+            }))
+            .is_err()
+        );
         // An absent member is the non-member call growlightd refuses.
         let call: MemberCall<CompleteSliceArgs> = serde_json::from_value(serde_json::json!({
             "args": { "summary": "s", "baton": "b" },
@@ -1877,8 +1969,14 @@ mod tests {
     fn agent_delta_round_trips_tagged() {
         let e = Event::agent_delta("loop-1", AgentDeltaKind::Thinking, "hmm");
         let s = serde_json::to_string(&e).unwrap();
-        assert!(s.contains("\"type\":\"agent_delta\""), "tagged on type: {s}");
-        assert!(s.contains("\"kind\":\"thinking\""), "kind is snake_case: {s}");
+        assert!(
+            s.contains("\"type\":\"agent_delta\""),
+            "tagged on type: {s}"
+        );
+        assert!(
+            s.contains("\"kind\":\"thinking\""),
+            "kind is snake_case: {s}"
+        );
         let back: Event = serde_json::from_str(&s).unwrap();
         assert_eq!(back, e);
     }
@@ -1905,7 +2003,10 @@ mod tests {
         };
         let s = serde_json::to_string(&e).unwrap();
         assert!(s.contains("\"ctx_pct\":42"));
-        assert!(!s.contains("session_5h_pct"), "absent optionals are skipped: {s}");
+        assert!(
+            !s.contains("session_5h_pct"),
+            "absent optionals are skipped: {s}"
+        );
         let back: Event = serde_json::from_str(&s).unwrap();
         assert_eq!(back, e);
     }
@@ -1966,7 +2067,10 @@ mod tests {
             },
         };
         let s = serde_json::to_string(&a).unwrap();
-        assert!(s.contains("\"max_concurrent_agents\":3"), "carries the knobs: {s}");
+        assert!(
+            s.contains("\"max_concurrent_agents\":3"),
+            "carries the knobs: {s}"
+        );
         let back: SetPolicyArgs = serde_json::from_str(&s).unwrap();
         assert_eq!(back.policy, a.policy);
     }
@@ -1981,16 +2085,28 @@ mod tests {
             cpu_weight: None,
         };
         let s = serde_json::to_string(&a).unwrap();
-        assert!(s.contains("\"memory_high\":\"4G\""), "carries the set knob: {s}");
-        assert!(!s.contains("build_jobs"), "an untouched knob is omitted: {s}");
-        assert!(!s.contains("cpu_weight"), "an untouched knob is omitted: {s}");
+        assert!(
+            s.contains("\"memory_high\":\"4G\""),
+            "carries the set knob: {s}"
+        );
+        assert!(
+            !s.contains("build_jobs"),
+            "an untouched knob is omitted: {s}"
+        );
+        assert!(
+            !s.contains("cpu_weight"),
+            "an untouched knob is omitted: {s}"
+        );
         let back: SetResourcesArgs = serde_json::from_str(&s).unwrap();
         assert_eq!(back.memory_high.as_deref(), Some("4G"));
         assert_eq!(back.build_jobs, None);
         assert_eq!(back.cpu_weight, None);
 
         // The all-None default is the empty object (a no-op update).
-        assert_eq!(serde_json::to_string(&SetResourcesArgs::default()).unwrap(), "{}");
+        assert_eq!(
+            serde_json::to_string(&SetResourcesArgs::default()).unwrap(),
+            "{}"
+        );
     }
 
     #[test]
@@ -2004,9 +2120,15 @@ mod tests {
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"test_threads\":2"));
-        assert!(!json.contains("cpu_quota"), "an unset quota is omitted: {json}");
+        assert!(
+            !json.contains("cpu_quota"),
+            "an unset quota is omitted: {json}"
+        );
         assert!(json.contains("\"cargo_build_jobs\":2"));
-        assert!(!json.contains("memory_high"), "an unset cap is omitted: {json}");
+        assert!(
+            !json.contains("memory_high"),
+            "an unset cap is omitted: {json}"
+        );
         assert_eq!(serde_json::from_str::<BuildCapsSummary>(&json).unwrap(), s);
     }
 
@@ -2199,11 +2321,17 @@ mod tests {
         let reply: FleetStatusReply = serde_json::from_str(json).unwrap();
         assert!(!reply.paused, "missing paused decodes as not-paused");
         assert!(!reply.fleet_enabled, "missing fleet_enabled decodes as off");
-        assert!(reply.queue.is_empty(), "missing queue decodes as unknown, not legacy");
+        assert!(
+            reply.queue.is_empty(),
+            "missing queue decodes as unknown, not legacy"
+        );
         assert!(reply.roster.is_empty(), "missing roster decodes as empty");
         assert!(reply.agents.is_empty());
         assert!(reply.held.is_empty(), "missing held decodes as empty");
-        assert_eq!(reply.schedule, None, "missing schedule decodes as no schedule");
+        assert_eq!(
+            reply.schedule, None,
+            "missing schedule decodes as no schedule"
+        );
         assert_eq!(
             reply.build_caps,
             BuildCapsSummary::default(),
@@ -2230,14 +2358,23 @@ mod tests {
             fleet_enabled: true,
             queue: "legacy".into(),
             roster: vec![
-                FleetMemberSummary { agent: "builder".into(), pin: Some("queue:build".into()) },
-                FleetMemberSummary { agent: "reviewer".into(), pin: None },
+                FleetMemberSummary {
+                    agent: "builder".into(),
+                    pin: Some("queue:build".into()),
+                },
+                FleetMemberSummary {
+                    agent: "reviewer".into(),
+                    pin: None,
+                },
             ],
             agents: vec![
                 AgentSummary::new("builder", "running", true),
                 AgentSummary::new("reviewer", "idle", false).on_opencode(
                     Some("deepseek/deepseek-flash (high)".into()),
-                    AgentSpendSummary { micro_usd: 140_000, steps: 3 },
+                    AgentSpendSummary {
+                        micro_usd: 140_000,
+                        steps: 3,
+                    },
                 ),
             ],
             live_scopes: vec!["growlight-agent-builder-1.scope".into()],
@@ -2249,14 +2386,20 @@ mod tests {
             schedule: None,
         };
         let json = serde_json::to_string(&reply).unwrap();
-        assert!(!json.contains("schedule"), "no schedule is omitted, as an older peer sends: {json}");
+        assert!(
+            !json.contains("schedule"),
+            "no schedule is omitted, as an older peer sends: {json}"
+        );
         let back: FleetStatusReply = serde_json::from_str(&json).unwrap();
         assert!(back.fleet_enabled);
         assert_eq!(back.roster.len(), 2);
         assert_eq!(back.roster[0].agent, "builder");
         assert_eq!(back.roster[0].pin.as_deref(), Some("queue:build"));
         assert_eq!(back.roster[1].pin, None);
-        assert_eq!(back.live_scopes, vec!["growlight-agent-builder-1.scope".to_string()]);
+        assert_eq!(
+            back.live_scopes,
+            vec!["growlight-agent-builder-1.scope".to_string()]
+        );
         assert_eq!(back.agents, reply.agents, "the live rows round-trip whole");
         assert_eq!(back.held, reply.held, "the held parts round-trip whole");
     }
@@ -2274,8 +2417,14 @@ mod tests {
             next_edge_local: Some("2026-10-31 23:00 -04:00".into()),
             zone: "America/New_York".into(),
             held_members: vec![
-                ScheduleHeld { agent: "a".into(), reason: "outside window".into() },
-                ScheduleHeld { agent: "b".into(), reason: "overrun".into() },
+                ScheduleHeld {
+                    agent: "a".into(),
+                    reason: "outside window".into(),
+                },
+                ScheduleHeld {
+                    agent: "b".into(),
+                    reason: "overrun".into(),
+                },
             ],
             held_items: vec!["default/084 at 2026-11-01 02:00 -04:00".into()],
             reserve: vec![ReserveSummary {
@@ -2296,7 +2445,10 @@ mod tests {
             }],
         });
         let json = serde_json::to_string(&reply).unwrap();
-        assert!(!json.contains("used_7d_pct"), "an unknown reading is omitted: {json}");
+        assert!(
+            !json.contains("used_7d_pct"),
+            "an unknown reading is omitted: {json}"
+        );
         assert!(!json.contains("cap_at_latest"), "{json}");
         let back: FleetStatusReply = serde_json::from_str(&json).unwrap();
         assert_eq!(back.schedule, reply.schedule);
@@ -2319,16 +2471,31 @@ mod tests {
         // opencode one.
         let unmetered = AgentSummary::new("a", "running", true);
         let json = serde_json::to_value(&unmetered).unwrap();
-        assert_eq!(json.get("spend"), None, "an unmetered row omits spend entirely");
-        assert_eq!(json.get("model"), None, "and names no model it did not choose");
+        assert_eq!(
+            json.get("spend"),
+            None,
+            "an unmetered row omits spend entirely"
+        );
+        assert_eq!(
+            json.get("model"),
+            None,
+            "and names no model it did not choose"
+        );
         assert_eq!(json["backend"], BACKEND_CLAUDE);
 
-        let metered = AgentSummary::new("b", "idle", false)
-            .on_opencode(None, AgentSpendSummary::default());
+        let metered =
+            AgentSummary::new("b", "idle", false).on_opencode(None, AgentSpendSummary::default());
         let json = serde_json::to_value(&metered).unwrap();
         assert_eq!(json["backend"], BACKEND_OPENCODE);
-        assert_eq!(json["spend"]["micro_usd"], 0, "a metered zero is still present");
-        assert_eq!(json.get("model"), None, "opencode on its own default names none");
+        assert_eq!(
+            json["spend"]["micro_usd"], 0,
+            "a metered zero is still present"
+        );
+        assert_eq!(
+            json.get("model"),
+            None,
+            "opencode on its own default names none"
+        );
 
         for row in [unmetered, metered] {
             let back: AgentSummary =
@@ -2342,8 +2509,7 @@ mod tests {
         // Wire back-compat: a decoder meeting a row from before the backend became
         // plural reads it as what every member was then — claude, unmetered, and
         // (absent the flag) not asserted to be running.
-        let back: AgentSummary =
-            serde_json::from_str(r#"{"id":"a","status":"running"}"#).unwrap();
+        let back: AgentSummary = serde_json::from_str(r#"{"id":"a","status":"running"}"#).unwrap();
         assert_eq!(back.backend, BACKEND_CLAUDE);
         assert_eq!(back.model, None);
         assert_eq!(back.spend, None);
@@ -2353,13 +2519,34 @@ mod tests {
     #[test]
     fn spend_renders_as_dollars_from_integer_micro_usd() {
         // The accumulation is fixed-point; only the display rounds.
-        assert_eq!(AgentSpendSummary { micro_usd: 140_000, steps: 3 }.dollars(), "$0.14");
+        assert_eq!(
+            AgentSpendSummary {
+                micro_usd: 140_000,
+                steps: 3
+            }
+            .dollars(),
+            "$0.14"
+        );
         assert_eq!(AgentSpendSummary::default().dollars(), "$0.00");
-        assert_eq!(AgentSpendSummary { micro_usd: 2_500_000, steps: 9 }.dollars(), "$2.50");
+        assert_eq!(
+            AgentSpendSummary {
+                micro_usd: 2_500_000,
+                steps: 9
+            }
+            .dollars(),
+            "$2.50"
+        );
         // A real `deepseek-v4-flash` step is ~43 µUSD: below the cent, so it renders
         // `$0.00` — honest at this precision, and the step count alongside it is
         // what shows the member is working. `micro_usd` stays the authority.
-        assert_eq!(AgentSpendSummary { micro_usd: 43, steps: 1 }.dollars(), "$0.00");
+        assert_eq!(
+            AgentSpendSummary {
+                micro_usd: 43,
+                steps: 1
+            }
+            .dollars(),
+            "$0.00"
+        );
     }
 
     #[test]
@@ -2370,10 +2557,15 @@ mod tests {
         assert_eq!(s, "{}", "an absent agent is skipped: {s}");
         assert_eq!(serde_json::from_str::<BatonArgs>(&s).unwrap(), default);
         // An empty object also decodes as the default (a bare `baton {}` call).
-        assert_eq!(serde_json::from_str::<BatonArgs>("{}").unwrap(), BatonArgs::default());
+        assert_eq!(
+            serde_json::from_str::<BatonArgs>("{}").unwrap(),
+            BatonArgs::default()
+        );
 
         // A per-member read carries the agent.
-        let member = BatonArgs { agent: Some("a".into()) };
+        let member = BatonArgs {
+            agent: Some("a".into()),
+        };
         let s = serde_json::to_string(&member).unwrap();
         assert!(s.contains("\"agent\":\"a\""), "carries the agent: {s}");
         assert_eq!(serde_json::from_str::<BatonArgs>(&s).unwrap(), member);
@@ -2400,6 +2592,9 @@ mod tests {
         let back: BatonReply =
             serde_json::from_str(&serde_json::to_string(&member).unwrap()).unwrap();
         assert_eq!(back, member);
-        assert!(back.text.is_empty(), "a missing baton is surfaced as empty text");
+        assert!(
+            back.text.is_empty(),
+            "a missing baton is surfaced as empty text"
+        );
     }
 }

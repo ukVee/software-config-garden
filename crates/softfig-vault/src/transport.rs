@@ -14,7 +14,7 @@ use rand::RngCore;
 use zeroize::Zeroizing;
 
 use crate::error::{Result, VaultError};
-use crate::kek::{unwrap_under_kek, wrap_under_kek, Kek};
+use crate::kek::{Kek, unwrap_under_kek, wrap_under_kek};
 use crate::params::aad;
 use crate::storage::VaultPaths;
 

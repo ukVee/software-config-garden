@@ -248,7 +248,10 @@ pub fn vouchable_7d(readings: &[UsageSnapshot], now: i64) -> Option<crate::sched
         .filter_map(|snap| {
             let week = &snap.rate_limits.seven_day;
             week.vouchable_pct_at(now)
-                .map(|used_pct| crate::schedule::Reading7d { used_pct, resets_at: week.resets_at })
+                .map(|used_pct| crate::schedule::Reading7d {
+                    used_pct,
+                    resets_at: week.resets_at,
+                })
         })
         .max_by_key(|reading| reading.used_pct)
 }
@@ -262,8 +265,17 @@ pub fn slot_readings(by_profile_dir: &Path, slot: &str) -> Vec<UsageSnapshot> {
     let own = read_profile_budget(by_profile_dir, slot);
     let shared = by_profile_dir
         .parent()
-        .and_then(|runtime| UsageSnapshot::load(&runtime.join(crate::fleet::USAGE_FILE)).ok().flatten())
-        .filter(|snap| snap.profile.as_deref().unwrap_or(softfig_ipc::claude_profiles::HOME_SLOT) == slot);
+        .and_then(|runtime| {
+            UsageSnapshot::load(&runtime.join(crate::fleet::USAGE_FILE))
+                .ok()
+                .flatten()
+        })
+        .filter(|snap| {
+            snap.profile
+                .as_deref()
+                .unwrap_or(softfig_ipc::claude_profiles::HOME_SLOT)
+                == slot
+        });
     own.into_iter().chain(shared).collect()
 }
 
@@ -325,7 +337,11 @@ mod tests {
             s.write_atomic(path).unwrap();
         };
         assert_eq!(pct7d(&dir, "slot1", 500), None, "no reading");
-        write(&profile_budget_path(&dir, "slot1"), rw_pct(80, "allowed", 1_000), Some("slot1"));
+        write(
+            &profile_budget_path(&dir, "slot1"),
+            rw_pct(80, "allowed", 1_000),
+            Some("slot1"),
+        );
         assert_eq!(pct7d(&dir, "slot1", 500), Some(80));
         assert_eq!(pct7d(&dir, "slot1", 1_000), None, "resets_at passed");
         assert_eq!(
@@ -333,12 +349,20 @@ mod tests {
             Some(1_000),
             "the reading carries its window's reset for status",
         );
-        write(&profile_budget_path(&dir, "slot2"), rw_status("allowed", 1_000), Some("slot2"));
+        write(
+            &profile_budget_path(&dir, "slot2"),
+            rw_status("allowed", 1_000),
+            Some("slot2"),
+        );
         assert_eq!(pct7d(&dir, "slot2", 500), None, "no used_percentage");
         // The shared file counts for the slot it names; `home` when unnamed.
         let shared = runtime.path().join(crate::fleet::USAGE_FILE);
         write(&shared, rw_pct(90, "allowed", 1_000), Some("slot1"));
-        assert_eq!(pct7d(&dir, "slot1", 500), Some(90), "the larger reading wins");
+        assert_eq!(
+            pct7d(&dir, "slot1", 500),
+            Some(90),
+            "the larger reading wins"
+        );
         assert_eq!(pct7d(&dir, "home", 500), None);
         write(&shared, rw_pct(60, "allowed", 1_000), None);
         assert_eq!(pct7d(&dir, "home", 500), Some(60));
@@ -356,7 +380,10 @@ mod tests {
         // (slice 004 "window freshness" rule — six hours is enough slack for
         // the window to have turned over, so the sample tells us nothing).
         let s = snap(rw_status("rejected", 60), RateWindow::default(), 0);
-        assert_eq!(headroom_from(Some(&s), STALE_FLOOR_SECS + 1), Headroom::full());
+        assert_eq!(
+            headroom_from(Some(&s), STALE_FLOOR_SECS + 1),
+            Headroom::full()
+        );
     }
 
     #[test]
@@ -393,7 +420,11 @@ mod tests {
         // Slice 009 S1: `allowed_warning` is the real wire string
         // (3× in `auto-run.log`); the pre-slice-009 code matched an invented
         // `"warning"` and read every real reading as `allowed` ⇒ 100.
-        let s = snap(rw_status("allowed_warning", 2_000), RateWindow::default(), 100);
+        let s = snap(
+            rw_status("allowed_warning", 2_000),
+            RateWindow::default(),
+            100,
+        );
         let hr = headroom_from(Some(&s), 500);
         // Below the 10% warn threshold, above the 2% stall floor — pickable
         // but logged.
@@ -452,7 +483,11 @@ mod tests {
     fn headroom_is_the_min_of_the_two_windows() {
         // 5h at 20 headroom (80 used), 7d at 60 headroom (40 used) ⇒ 20 wins
         // and the 5h boundary binds.
-        let s = snap(rw_pct(80, "allowed", 2_000), rw_pct(40, "allowed", 90_000), 100);
+        let s = snap(
+            rw_pct(80, "allowed", 2_000),
+            rw_pct(40, "allowed", 90_000),
+            100,
+        );
         let hr = headroom_from(Some(&s), 500);
         assert_eq!(hr.pct, 20);
         assert_eq!(hr.resets_at, Some(2_000));

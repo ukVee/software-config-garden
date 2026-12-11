@@ -45,22 +45,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use softfig_ipc::ErrorKind;
 use softfig_ipc::verbs::{
-    AddCommandArgs, AddNoteArgs, AddSectionArgs, AppendToSectionArgs, BatchArgs, BatchOp, BatchReply,
-    EditSectionArgs, PatchFileArgs, RemoveSectionArgs, ReviseNoteArgs, SetReviewedArgs,
+    AddCommandArgs, AddNoteArgs, AddSectionArgs, AppendToSectionArgs, BatchArgs, BatchOp,
+    BatchReply, EditSectionArgs, PatchFileArgs, RemoveSectionArgs, ReviseNoteArgs, SetReviewedArgs,
     UpdateCommandArgs,
 };
-use softfig_ipc::ErrorKind;
 use softfig_vcs::Intent;
 
-use super::add_note::{DocGenre, COMMAND_GENRE, NOTE_GENRE};
+use super::add_note::{COMMAND_GENRE, DocGenre, NOTE_GENRE};
 use super::sections::{
     cas_check_section, edit, load_unprotected, note_edit_for_thrash, resolve, section_err,
 };
-use super::{commit_now, conventions, numbering, WorkTree};
+use super::{WorkTree, commit_now, conventions, numbering};
 use crate::daemon::{Daemon, DaemonInner};
 use crate::handlers::{
-    path_to_repo_rel_string, require_unlocked, validate_repo_path, HandlerResult,
+    HandlerResult, path_to_repo_rel_string, require_unlocked, validate_repo_path,
 };
 
 /// The v1 sub-op whitelist — the file-mutation family (see module docs).
@@ -165,7 +165,8 @@ fn sim_cas_whole_file(
 /// The accretive-doc dir gate + resolution, shared by the note- and
 /// command-genre sub-ops: validate `dir` against the garden root and require a
 /// folder the passed genre owns (so `add_note`/`revise_note` stay in
-/// `notes`/`troubleshooting` and `add_command`/`update_command` in `commands`).
+/// `notes`/`troubleshooting`/`rules` and `add_command`/`update_command` in
+/// `commands`).
 fn resolve_accretive_dir(
     garden_root: &Path,
     dir: &str,
@@ -210,11 +211,15 @@ fn stage_add_doc(
     if body.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "body must be non-empty".into()));
     }
+    conventions::validate_title(title)?;
     let dir_rel = resolve_accretive_dir(garden_root, dir, genre)?;
     let wt = WorkTree::new(daemon, inner);
     // The concept dir must exist (the standalone verb materializes the
     // accretive folder on demand, but won't fabricate an arbitrary tree).
-    let parent_rel = Path::new(&dir_rel).parent().and_then(|p| p.to_str()).unwrap_or("");
+    let parent_rel = Path::new(&dir_rel)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
     if !wt.is_dir(parent_rel) {
         return Err((
             ErrorKind::NotFound,
@@ -231,7 +236,10 @@ fn stage_add_doc(
     let filename = conventions::note_filename(number, slug);
     let note_rel = format!("{dir_rel}/{filename}");
     if wt.exists(&note_rel) {
-        return Err((ErrorKind::PathAlreadyExists, format!("{note_rel}: already exists")));
+        return Err((
+            ErrorKind::PathAlreadyExists,
+            format!("{note_rel}: already exists"),
+        ));
     }
     let content = (genre.doc)(title.unwrap_or(slug), &conventions::today_hyphen(), body);
     sim.added
@@ -338,9 +346,8 @@ pub fn batch(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     // here and op 1 is refused in phase 2, after op 0 is already staged.
     let mut guarded: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (i, op) in args.ops.iter().enumerate() {
-        validate_op(daemon, &inner, &garden_root, op, &mut sim, &mut staged).map_err(
-            |(kind, msg)| (kind, format!("batch op[{i}] ({}) failed: {msg}", op.op)),
-        )?;
+        validate_op(daemon, &inner, &garden_root, op, &mut sim, &mut staged)
+            .map_err(|(kind, msg)| (kind, format!("batch op[{i}] ({}) failed: {msg}", op.op)))?;
         // The worktree's own write refusals (path shape, key-before-content
         // under an unkeyed shared subtree) are validation too: checked here,
         // a refused target fails the batch with nothing staged instead of
@@ -377,7 +384,9 @@ pub fn batch(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
                     note_rel,
                     content,
                 } => numbering::write_numbered(&wt, dir_rel, *number, note_rel, content)?,
-                Mutation::ReviseNote { note_rel, content, .. } => {
+                Mutation::ReviseNote {
+                    note_rel, content, ..
+                } => {
                     wt.write(note_rel, content.as_bytes())?;
                 }
             }
@@ -425,7 +434,13 @@ pub fn batch(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let mut touched: BTreeSet<(String, Option<String>)> = BTreeSet::new();
     for (rel, heading) in staged.iter().filter_map(|s| s.thrash.clone()) {
         if touched.insert((rel.clone(), heading.clone())) {
-            note_edit_for_thrash(daemon, inner, &rel, heading.as_deref(), args.editor.as_deref());
+            note_edit_for_thrash(
+                daemon,
+                inner,
+                &rel,
+                heading.as_deref(),
+                args.editor.as_deref(),
+            );
         }
     }
 

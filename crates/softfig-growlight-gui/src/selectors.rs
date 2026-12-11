@@ -108,13 +108,7 @@ mod tests {
     fn agent_thoughts_filters_by_agent_in_order_and_recent_bounds_the_window() {
         let mut app = App::default();
         // Interleave two agents; "a" gets 0,1,2,3 with "b"'s line in the middle.
-        for (agent, text) in [
-            ("a", "0"),
-            ("a", "1"),
-            ("b", "x"),
-            ("a", "2"),
-            ("a", "3"),
-        ] {
+        for (agent, text) in [("a", "0"), ("a", "1"), ("b", "x"), ("a", "2"), ("a", "3")] {
             app.push_thought(thought(agent, text));
         }
 
@@ -195,7 +189,10 @@ mod tests {
         for id in ["z", "a", "m"] {
             app.touch_agent(id);
         }
-        let ids: Vec<&str> = fleet_status_rows(&app).iter().map(|r| r.id.as_str()).collect();
+        let ids: Vec<&str> = fleet_status_rows(&app)
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
         assert_eq!(ids, ["a", "m", "z"]);
     }
 }

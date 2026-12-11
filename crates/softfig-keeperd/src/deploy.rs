@@ -28,16 +28,16 @@
 //! wedge the daemon and never stalls other IPC verbs.
 
 use softfig_deploy::{
-    apply, plan, Action, ApplyOptions, DeployConfig, DeployError, DeployPaths, MemSource,
+    Action, ApplyOptions, DeployConfig, DeployError, DeployPaths, MemSource, apply, plan,
 };
+use softfig_ipc::ErrorKind;
 use softfig_ipc::verbs::{
     DeployAction, DeployApplyArgs, DeployApplyReply, DeployPlanEntry, DeployPlanReply,
 };
-use softfig_ipc::ErrorKind;
 
 use crate::actions::WorkTree;
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 
 /// Build the `DeployPaths` the same way `softfig deploy` does, but sourced from
 /// the daemon's own config: the garden mount root (the no-target boundary),
@@ -85,8 +85,12 @@ fn snapshot_deploy_inputs(
             ),
         )
     })?;
-    let toml_src = String::from_utf8(toml_bytes)
-        .map_err(|_| (ErrorKind::BadArgs, "deploy.toml is not valid UTF-8".to_string()))?;
+    let toml_src = String::from_utf8(toml_bytes).map_err(|_| {
+        (
+            ErrorKind::BadArgs,
+            "deploy.toml is not valid UTF-8".to_string(),
+        )
+    })?;
     let config = DeployConfig::parse(&toml_src).map_err(map_deploy_err)?;
 
     // Each dot's source, plaintext, via the working tree. A dot referencing an

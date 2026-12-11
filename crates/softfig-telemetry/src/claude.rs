@@ -281,7 +281,10 @@ mod tests {
         let first = fold.observe(id_less(None, 9), 2).unwrap();
         assert_eq!((first.id.as_str(), first.tokens.output), ("anon:main:0", 5));
         let rest = fold.close_all();
-        assert_eq!((rest[0].id.as_str(), rest[0].tokens.output), ("anon:main:1", 9));
+        assert_eq!(
+            (rest[0].id.as_str(), rest[0].tokens.output),
+            ("anon:main:1", 9)
+        );
         // The same input names the same lines the same way (re-ingest is idempotent),
         // and a subagent lane's lines cannot collide with the main thread's.
         let mut again = ClaudeFold::default();
@@ -304,8 +307,15 @@ mod tests {
         assert_eq!(fold.observe(assistant("m2", None, 25), 4), None);
         let rest = fold.close_all();
         assert_eq!(rest.len(), 1, "m1 is not emitted twice");
-        assert_eq!((rest[0].id.as_str(), rest[0].tokens.output, rest[0].at), ("m2", 25, 4));
-        assert_eq!(fold.observe(assistant("m2", None, 30), 5), None, "nor after close_all");
+        assert_eq!(
+            (rest[0].id.as_str(), rest[0].tokens.output, rest[0].at),
+            ("m2", 25, 4)
+        );
+        assert_eq!(
+            fold.observe(assistant("m2", None, 30), 5),
+            None,
+            "nor after close_all"
+        );
         assert!(fold.close_all().is_empty());
     }
 
@@ -325,7 +335,10 @@ mod tests {
         assert_eq!(fold.observe(assistant("m1", None, 1), 10), None);
         assert_eq!(fold.observe(assistant("m1", None, 50), 11), None);
         let closed = fold.observe(assistant("m2", None, 7), 12).unwrap();
-        assert_eq!((closed.id.as_str(), closed.tokens.output, closed.at), ("m1", 50, 11));
+        assert_eq!(
+            (closed.id.as_str(), closed.tokens.output, closed.at),
+            ("m1", 50, 11)
+        );
         assert_eq!(closed.turn_index, 0);
         let rest = fold.close_all();
         assert_eq!(rest.len(), 1);

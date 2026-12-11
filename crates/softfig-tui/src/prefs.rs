@@ -117,7 +117,10 @@ mod tests {
 
     #[test]
     fn absent_and_corrupt_files_fall_back_to_defaults() {
-        assert_eq!(load_from(Path::new("/nonexistent/tui-ui.json")), UiPrefs::default());
+        assert_eq!(
+            load_from(Path::new("/nonexistent/tui-ui.json")),
+            UiPrefs::default()
+        );
         let p = temp_path("corrupt");
         std::fs::write(&p, "{ not json").unwrap();
         assert_eq!(load_from(&p), UiPrefs::default());
