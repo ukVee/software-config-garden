@@ -1,8 +1,10 @@
-// Unit tests for the opencode plugin's pure logic (`softfig-depth.ts`).
+// Unit tests for the opencode plugin's pure logic (`softfig-depth.ts`) and, at
+// the end of the file, its glue driven through a mock opencode `ctx`.
 //
 // Run by the softfig-ipc test `the_plugin_logic_passes_its_node_tests`, which
 // renders the template exactly as `softfig agents scaffold` does (garden root
-// `/g`, the compiled-default policy) and points SOFTFIG_DEPTH_PLUGIN at it:
+// `/g`, the compiled-default policy, a binary path that does not exist) and
+// points SOFTFIG_DEPTH_PLUGIN at it:
 //
 //   SOFTFIG_DEPTH_PLUGIN=/tmp/x/softfig-depth.mjs node --test softfig-depth.test.mjs
 //
@@ -10,8 +12,17 @@
 // nothing, and passes it as SOFTFIG_DEPTH_PLUGIN_EMPTY_GUARD: the one case of
 // review 064 D7 that needs a real child process (a guard that ran and said
 // nothing must still refuse a garden write).
+//
+// The glue tests never spawn a real `softfig`, never run `opencode` and never
+// touch the home directory: they replace the plugin's one side effect
+// (`__test.runner.call`) and drive the hooks `setup` registers. That is also
+// what proves review 064 D19's PATH fallback, since the rendered
+// `SOFTFIG_BIN` is `/nonexistent/softfig`.
 
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
@@ -79,8 +90,32 @@ test("the compiled-default policy is the spec's stop", () => {
   assert.equal(P.warn, 90000);
   assert.ok(P.write_guard && P.secret_guard && P.repeat_nudge && P.auto_roll && P.inject);
   assert.ok(P.write_tools.includes("edit") && P.write_tools.includes("patch"));
+  assert.ok(P.secret_read_patterns.includes("*/.ssh/*") && P.secret_read_patterns.includes("*/secrets.toml"));
   assert.equal(P.roll, null, "a 100k stop works to the stop");
   assert.equal(P.notify_percent, 5);
+});
+
+test("the guard routes read and shell tools on the secret guard, and write/shell on the write guard", () => {
+  assert.ok(t.guardRoute(P, "read"), "read routes on the secret guard");
+  assert.ok(t.guardRoute(P, "grep"));
+  assert.ok(t.guardRoute(P, "glob"));
+  assert.ok(t.guardRoute(P, "list"));
+  assert.ok(t.guardRoute(P, "bash"), "bash routes on both guards");
+  assert.ok(t.guardRoute(P, "shell"));
+  assert.ok(t.guardRoute(P, "edit"), "a built-in write routes on the write guard");
+  assert.ok(!t.guardRoute(P, "WebFetch"));
+  // Secret guard off: reads no longer route, writes still do.
+  const noSecret = { ...P, secret_guard: false };
+  assert.ok(!t.guardRoute(noSecret, "read"));
+  assert.ok(t.guardRoute(noSecret, "edit"));
+  assert.ok(t.guardRoute(noSecret, "shell"), "shell still routes on the write guard");
+  // Write guard off: writes no longer route, reads still do.
+  const noWrite = { ...P, write_guard: false };
+  assert.ok(t.guardRoute(noWrite, "read"));
+  assert.ok(!t.guardRoute(noWrite, "edit"));
+  assert.ok(t.guardRoute(noWrite, "shell"), "shell still routes on the secret guard");
+  // Both off: nothing routes.
+  assert.ok(!t.guardRoute({ ...P, secret_guard: false, write_guard: false }, "shell"));
 });
 
 test("past the stop, loop sessions keep only the handoff set; plain sessions keep nothing", () => {
@@ -296,7 +331,7 @@ test("instruction keys match opencode's key pattern", () => {
   assert.equal(t.entryKey("depth", 3), "softfig-depth-3");
 });
 
-// ---- the write guard's fail-closed seam (review 064 D7) ---------------------
+// ---- the guard's fail-closed seam (review 064 D7) ---------------------------
 
 test("an unavailable guard is a refusal, never 'no refusal'", () => {
   // The two real verdicts stay apart: no refusal, and softfig's refusal message.
@@ -306,7 +341,7 @@ test("an unavailable guard is a refusal, never 'no refusal'", () => {
   });
   // A non-zero exit whose body is a refusal keeps softfig's own message, so the
   // command's "the guard could not run (...)" text reaches the model verbatim.
-  const couldNotRun = { refuse: "REFUSED: the softfig write guard could not run (bad stdin)" };
+  const couldNotRun = { refuse: "REFUSED: the softfig guard could not run (bad stdin)" };
   assert.deepEqual(t.guardVerdict({ ok: false, out: JSON.stringify(couldNotRun), err: "boom" }), couldNotRun);
 
   // Everything else is "the guard could not run": a write must never be allowed
@@ -326,7 +361,7 @@ test("an unavailable guard is a refusal, never 'no refusal'", () => {
   assert.equal(t.guardVerdict(undefined).unavailable, "no verdict");
 
   // The fail-closed message names the trouble and the way out.
-  assert.match(t.guardUnavailable("ENOENT"), /^REFUSED: the softfig write guard could not run \(ENOENT\), so a write/);
+  assert.match(t.guardUnavailable("ENOENT"), /^REFUSED: the softfig guard could not run \(ENOENT\), so a call/);
   assert.match(t.guardUnavailable(""), /could not run \(no verdict\)/);
   assert.match(t.guardUnavailable(null), /could not run \(no verdict\)/);
 
@@ -377,9 +412,283 @@ test("a guard binary that exits 0 with empty output still refuses a garden write
   assert.equal(typeof before, "function", "setup registered execute.before");
   await assert.rejects(
     before({ sessionID: "ses_guard", tool: "edit", input: { path: "/g/x" } }),
-    (e) => /^REFUSED: the softfig write guard could not run/.test(e.message),
+    (e) => /^REFUSED: the softfig guard could not run/.test(e.message),
     "a silent guard refuses the write",
   );
-  // A read is not the write guard's business, so it still runs.
-  assert.equal(await before({ sessionID: "ses_guard", tool: "read", input: { path: "/g/x" } }), undefined);
+  // A read is routed to the guard too (the secret guard, D2), so a silent
+  // guard refuses it as well: whatever is routed fails closed.
+  await assert.rejects(
+    before({ sessionID: "ses_guard", tool: "read", input: { path: "/g/x" } }),
+    (e) => /^REFUSED: the softfig guard could not run/.test(e.message),
+    "a silent guard refuses a routed read",
+  );
+  // A tool the guard is never asked about still runs.
+  assert.equal(await before({ sessionID: "ses_guard", tool: "todowrite", input: {} }), undefined);
+});
+
+// ---- glue, through a mock opencode ctx (review 064 D13/D14/D19) --------------
+
+/** A never-ending event stream the test pushes into. */
+function eventSource() {
+  const queue = [];
+  let wake = null;
+  return {
+    push(value) {
+      queue.push(value);
+      if (wake) {
+        const w = wake;
+        wake = null;
+        w();
+      }
+    },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        if (queue.length === 0) await new Promise((r) => (wake = r));
+        while (queue.length) yield queue.shift();
+      }
+    },
+  };
+}
+
+/** Let every hook/event microtask and timer settle. */
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+}
+
+/**
+ * The parts of opencode's plugin ctx this plugin uses, recording what the
+ * hooks did. `prompt` and `subscribe` can each be replaced to inject a failure.
+ */
+function mockCtx({ version = "2.4.1", subscribe, prompt } = {}) {
+  const hooks = new Map();
+  const entries = [];
+  const created = [];
+  const prompted = [];
+  const titles = new Map();
+  const events = eventSource();
+  const ctx = {
+    app: { version },
+    location: { directory: "/g" },
+    session: {
+      hook: async (name, fn) => hooks.set(name, fn),
+      instructions: { entry: { put: async (e) => entries.push(e) } },
+      get: async ({ sessionID }) => ({ id: sessionID, title: titles.get(sessionID) ?? "Fix the parser" }),
+      context: async () => [{ type: "assistant", content: [{ type: "text", text: "HANDOFF: the parser is half done" }] }],
+      update: async ({ sessionID, title }) => titles.set(sessionID, title),
+      create: async (input) => {
+        created.push(input);
+        return { id: "ses_next" };
+      },
+      prompt: async (input) => {
+        prompted.push(input);
+        if (prompt) return prompt(input, prompted.length);
+        return {};
+      },
+    },
+    tool: { hook: async (name, fn) => hooks.set(`tool:${name}`, fn) },
+    event: { subscribe: subscribe ?? (async () => events) },
+  };
+  return { ctx, hooks, entries, created, prompted, titles, events };
+}
+
+/** Run `body` with the plugin's softfig side effect replaced. */
+async function withCall(call, body) {
+  const prev = t.runner.call;
+  t.runner.call = call;
+  try {
+    return await body();
+  } finally {
+    t.runner.call = prev;
+  }
+}
+
+/** A stub that answers `depth policy` with `policy` and everything else with `other`. */
+function stub(policy = P, other = { ok: true, out: "{}", err: "" }) {
+  const calls = [];
+  const call = async (args, stdin) => {
+    calls.push({ args, stdin });
+    if (args[0] === "depth" && args[1] === "policy") {
+      return { ok: true, out: JSON.stringify(policy), err: "" };
+    }
+    return other;
+  };
+  return { calls, call, policyCalls: () => calls.filter((c) => c.args[1] === "policy").length };
+}
+
+const MODEL = { providerID: "local", id: "mtp-64k", modelID: "mtp-64k", name: "MTP 64k", variant: "none" };
+
+test("a failed policy fetch is never cached: the next context hook installs the model's stop", async () => {
+  const m = mockCtx();
+  const small = { ...P, stop: 49536, warn: 44582, roll: null };
+  let policyCalls = 0;
+  const call = async (args, stdin) => {
+    if (args[0] === "depth" && args[1] === "policy") {
+      policyCalls += 1;
+      // The first fetch times out / finds no binary; the second answers.
+      if (policyCalls === 1) return { ok: false, out: "", err: "spawn softfig ENOENT" };
+      return { ok: true, out: JSON.stringify(small), err: "" };
+    }
+    return { ok: true, out: "", err: "" };
+  };
+  await withCall(call, async () => {
+    await mod.default.setup(m.ctx);
+    const context = m.hooks.get("context");
+    await context({ sessionID: "ses_1", model: MODEL });
+    assert.equal(policyCalls, 1);
+    assert.deepEqual(m.entries, [], "one failure writes nothing and caches nothing");
+    await context({ sessionID: "ses_1", model: MODEL });
+    assert.equal(policyCalls, 2, "the second hook asks again");
+    // The 49 536 stop is now in force: a step at 50 000 marks it, and a read is refused.
+    m.events.push({ type: "session.step.ended", data: { sessionID: "ses_1", tokens: { input: 50000 } } });
+    await settle();
+    assert.match(m.entries.at(-1).value, /CONTEXT STOP \(50000 \/ 49536 tokens\)/);
+    await assert.rejects(
+      () => m.hooks.get("tool:execute.before")({ sessionID: "ses_1", tool: "read", input: { path: "a.md" } }),
+      /CONTEXT STOP/,
+    );
+  });
+});
+
+test("two failed policy fetches write one softfig-guard notice and the retries go on", async () => {
+  const m = mockCtx();
+  let calls = 0;
+  const call = async (args) => {
+    if (args[0] === "depth" && args[1] === "policy") {
+      calls += 1;
+      return { ok: false, out: "", err: "spawn softfig ENOENT" };
+    }
+    return { ok: true, out: "", err: "" };
+  };
+  await withCall(call, async () => {
+    await mod.default.setup(m.ctx);
+    const context = m.hooks.get("context");
+    await context({ sessionID: "ses_1", model: MODEL });
+    await context({ sessionID: "ses_1", model: MODEL });
+    const guards = m.entries.filter((e) => e.key === "softfig-guard");
+    assert.equal(guards.length, 1, "one notice, on the second failure");
+    assert.equal(guards[0].sessionID, "ses_1");
+    assert.match(guards[0].value, /could not read its depth policy for local\/mtp-64k/);
+    assert.match(guards[0].value, /ENOENT/);
+    assert.match(guards[0].value, /100000-token stop/);
+    await context({ sessionID: "ses_1", model: MODEL });
+    assert.equal(calls, 3, "a failed fetch keeps being retried");
+    assert.equal(m.entries.filter((e) => e.key === "softfig-guard").length, 1, "the notice is not repeated");
+  });
+});
+
+test("a failed roll marks the old session, leaves rolledTo clear and retries", async () => {
+  const m = mockCtx({
+    prompt: async (_input, n) => {
+      if (n === 1) throw new Error("prompt exploded");
+      return {};
+    },
+  });
+  const model = { providerID: "deepseek", id: "deepseek-flash", modelID: "deepseek-flash", name: "flash", variant: "high" };
+  await withCall(stub().call, async () => {
+    await mod.default.setup(m.ctx);
+    await m.hooks.get("context")({ sessionID: "ses_1", model, agent: "build" });
+    m.events.push({ type: "session.step.ended", data: { sessionID: "ses_1", tokens: { input: 100500 } } });
+    await settle();
+    m.events.push({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    await settle();
+    assert.equal(m.titles.get("ses_1"), "Fix the parser (roll failed: prompt exploded)");
+    assert.equal(m.created.length, 1);
+    assert.deepEqual(
+      m.created[0].model,
+      { id: "deepseek-flash", providerID: "deepseek", variant: "high" },
+      "the model ref is normalised to what session.create takes",
+    );
+    assert.equal(m.created[0].agent, "build");
+    assert.equal(m.prompted.length, 1);
+    // rolledTo was never set, so the next success event rolls again.
+    m.events.push({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    await settle();
+    assert.equal(m.prompted.length, 2, "the roll is retried");
+    assert.equal(m.titles.get("ses_1"), "Fix the parser (handed off to ses_next)");
+    assert.equal(m.created.length, 2);
+  });
+});
+
+test("an unsupported harness version gets one notice, a probed one gets none", async () => {
+  assert.deepEqual(t.versionTriple("opencode v2.4.1"), [2, 4, 1]);
+  assert.deepEqual(t.versionTriple("2.3.0-beta.2"), [2, 3, 0]);
+  assert.equal(t.versionTriple("unknown"), null);
+  assert.equal(t.versionSupported("2.3.0"), true);
+  assert.equal(t.versionSupported("v2.4.1-beta.2"), true);
+  assert.equal(t.versionSupported("2.4.9"), true);
+  assert.equal(t.versionSupported("2.2.9"), false);
+  assert.equal(t.versionSupported("2.5.0"), false);
+  assert.equal(t.versionSupported("garbage"), null);
+
+  const old = mockCtx({ version: "2.2.0" });
+  await withCall(stub().call, async () => {
+    await mod.default.setup(old.ctx);
+    const context = old.hooks.get("context");
+    await context({ sessionID: "ses_1", model: MODEL });
+    await context({ sessionID: "ses_1", model: MODEL });
+    const notices = old.entries.filter((e) => e.key === "softfig-harness");
+    assert.equal(notices.length, 1, "one notice per session");
+    assert.match(notices[0].value, /2\.2\.0/);
+    assert.match(notices[0].value, /2\.3\.0/);
+    assert.match(notices[0].value, /2\.5\.0/);
+    assert.match(notices[0].value, /write and secret guards still run/);
+  });
+
+  const good = mockCtx({ version: "2.4.1" });
+  await withCall(stub().call, async () => {
+    await mod.default.setup(good.ctx);
+    await good.hooks.get("context")({ sessionID: "ses_1", model: MODEL });
+    assert.equal(good.entries.filter((e) => e.key === "softfig-harness").length, 0);
+  });
+});
+
+test("the binary is resolved at call time, so a gone render path falls back to PATH", async () => {
+  assert.equal(t.SOFTFIG_BIN, "/nonexistent/softfig", "the node test renders against a path that is not there");
+  assert.equal(t.softfigBin(), "softfig", "a vanished path falls back to `softfig` on PATH");
+  assert.equal(t.resolveBin("/bin/sh", () => true), "/bin/sh");
+  assert.equal(t.resolveBin("/nix/store/gone/softfig", () => false), "softfig");
+  assert.equal(t.resolveBin("", () => true), "softfig");
+  assert.equal(t.resolveBin(undefined, () => true), "softfig");
+
+  // A real call, against a fake `softfig` on PATH: this is what a Nix GC'd
+  // render path must still reach. Nothing else on PATH can answer 49 536.
+  const dir = mkdtempSync(join(tmpdir(), "softfig-depth-path-"));
+  const old = process.env.PATH;
+  try {
+    const fake = join(dir, "softfig");
+    writeFileSync(fake, '#!/bin/sh\nprintf \'%s\' \'{"stop":49536,"enabled":true}\'\n');
+    chmodSync(fake, 0o755);
+    process.env.PATH = `${dir}:${old ?? ""}`;
+    const r = await t.runSoftfig(["depth", "policy"], "");
+    assert.ok(r.ok, r.err);
+    assert.equal(JSON.parse(r.out).stop, 49536);
+  } finally {
+    process.env.PATH = old;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed event subscription keeps the guards alive and notices the dead gauge", async () => {
+  const m = mockCtx({
+    subscribe: async () => {
+      throw new Error("event bus gone");
+    },
+  });
+  const s = stub(P, { ok: true, out: JSON.stringify({ refuse: "REFUSED: use the softfig-mcp verbs" }), err: "" });
+  await withCall(s.call, async () => {
+    await mod.default.setup(m.ctx); // resolves rather than rejecting
+    const context = m.hooks.get("context");
+    await context({ sessionID: "ses_1", model: MODEL });
+    await context({ sessionID: "ses_1", model: MODEL });
+    const notices = m.entries.filter((e) => e.key === "softfig-gauge");
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].value, /event bus gone/);
+    assert.match(notices[0].value, /write guard, the secret guard and depth injection still run/);
+    // The write guard registered before the failed subscribe is still live.
+    await assert.rejects(
+      () => m.hooks.get("tool:execute.before")({ sessionID: "ses_1", tool: "edit", input: { path: "/g/a.md" } }),
+      /REFUSED: use the softfig-mcp verbs/,
+    );
+    assert.equal(s.policyCalls(), 1, "the policy fetch still works");
+  });
 });

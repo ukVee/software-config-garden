@@ -7,10 +7,10 @@
 //! (`--format text`). Both harnesses' shapes are accepted: `session_id` /
 //! `sessionID`, `tool_name` / `tool`, `tool_input` / `input`, and `cwd`.
 //!
-//! `policy` and `guard` serve the opencode plugin (spec §7, §6): `policy`
+//! `policy` and `guard` serve the opencode plugin (spec §7, §6, §9): `policy`
 //! prints a model's session policy as JSON (the resolved switches, the stop and
 //! warn marks, the verb sets), and `guard` reads one tool call and prints the
-//! write guard's refusal, if any.
+//! write, secret or shell guard's refusal, if any.
 //!
 //! A hook never fails a session: `hook` and `gate` always exit 0 and report
 //! problems on stderr. The guard is the exception, because it *is* a decision
@@ -46,8 +46,9 @@ pub enum DepthCmd {
     /// Print a session's policy for the opencode plugin, as JSON: the resolved
     /// switches, the context stop and warn marks, and the verb sets.
     Policy(PolicyArgs),
-    /// The write guard: read one tool call as JSON on stdin and print
-    /// `{"refuse": "<message>"}` when it is a built-in write into the garden,
+    /// The write, secret and shell guard: read one tool call as JSON on stdin
+    /// and print `{"refuse": "<message>"}` when it is a built-in write into
+    /// the garden, a secret read, or a shell command that writes the garden,
     /// else `{}`. A call it cannot judge is answered with a refusal and a
     /// non-zero exit, never with `{}`.
     Guard(GuardArgs),
@@ -231,7 +232,7 @@ pub fn run(cmd: DepthCmd) -> Result<()> {
                 // review 064 D7: `{}` means "no refusal", so a guard that could
                 // not run says so in the body its caller parses and exits
                 // non-zero — the plugin's fail-closed path fires on either.
-                bail!("the write guard could not run ({why}), so it refused");
+                bail!("the guard could not run ({why}), so it refused");
             }
             Ok(())
         }
@@ -402,8 +403,12 @@ fn store_budget_marks(ledger: &mut Ledger, m: &agents::BudgetMarks) {
     }
 }
 
-/// One guard call: `{"refuse": msg}` for a built-in write into the garden,
-/// `{}` for anything else (or when no garden root is known).
+/// One guard call: `{"refuse": msg}` for a built-in write into the garden, a
+/// secret read, or a shell command that writes into the garden; `{}` for
+/// anything else (or when no garden root is known). The three checks are gated
+/// on the resolved switches, so `secret_guard` off skips the secret deny and
+/// `write_guard` off skips the write and shell gates (spec §6, §9, review 064
+/// D2/D22).
 fn guard(garden: Option<&Path>, stdin: &str) -> Result<Value> {
     let call: Value = serde_json::from_str(stdin).context("parsing the guard's stdin JSON")?;
     let Some(garden) = garden else {
@@ -418,7 +423,29 @@ fn guard(garden: Option<&Path>, stdin: &str) -> Result<Value> {
         Some(c) => PathBuf::from(c),
         None => std::env::current_dir().context("reading the current directory")?,
     };
-    Ok(match depth::write_refusal(tool, input, &cwd, garden) {
+    let sw = switches(Some(garden), HarnessArg::Opencode, None, None).switches;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let lower = tool.to_ascii_lowercase();
+
+    let msg = if depth::BUILTIN_WRITE_TOOLS.contains(&lower.as_str()) && sw.write_guard {
+        depth::write_refusal(tool, input, &cwd, garden)
+    } else if depth::SHELL_TOOLS.contains(&lower.as_str()) {
+        let secret = sw
+            .secret_guard
+            .then(|| depth::secret_refusal(tool, input, &cwd, home.as_deref()))
+            .flatten();
+        let write = sw
+            .write_guard
+            .then(|| depth::shell_refusal(input, &cwd, garden, home.as_deref()))
+            .flatten();
+        secret.or(write)
+    } else if sw.secret_guard && depth::SECRET_READ_TOOLS.contains(&lower.as_str()) {
+        depth::secret_refusal(tool, input, &cwd, home.as_deref())
+    } else {
+        None
+    };
+
+    Ok(match msg {
         Some(msg) => json!({ "refuse": msg }),
         None => json!({}),
     })
@@ -457,8 +484,9 @@ fn guard_could_not_run(e: anyhow::Error) -> GuardAnswer {
     GuardAnswer {
         line: json!({
             "refuse": format!(
-                "REFUSED: the softfig write guard could not run ({why}), so a write that may \
-                 reach the garden is refused. Use the softfig-mcp verbs for garden files."
+                "REFUSED: the softfig guard could not run ({why}), so a call that may write \
+                 the garden or read a secret is refused. Use the softfig-mcp verbs for garden \
+                 files."
             )
         })
         .to_string(),
@@ -1005,7 +1033,7 @@ mod tests {
         let v: Value = serde_json::from_str(&answer.line).unwrap();
         let msg = v["refuse"].as_str().unwrap_or_default();
         assert!(
-            msg.starts_with("REFUSED: the softfig write guard could not run"),
+            msg.starts_with("REFUSED: the softfig guard could not run"),
             "{msg}"
         );
         assert!(msg.contains("parsing the guard's stdin JSON"), "{msg}");
@@ -1032,6 +1060,66 @@ mod tests {
             refused.problem.is_none(),
             "a refusal is a verdict, not a failure"
         );
+    }
+
+    #[test]
+    fn guard_refuses_secret_reads_and_shell_writes_but_not_ordinary_ones() {
+        let t = garden();
+        let g = t.path();
+
+        // A read naming a secret path is refused (spelled absolutely so the
+        // test never reads the real $HOME).
+        let read =
+            json!({"tool": "read", "cwd": g, "input": {"path": "/tmp/.ssh/id_rsa"}}).to_string();
+        let v = guard(Some(g), &read).unwrap();
+        assert!(v["refuse"].as_str().unwrap().contains("secret path"), "{v}");
+        // A bash command naming a secret is refused under both shell names.
+        for tool in ["bash", "shell"] {
+            let call =
+                json!({"tool": tool, "cwd": g, "input": {"command": "cat /tmp/.ssh/id_rsa"}})
+                    .to_string();
+            assert!(
+                guard(Some(g), &call).unwrap()["refuse"].is_string(),
+                "{tool}"
+            );
+        }
+
+        // A write into the garden through the shell is refused.
+        let sh = json!({"tool": "bash", "cwd": g, "input": {"command": "echo x >> growlight/queue.toml"}})
+            .to_string();
+        assert!(guard(Some(g), &sh).unwrap()["refuse"].is_string());
+        // ... but a write into /tmp and a git status pass.
+        let ok =
+            json!({"tool": "bash", "cwd": g, "input": {"command": "echo x > /tmp/y"}}).to_string();
+        assert_eq!(guard(Some(g), &ok).unwrap(), json!({}));
+        let status =
+            json!({"tool": "bash", "cwd": g, "input": {"command": "git status"}}).to_string();
+        assert_eq!(guard(Some(g), &status).unwrap(), json!({}));
+        // git commit in the garden is refused.
+        let commit =
+            json!({"tool": "bash", "cwd": g, "input": {"command": "git commit -am x"}}).to_string();
+        assert!(guard(Some(g), &commit).unwrap()["refuse"].is_string());
+    }
+
+    #[test]
+    fn guard_gates_the_secret_and_shell_checks_on_the_switches() {
+        let t = garden();
+        let g = t.path();
+        fs::create_dir_all(g.join("config")).unwrap();
+        fs::write(
+            g.join("config/growlight.toml"),
+            "[depth]\nsecret_guard = false\nwrite_guard = false\n",
+        )
+        .unwrap();
+        let read =
+            json!({"tool": "read", "cwd": g, "input": {"path": "/tmp/.ssh/id_rsa"}}).to_string();
+        assert_eq!(guard(Some(g), &read).unwrap(), json!({}));
+        let sh = json!({"tool": "bash", "cwd": g, "input": {"command": "echo x >> growlight/queue.toml"}})
+            .to_string();
+        assert_eq!(guard(Some(g), &sh).unwrap(), json!({}));
+        let edit = json!({"tool": "edit", "cwd": g, "input": {"path": "growlight/queue.toml"}})
+            .to_string();
+        assert_eq!(guard(Some(g), &edit).unwrap(), json!({}));
     }
 
     fn garden() -> tempfile::TempDir {

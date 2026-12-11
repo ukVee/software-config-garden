@@ -500,6 +500,7 @@ pub fn opencode_policy(sw: &Switches) -> Value {
         "handoff_verbs": HANDOFF_VERBS,
         "roll_verbs": ROLL_VERBS,
         "write_tools": crate::depth::BUILTIN_WRITE_TOOLS,
+        "secret_read_patterns": SECRET_READ_PATTERNS,
         "max_auto_rolls": MAX_AUTO_ROLLS,
     })
 }
@@ -510,17 +511,25 @@ const OPENCODE_PLUGIN_TEMPLATE: &str = include_str!(concat!(
 ));
 
 /// The opencode plugin, rendered from the embedded template with the garden
-/// root it scopes itself to, the `softfig` binary it calls, and the compiled
-/// defaults' [`opencode_policy`] as its fallback. Paths are substituted as JSON
-/// string literals, so no path can break out of its quote. The fallback is the
+/// root it scopes itself to, the `softfig` binary it calls, the harness
+/// version range its notices check, and the compiled defaults'
+/// [`opencode_policy`] as its fallback. Paths are substituted as JSON string
+/// literals, so no path can break out of its quote. The binary is only a hint:
+/// the plugin re-resolves it at call time and falls back to `softfig` on PATH
+/// when the rendered path has gone (review 064 D19). The fallback is the
 /// compiled defaults, never the garden's `[depth]` table: a config edit must
 /// not change the installed file's hash (the live policy is asked per model).
 pub fn opencode_plugin(garden_root: &Path, softfig_bin: &Path) -> String {
     let lit = |p: &Path| serde_json::to_string(&p.display().to_string()).unwrap();
     let policy = opencode_policy(&Switches::defaults_for(crate::depth::Harness::Opencode));
+    let ((a, b, c), (x, y, z)) = OPENCODE_SUPPORTED;
     OPENCODE_PLUGIN_TEMPLATE
         .replace("@@GARDEN_ROOT@@", &lit(garden_root))
         .replace("@@SOFTFIG_BIN@@", &lit(softfig_bin))
+        .replace(
+            "@@OPENCODE_SUPPORTED@@",
+            &serde_json::to_string(&[[a, b, c], [x, y, z]]).unwrap(),
+        )
         .replace(
             "@@DEFAULT_POLICY@@",
             &serde_json::to_string(&policy).unwrap(),
@@ -1080,6 +1089,15 @@ mod tests {
         assert_eq!(v, opencode_policy(&oc()));
         assert!(a.contains(r#"const SESSION_KIND_ENV = "SOFTFIG_SESSION_KIND";"#));
         assert!(a.contains(r#"const ROLL_PROMPT_ENV = "SOFTFIG_ROLL_PROMPT";"#));
+        // The plugin checks `ctx.app.version` against the range the plugin and
+        // config shapes were probed on (review 064 D19).
+        let ((a0, a1, a2), (b0, b1, b2)) = OPENCODE_SUPPORTED;
+        assert!(
+            a.contains(&format!(
+                "const OPENCODE_SUPPORTED = [[{a0},{a1},{a2}],[{b0},{b1},{b2}]];"
+            )),
+            "{a}"
+        );
     }
 
     #[test]
@@ -1104,6 +1122,11 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("patch"))
+        );
+        assert_eq!(
+            v["secret_read_patterns"],
+            json!(SECRET_READ_PATTERNS),
+            "the policy carries the secret read patterns the plugin routes to the guard on (D2)"
         );
 
         let mut sw = oc();

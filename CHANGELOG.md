@@ -160,6 +160,24 @@ decision record or crate that owns it, rather than at every internal change.
   gives its router only, labelled `trust="untrusted"`. Fence tags inside injected
   text are neutralised, the root label is attribute-escaped, and `add_note`
   refuses a title with a line break. (`softfig-ipc` `depth`, keeperd `add_note`)
+- **Plain opencode sessions get the secret deny and a shell gate** (review 064
+  D2, D22): the guard only ever saw built-in writes, so a plain garden session
+  could read `~/.ssh/id_rsa` verbatim and a model refused by `edit` needed one
+  retry through the shell. `read`, `grep`, `glob`, `list` and the shell are now
+  routed to `softfig depth guard`, which refuses a secret path and a shell
+  command that writes the garden (a redirect, a mutator, a git write in a garden
+  cwd). The shell gate is a static string check, a speed bump rather than a
+  boundary. Whatever is routed fails closed, so while the guard cannot run a
+  garden opencode session cannot read files either: check the softfig install
+  first. (`softfig-cli` `cmd_depth`, `softfig-ipc` `depth`, the opencode plugin)
+- **The plugin degrades loudly, never silently** (review 064 D13, D14, D19): a
+  failed policy fetch is no longer cached (one timeout used to pin the compiled
+  100k stop on a 64k model) and is named after its second failure; a failed roll
+  marks the old session and retries instead of ending the chain; the model ref
+  passed to `session.create` is normalised; the `softfig` binary is resolved at
+  call time, falling back to PATH when a rendered Nix store path is gone; and an
+  unprobed opencode version or a dead event stream costs only the feature it
+  names, with one notice. (the opencode plugin)
 - **A fleet member may not change a rule** (review 064 D17): every later session
   is handed a folder's `rules/` as guardrails, so a member's `add_note`,
   `replace_file`, `patch_file`, `unlink`, `archive` or rename of a rule file is

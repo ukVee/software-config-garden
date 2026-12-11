@@ -180,7 +180,7 @@ fn a_guard_that_cannot_read_its_call_refuses_and_exits_non_zero() {
     let v: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("a JSON verdict");
     let msg = v["refuse"].as_str().unwrap_or_default();
     assert!(
-        msg.starts_with("REFUSED: the softfig write guard could not run"),
+        msg.starts_with("REFUSED: the softfig guard could not run"),
         "the body is a refusal, not `{{}}`: {msg:?}"
     );
     assert!(msg.contains("parsing the guard's stdin JSON"), "{msg}");

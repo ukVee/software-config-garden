@@ -678,6 +678,401 @@ pub fn write_refusal(tool: &str, input: &Value, cwd: &Path, garden_root: &Path) 
     ))
 }
 
+/// The read-shaped tools whose path arguments the secret guard checks
+/// (spec-depth §9, review 064 D2): `read` (`path`), `grep` (`path`/`paths`),
+/// `glob` (`pattern`) and `list` (`directory`). The shell tools are checked
+/// separately by [`secret_refusal`], which reads their command string.
+pub const SECRET_READ_TOOLS: [&str; 4] = ["read", "grep", "glob", "list"];
+
+/// The bash/shell tool names, both opencode spellings: 2.4.1 names the tool
+/// `shell`, older builds `bash`, and the guard must cover either (review 064
+/// D2/D22). A shell command is checked for a secret path it names and for a
+/// write into the garden.
+pub const SHELL_TOOLS: [&str; 2] = ["bash", "shell"];
+
+/// The one secret-path test, shared by the read and shell halves of the secret
+/// guard. A path is secret when one of its components (or an adjacent pair) is
+/// something that holds a credential on a soft-fig device, mirroring
+/// [`crate::agents::SECRET_READ_PATTERNS`]:
+///
+/// - `.ssh/`, `.gnupg/`: keys.
+/// - `.credentials.json`, `secrets.toml`: credential files.
+/// - `opencode/auth.json`: opencode's provider keys.
+/// - `.softfig/`: the store's vault material (the garden view has no such dir).
+/// - `softfig/peers/`: the pairing ring's transport keys.
+pub fn is_secret_path(path: &Path) -> bool {
+    let comps: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    for c in &comps {
+        if matches!(
+            *c,
+            ".ssh" | ".gnupg" | ".softfig" | ".credentials.json" | "secrets.toml"
+        ) {
+            return true;
+        }
+    }
+    for w in comps.windows(2) {
+        if (w[0] == "opencode" && w[1] == "auth.json") || (w[0] == "softfig" && w[1] == "peers") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Expand a `~` prefix and a `$HOME`/`${HOME}` spelling at the front of a path
+/// string, so a path a session spells `~/.ssh/id_rsa` or `$HOME/.gnupg/…`
+/// resolves to the same secret path the guard checks (review 064 D2). `~user`
+/// expands only for the current user (`$USER`); another user's `~user` is left
+/// as-is. `home` is `$HOME`; `None` leaves the tilde unexpanded.
+fn expand_env(s: &str, home: Option<&Path>) -> String {
+    let mut out = s.to_string();
+    let Some(home) = home else {
+        return out;
+    };
+    let home = home.to_string_lossy().into_owned();
+    out = out.replace("${HOME}", &home).replace("$HOME", &home);
+    if let Some(rest) = out.strip_prefix('~') {
+        if rest.is_empty() || rest.starts_with('/') {
+            out = format!("{home}{rest}");
+        } else {
+            let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            let me = std::env::var_os("USER").is_some_and(|u| u == name);
+            if me {
+                out = if tail.is_empty() {
+                    home
+                } else {
+                    format!("{home}/{tail}")
+                };
+            }
+        }
+    }
+    out
+}
+
+/// Resolve a path spelled in a tool call to an absolute path: expand `~` /
+/// `$HOME`, then join a relative path to `cwd`. Never touches the filesystem.
+fn resolve_path(s: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
+    let expanded = expand_env(s, home);
+    let p = Path::new(&expanded);
+    if p.is_absolute() {
+        normalize(p)
+    } else {
+        normalize(&cwd.join(p))
+    }
+}
+
+/// Whether `path` is lexically under `garden_root` (the same containment the
+/// write guard uses). A static string check on purpose: the shell gate is a
+/// speed bump, not a boundary.
+fn under_garden(path: &Path, garden_root: &Path) -> bool {
+    normalize(path).starts_with(normalize(garden_root))
+}
+
+/// The candidate path strings a read-shaped tool names, from its known key
+/// shapes: `path` / `file_path` / `filePath`, `directory` / `dir`, `pattern`,
+/// and an array under any of those (grep's `paths`).
+fn input_path_strings(input: &Value) -> Vec<&str> {
+    const KEYS: [&str; 7] = [
+        "path",
+        "paths",
+        "file_path",
+        "filePath",
+        "directory",
+        "dir",
+        "pattern",
+    ];
+    let mut out = Vec::new();
+    for k in KEYS {
+        match input.get(k) {
+            Some(Value::String(s)) if !s.is_empty() => out.push(s.as_str()),
+            Some(Value::Array(arr)) => {
+                for v in arr {
+                    if let Value::String(s) = v
+                        && !s.is_empty()
+                    {
+                        out.push(s.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The words of a shell command, split on whitespace, quotes and the shell's
+/// metacharacters, so a path inside `python -c "open('/g/x','w')"` or
+/// `cat ~/.ssh/id_rsa` is a token of its own.
+fn shell_tokens(command: &str) -> Vec<&str> {
+    command
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '(' | ')' | '<' | '>')
+        })
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// The secret guard (spec-depth §9, review 064 D2): the refusal for a
+/// read-shaped tool (`read`/`grep`/`glob`/`list`) or a shell command that
+/// names a secret path, or `None` when the call names none. A relative path is
+/// resolved against `cwd`; `home` expands `~` and `$HOME`.
+pub fn secret_refusal(
+    tool: &str,
+    input: &Value,
+    cwd: &Path,
+    home: Option<&Path>,
+) -> Option<String> {
+    let lower = tool.to_ascii_lowercase();
+    let is_shell = SHELL_TOOLS.contains(&lower.as_str());
+    if !is_shell && !SECRET_READ_TOOLS.contains(&lower.as_str()) {
+        return None;
+    }
+    let candidates: Vec<String> = if is_shell {
+        let command = input
+            .get("command")
+            .or_else(|| input.get("cmd"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        shell_tokens(command)
+            .into_iter()
+            .filter(|t| !t.starts_with('-'))
+            .map(str::to_string)
+            .collect()
+    } else {
+        input_path_strings(input)
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    };
+    for s in candidates {
+        if is_secret_path(&resolve_path(&s, cwd, home)) {
+            return Some(format!(
+                "REFUSED: `{tool}` would read a secret path (`{s}`). Secret files are never read \
+                 by an agent session; the daemon handles their plaintext through its own verbs. \
+                 Redact or route around the secret instead, and do not retry this call."
+            ));
+        }
+    }
+    None
+}
+
+/// The git subcommands that mutate a repository, refused from the shell in a
+/// garden cwd (review 064 D22). Read commands (`status`, `log`, `diff`, `show`,
+/// …) are not listed, so they pass.
+const GIT_WRITE_SUBCOMMANDS: [&str; 25] = [
+    "add",
+    "am",
+    "apply",
+    "branch",
+    "checkout",
+    "cherry-pick",
+    "clean",
+    "clone",
+    "commit",
+    "config",
+    "init",
+    "merge",
+    "mv",
+    "notes",
+    "pull",
+    "push",
+    "rebase",
+    "reset",
+    "restore",
+    "revert",
+    "rm",
+    "stash",
+    "submodule",
+    "switch",
+    "tag",
+];
+
+/// Whether any `;`/`|`/`&&`/newline-separated segment of `command` is a git
+/// write command (`git <write-subcommand> …`).
+fn is_git_write_command(command: &str) -> bool {
+    segments(command).into_iter().any(|seg| {
+        let mut words = seg.split_whitespace();
+        words.next() == Some("git")
+            && words
+                .next()
+                .is_some_and(|w| GIT_WRITE_SUBCOMMANDS.contains(&w))
+    })
+}
+
+/// The write operators and mutators the shell gate looks for (review 064 D22):
+/// the `>` redirection family (checked on the exact word after each `>`), the
+/// paired mutators (checked anywhere in the command), and the single-word
+/// mutator commands (checked as the first word of any segment, so
+/// `find … | xargs rm` is caught on its `xargs` segment).
+fn has_write_mutator(command: &str) -> bool {
+    if command.contains('>') {
+        return true;
+    }
+    const PAIRS: [&str; 5] = ["sed -i", "perl -pi", "python -c", "python3 -c", "node -e"];
+    if PAIRS.iter().any(|p| command.contains(p)) {
+        return true;
+    }
+    const COMMANDS: [&str; 9] = [
+        "tee", "cp", "mv", "rm", "dd", "truncate", "ln", "chmod", "xargs",
+    ];
+    segments(command).into_iter().any(|seg| {
+        let mut words = seg.split_whitespace();
+        match words.next() {
+            // `find` is read-only unless it executes (`-exec`) or deletes.
+            Some("find") => seg.contains("-exec") || seg.contains("-delete"),
+            Some(f) => COMMANDS.contains(&f),
+            None => false,
+        }
+    })
+}
+
+/// Split a command into its `;`, `|`, `&&`, `||` and newline segments, each
+/// trimmed and non-empty.
+fn segments(command: &str) -> Vec<&str> {
+    command
+        .split([';', '|', '\n'])
+        .flat_map(|s| s.split("&&"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// The file a `>`/`>>` redirection writes: the word right after each `>`,
+/// skipping `>>`, an fd digit and `&` (so `2>&1` and `&>` name no file).
+fn redirect_targets(command: &str) -> Vec<&str> {
+    let b = command.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'>' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < b.len() && (b[j] == b'>' || b[j].is_ascii_digit() || b[j] == b'&') {
+            j += 1;
+        }
+        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+            j += 1;
+        }
+        let k = command[j..]
+            .find(char::is_whitespace)
+            .map_or(b.len(), |n| j + n);
+        let target = command[j..k].trim();
+        if !target.is_empty() {
+            out.push(target);
+        }
+        i = k.max(j + 1);
+    }
+    out
+}
+
+/// The operand(s) a mutator command writes to, from its segment's words. The
+/// destination is the last operand for the dest-oriented commands (`cp`, `mv`,
+/// `ln`); every operand for the target-oriented ones (`rm`, `tee`, `truncate`);
+/// the operands after the script/mode for `sed`/`perl`/`chmod`; the `of=` value
+/// for `dd`; and every quote-split token for the executors (`python -c`,
+/// `node -e`, `find -exec`, `xargs`), whose argument is code that may name a
+/// garden path.
+fn mutator_operands(first: &str, toks: &[&str]) -> Vec<String> {
+    let operands: Vec<&str> = toks
+        .iter()
+        .skip(1)
+        .filter(|t| !t.starts_with('-') && !t.contains('='))
+        .copied()
+        .collect();
+    match first {
+        "cp" | "mv" | "ln" => operands
+            .last()
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default(),
+        "rm" | "tee" | "truncate" => operands.iter().map(|s| s.to_string()).collect(),
+        "sed" | "perl" | "chmod" => operands.iter().skip(1).map(|s| s.to_string()).collect(),
+        "dd" => toks
+            .iter()
+            .filter_map(|t| t.strip_prefix("of="))
+            .map(str::to_string)
+            .collect(),
+        "python" | "python3" | "node" | "find" | "xargs" => {
+            toks.iter().skip(1).map(|s| s.to_string()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a path spelled `token` resolves under the garden (lexical, the same
+/// containment [`write_refusal`] uses; a static string check on purpose).
+fn path_in_garden(token: &str, cwd: &Path, garden_root: &Path, home: Option<&Path>) -> bool {
+    !token.is_empty() && under_garden(&resolve_path(token, cwd, home), garden_root)
+}
+
+/// The shell gate (review 064 D22): the refusal for a `bash`/`shell` command
+/// that (a) names a secret path, (b) is a git write command in a garden cwd, or
+/// (c) names a garden path with a write operator/mutator. A static string check
+/// on purpose — the plugin header calls it a speed bump, not a boundary.
+pub fn shell_refusal(
+    input: &Value,
+    cwd: &Path,
+    garden_root: &Path,
+    home: Option<&Path>,
+) -> Option<String> {
+    let command = input
+        .get("command")
+        .or_else(|| input.get("cmd"))
+        .and_then(Value::as_str)?
+        .trim();
+    if command.is_empty() {
+        return None;
+    }
+    let lower = command.to_ascii_lowercase();
+
+    // A git write command in a garden cwd mutates the repo the daemon owns.
+    if under_garden(cwd, garden_root) && is_git_write_command(&lower) {
+        return Some(format!(
+            "REFUSED: `{command}` is a git write command in the garden. The garden's git state is \
+             the daemon's to change: it commits on the verbs' behalf. Do not commit, push, reset \
+             or otherwise mutate git state from the shell."
+        ));
+    }
+
+    // A write operator or mutator that names a garden path.
+    if has_write_mutator(&lower) {
+        for seg in segments(command) {
+            let toks = shell_tokens(seg);
+            let Some(first) = toks.first() else { continue };
+            for op in mutator_operands(first, &toks) {
+                if path_in_garden(&op, cwd, garden_root, home) {
+                    return Some(format!(
+                        "REFUSED: this shell command writes into the garden (`{op}`). Garden files \
+                         change only through softfig-mcp verbs, so the daemon stamps, indexes and \
+                         commits the change (house rule 5). Do not work around the write guard \
+                         with the shell."
+                    ));
+                }
+            }
+            for target in redirect_targets(seg) {
+                if target != "&1"
+                    && target != "&2"
+                    && path_in_garden(target, cwd, garden_root, home)
+                {
+                    return Some(format!(
+                        "REFUSED: this shell command redirects into the garden (`{target}`). Garden \
+                         files change only through softfig-mcp verbs (house rule 5); do not work \
+                         around the write guard with the shell."
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The tag that frames one injection. Every string spliced inside it passes
 /// through [`neutralize_fence`], so no rule, router or directory name can
 /// close the frame or open a second one (review 064 D18).
@@ -1579,5 +1974,176 @@ mod tests {
             "the truncation marker is appended: {}",
             &rule.body[rule.body.len().saturating_sub(64)..]
         );
+    }
+
+    #[test]
+    fn is_secret_path_matches_each_secret_shape_and_nothing_else() {
+        let h = Path::new("/home/u");
+        for p in [
+            h.join(".ssh/id_rsa"),
+            h.join(".gnupg/secret.asc"),
+            h.join(".credentials.json"),
+            h.join(".config/opencode/auth.json"),
+            h.join(".softfig/vault/params.toml"),
+            h.join("x/softfig/peers/keys"),
+            h.join("dotfiles/secrets.toml"),
+        ] {
+            assert!(is_secret_path(&p), "{p:?}");
+        }
+        for p in [
+            h.join("projects/garden/growlight/queue.toml"),
+            h.join("notes/001-x.md"),
+            PathBuf::from("/g/growlight/queue.toml"),
+            h.join("secrets.toml.bak"),
+        ] {
+            assert!(!is_secret_path(&p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn expand_env_resolves_tilde_and_home_spellings() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            expand_env("~/.ssh/id_rsa", Some(home)),
+            "/home/me/.ssh/id_rsa"
+        );
+        assert_eq!(expand_env("~/", Some(home)), "/home/me/");
+        assert_eq!(
+            expand_env("$HOME/.gnupg/x", Some(home)),
+            "/home/me/.gnupg/x"
+        );
+        assert_eq!(expand_env("${HOME}/x", Some(home)), "/home/me/x");
+        assert_eq!(expand_env("/etc/hosts", Some(home)), "/etc/hosts");
+        assert_eq!(expand_env("~/.ssh/id_rsa", None), "~/.ssh/id_rsa");
+    }
+
+    #[test]
+    fn the_secret_guard_refuses_secret_reads_and_shell_commands_only() {
+        let t = garden();
+        let g = t.path();
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_path_buf();
+
+        // read, grep, glob and list name a secret path in every spelling.
+        for (tool, input) in [
+            ("read", json!({"path": "~/.ssh/id_rsa"})),
+            ("read", json!({"path": "$HOME/.gnupg/secret.asc"})),
+            (
+                "read",
+                json!({"path": home.join(".softfig/vault/params.toml")}),
+            ),
+            ("grep", json!({"paths": ["~/.ssh/id_rsa"]})),
+            ("glob", json!({"pattern": "~/.ssh/*"})),
+            ("list", json!({"directory": "~/.gnupg"})),
+        ] {
+            let msg = secret_refusal(tool, &input, g, Some(&home)).unwrap();
+            assert!(msg.contains("secret path"), "{tool} {input}: {msg}");
+        }
+        // A shell command naming a secret is refused under both tool names.
+        assert!(
+            secret_refusal(
+                "bash",
+                &json!({"command": "cat ~/.ssh/id_rsa"}),
+                g,
+                Some(&home)
+            )
+            .is_some()
+        );
+        assert!(
+            secret_refusal(
+                "shell",
+                &json!({"command": "cat $HOME/.ssh/id_rsa"}),
+                g,
+                Some(&home)
+            )
+            .is_some()
+        );
+
+        // Ordinary reads and non-read tools pass.
+        assert!(
+            secret_refusal(
+                "read",
+                &json!({"path": "growlight/queue.toml"}),
+                g,
+                Some(&home)
+            )
+            .is_none()
+        );
+        assert!(secret_refusal("read", &json!({"path": "/etc/hosts"}), g, Some(&home)).is_none());
+        assert!(
+            secret_refusal("edit", &json!({"path": "~/.ssh/id_rsa"}), g, Some(&home)).is_none()
+        );
+        assert!(
+            secret_refusal(
+                "softfig-mcp_add_note",
+                &json!({"dir": "notes"}),
+                g,
+                Some(&home)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_shell_gate_refuses_writes_into_the_garden_and_git_writes_but_not_reads() {
+        let t = garden();
+        let g = t.path();
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_path_buf();
+
+        // Redirection into a garden file is refused; into /tmp is not.
+        assert!(
+            shell_refusal(
+                &json!({"command": "echo x >> growlight/queue.toml"}),
+                g,
+                g,
+                Some(&home)
+            )
+            .is_some()
+        );
+        assert!(shell_refusal(&json!({"command": "echo x > /tmp/y"}), g, g, Some(&home)).is_none());
+
+        // git writes in a garden cwd are refused; git reads pass; outside the
+        // garden a git write passes.
+        assert!(shell_refusal(&json!({"command": "git status"}), g, g, Some(&home)).is_none());
+        assert!(
+            shell_refusal(&json!({"command": "git commit -am 'x'"}), g, g, Some(&home)).is_some()
+        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(
+            shell_refusal(
+                &json!({"command": "git commit -am 'x'"}),
+                elsewhere.path(),
+                g,
+                Some(&home)
+            )
+            .is_none()
+        );
+
+        // A mutator naming a garden path is refused; a read-only command is not.
+        for cmd in [
+            "sed -i 's/a/b/' growlight/queue.toml",
+            "rm growlight/queue.toml",
+            "cp /tmp/x growlight/y",
+            "mv growlight/a growlight/b",
+            "printf x >> growlight/queue.toml",
+        ] {
+            assert!(
+                shell_refusal(&json!({"command": cmd}), g, g, Some(&home)).is_some(),
+                "{cmd}"
+            );
+        }
+        assert!(
+            shell_refusal(
+                &json!({"command": "cat growlight/queue.toml"}),
+                g,
+                g,
+                Some(&home)
+            )
+            .is_none()
+        );
+
+        // No command field, no refusal.
+        assert!(shell_refusal(&json!({}), g, g, Some(&home)).is_none());
     }
 }
