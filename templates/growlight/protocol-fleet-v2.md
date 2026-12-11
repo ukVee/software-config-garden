@@ -126,6 +126,12 @@ protocol is fixed; the baton changes each iteration.
    seeds your next part. A `deferred` item waits for the human and never
    re-enters the loop. Reserve `growlight_block` `kind = human` strictly for when
    YOU can't proceed without a human decision or config change (steps 4, 3b).
+   ON A MILESTONE this park belongs to the close-out session, not the work
+   slice: `growlight_complete_entry` is refused (`open_items`) while your own
+   slice is open. A work slice records the pending tests in FOR THE HUMAN and
+   ends with `growlight_complete_slice`; the close-out session then calls
+   `growlight_complete_entry`, `outcome = deferred`, with `deferred_tests`.
+   A task or restack has no slices, so its own session makes this call.
 
 8. THE CAP. Every unit has a follow-up cap of 5 (§7). If a roll is refused with
    `cap_reached` on a milestone slice, file the slice's remaining work as a
@@ -139,7 +145,12 @@ protocol is fixed; the baton changes each iteration.
 9. PLANNING. In a `plan` slice, write the milestone's slices with `slice_insert`,
    each sized to one session, and declare `> Model:` only within the member write
    limit (§6.7: a subset of what the slice would inherit). End with
-   `growlight_complete_slice`.
+   `growlight_complete_slice`. Every slice you write must itself end with
+   `growlight_complete_slice`, never `growlight_complete_entry`, even when its
+   only unmet criterion is a manual smoketest: say in its Finish section that
+   the close-out session parks the entry `deferred` and lists the
+   `deferred_tests` there. `growlight_complete_entry` is refused while a slice
+   is open.
 
 10. DECLARED LINES. Never edit a `> Model:`, `> Grants:` or `> Worktree:` line —
     the verbs refuse it. If a slice clearly won't fit one session, say so in the
