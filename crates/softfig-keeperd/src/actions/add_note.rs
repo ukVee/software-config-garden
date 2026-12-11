@@ -91,6 +91,16 @@ pub(super) fn add_numbered_doc(
     if body.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "body must be non-empty".into()));
     }
+    // The title is the doc's one `# ` header line, and a rule file's title is
+    // the rule injected into every session: a line break would end the header
+    // and let the rest read as body, or as text outside the injection's frame
+    // (review 064 D18).
+    if title.is_some_and(|t| t.contains(['\n', '\r'])) {
+        return Err((
+            ErrorKind::BadArgs,
+            "title must be one line: it becomes the doc's `# ` header".into(),
+        ));
+    }
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
