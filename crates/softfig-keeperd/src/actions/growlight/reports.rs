@@ -37,31 +37,49 @@
 use std::path::Path;
 
 use softfig_fuse::SealedQuery;
+use softfig_ipc::ErrorKind;
 use softfig_ipc::verbs::{
     FileReportArgs, FileReportReply, ListReportsArgs, ListReportsReply, ReportRow,
     UpdateReportArgs, UpdateReportReply,
 };
-use softfig_ipc::ErrorKind;
 use softfig_vcs::Intent;
 
-use super::super::{commit_now, conventions, managed, numbering, WorkTree};
+use super::super::{WorkTree, commit_now, conventions, managed, numbering};
 use super::{chat, paths};
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 
 // ---- vocabulary ----------------------------------------------------------
 
 /// The `type:` vocabulary: what kind of report this is, with the one-line
 /// meaning the MCP tool description and the routing doc both show.
 pub const TYPES: [(&str, &str); 9] = [
-    ("bug", "something is broken: wrong output, a crash, lost or corrupted data"),
-    ("regression", "worked before, broken now — name the change if known"),
-    ("flake", "fails intermittently: a test, a network leg, a race"),
+    (
+        "bug",
+        "something is broken: wrong output, a crash, lost or corrupted data",
+    ),
+    (
+        "regression",
+        "worked before, broken now — name the change if known",
+    ),
+    (
+        "flake",
+        "fails intermittently: a test, a network leg, a race",
+    ),
     ("security", "an exposure, a leak, or a trust-boundary gap"),
-    ("doc-drift", "docs, spec, or garden say one thing; the code or device another"),
-    ("finding", "an observation worth keeping that is not (yet) a defect"),
+    (
+        "doc-drift",
+        "docs, spec, or garden say one thing; the code or device another",
+    ),
+    (
+        "finding",
+        "an observation worth keeping that is not (yet) a defect",
+    ),
     ("question", "needs a human decision or answer"),
-    ("blocker", "work cannot proceed without a human or external action"),
+    (
+        "blocker",
+        "work cannot proceed without a human or external action",
+    ),
     ("idea", "an improvement or feature worth considering"),
 ];
 
@@ -128,9 +146,13 @@ pub mod tags {
     fn valid_value(v: &str) -> bool {
         let mut cs = v.chars();
         v.len() <= 64
-            && cs.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && cs
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
             && cs.all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | '/' | '+')
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, '-' | '_' | '.' | '/' | '+')
             })
     }
 
@@ -199,7 +221,7 @@ pub mod tags {
                 return Err(format!(
                     "a report needs exactly one type: tag — one of: {}",
                     TYPES.map(|(ty, _)| ty).join(", ")
-                ))
+                ));
             }
             _ => return Err("a report carries exactly one type: tag".into()),
         }
@@ -234,9 +256,10 @@ pub mod tags {
     /// (`type`, `severity`, `status`, `by`).
     pub fn put(tags: &mut Vec<String>, tag: String) {
         if let Some(n) = ns(&tag)
-            && ["type", "severity", "status", "by"].contains(&n) {
-                tags.retain(|t| ns(t) != Some(n));
-            }
+            && ["type", "severity", "status", "by"].contains(&n)
+        {
+            tags.retain(|t| ns(t) != Some(n));
+        }
         if !tags.contains(&tag) {
             tags.push(tag);
         }
@@ -301,7 +324,9 @@ fn parse_filed(content: &str) -> String {
 /// `content` with its `> Tags:` line rewritten to `tags`; `None` if it has none.
 fn with_tags(content: &str, tags: &[String]) -> Option<String> {
     let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
-    let line = lines.iter_mut().find(|l| l.trim_start().starts_with(TAGS_PREFIX))?;
+    let line = lines
+        .iter_mut()
+        .find(|l| l.trim_start().starts_with(TAGS_PREFIX))?;
     *line = format!("{TAGS_PREFIX} {}", tags.join(" "));
     Some(lines.join("\n"))
 }
@@ -466,7 +491,8 @@ pub fn refresh_index(wt: &WorkTree, inner: &DaemonInner) -> Option<String> {
     if let Some(doc) = crate::actions::sections::read_if_unprotected(wt, inner, &routing)
         && managed::has_region(&doc, REPORTS_TAG)
     {
-        wt.write_derived(&routing, managed::remove(&doc, REPORTS_TAG).as_bytes()).ok()?;
+        wt.write_derived(&routing, managed::remove(&doc, REPORTS_TAG).as_bytes())
+            .ok()?;
     }
     let host = reports_index();
     let content = match crate::actions::sections::read_if_unprotected(wt, inner, &host) {
@@ -491,7 +517,9 @@ pub fn refresh_index_for(wt: &WorkTree, inner: &DaemonInner, rel: &str) -> Optio
     let in_dir = path.parent().and_then(|p| p.to_str()) == Some(reports_dir().as_str());
     let name = path.file_name().and_then(|s| s.to_str())?;
     if in_dir
-        && (name == "CLAUDE.md" || name == "index.md" || conventions::parse_note_number(name).is_some())
+        && (name == "CLAUDE.md"
+            || name == "index.md"
+            || conventions::parse_note_number(name).is_some())
     {
         refresh_index(wt, inner)
     } else {
@@ -511,17 +539,23 @@ fn identity(from: Option<&str>) -> Result<Option<String>, (ErrorKind, String)> {
         tags::normalize(f)
             .ok()
             .filter(|t| tags::ns(t).is_none())
-            .ok_or_else(|| bad(format!("from {f:?} must be a slug (an agent name or `human`)")))
+            .ok_or_else(|| {
+                bad(format!(
+                    "from {f:?} must be a slug (an agent name or `human`)"
+                ))
+            })
     })
     .transpose()
 }
 
 pub fn file_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: FileReportArgs = serde_json::from_value(args)
-        .map_err(|e| bad(format!("file_report args: {e}")))?;
+    let args: FileReportArgs =
+        serde_json::from_value(args).map_err(|e| bad(format!("file_report args: {e}")))?;
     let title = args.title.trim();
     if title.is_empty() || title.contains('\n') || title.chars().count() > TITLE_MAX {
-        return Err(bad(format!("title must be one non-empty line of at most {TITLE_MAX} characters")));
+        return Err(bad(format!(
+            "title must be one non-empty line of at most {TITLE_MAX} characters"
+        )));
     }
     if args.body.trim().is_empty() {
         return Err(bad("body must be non-empty".into()));
@@ -573,13 +607,21 @@ pub fn file_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     if let Some(sev) = tags::value(&tag_set, "severity") {
         payload["severity"] = serde_json::json!(sev);
     }
-    let intent = Intent::new("report_filed", payload)
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        Intent::new("report_filed", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = commit_now(&mut inner, intent)?;
 
     let alerted = (ALERT_TYPES.contains(&kind.as_str())
         || tags::value(&tag_set, "severity") == Some("critical"))
-        && alert_human(daemon, &mut inner, by.as_deref(), number, title, &tag_set, &rel);
+        && alert_human(
+            daemon,
+            &mut inner,
+            by.as_deref(),
+            number,
+            title,
+            &tag_set,
+            &rel,
+        );
 
     Ok(serde_json::to_value(FileReportReply {
         path: rel,
@@ -607,7 +649,10 @@ fn alert_human(
         from: by.unwrap_or("growlightd").to_string(),
         to: chat::Recipient::Human,
         kind: chat::MessageKind::Alert,
-        body: format!("report #{number:03} [{}] {title} — `{rel}`", tag_set.join(" ")),
+        body: format!(
+            "report #{number:03} [{}] {title} — `{rel}`",
+            tag_set.join(" ")
+        ),
     };
     let msg = {
         let wt = WorkTree::new(daemon, inner);
@@ -626,8 +671,8 @@ fn alert_human(
 }
 
 pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: UpdateReportArgs = serde_json::from_value(args)
-        .map_err(|e| bad(format!("update_report args: {e}")))?;
+    let args: UpdateReportArgs =
+        serde_json::from_value(args).map_err(|e| bad(format!("update_report args: {e}")))?;
     let by = identity(args.from.as_deref())?;
     let status = args
         .status
@@ -644,12 +689,23 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
         .map_err(bad)?;
     for t in &remove {
         match tags::ns(t) {
-            Some("type") => return Err(bad("a report keeps exactly one type: — add the new type instead of removing it".into())),
-            Some(n @ ("status" | "by")) => return Err(bad(format!("`{n}:` is daemon-owned and can't be removed"))),
+            Some("type") => {
+                return Err(bad(
+                    "a report keeps exactly one type: — add the new type instead of removing it"
+                        .into(),
+                ));
+            }
+            Some(n @ ("status" | "by")) => {
+                return Err(bad(format!("`{n}:` is daemon-owned and can't be removed")));
+            }
             _ => {}
         }
     }
-    let note = args.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let note = args
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
     if note.is_some_and(|n| n.contains('\n')) {
         return Err(bad("note must be one line".into()));
     }
@@ -659,11 +715,17 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
     let dir = reports_dir();
     let (rel, tag_set, changes) = {
         let wt = WorkTree::new(daemon, &inner);
-        let rel = numbering::find_by_id(&wt, &dir, args.number)
-            .ok_or_else(|| (ErrorKind::NotFound, format!("{dir}: no report numbered {:03}", args.number)))?;
+        let rel = numbering::find_by_id(&wt, &dir, args.number).ok_or_else(|| {
+            (
+                ErrorKind::NotFound,
+                format!("{dir}: no report numbered {:03}", args.number),
+            )
+        })?;
         let content = crate::actions::sections::load_unprotected(&wt, &inner, &rel)?;
         let before = parse_tags(&content).ok_or_else(|| {
-            bad(format!("{rel}: no `> Tags:` line — repair it with patch_file first"))
+            bad(format!(
+                "{rel}: no `> Tags:` line — repair it with patch_file first"
+            ))
         })?;
 
         let mut tag_set = before.clone();
@@ -683,7 +745,9 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
         }
         if let Some(st) = status {
             let old = tags::value(&before, "status").unwrap_or("?").to_string();
-            let new = tags::value(std::slice::from_ref(&st), "status").unwrap_or("?").to_string();
+            let new = tags::value(std::slice::from_ref(&st), "status")
+                .unwrap_or("?")
+                .to_string();
             if old != new {
                 if CLOSED.contains(&new.as_str()) && note.is_none() {
                     return Err(bad(format!(
@@ -696,12 +760,18 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
             }
         }
         if changes.is_empty() && note.is_none() {
-            return Err(bad("nothing to update: pass a status, tags to add or remove, or a note".into()));
+            return Err(bad(
+                "nothing to update: pass a status, tags to add or remove, or a note".into(),
+            ));
         }
         tags::validate_set(&tag_set).map_err(bad)?;
         let tag_set = tags::ordered(tag_set);
 
-        let what = if changes.is_empty() { "note".to_string() } else { changes.join("; ") };
+        let what = if changes.is_empty() {
+            "note".to_string()
+        } else {
+            changes.join("; ")
+        };
         let entry = format!(
             "- {} · {} · {what}{}",
             conventions::today_hyphen(),
@@ -710,8 +780,9 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
         );
         let next = with_tags(&content, &tag_set).expect("tags line parsed above");
         let next = with_log_entry(&next, &entry);
-        let next = crate::actions::sections::edit::set_reviewed(&next, &conventions::today_hyphen())
-            .unwrap_or(next);
+        let next =
+            crate::actions::sections::edit::set_reviewed(&next, &conventions::today_hyphen())
+                .unwrap_or(next);
         wt.write(&rel, next.as_bytes())?;
         refresh_index(&wt, &inner);
         super::super::backlinks::refresh_all(&wt, &inner);
@@ -723,8 +794,8 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
         "status": tags::value(&tag_set, "status"),
         "changes": changes,
     });
-    let intent = Intent::new("report_updated", payload)
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        Intent::new("report_updated", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = commit_now(&mut inner, intent)?;
     Ok(serde_json::to_value(UpdateReportReply {
         path: rel,
@@ -735,8 +806,8 @@ pub fn update_report(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
 }
 
 pub fn list_reports(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: ListReportsArgs = serde_json::from_value(args)
-        .map_err(|e| bad(format!("list_reports args: {e}")))?;
+    let args: ListReportsArgs =
+        serde_json::from_value(args).map_err(|e| bad(format!("list_reports args: {e}")))?;
     let query: Vec<String> = args
         .tags
         .iter()
@@ -775,7 +846,10 @@ mod tests {
         assert_eq!(normalize(" Area:Softfig-MCP ").unwrap(), "area:softfig-mcp");
         assert_eq!(normalize("verb:edit_section").unwrap(), "verb:edit_section");
         assert_eq!(normalize("regression").unwrap(), "regression");
-        assert!(normalize("type:typo").is_err(), "type is a closed vocabulary");
+        assert!(
+            normalize("type:typo").is_err(),
+            "type is a closed vocabulary"
+        );
         assert!(normalize("severity:meh").is_err());
         assert!(normalize("has space").is_err());
         assert!(normalize("a:b:c").is_err());
@@ -807,7 +881,10 @@ mod tests {
         put(&mut t, "severity:high".into());
         put(&mut t, "type:regression".into());
         put(&mut t, "area:y".into());
-        assert_eq!(ordered(t), v(&["type:regression", "severity:high", "area:x", "area:y"]));
+        assert_eq!(
+            ordered(t),
+            v(&["type:regression", "severity:high", "area:x", "area:y"])
+        );
     }
 
     #[test]
@@ -823,12 +900,23 @@ mod tests {
 
     #[test]
     fn doc_round_trips_its_tags_and_logs_updates() {
-        let doc = report_doc("Edit eats the index", "2026-10-10", &v(&["type:bug", "status:open"]), "body");
+        let doc = report_doc(
+            "Edit eats the index",
+            "2026-10-10",
+            &v(&["type:bug", "status:open"]),
+            "body",
+        );
         assert_eq!(parse_tags(&doc).unwrap(), v(&["type:bug", "status:open"]));
         assert_eq!(parse_filed(&doc), "2026-10-10");
         let doc = with_tags(&doc, &v(&["type:bug", "status:resolved"])).unwrap();
-        assert_eq!(parse_tags(&doc).unwrap(), v(&["type:bug", "status:resolved"]));
-        let doc = with_log_entry(&doc, "- 2026-10-11 · claude · status open → resolved: fixed");
+        assert_eq!(
+            parse_tags(&doc).unwrap(),
+            v(&["type:bug", "status:resolved"])
+        );
+        let doc = with_log_entry(
+            &doc,
+            "- 2026-10-11 · claude · status open → resolved: fixed",
+        );
         let doc = with_log_entry(&doc, "- 2026-10-12 · human · note: confirmed");
         assert!(doc.contains("## Log\n\n- 2026-10-11"), "{doc}");
         assert!(doc.contains("fixed\n- 2026-10-12"), "{doc}");
@@ -855,8 +943,14 @@ mod tests {
         ];
         let s = render_index(&rows);
         assert!(s.starts_with("_2 report(s) — open 1 · resolved 1_"), "{s}");
-        assert!(s.contains("| 001 | [A \\| pipe (x)](001-a.md) | bug | high | open | area:fuse |"), "{s}");
-        assert!(s.contains("| 002 | [B](002-b.md) | idea |  | resolved |  |"), "{s}");
+        assert!(
+            s.contains("| 001 | [A \\| pipe (x)](001-a.md) | bug | high | open | area:fuse |"),
+            "{s}"
+        );
+        assert!(
+            s.contains("| 002 | [B](002-b.md) | idea |  | resolved |  |"),
+            "{s}"
+        );
     }
 
     #[test]
@@ -866,8 +960,17 @@ mod tests {
             assert!(index.contains(&format!("`type:{ty}`")), "{ty}");
         }
         let routing = reports_claude_stub();
-        assert!(!routing.contains("Last reviewed:"), "navigator docs carry no stamp");
-        assert!(!managed::has_region(&routing, REPORTS_TAG), "the index lives in index.md");
-        assert!(routing.contains("`index.md`"), "the routing doc points at it");
+        assert!(
+            !routing.contains("Last reviewed:"),
+            "navigator docs carry no stamp"
+        );
+        assert!(
+            !managed::has_region(&routing, REPORTS_TAG),
+            "the index lives in index.md"
+        );
+        assert!(
+            routing.contains("`index.md`"),
+            "the routing doc points at it"
+        );
     }
 }

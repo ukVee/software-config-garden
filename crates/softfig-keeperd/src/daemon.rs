@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use softfig_vcs::Repo;
 use softfig_fuse::MountHandle;
 use softfig_net::{DeviceState, WriteTurn};
 use softfig_vault::VaultSession;
+use softfig_vcs::Repo;
 use thiserror::Error;
 
 use crate::config::KeeperConfig;
@@ -237,13 +237,9 @@ impl Daemon {
     pub fn new(config: KeeperConfig) -> Self {
         let garden_root = config.garden_root.clone();
         let inner = Arc::new(Mutex::new(DaemonInner::new(config)));
-        let suppress: Arc<Mutex<HashMap<PathBuf, Instant>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let accumulator = DirtySetAccumulator::new(
-            inner.clone(),
-            suppress.clone(),
-            garden_root.clone(),
-        );
+        let suppress: Arc<Mutex<HashMap<PathBuf, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
+        let accumulator =
+            DirtySetAccumulator::new(inner.clone(), suppress.clone(), garden_root.clone());
         Self {
             inner,
             suppress,
@@ -330,8 +326,7 @@ impl Daemon {
             // whether the growlightd unit is stopped below (config-in-garden
             // slice 2 / locked-decision 5): a resume leaves the fleet running to
             // ride the bounce via its reconnecting IPC; a terminal lock stops it.
-            let resume_pending =
-                crate::relock::pending_expires_at(&inner.config, now).is_some();
+            let resume_pending = crate::relock::pending_expires_at(&inner.config, now).is_some();
             let supervise = inner.config.enable_growlight_supervision;
             let fuse = inner.fuse.take();
             let net = inner.net.take();
@@ -364,8 +359,7 @@ impl Daemon {
     /// Mark a path as "written by the daemon itself" — watcher events
     /// for that path are dropped until the suppression window expires.
     pub fn mark_self_write(&self, path: PathBuf) {
-        let until =
-            Instant::now() + std::time::Duration::from_millis(SUPPRESS_WINDOW_MS);
+        let until = Instant::now() + std::time::Duration::from_millis(SUPPRESS_WINDOW_MS);
         self.suppress.lock().unwrap().insert(path, until);
     }
 
@@ -411,9 +405,8 @@ impl DaemonHandle {
     /// can be cleaned up without dangling inotify watches.
     pub fn join(mut self) -> Result<()> {
         let accept_result = if let Some(t) = self.thread.take() {
-            t.join().map_err(|_| {
-                KeeperError::Other("accept thread panicked".to_string())
-            })?
+            t.join()
+                .map_err(|_| KeeperError::Other("accept thread panicked".to_string()))?
         } else {
             Ok(())
         };

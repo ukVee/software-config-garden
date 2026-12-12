@@ -4,7 +4,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, VaultError};
-use crate::params::{ActiveKey, VaultParams, CURRENT_FORMAT_VERSION};
+use crate::params::{ActiveKey, CURRENT_FORMAT_VERSION, VaultParams};
 
 /// `.softfig/vault/` lives under the state root (M1c default: same as garden root).
 pub const VAULT_DIR: &str = ".softfig/vault";
@@ -238,9 +238,10 @@ pub fn list_master_ids(paths: &VaultPaths) -> Result<Vec<u32>> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if let Some(stem) = name.strip_suffix(".key")
-            && let Ok(id) = stem.parse::<u32>() {
-                ids.push(id);
-            }
+            && let Ok(id) = stem.parse::<u32>()
+        {
+            ids.push(id);
+        }
     }
     ids.sort_unstable();
     Ok(ids)
@@ -259,9 +260,10 @@ pub fn list_peer_kek_ids(paths: &VaultPaths) -> Vec<String> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if let Some(stem) = name.strip_suffix(".key")
-            && !stem.is_empty() {
-                ids.push(stem.to_string());
-            }
+            && !stem.is_empty()
+        {
+            ids.push(stem.to_string());
+        }
     }
     ids.sort_unstable();
     ids

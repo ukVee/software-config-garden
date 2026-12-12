@@ -7,28 +7,24 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use serde_json::{json, Value};
-use softfig_client_core::command::{parse_command, Command};
+use serde_json::{Value, json};
+use softfig_client_core::command::{Command, parse_command};
 use softfig_client_core::forms::ActionKind;
 use softfig_client_core::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
 use softfig_client_core::slice_index::{derive_slice_status, parse_slice_index};
 use softfig_protocol_growlightd::{BatonReply, FleetStatusReply, QueueShowReply};
 use softfig_protocol_keeperd::{
-    ChatMessage, CoordinationStatusReply, DeployAction, DeployApplyReply, DeployPlanEntry,
-    DeployPlanReply, DiscoverListReply,
-    DiscoveredDevice, ErrorKind, GrowlightQueueReply, HostedChain, LogReply, PairBeginReply,
-    PushTarget,
-    PairConfirmReply, PairListReply, PairPeer, PairRemoveReply, PatchFileArgs, PatchFileReply,
-    ChainDivergenceInfo, PendingPairing, PendingShareOfferInfo, ReadFileReply,
-    ReplicaGrantReply, ReplicaRevokeReply, ReplicaStatusReply, SharedSubtreeAddReply,
-    SharedSubtreeInfo,
-    SharedSubtreeListReply, SharedSubtreeRemoveReply, SharedSubtreeToggleReply, ShowReply,
-    StatusReply, TailBusReply, VaultListSealedReply, VaultRevealReply,
+    ChainDivergenceInfo, ChatMessage, CoordinationStatusReply, DeployAction, DeployApplyReply,
+    DeployPlanEntry, DeployPlanReply, DiscoverListReply, DiscoveredDevice, ErrorKind,
+    GrowlightQueueReply, HostedChain, LogReply, PairBeginReply, PairConfirmReply, PairListReply,
+    PairPeer, PairRemoveReply, PatchFileArgs, PatchFileReply, PendingPairing,
+    PendingShareOfferInfo, PushTarget, ReadFileReply, ReplicaGrantReply, ReplicaRevokeReply,
+    ReplicaStatusReply, SharedSubtreeAddReply, SharedSubtreeInfo, SharedSubtreeListReply,
+    SharedSubtreeRemoveReply, SharedSubtreeToggleReply, ShowReply, StatusReply, TailBusReply,
+    VaultListSealedReply, VaultRevealReply,
 };
 
 use crate::bionic;
@@ -37,10 +33,10 @@ use crate::clip;
 use crate::editor::{Editor, EditorMode};
 use crate::forms::ActionForm;
 use crate::hit::{self, Hit, HitMap, ListId};
-use crate::ipc::{IpcClient, ReqId, Reply, Tag};
+use crate::ipc::{IpcClient, Reply, ReqId, Tag};
+use crate::listpane::ListPane;
 use crate::prefs::{self, UiPrefs};
 use crate::queue_v2_view::{self, HumanStatus, QueueV2View, StatusTarget, V2Action, V2RowKind};
-use crate::listpane::ListPane;
 use crate::tree::{BacklogItem, BacklogKind, BacklogTree, LoopContextNode, SliceChild, TreeModel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,7 +205,10 @@ pub struct PendingV2 {
 pub enum Overlay {
     None,
     Palette(String),
-    Unlock { buf: String, error: Option<String> },
+    Unlock {
+        buf: String,
+        error: Option<String>,
+    },
     /// Masked master-password prompt for `vault_reveal` against `path`. When
     /// `id` is `Some`, the reveal targets a single inline `<vault id="…">`
     /// region (M2c); `None` reveals the whole Layer-B-sealed file (M2b).
@@ -329,7 +328,9 @@ pub enum Overlay {
     /// The floating action menu (the ☰ button): a large checklist of the
     /// current view's actions. Tapping a row runs it and closes the menu;
     /// tapping outside or Esc closes without running anything.
-    Menu { selected: usize },
+    Menu {
+        selected: usize,
+    },
     Help,
 }
 
@@ -716,7 +717,9 @@ impl App {
         ipc.send(
             "list_tree",
             json!({ "path": dir }),
-            Tag::ListTree { dir: dir.to_string() },
+            Tag::ListTree {
+                dir: dir.to_string(),
+            },
         );
     }
 
@@ -724,7 +727,9 @@ impl App {
         ipc.send(
             "read_file",
             json!({ "path": path }),
-            Tag::ReadFile { path: path.to_string() },
+            Tag::ReadFile {
+                path: path.to_string(),
+            },
         );
     }
 
@@ -854,7 +859,9 @@ impl App {
     /// confirmed action). One-shot, unlike the fleet/baton poll — the snapshot
     /// is a heavier garden read that only changes on a write.
     pub fn should_poll_queue_v2(&self) -> bool {
-        self.view == View::Growlight && self.growlight_enabled == Some(true) && self.growlight_v2_stale
+        self.view == View::Growlight
+            && self.growlight_enabled == Some(true)
+            && self.growlight_v2_stale
     }
 
     /// Fire one one-shot growlightd `queue_show` on the growlightd channel,
@@ -916,11 +923,15 @@ impl App {
     /// the protocol half plus a placeholder ([`assemble_injected_context`]) — never
     /// a blank pane and never an error (the protocol half is a garden read).
     pub fn injected_context_view(&self) -> (String, String) {
-        let title = "injected context — protocol + live baton (boot preview, read-only)".to_string();
+        let title =
+            "injected context — protocol + live baton (boot preview, read-only)".to_string();
         let Some(protocol) = &self.growlight_injected_protocol else {
             return (title, "(loading the operating protocol…)".to_string());
         };
-        let baton = self.growlight_runtime_baton.as_ref().map(|b| b.text.as_str());
+        let baton = self
+            .growlight_runtime_baton
+            .as_ref()
+            .map(|b| b.text.as_str());
         (title, assemble_injected_context(protocol, baton))
     }
 
@@ -1067,8 +1078,11 @@ impl App {
     /// reply lands, so the tree converges once both are in (order-independent);
     /// `set_items` preserves expansion/slice state across rebuilds.
     fn rebuild_growlight_tree(&mut self) {
-        let milestones: HashSet<&str> =
-            self.growlight_milestone_ids.iter().map(String::as_str).collect();
+        let milestones: HashSet<&str> = self
+            .growlight_milestone_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
         let items = self
             .growlight
             .items
@@ -1121,9 +1135,10 @@ impl App {
             // template the SessionStart hook injects, NOT protocol-fleet.md. Fire the
             // keeperd read; the baton half needs no round-trip (already polled).
             if let Some(GrowlightRead::Garden { path }) =
-                self.growlight_source.resolve(&GrowlightArtifact::LoopContext {
-                    path: INJECTED_PROTOCOL_PATH.to_string(),
-                })
+                self.growlight_source
+                    .resolve(&GrowlightArtifact::LoopContext {
+                        path: INJECTED_PROTOCOL_PATH.to_string(),
+                    })
             {
                 ipc.send(
                     "read_file",
@@ -1215,10 +1230,16 @@ impl App {
     fn hint_shares_actions(&mut self) {
         self.status = match self.selected_share() {
             Some(s) if s.enabled => {
-                format!("{} enabled · e disable · D un-share · a share a folder", s.id)
+                format!(
+                    "{} enabled · e disable · D un-share · a share a folder",
+                    s.id
+                )
             }
             Some(s) => {
-                format!("{} disabled · e enable · D un-share · a share a folder", s.id)
+                format!(
+                    "{} disabled · e enable · D un-share · a share a folder",
+                    s.id
+                )
             }
             None => "a share a folder across your devices".into(),
         };
@@ -1246,7 +1267,9 @@ impl App {
     }
 
     pub fn selected_coordination_row(&self) -> Option<CoordRow> {
-        self.coordination_rows.get(self.coordination_selected).copied()
+        self.coordination_rows
+            .get(self.coordination_selected)
+            .copied()
     }
 
     /// Enter on a Coordination row: a conflict sidecar is previewed (a
@@ -1264,8 +1287,7 @@ impl App {
                 }
             }
             _ => {
-                self.status =
-                    "coordination is read-only · Enter on a conflict previews it".into();
+                self.status = "coordination is read-only · Enter on a conflict previews it".into();
             }
         }
     }
@@ -1452,10 +1474,8 @@ impl App {
             Tag::Reveal { path } => match reply.result {
                 Ok(v) => {
                     if let Ok(r) = serde_json::from_value::<VaultRevealReply>(v) {
-                        self.status = format!(
-                            "revealed {path} → {} · press c to copy",
-                            r.temp_path
-                        );
+                        self.status =
+                            format!("revealed {path} → {} · press c to copy", r.temp_path);
                         self.reveal = Some(RevealInfo {
                             path,
                             temp_path: r.temp_path,
@@ -1488,16 +1508,16 @@ impl App {
             // pick-list as-is (no status nag).
             Tag::DiscoverList => {
                 if let Ok(v) = reply.result
-                    && let Ok(r) = serde_json::from_value::<DiscoverListReply>(v) {
-                        self.discovered = r.devices;
-                        self.rebuild_peer_rows();
-                    }
+                    && let Ok(r) = serde_json::from_value::<DiscoverListReply>(v)
+                {
+                    self.discovered = r.devices;
+                    self.rebuild_peer_rows();
+                }
             }
             Tag::PairBegin => match reply.result {
                 Ok(v) => {
                     if let Ok(r) = serde_json::from_value::<PairBeginReply>(v) {
-                        self.status =
-                            format!("compare SAS with {} — y confirm · n abort", r.name);
+                        self.status = format!("compare SAS with {} — y confirm · n abort", r.name);
                         self.overlay = Overlay::PairConfirm {
                             pairing_id: r.pairing_id,
                             sas: r.sas,
@@ -1519,7 +1539,8 @@ impl App {
             Tag::PairConfirm => match reply.result {
                 Ok(v) => {
                     if let Ok(r) = serde_json::from_value::<PairConfirmReply>(v) {
-                        self.status = format!("paired with {} ({})", r.name, short_fp(&r.fingerprint));
+                        self.status =
+                            format!("paired with {} ({})", r.name, short_fp(&r.fingerprint));
                     } else {
                         self.status = "paired".into();
                     }
@@ -1570,7 +1591,9 @@ impl App {
             Tag::ReplicaGrant => match reply.result {
                 Ok(v) => {
                     self.status = match serde_json::from_value::<ReplicaGrantReply>(v) {
-                        Ok(r) if r.granted => format!("granted backup to {}", short_fp(&r.fingerprint)),
+                        Ok(r) if r.granted => {
+                            format!("granted backup to {}", short_fp(&r.fingerprint))
+                        }
                         Ok(r) => format!("already granted ({})", short_fp(&r.fingerprint)),
                         Err(_) => "granted".into(),
                     };
@@ -1589,7 +1612,9 @@ impl App {
             Tag::ReplicaRevoke => match reply.result {
                 Ok(v) => {
                     self.status = match serde_json::from_value::<ReplicaRevokeReply>(v) {
-                        Ok(r) if r.revoked => format!("revoked backup from {}", short_fp(&r.fingerprint)),
+                        Ok(r) if r.revoked => {
+                            format!("revoked backup from {}", short_fp(&r.fingerprint))
+                        }
                         Ok(r) => format!("no change ({} not a host)", short_fp(&r.fingerprint)),
                         Err(_) => "revoked".into(),
                     };
@@ -1653,7 +1678,8 @@ impl App {
                 Err((_, m)) => self.status = format!("growlight queue: {m}"),
             },
             Tag::GrowlightMilestones => match reply.result {
-                Ok(v) => match serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v) {
+                Ok(v) => match serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v)
+                {
                     Ok(r) => {
                         self.growlight_milestone_ids = r
                             .entries
@@ -1669,7 +1695,8 @@ impl App {
                 Err((_, m)) => self.status = format!("growlight milestones: {m}"),
             },
             Tag::GrowlightTasks => match reply.result {
-                Ok(v) => match serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v) {
+                Ok(v) => match serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v)
+                {
                     Ok(r) => {
                         // Seed the resolver's bare-`NNN` → file map, then retry the
                         // selection read (a task selected before this landed had
@@ -1710,7 +1737,8 @@ impl App {
                         self.refresh_growlight_selection(ipc);
                     }
                     Err(e) => {
-                        self.status = format!("growlight milestone {milestone}: malformed reply: {e}")
+                        self.status =
+                            format!("growlight milestone {milestone}: malformed reply: {e}")
                     }
                 },
                 Err((_, m)) => self.status = format!("growlight milestone {milestone}: {m}"),
@@ -1733,7 +1761,8 @@ impl App {
                 Err((_, m)) => self.status = format!("growlight node {path}: {m}"),
             },
             Tag::GrowlightBatonList => match reply.result {
-                Ok(v) => match serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v) {
+                Ok(v) => match serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v)
+                {
                     Ok(r) => {
                         if let Some(path) = latest_baton_path(&r.entries) {
                             ipc.send(
@@ -1824,11 +1853,7 @@ impl App {
                     }
                     // A legacy garden answers `list: false` — force the legacy
                     // tree so the (empty) two-lane view can't be toggled on.
-                    if self
-                        .growlight_queue_v2
-                        .as_ref()
-                        .is_none_or(|r| !r.list)
-                    {
+                    if self.growlight_queue_v2.as_ref().is_none_or(|r| !r.list) {
                         self.growlight_v2_view = false;
                     }
                 }
@@ -1842,7 +1867,11 @@ impl App {
                 let pending = self.growlight_v2_pending.remove(&reply.id);
                 match reply.result {
                     Ok(v) => {
-                        if let Some(PendingV2 { action, dry_run: true }) = pending {
+                        if let Some(PendingV2 {
+                            action,
+                            dry_run: true,
+                        }) = pending
+                        {
                             let view = action.view_from(&v).unwrap_or_else(|| {
                                 "(the dry-run reply could not be decoded)".to_string()
                             });
@@ -1990,11 +2019,13 @@ impl App {
             // just contributes no sidecars, so only the Ok path does work.
             Tag::CoordinationSidecarList => {
                 if let Ok(v) = reply.result
-                    && let Ok(r) = serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v) {
-                        self.coordination_sidecars
-                            .extend(r.entries.into_iter().filter(is_conflict_sidecar));
-                        self.rebuild_coordination_rows();
-                    }
+                    && let Ok(r) =
+                        serde_json::from_value::<softfig_protocol_keeperd::ListTreeReply>(v)
+                {
+                    self.coordination_sidecars
+                        .extend(r.entries.into_iter().filter(is_conflict_sidecar));
+                    self.rebuild_coordination_rows();
+                }
             }
             Tag::CoordinationSidecar => match reply.result {
                 Ok(v) => {
@@ -2148,10 +2179,7 @@ impl App {
             // and `a`/`d`/`s` are bound only in Deploy/Shares/editor views).
             KeyCode::Char('v')
                 if self.view == View::Growlight
-                    && self
-                        .growlight_queue_v2
-                        .as_ref()
-                        .is_some_and(|r| r.list) =>
+                    && self.growlight_queue_v2.as_ref().is_some_and(|r| r.list) =>
             {
                 self.toggle_growlight_v2()
             }
@@ -2436,16 +2464,19 @@ impl App {
                 }
             }
             Hit::EditorBody => {
-                if !activate
-                    && let Some(ed) = self.editor.as_mut() {
-                        let scroll = ed.scroll;
-                        let line = scroll as usize;
-                        self.drag = Some(DragAnchor {
-                            row,
-                            scroll,
-                            target: DragTarget::Editor { line, col: 0, x0: 0 },
-                        });
-                    }
+                if !activate && let Some(ed) = self.editor.as_mut() {
+                    let scroll = ed.scroll;
+                    let line = scroll as usize;
+                    self.drag = Some(DragAnchor {
+                        row,
+                        scroll,
+                        target: DragTarget::Editor {
+                            line,
+                            col: 0,
+                            x0: 0,
+                        },
+                    });
+                }
             }
             Hit::EditorView(bionic) => {
                 if let Some(ed) = self.editor.as_mut() {
@@ -2494,7 +2525,10 @@ impl App {
                 // select then tap again was too slow on touch). The flat lists
                 // keep select-then-activate, since activation there can prompt
                 // (Vault reveal, pair confirm) or is just a hint.
-                let instant = matches!(list, ListId::Browse | ListId::Growlight | ListId::GrowlightV2);
+                let instant = matches!(
+                    list,
+                    ListId::Browse | ListId::Growlight | ListId::GrowlightV2
+                );
                 if activate || already || instant {
                     self.activate(ipc);
                 }
@@ -2531,7 +2565,8 @@ impl App {
     /// clamps the offset to the real list length, so this only accumulates.
     fn scroll_palette(&mut self, delta: i32) {
         self.palette_scroll = if delta < 0 {
-            self.palette_scroll.saturating_sub(delta.unsigned_abs() as usize)
+            self.palette_scroll
+                .saturating_sub(delta.unsigned_abs() as usize)
         } else {
             self.palette_scroll.saturating_add(delta as usize)
         };
@@ -2762,7 +2797,9 @@ impl App {
             let styled = bionic::render_bionic_lines(&lines, bionic::DEFAULT_BOLD_RATIO);
             self.preview_bionic_cache = Some((self.preview.len(), styled));
         }
-        self.preview_bionic_cache.as_ref().map(|(_, l)| l.as_slice())
+        self.preview_bionic_cache
+            .as_ref()
+            .map(|(_, l)| l.as_slice())
     }
 
     fn nav_up(&mut self, ipc: &mut IpcClient) {
@@ -2910,11 +2947,11 @@ impl App {
             if !self.growlight_tree.is_loaded(&row.item_id) {
                 // Resolve the milestone doc's path through the same seam as the
                 // body reads (its slice index lives in that CLAUDE.md).
-                if let Some(GrowlightRead::Garden { path }) = self
-                    .growlight_source
-                    .resolve(&GrowlightArtifact::Milestone {
-                        id: row.item_id.clone(),
-                    })
+                if let Some(GrowlightRead::Garden { path }) =
+                    self.growlight_source
+                        .resolve(&GrowlightArtifact::Milestone {
+                            id: row.item_id.clone(),
+                        })
                 {
                     ipc.send(
                         "read_file",
@@ -2942,20 +2979,24 @@ impl App {
         match self.view {
             View::Browse => {
                 if let Some(row) = self.tree.selected_row()
-                    && row.is_dir && self.tree.is_expanded(&row.path) {
-                        self.tree.collapse(&row.path);
-                        self.tree.clamp_selection();
-                    }
+                    && row.is_dir
+                    && self.tree.is_expanded(&row.path)
+                {
+                    self.tree.collapse(&row.path);
+                    self.tree.clamp_selection();
+                }
             }
             View::Growlight => {
                 if self.growlight_v2_view {
                     self.collapse_growlight_v2();
                 } else {
                     if let Some(row) = self.growlight_tree.selected_row()
-                        && row.expandable && self.growlight_tree.is_expanded(&row.item_id) {
-                            self.growlight_tree.collapse(&row.item_id);
-                            self.growlight_tree.clamp_selection();
-                        }
+                        && row.expandable
+                        && self.growlight_tree.is_expanded(&row.item_id)
+                    {
+                        self.growlight_tree.collapse(&row.item_id);
+                        self.growlight_tree.clamp_selection();
+                    }
                     self.refresh_growlight_selection(ipc);
                 }
             }
@@ -3180,14 +3221,12 @@ impl App {
         }
         // Keep the persisted "last selected view" in sync with the toggle, so
         // the next file opens where the user last left off.
-        if let Some(bionic) = self
-            .editor
-            .as_ref()
-            .map(|e| e.mode == EditorMode::Bionic)
-            && self.prefs.editor_bionic != bionic {
-                self.prefs.editor_bionic = bionic;
-                self.save_prefs();
-            }
+        if let Some(bionic) = self.editor.as_ref().map(|e| e.mode == EditorMode::Bionic)
+            && self.prefs.editor_bionic != bionic
+        {
+            self.prefs.editor_bionic = bionic;
+            self.save_prefs();
+        }
         if save {
             self.editor_save(ipc, false);
         }
@@ -3292,10 +3331,9 @@ impl App {
         // NOT the fallback (it skips the vault refusal); the v2 `write_file`
         // verb is the documented follow-up.
         if ed.is_empty_original() {
-            self.status =
-                "empty-file save not supported yet — patch_file needs a non-empty \
+            self.status = "empty-file save not supported yet — patch_file needs a non-empty \
                  original (v2 write_file is the follow-up)"
-                    .into();
+                .into();
             return;
         }
         let write = ed.pending_write();
@@ -3312,7 +3350,9 @@ impl App {
         let id = ipc.send(
             "patch_file",
             args,
-            Tag::EditorSave { path: write.path.clone() },
+            Tag::EditorSave {
+                path: write.path.clone(),
+            },
         );
         self.pending_save = Some(PendingSave {
             id,
@@ -3381,7 +3421,9 @@ impl App {
                         ipc.send(
                             "read_file",
                             json!({ "path": path }),
-                            Tag::EditorReadFile { path: path.to_string() },
+                            Tag::EditorReadFile {
+                                path: path.to_string(),
+                            },
                         );
                     }
                 }
@@ -3422,8 +3464,14 @@ impl App {
                 .selected_row()
                 .filter(|r| !r.is_dir)
                 .map(|r| r.path.clone()),
-            View::History | View::Peers | View::Backup | View::Deploy | View::Shares
-            | View::Growlight | View::Coordination | View::Editor => None,
+            View::History
+            | View::Peers
+            | View::Backup
+            | View::Deploy
+            | View::Shares
+            | View::Growlight
+            | View::Coordination
+            | View::Editor => None,
         };
         match target {
             // M2c: if the reveal target is the currently-open file and it
@@ -3520,8 +3568,10 @@ impl App {
             return;
         };
         if !clip::clipboard_available() {
-            self.status =
-                format!("no clipboard tool (wl-copy) — temp file at {}", info.temp_path);
+            self.status = format!(
+                "no clipboard tool (wl-copy) — temp file at {}",
+                info.temp_path
+            );
             return;
         }
         self.status = match clip::copy_file_to_clipboard(Path::new(&info.temp_path)) {
@@ -3595,7 +3645,10 @@ impl App {
         if let Some(ep) = &d.endpoint {
             args["endpoint"] = json!(ep);
         }
-        let who = d.name.clone().unwrap_or_else(|| short_fp(&d.fingerprint).to_string());
+        let who = d
+            .name
+            .clone()
+            .unwrap_or_else(|| short_fp(&d.fingerprint).to_string());
         self.status = format!("pairing with {who}… (running handshake)");
         ipc.send("pair_begin", args, Tag::PairBegin);
     }
@@ -3686,7 +3739,11 @@ impl App {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                 let id = pairing_id.clone();
                 self.status = "confirming…".into();
-                ipc.send("pair_confirm", json!({ "pairing_id": id }), Tag::PairConfirm);
+                ipc.send(
+                    "pair_confirm",
+                    json!({ "pairing_id": id }),
+                    Tag::PairConfirm,
+                );
             }
             _ => {}
         }
@@ -3816,7 +3873,12 @@ impl App {
             self.status = "locked — unlock before deploying".into();
             return;
         }
-        self.status = if force { "applying (force)…" } else { "applying…" }.into();
+        self.status = if force {
+            "applying (force)…"
+        } else {
+            "applying…"
+        }
+        .into();
         ipc.send("deploy_apply", json!({ "force": force }), Tag::DeployApply);
     }
 
@@ -3899,7 +3961,9 @@ impl App {
         ipc: &mut IpcClient,
         build: impl FnOnce(&QueueShowReply, &QueueV2View) -> Option<V2Action>,
     ) {
-        let Some(reply) = &self.growlight_queue_v2 else { return };
+        let Some(reply) = &self.growlight_queue_v2 else {
+            return;
+        };
         let Some(action) = build(reply, &self.growlight_v2) else {
             self.status = "that action doesn't apply to this row".into();
             return;
@@ -3914,8 +3978,18 @@ impl App {
             self.status = "locked — unlock before editing the queue".into();
             return;
         }
-        let id = ipc.send(action.op(), action.to_value(true), Tag::GrowlightQueueAction);
-        self.growlight_v2_pending.insert(id, PendingV2 { action, dry_run: true });
+        let id = ipc.send(
+            action.op(),
+            action.to_value(true),
+            Tag::GrowlightQueueAction,
+        );
+        self.growlight_v2_pending.insert(
+            id,
+            PendingV2 {
+                action,
+                dry_run: true,
+            },
+        );
     }
 
     /// `y` — re-issue the confirmed (non-dry-run) action from the overlay.
@@ -3932,8 +4006,18 @@ impl App {
                 let action = action.clone();
                 self.overlay = Overlay::None;
                 // Tagged as the commit half, so its reply cannot reopen the overlay.
-                let id = ipc.send(action.op(), action.to_value(false), Tag::GrowlightQueueAction);
-                self.growlight_v2_pending.insert(id, PendingV2 { action, dry_run: false });
+                let id = ipc.send(
+                    action.op(),
+                    action.to_value(false),
+                    Tag::GrowlightQueueAction,
+                );
+                self.growlight_v2_pending.insert(
+                    id,
+                    PendingV2 {
+                        action,
+                        dry_run: false,
+                    },
+                );
             }
             _ => {}
         }
@@ -3941,7 +4025,9 @@ impl App {
 
     /// `s` — open the status picker on the selected entry or slice.
     fn start_status_pick(&mut self) {
-        let Some(r) = &self.growlight_queue_v2 else { return };
+        let Some(r) = &self.growlight_queue_v2 else {
+            return;
+        };
         let Some((target, current)) = queue_v2_view::status_pick(r, &self.growlight_v2) else {
             self.status = "that action doesn't apply to this row".into();
             return;
@@ -3950,7 +4036,11 @@ impl App {
             .iter()
             .position(|s| s.word() == current)
             .unwrap_or(0);
-        self.overlay = Overlay::QueueStatusPick { target, current, selected };
+        self.overlay = Overlay::QueueStatusPick {
+            target,
+            current,
+            selected,
+        };
     }
 
     fn handle_key_queue_status_pick(&mut self, key: KeyEvent, ipc: &mut IpcClient) {
@@ -3985,15 +4075,24 @@ impl App {
 
     /// `a` — open the `after`-links editor for the selected entry.
     fn start_edit_after(&mut self) {
-        let Some(r) = &self.growlight_queue_v2 else { return };
-        let Some(row) = self.growlight_v2.rows(r).into_iter().nth(self.growlight_v2.selected) else {
+        let Some(r) = &self.growlight_queue_v2 else {
+            return;
+        };
+        let Some(row) = self
+            .growlight_v2
+            .rows(r)
+            .into_iter()
+            .nth(self.growlight_v2.selected)
+        else {
             return;
         };
         if !matches!(row.kind, V2RowKind::Urgent | V2RowKind::Normal) {
             self.status = "edit links needs an entry row".into();
             return;
         }
-        let Some(buf) = queue_v2_view::after_text(r, &row.entry_id) else { return };
+        let Some(buf) = queue_v2_view::after_text(r, &row.entry_id) else {
+            return;
+        };
         self.overlay = Overlay::QueueEditAfter {
             buf,
             entry: row.entry_id.clone(),
@@ -4028,7 +4127,9 @@ impl App {
             .collect();
         *error = None;
         self.overlay = Overlay::None;
-        let Some(reply) = &self.growlight_queue_v2 else { return };
+        let Some(reply) = &self.growlight_queue_v2 else {
+            return;
+        };
         let Some(action) = queue_v2_view::entry_after(reply, &entry, after) else {
             self.status = format!("edit links: {entry} is no longer in the queue");
             return;
@@ -4038,8 +4139,15 @@ impl App {
 
     /// `d` — open the drop-reason prompt for the selected entry.
     fn start_queue_drop(&mut self) {
-        let Some(r) = &self.growlight_queue_v2 else { return };
-        let Some(row) = self.growlight_v2.rows(r).into_iter().nth(self.growlight_v2.selected) else {
+        let Some(r) = &self.growlight_queue_v2 else {
+            return;
+        };
+        let Some(row) = self
+            .growlight_v2
+            .rows(r)
+            .into_iter()
+            .nth(self.growlight_v2.selected)
+        else {
             return;
         };
         if !matches!(row.kind, V2RowKind::Urgent | V2RowKind::Normal) {
@@ -4080,7 +4188,9 @@ impl App {
         }
         *error = None;
         self.overlay = Overlay::None;
-        let Some(reply) = &self.growlight_queue_v2 else { return };
+        let Some(reply) = &self.growlight_queue_v2 else {
+            return;
+        };
         let Some(action) = queue_v2_view::entry_drop(reply, &entry, reason) else {
             self.status = format!("drop: {entry} is no longer in the queue");
             return;
@@ -4090,8 +4200,15 @@ impl App {
 
     /// `Enter`/`l` in the v2 view: expand/collapse a milestone or the archive.
     fn activate_growlight_v2(&mut self) {
-        let Some(r) = &self.growlight_queue_v2 else { return };
-        let Some(row) = self.growlight_v2.rows(r).into_iter().nth(self.growlight_v2.selected) else {
+        let Some(r) = &self.growlight_queue_v2 else {
+            return;
+        };
+        let Some(row) = self
+            .growlight_v2
+            .rows(r)
+            .into_iter()
+            .nth(self.growlight_v2.selected)
+        else {
             return;
         };
         match row.kind {
@@ -4119,7 +4236,12 @@ impl App {
                 "(loading the queue-v2 list…)".into(),
             );
         };
-        let Some(row) = self.growlight_v2.rows(reply).into_iter().nth(self.growlight_v2.selected) else {
+        let Some(row) = self
+            .growlight_v2
+            .rows(reply)
+            .into_iter()
+            .nth(self.growlight_v2.selected)
+        else {
             return (
                 "queue v2 detail (read-only)".into(),
                 "(select a row to view it)".into(),
@@ -4128,10 +4250,7 @@ impl App {
         match row.kind {
             V2RowKind::Archive => (
                 "queue v2 archive (read-only)".into(),
-                format!(
-                    "{}. Press Enter to expand/collapse.",
-                    row.label
-                ),
+                format!("{}. Press Enter to expand/collapse.", row.label),
             ),
             V2RowKind::Urgent | V2RowKind::Normal => {
                 let Some(entry) = reply.entries.iter().find(|e| e.id == row.entry_id) else {
@@ -4149,7 +4268,9 @@ impl App {
                     body.push_str(&format!("base: {}\n", entry.base));
                 }
                 if let Some(p) = &entry.pending_status {
-                    body.push_str(&format!("pending status: {p} (applies at the next handshake)\n"));
+                    body.push_str(&format!(
+                        "pending status: {p} (applies at the next handshake)\n"
+                    ));
                 }
                 if !entry.claimed.is_empty() {
                     body.push_str(&format!("claimed: {}\n", entry.claimed));
@@ -4161,10 +4282,18 @@ impl App {
                 ("queue v2 entry (read-only)".into(), body)
             }
             V2RowKind::Slice => {
-                let Some(tree) = reply.trees.iter().find(|t| t.milestone == row.milestone.as_deref().unwrap_or_default()) else {
+                let Some(tree) = reply
+                    .trees
+                    .iter()
+                    .find(|t| t.milestone == row.milestone.as_deref().unwrap_or_default())
+                else {
                     return ("queue v2 slice (read-only)".into(), "(slice gone)".into());
                 };
-                let Some(s) = tree.slices.iter().find(|s| s.id == row.slice_id.as_deref().unwrap_or_default()) else {
+                let Some(s) = tree
+                    .slices
+                    .iter()
+                    .find(|s| s.id == row.slice_id.as_deref().unwrap_or_default())
+                else {
                     return ("queue v2 slice (read-only)".into(), "(slice gone)".into());
                 };
                 let mut body = format!(
@@ -4191,7 +4320,9 @@ impl App {
                 if !entry.branch.is_empty() {
                     body.push_str(&format!("branch: {}\n", entry.branch));
                 }
-                body.push_str("\n(archived rows satisfy only `done` links; a `dropped` row satisfies none.)");
+                body.push_str(
+                    "\n(archived rows satisfy only `done` links; a `dropped` row satisfies none.)",
+                );
                 ("queue v2 archive (read-only)".into(), body)
             }
         }
@@ -4199,8 +4330,15 @@ impl App {
 
     /// `h`/`Left` in the v2 view: collapse the expanded milestone/archive.
     fn collapse_growlight_v2(&mut self) {
-        let Some(r) = &self.growlight_queue_v2 else { return };
-        let Some(row) = self.growlight_v2.rows(r).into_iter().nth(self.growlight_v2.selected) else {
+        let Some(r) = &self.growlight_queue_v2 else {
+            return;
+        };
+        let Some(row) = self
+            .growlight_v2
+            .rows(r)
+            .into_iter()
+            .nth(self.growlight_v2.selected)
+        else {
             return;
         };
         match row.kind {
@@ -4211,7 +4349,8 @@ impl App {
             V2RowKind::Slice if row.expanded => self.growlight_v2.collapse(&row.key),
             V2RowKind::Slice => {
                 // collapse the tree this row sits in: the entry, or its sub
-                self.growlight_v2.collapse(row.milestone.as_deref().unwrap_or(&row.entry_id));
+                self.growlight_v2
+                    .collapse(row.milestone.as_deref().unwrap_or(&row.entry_id));
             }
             _ => {}
         }
@@ -4375,9 +4514,9 @@ fn short_hash(h: &str) -> String {
 /// class the client-side gate should already have caught (defense in depth).
 fn save_error_status(kind: ErrorKind, message: &str) -> String {
     match kind {
-        ErrorKind::Conflict | ErrorKind::TextNotFound | ErrorKind::TextAmbiguous => format!(
-            "save conflict — the file changed on the daemon; re-read and retry ({message})"
-        ),
+        ErrorKind::Conflict | ErrorKind::TextNotFound | ErrorKind::TextAmbiguous => {
+            format!("save conflict — the file changed on the daemon; re-read and retry ({message})")
+        }
         ErrorKind::VaultProtected | ErrorKind::MalformedVaultTag => {
             format!("save refused by the daemon (vault-protected): {message}")
         }
@@ -4493,8 +4632,8 @@ pub fn strip_frontmatter(text: &str) -> &str {
         // No `---` fence followed by a body: either frontmatter-only (fence at EOF)
         // or an unterminated block.
         None => match after_open.strip_suffix("\n---") {
-            Some(_) => "",   // frontmatter only, no body
-            None => text,    // unterminated fence — show the raw text
+            Some(_) => "", // frontmatter only, no body
+            None => text,  // unterminated fence — show the raw text
         },
     }
 }
@@ -4882,7 +5021,11 @@ mod tests {
         // whole-file password prompt.
         app.start_reveal(&mut ipc);
         match &app.overlay {
-            Overlay::RevealRegion { path, ids, selected } => {
+            Overlay::RevealRegion {
+                path,
+                ids,
+                selected,
+            } => {
                 assert_eq!(path, "config/db.toml");
                 assert_eq!(ids, &vec!["db-pw".to_string(), "api".to_string()]);
                 assert_eq!(*selected, 0);
@@ -4989,8 +5132,7 @@ mod tests {
         assert!(app.preview_bionic);
         assert!(app.prefs.preview_bionic, "the choice persists");
         assert_eq!(app.status, "preview: bionic");
-        app.hits
-            .push(Rect::new(50, 5, 10, 1), Hit::PreviewBionic);
+        app.hits.push(Rect::new(50, 5, 10, 1), Hit::PreviewBionic);
         app.handle_mouse(tap(52, 5), &mut ipc);
         assert!(!app.preview_bionic, "the chip toggles back");
         assert!(!app.prefs.preview_bionic);
@@ -5014,7 +5156,10 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        assert_eq!(text(app.preview_bionic_lines().unwrap()), "The API is great");
+        assert_eq!(
+            text(app.preview_bionic_lines().unwrap()),
+            "The API is great"
+        );
         // The cache rebuilds when the content changes under the same toggle.
         app.preview = "Fresh body text".into();
         assert_eq!(text(app.preview_bionic_lines().unwrap()), "Fresh body text");
@@ -5087,10 +5232,18 @@ mod tests {
         app.locked = false;
         app.tree.set_children(
             "",
-            vec![tree_entry("a.md", "a.md", false), tree_entry("dir", "dir", true)],
+            vec![
+                tree_entry("a.md", "a.md", false),
+                tree_entry("dir", "dir", true),
+            ],
         );
-        app.hits
-            .push(Rect::new(5, 5, 20, 1), Hit::Row { list: ListId::Browse, index: 1 });
+        app.hits.push(
+            Rect::new(5, 5, 20, 1),
+            Hit::Row {
+                list: ListId::Browse,
+                index: 1,
+            },
+        );
         let mut ipc = dummy_ipc();
         app.handle_mouse(tap(7, 5), &mut ipc);
         assert_eq!(app.tree.selected, 1, "the tap lands the selection");
@@ -5107,12 +5260,16 @@ mod tests {
         let mut app = App::new();
         app.locked = false;
         app.view = View::Vault;
-        app.vault.set_items(vec![
-            "secrets/a.toml".into(),
-            "secrets/b.toml".into(),
-        ]);
+        app.vault
+            .set_items(vec!["secrets/a.toml".into(), "secrets/b.toml".into()]);
         let mut ipc = dummy_ipc();
-        app.hits.push(Rect::new(5, 5, 20, 1), Hit::Row { list: ListId::Vault, index: 1 });
+        app.hits.push(
+            Rect::new(5, 5, 20, 1),
+            Hit::Row {
+                list: ListId::Vault,
+                index: 1,
+            },
+        );
         app.handle_mouse(tap(7, 5), &mut ipc);
         assert_eq!(app.vault.selected, 1);
         assert!(
@@ -5129,8 +5286,13 @@ mod tests {
         app.locked = false;
         app.tree
             .set_children("", vec![tree_entry("dir", "dir", true)]);
-        app.hits
-            .push(Rect::new(0, 0, 5, 1), Hit::Row { list: ListId::Browse, index: 0 });
+        app.hits.push(
+            Rect::new(0, 0, 5, 1),
+            Hit::Row {
+                list: ListId::Browse,
+                index: 0,
+            },
+        );
         let mut ipc = dummy_ipc();
         app.handle_mouse(
             mouse(MouseEventKind::Down(MouseButton::Right), 1, 0),
@@ -5161,8 +5323,13 @@ mod tests {
                 .map(|i| tree_entry(&format!("f{i}.md"), &format!("f{i}.md"), false))
                 .collect(),
         );
-        app.hits
-            .push(Rect::new(0, 0, 10, 10), Hit::Row { list: ListId::Browse, index: 0 });
+        app.hits.push(
+            Rect::new(0, 0, 10, 10),
+            Hit::Row {
+                list: ListId::Browse,
+                index: 0,
+            },
+        );
         app.preview_viewport = 5;
         app.preview_total = 100;
         let mut ipc = dummy_ipc();
@@ -5193,17 +5360,32 @@ mod tests {
         let mut ipc = dummy_ipc();
         // Finger down at row 10, then dragged up to row 6 → content follows.
         app.handle_mouse(tap(50, 10), &mut ipc);
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 50, 6), &mut ipc);
+        app.handle_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 50, 6),
+            &mut ipc,
+        );
         assert_eq!(app.preview_scroll, 4);
         // Coalesced events compute from the anchor, not the previous event.
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 50, 6), &mut ipc);
+        app.handle_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 50, 6),
+            &mut ipc,
+        );
         assert_eq!(app.preview_scroll, 4, "a repeat must not compound");
         // Dragging back down past the anchor clamps at the top.
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 50, 40), &mut ipc);
+        app.handle_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 50, 40),
+            &mut ipc,
+        );
         assert_eq!(app.preview_scroll, 0);
         // Releasing ends the gesture: later motion is ignored.
-        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 50, 40), &mut ipc);
-        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 50, 5), &mut ipc);
+        app.handle_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), 50, 40),
+            &mut ipc,
+        );
+        app.handle_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 50, 5),
+            &mut ipc,
+        );
         assert_eq!(app.preview_scroll, 0);
     }
 
@@ -5218,11 +5400,16 @@ mod tests {
             name: "laptop".into(),
             error: None,
         };
-        app.hits
-            .push(Rect::new(10, 10, 8, 1), Hit::Key(hit::key(KeyCode::Char('y'))));
+        app.hits.push(
+            Rect::new(10, 10, 8, 1),
+            Hit::Key(hit::key(KeyCode::Char('y'))),
+        );
         let mut ipc = dummy_ipc();
         app.handle_mouse(tap(12, 10), &mut ipc);
-        assert!(app.status.contains("confirming"), "chip ran the confirm key");
+        assert!(
+            app.status.contains("confirming"),
+            "chip ran the confirm key"
+        );
         assert!(
             matches!(app.overlay, Overlay::PairConfirm { .. }),
             "the modal stays until the daemon answers"
@@ -5238,10 +5425,7 @@ mod tests {
             ids: vec!["db-pw".into(), "api-token".into()],
             selected: 0,
         };
-        app.hits.push(
-            Rect::new(3, 6, 30, 1),
-            Hit::RegionRow(1),
-        );
+        app.hits.push(Rect::new(3, 6, 30, 1), Hit::RegionRow(1));
         let mut ipc = dummy_ipc();
         app.handle_mouse(tap(5, 6), &mut ipc);
         assert!(
@@ -5378,10 +5562,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         app.editor = Some(editor_from(&content, false, &[]));
-        app.hits.push(
-            Rect::new(10, 5, 30, 1),
-            Hit::EditorLine { row: 2, x0: 10 },
-        );
+        app.hits
+            .push(Rect::new(10, 5, 30, 1), Hit::EditorLine { row: 2, x0: 10 });
         let mut ipc = dummy_ipc();
         app.handle_mouse(tap(14, 5), &mut ipc);
         assert_eq!(app.editor.as_ref().unwrap().cursor(), (2, 4));
@@ -5432,10 +5614,8 @@ mod tests {
         let mut ed = editor_from("the quick brown\nsecond line", false, &[]);
         ed.toggle_mode();
         app.editor = Some(ed);
-        app.hits.push(
-            Rect::new(10, 5, 40, 1),
-            Hit::EditorLine { row: 0, x0: 10 },
-        );
+        app.hits
+            .push(Rect::new(10, 5, 40, 1), Hit::EditorLine { row: 0, x0: 10 });
         let mut ipc = dummy_ipc();
         // Right click inside "quick" (display cols 4..8 → screen 14..18).
         app.handle_mouse(
@@ -5493,10 +5673,8 @@ mod tests {
         app.locked = false;
         app.view = View::Editor;
         app.editor = Some(editor_from("the quick brown\nsecond line", false, &[]));
-        app.hits.push(
-            Rect::new(10, 5, 40, 1),
-            Hit::EditorLine { row: 0, x0: 10 },
-        );
+        app.hits
+            .push(Rect::new(10, 5, 40, 1), Hit::EditorLine { row: 0, x0: 10 });
         let mut ipc = dummy_ipc();
         // Right click inside "quick" (display cols 4..8 → screen 14..18).
         app.handle_mouse(
@@ -5534,10 +5712,8 @@ mod tests {
         app.locked = false;
         app.view = View::Editor;
         app.editor = Some(editor_from("hello world", false, &[]));
-        app.hits.push(
-            Rect::new(10, 5, 40, 1),
-            Hit::EditorLine { row: 0, x0: 10 },
-        );
+        app.hits
+            .push(Rect::new(10, 5, 40, 1), Hit::EditorLine { row: 0, x0: 10 });
         let mut ipc = dummy_ipc();
         app.status = "editing".into();
         app.handle_mouse(left_down(10, 5), &mut ipc);
@@ -5559,10 +5735,8 @@ mod tests {
         app.locked = false;
         app.view = View::Editor;
         app.editor = Some(editor_from("hello world", false, &[]));
-        app.hits.push(
-            Rect::new(10, 5, 40, 1),
-            Hit::EditorLine { row: 0, x0: 10 },
-        );
+        app.hits
+            .push(Rect::new(10, 5, 40, 1), Hit::EditorLine { row: 0, x0: 10 });
         let mut ipc = dummy_ipc();
         app.handle_mouse(left_down(10, 5), &mut ipc);
         app.handle_mouse(left_drag(14, 5), &mut ipc); // head over 'o'
@@ -5621,11 +5795,13 @@ mod tests {
             Reply {
                 id: 1,
                 tag: Tag::PairList,
-                result: Ok(serde_json::to_value(softfig_protocol_keeperd::PairListReply {
-                    peers: vec![peer("tablet", &"11".repeat(32))],
-                    pending: vec![pending("laptop", &"22".repeat(32), "123 456")],
-                })
-                .unwrap()),
+                result: Ok(
+                    serde_json::to_value(softfig_protocol_keeperd::PairListReply {
+                        peers: vec![peer("tablet", &"11".repeat(32))],
+                        pending: vec![pending("laptop", &"22".repeat(32), "123 456")],
+                    })
+                    .unwrap(),
+                ),
             },
             &mut ipc,
         );
@@ -5665,7 +5841,12 @@ mod tests {
             &mut ipc,
         );
         match &app.overlay {
-            Overlay::PairConfirm { sas, name, pairing_id, .. } => {
+            Overlay::PairConfirm {
+                sas,
+                name,
+                pairing_id,
+                ..
+            } => {
                 assert_eq!(sas, "123 456");
                 assert_eq!(name, "laptop");
                 assert_eq!(pairing_id, "pid-1");
@@ -5713,7 +5894,9 @@ mod tests {
         app.peer_list.selected = 0; // a ring member
         app.start_unpair();
         match &app.overlay {
-            Overlay::Unpair { name, fingerprint, .. } => {
+            Overlay::Unpair {
+                name, fingerprint, ..
+            } => {
                 assert_eq!(name, "tablet");
                 assert_eq!(fingerprint, &"11".repeat(32));
             }
@@ -5782,7 +5965,11 @@ mod tests {
         let mut app = App::new();
         app.locked = false;
         app.view = View::Peers;
-        app.discovered = vec![discovered(Some("desktop"), &"33".repeat(32), Some("10.0.0.3:9100"))];
+        app.discovered = vec![discovered(
+            Some("desktop"),
+            &"33".repeat(32),
+            Some("10.0.0.3:9100"),
+        )];
         app.rebuild_peer_rows();
         app.peer_list.selected = 0; // the lone discovered row
         let mut ipc = dummy_ipc();
@@ -5791,7 +5978,11 @@ mod tests {
         // No overlay yet (it opens on the pair_begin reply); status reflects the
         // in-flight handshake against the named device.
         assert!(matches!(app.overlay, Overlay::None));
-        assert!(app.status.contains("desktop"), "status was {:?}", app.status);
+        assert!(
+            app.status.contains("desktop"),
+            "status was {:?}",
+            app.status
+        );
     }
 
     #[test]
@@ -5868,12 +6059,14 @@ mod tests {
             Reply {
                 id: 1,
                 tag: Tag::ReplicaStatus,
-                result: Ok(serde_json::to_value(softfig_protocol_keeperd::ReplicaStatusReply {
-                    host: true,
-                    push_to: vec![push_target(&"11".repeat(32))],
-                    hosted: vec![hosted_chain(&"22".repeat(32), "tablet", 4)],
-                })
-                .unwrap()),
+                result: Ok(
+                    serde_json::to_value(softfig_protocol_keeperd::ReplicaStatusReply {
+                        host: true,
+                        push_to: vec![push_target(&"11".repeat(32))],
+                        hosted: vec![hosted_chain(&"22".repeat(32), "tablet", 4)],
+                    })
+                    .unwrap(),
+                ),
             },
             &mut ipc,
         );
@@ -5970,7 +6163,11 @@ mod tests {
             &mut ipc,
         );
         assert!(matches!(app.overlay, Overlay::None));
-        assert!(app.status.contains("granted"), "status was {:?}", app.status);
+        assert!(
+            app.status.contains("granted"),
+            "status was {:?}",
+            app.status
+        );
     }
 
     #[test]
@@ -6078,7 +6275,10 @@ mod tests {
             &mut ipc,
         );
         assert_eq!(app.view, View::Deploy);
-        assert!(!app.deploy_stale, "entering Deploy re-fetches + clears stale");
+        assert!(
+            !app.deploy_stale,
+            "entering Deploy re-fetches + clears stale"
+        );
         // Growlight is still hidden → still stale.
         assert!(app.growlight_stale);
 
@@ -6113,7 +6313,10 @@ mod tests {
             },
             &mut ipc,
         );
-        assert!(!app.deploy_stale, "active Deploy tab re-fetches, stays fresh");
+        assert!(
+            !app.deploy_stale,
+            "active Deploy tab re-fetches, stays fresh"
+        );
     }
 
     #[test]
@@ -6168,8 +6371,16 @@ mod tests {
             &mut ipc,
         );
         assert!(matches!(app.overlay, Overlay::None));
-        assert!(app.status.contains("1 created"), "status was {:?}", app.status);
-        assert!(app.status.contains("1 forced"), "status was {:?}", app.status);
+        assert!(
+            app.status.contains("1 created"),
+            "status was {:?}",
+            app.status
+        );
+        assert!(
+            app.status.contains("1 forced"),
+            "status was {:?}",
+            app.status
+        );
     }
 
     #[test]
@@ -6507,7 +6718,11 @@ mod tests {
         assert_eq!(vis.len(), 9);
         assert!(vis[0].expandable, "milestone row expands");
         assert!(!vis[1].expandable, "task row is a leaf");
-        assert_eq!(vis[2].kind, BacklogKind::LoopContext, "loop-context follows the backlog");
+        assert_eq!(
+            vis[2].kind,
+            BacklogKind::LoopContext,
+            "loop-context follows the backlog"
+        );
         assert_eq!(
             vis[6].kind,
             BacklogKind::RuntimeBaton,
@@ -6528,10 +6743,7 @@ mod tests {
         // dummy worker; no reply), marks it expanded.
         app.view = View::Growlight;
         app.growlight_tree.selected = 0;
-        app.handle_key(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            &mut ipc,
-        );
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut ipc);
         assert!(app.growlight_tree.is_expanded("my-milestone"));
 
         // Feed the milestone CLAUDE.md: one reviewed slice (→ done) + one blank
@@ -6603,7 +6815,7 @@ mod tests {
 
         app.view = View::Growlight;
         app.preview_scroll = 25; // a leftover offset from another view
-                                 // tree = [task, protocol.md, protocol-fleet.md, session-policy.md, pillar]
+        // tree = [task, protocol.md, protocol-fleet.md, session-policy.md, pillar]
         app.growlight_tree.selected = 1; // first loop-context node
         app.refresh_growlight_selection(&mut ipc);
         assert_eq!(
@@ -6697,7 +6909,9 @@ mod tests {
         app.apply_reply(
             Reply {
                 id: 3,
-                tag: Tag::GrowlightSliceIndex { milestone: "m".into() },
+                tag: Tag::GrowlightSliceIndex {
+                    milestone: "m".into(),
+                },
                 result: Ok(json!({
                     "path": "growlight/backlog/milestones/m/CLAUDE.md",
                     "content": "<!-- softfig:index slices -->\n\
@@ -6833,7 +7047,10 @@ mod tests {
             Reply {
                 id: 1,
                 tag: Tag::FleetStatus,
-                result: Err((softfig_protocol_keeperd::ErrorKind::Io, "connect: no such file".into())),
+                result: Err((
+                    softfig_protocol_keeperd::ErrorKind::Io,
+                    "connect: no such file".into(),
+                )),
             },
             &mut ipc,
         );
@@ -6857,12 +7074,17 @@ mod tests {
                 id: 1,
                 tag: Tag::FleetStatus,
                 // Missing the required `policy` object → decode fails.
-                result: Ok(json!({ "state": "running", "garden_root": "/g", "protocol_version": 1 })),
+                result: Ok(
+                    json!({ "state": "running", "garden_root": "/g", "protocol_version": 1 }),
+                ),
             },
             &mut ipc,
         );
         assert!(matches!(app.fleet, FleetHeader::Unreachable));
-        assert_eq!(app.status, "ready", "malformed reply must not splat the status line");
+        assert_eq!(
+            app.status, "ready",
+            "malformed reply must not splat the status line"
+        );
     }
 
     // ---- slice 004: live runtime baton (growlightd `baton` verb) ----
@@ -6881,9 +7103,15 @@ mod tests {
 
     #[test]
     fn strip_frontmatter_returns_the_body_after_the_fence() {
-        assert_eq!(strip_frontmatter(SAMPLE_BATON), "# NEXT ACTION\ndo the thing");
+        assert_eq!(
+            strip_frontmatter(SAMPLE_BATON),
+            "# NEXT ACTION\ndo the thing"
+        );
         // No frontmatter → the whole text passes through.
-        assert_eq!(strip_frontmatter("# just a doc\nbody"), "# just a doc\nbody");
+        assert_eq!(
+            strip_frontmatter("# just a doc\nbody"),
+            "# just a doc\nbody"
+        );
         // Frontmatter only, fence at EOF → empty body (no panic).
         assert_eq!(strip_frontmatter("---\nk: v\n---"), "");
         assert_eq!(strip_frontmatter("---\nk: v\n---\n"), "");
@@ -6912,7 +7140,10 @@ mod tests {
         // Absent (growlightd unreachable) → a calm placeholder, never an error.
         let (title, body) = app.runtime_baton_view();
         assert!(title.starts_with("live runtime baton"));
-        assert!(body.contains("unavailable"), "absent baton reads as unavailable: {body}");
+        assert!(
+            body.contains("unavailable"),
+            "absent baton reads as unavailable: {body}"
+        );
 
         // Present + non-empty → compact head above the frontmatter-stripped body.
         app.growlight_runtime_baton = Some(BatonReply {
@@ -6921,10 +7152,19 @@ mod tests {
             text: SAMPLE_BATON.into(),
         });
         let (title, body) = app.runtime_baton_view();
-        assert!(title.contains("/x/baton.md"), "the path is surfaced: {title}");
+        assert!(
+            title.contains("/x/baton.md"),
+            "the path is surfaced: {title}"
+        );
         assert!(body.starts_with("item growlight-tui-detail-pane · slice 004"));
-        assert!(body.contains("# NEXT ACTION\ndo the thing"), "body follows the head");
-        assert!(!body.contains("loop: soft-fig_garden"), "frontmatter is stripped from the body");
+        assert!(
+            body.contains("# NEXT ACTION\ndo the thing"),
+            "body follows the head"
+        );
+        assert!(
+            !body.contains("loop: soft-fig_garden"),
+            "frontmatter is stripped from the body"
+        );
 
         // Present but empty (a real, seeded-but-blank baton) → its own placeholder.
         app.growlight_runtime_baton = Some(BatonReply {
@@ -6933,7 +7173,10 @@ mod tests {
             text: "   \n".into(),
         });
         let (_title, body) = app.runtime_baton_view();
-        assert!(body.contains("empty"), "an empty baton reads as empty: {body}");
+        assert!(
+            body.contains("empty"),
+            "an empty baton reads as empty: {body}"
+        );
     }
 
     #[test]
@@ -6953,7 +7196,9 @@ mod tests {
             &mut ipc,
         );
         assert_eq!(
-            app.growlight_runtime_baton.as_ref().map(|b| b.path.as_str()),
+            app.growlight_runtime_baton
+                .as_ref()
+                .map(|b| b.path.as_str()),
             Some("/x/baton.md"),
         );
 
@@ -6962,13 +7207,19 @@ mod tests {
             Reply {
                 id: 2,
                 tag: Tag::GrowlightRuntimeBaton,
-                result: Err((softfig_protocol_keeperd::ErrorKind::Io, "connect: no such file".into())),
+                result: Err((
+                    softfig_protocol_keeperd::ErrorKind::Io,
+                    "connect: no such file".into(),
+                )),
             },
             &mut ipc,
         );
         assert!(app.growlight_runtime_baton.is_none(), "unreachable → None");
         assert_eq!(app.status, "ready", "no status splat");
-        assert_eq!(app.growlight_preview, "## Mission\nbody", "garden preview untouched");
+        assert_eq!(
+            app.growlight_preview, "## Mission\nbody",
+            "garden preview untouched"
+        );
 
         // A malformed Ok (missing `path`) also degrades to None, not a splat.
         app.growlight_runtime_baton = Some(BatonReply::default());
@@ -7033,7 +7284,9 @@ mod tests {
         app.apply_reply(
             Reply {
                 id: 3,
-                tag: Tag::GrowlightSliceIndex { milestone: "m".into() },
+                tag: Tag::GrowlightSliceIndex {
+                    milestone: "m".into(),
+                },
                 result: Ok(json!({
                     "path": "growlight/backlog/milestones/m/CLAUDE.md",
                     "content": "<!-- softfig:index slices -->\n\
@@ -7063,8 +7316,16 @@ mod tests {
             },
             &mut ipc,
         );
-        assert_eq!(app.growlight_tree.visible()[1].status, "done", "001 stays done");
-        assert_eq!(app.growlight_tree.visible()[2].status, "active", "002 is the live slice");
+        assert_eq!(
+            app.growlight_tree.visible()[1].status,
+            "done",
+            "001 stays done"
+        );
+        assert_eq!(
+            app.growlight_tree.visible()[2].status,
+            "active",
+            "002 is the live slice"
+        );
 
         // Baton moves to a boundary (deferred) → the overlay clears, base returns.
         app.apply_reply(
@@ -7078,7 +7339,11 @@ mod tests {
             },
             &mut ipc,
         );
-        assert_eq!(app.growlight_tree.visible()[2].status, "queued", "deferred clears active");
+        assert_eq!(
+            app.growlight_tree.visible()[2].status,
+            "queued",
+            "deferred clears active"
+        );
     }
 
     #[test]
@@ -7103,9 +7368,18 @@ mod tests {
 
         app.refresh_growlight_selection(&mut ipc);
         // No keeperd `read_file` path — the sentinel marks the growlightd-sourced node.
-        assert_eq!(app.growlight_preview_path.as_deref(), Some(RUNTIME_BATON_SLOT));
-        assert_eq!(app.preview_scroll, 0, "selecting the baton node resets scroll");
-        assert!(app.growlight_preview.is_empty(), "the stale garden body is cleared");
+        assert_eq!(
+            app.growlight_preview_path.as_deref(),
+            Some(RUNTIME_BATON_SLOT)
+        );
+        assert_eq!(
+            app.preview_scroll, 0,
+            "selecting the baton node resets scroll"
+        );
+        assert!(
+            app.growlight_preview.is_empty(),
+            "the stale garden body is cleared"
+        );
 
         // Re-selecting the same node is an idempotent no-op (scroll not re-reset).
         app.preview_scroll = 9;
@@ -7160,10 +7434,7 @@ mod tests {
         // Find + select the bus node (the injected-context node now closes the tree,
         // so the bus is no longer the last row).
         let vis = app.growlight_tree.visible();
-        let bus_idx = vis
-            .iter()
-            .position(|r| r.kind == BacklogKind::Bus)
-            .unwrap();
+        let bus_idx = vis.iter().position(|r| r.kind == BacklogKind::Bus).unwrap();
         app.growlight_tree.selected = bus_idx;
         app.preview_scroll = 25; // a leftover offset
         app.growlight_preview = "stale garden body".into();
@@ -7172,8 +7443,14 @@ mod tests {
         // No keeperd `read_file` path — the sentinel marks the bus node (its rows
         // are eagerly loaded into `growlight_bus`, rendered directly).
         assert_eq!(app.growlight_preview_path.as_deref(), Some(BUS_SLOT));
-        assert_eq!(app.preview_scroll, 0, "selecting the bus node resets scroll");
-        assert!(app.growlight_preview.is_empty(), "the stale garden body is cleared");
+        assert_eq!(
+            app.preview_scroll, 0,
+            "selecting the bus node resets scroll"
+        );
+        assert!(
+            app.growlight_preview.is_empty(),
+            "the stale garden body is cleared"
+        );
 
         // Re-selecting the same node is an idempotent no-op (scroll not re-reset).
         app.preview_scroll = 9;
@@ -7202,12 +7479,18 @@ mod tests {
             &mut ipc,
         );
         assert_eq!(
-            app.growlight_bus.iter().map(|r| r.body.as_str()).collect::<Vec<_>>(),
+            app.growlight_bus
+                .iter()
+                .map(|r| r.body.as_str())
+                .collect::<Vec<_>>(),
             vec!["new", "old"],
             "newest first",
         );
         assert!(app.growlight_bus[0].is_alert);
-        assert_eq!(app.status, "ready", "a clean parse doesn't touch the status line");
+        assert_eq!(
+            app.status, "ready",
+            "a clean parse doesn't touch the status line"
+        );
 
         // A malformed Ok surfaces on the status line (a keeperd read, not a soft-fail).
         app.apply_reply(
@@ -7218,7 +7501,10 @@ mod tests {
             },
             &mut ipc,
         );
-        assert!(app.status.contains("growlight bus"), "malformed reply reported");
+        assert!(
+            app.status.contains("growlight bus"),
+            "malformed reply reported"
+        );
 
         // An Err (e.g. keeperd hiccup) is reported too.
         app.status = "ready".into();
@@ -7256,14 +7542,19 @@ mod tests {
         // Baton absent (growlightd down / no runtime baton) → the protocol half + a
         // calm placeholder, never blank, no panic.
         let none = assemble_injected_context("PROTOCOL BODY", None);
-        assert!(none.contains("PROTOCOL BODY"), "protocol half still present");
+        assert!(
+            none.contains("PROTOCOL BODY"),
+            "protocol half still present"
+        );
         assert!(
             none.contains("(live baton unavailable at boot-preview)"),
             "absent baton renders the placeholder note",
         );
         // A blank baton is treated as absent too.
-        assert!(assemble_injected_context("P", Some("  \n  "))
-            .contains("(live baton unavailable at boot-preview)"));
+        assert!(
+            assemble_injected_context("P", Some("  \n  "))
+                .contains("(live baton unavailable at boot-preview)")
+        );
     }
 
     #[test]
@@ -7280,7 +7571,11 @@ mod tests {
             .iter()
             .position(|r| r.kind == BacklogKind::InjectedContext)
             .unwrap();
-        assert_eq!(idx, vis.len() - 1, "the injected-context node closes the tree");
+        assert_eq!(
+            idx,
+            vis.len() - 1,
+            "the injected-context node closes the tree"
+        );
         app.growlight_tree.selected = idx;
         app.preview_scroll = 25; // a leftover offset
         app.growlight_preview = "stale garden body".into();
@@ -7288,9 +7583,15 @@ mod tests {
         app.refresh_growlight_selection(&mut ipc);
         // An assembled node: the sentinel marks the slot (the protocol read is fired
         // to the dead dummy worker; the baton half comes from the polled reply).
-        assert_eq!(app.growlight_preview_path.as_deref(), Some(INJECTED_CONTEXT_SLOT));
+        assert_eq!(
+            app.growlight_preview_path.as_deref(),
+            Some(INJECTED_CONTEXT_SLOT)
+        );
         assert_eq!(app.preview_scroll, 0, "selecting the node resets scroll");
-        assert!(app.growlight_preview.is_empty(), "the stale garden body is cleared");
+        assert!(
+            app.growlight_preview.is_empty(),
+            "the stale garden body is cleared"
+        );
 
         // Re-selecting the same node is an idempotent no-op (scroll not re-reset).
         app.preview_scroll = 9;
@@ -7321,7 +7622,10 @@ mod tests {
             app.growlight_injected_protocol.as_deref(),
             Some("PROTOCOL BODY")
         );
-        assert_eq!(app.status, "ready", "a clean read doesn't touch the status line");
+        assert_eq!(
+            app.status, "ready",
+            "a clean read doesn't touch the status line"
+        );
 
         // The view assembles both halves: protocol cached, no baton → placeholder.
         let (_title, body) = app.injected_context_view();
@@ -7489,21 +7793,13 @@ mod tests {
         // Moving the cursor clears the stale preview (it belonged to the row
         // Enter loaded, not wherever we navigate next).
         app.view = View::Coordination;
-        app.handle_key(
-            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
-            &mut ipc,
-        );
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &mut ipc);
         assert!(app.coordination_preview.is_none());
     }
 
     // ---- M5d slice 004: Shares tab ----
 
-    fn share_info(
-        id: &str,
-        mount: &str,
-        enabled: bool,
-        key_id: Option<&str>,
-    ) -> SharedSubtreeInfo {
+    fn share_info(id: &str, mount: &str, enabled: bool, key_id: Option<&str>) -> SharedSubtreeInfo {
         SharedSubtreeInfo {
             id: id.into(),
             mount_path: mount.into(),
@@ -7582,7 +7878,10 @@ mod tests {
             &mut ipc,
         );
         assert_eq!(app.shares.len(), 1);
-        assert_eq!(app.shares[0].recommended_path.as_deref(), Some("projects/a"));
+        assert_eq!(
+            app.shares[0].recommended_path.as_deref(),
+            Some("projects/a")
+        );
         assert_eq!(app.share_offers.len(), 1);
         assert_eq!(app.share_offers[0].id, "wiki");
         assert_eq!(
@@ -7694,11 +7993,12 @@ mod tests {
             },
             &mut ipc,
         );
-        assert!(app
-            .shared_key_divergence
-            .as_deref()
-            .unwrap()
-            .contains("divergence"));
+        assert!(
+            app.shared_key_divergence
+                .as_deref()
+                .unwrap()
+                .contains("divergence")
+        );
     }
 
     // ---- M3c editor ----
@@ -7846,7 +8146,10 @@ mod tests {
         assert!(app.editor.as_ref().unwrap().dirty);
         app.handle_key(key(KeyCode::Char('s'), KeyModifiers::CONTROL), &mut ipc);
         // The save is in flight: nothing blocks, the buffer stays dirty.
-        assert!(app.pending_save.is_some(), "one async patch_file dispatched");
+        assert!(
+            app.pending_save.is_some(),
+            "one async patch_file dispatched"
+        );
         assert!(app.editor.as_ref().unwrap().dirty);
         assert_eq!(app.status, "saving…");
         // The daemon ack: fresh CAS token + pristine copy, dirty cleared.
@@ -7956,7 +8259,11 @@ mod tests {
         let ed = app.editor.as_ref().unwrap();
         assert!(ed.dirty, "post-send edits are not what the daemon saved");
         assert_eq!(ed.expected_version.as_deref(), Some("v9"));
-        assert!(app.status.contains("still unsaved"), "status: {}", app.status);
+        assert!(
+            app.status.contains("still unsaved"),
+            "status: {}",
+            app.status
+        );
     }
 
     #[test]
@@ -7970,7 +8277,11 @@ mod tests {
         app.handle_key(key(KeyCode::Char('s'), KeyModifiers::CONTROL), &mut ipc);
         let id = app.pending_save.as_ref().unwrap().id;
         app.handle_key(key(KeyCode::Char('s'), KeyModifiers::CONTROL), &mut ipc);
-        assert_eq!(app.pending_save.as_ref().unwrap().id, id, "one request only");
+        assert_eq!(
+            app.pending_save.as_ref().unwrap().id,
+            id,
+            "one request only"
+        );
         assert!(
             app.status.contains("already in flight"),
             "status: {}",
@@ -8061,7 +8372,10 @@ mod tests {
             &mut ipc,
         );
         assert_eq!(app.view, View::Browse);
-        assert!(app.editor.is_none(), "a clean save-and-exit closes the editor");
+        assert!(
+            app.editor.is_none(),
+            "a clean save-and-exit closes the editor"
+        );
         assert_eq!(app.status, "saved");
     }
 
@@ -8136,13 +8450,19 @@ mod tests {
         };
         let mut close = log(Some("m/s"), "- sub close-out");
         close.unit = None;
-        reply.sessions = vec![log(None, "- parent line"), log(Some("m/s"), "- sub line"), close];
+        reply.sessions = vec![
+            log(None, "- parent line"),
+            log(Some("m/s"), "- sub line"),
+            close,
+        ];
         app.growlight_v2.select(0, 1);
         app
     }
 
     fn select_v2_row(app: &mut App, key: &str) {
-        let rows = app.growlight_v2.rows(app.growlight_queue_v2.as_ref().unwrap());
+        let rows = app
+            .growlight_v2
+            .rows(app.growlight_queue_v2.as_ref().unwrap());
         let at = rows.iter().position(|r| r.key == key).unwrap();
         app.growlight_v2.select(at, rows.len());
     }
@@ -8156,15 +8476,24 @@ mod tests {
 
         select_v2_row(&mut app, "m/001");
         let (_, body) = app.v2_detail_view();
-        assert!(body.contains("- parent line") && !body.contains("- sub line"), "{body}");
+        assert!(
+            body.contains("- parent line") && !body.contains("- sub line"),
+            "{body}"
+        );
 
         select_v2_row(&mut app, "m/s/001");
         let (_, body) = app.v2_detail_view();
-        assert!(body.contains("- sub line") && !body.contains("- parent line"), "{body}");
+        assert!(
+            body.contains("- sub line") && !body.contains("- parent line"),
+            "{body}"
+        );
 
         select_v2_row(&mut app, "m/s");
         let (_, body) = app.v2_detail_view();
-        assert!(body.contains("- sub close-out") && !body.contains("- sub line"), "{body}");
+        assert!(
+            body.contains("- sub close-out") && !body.contains("- sub line"),
+            "{body}"
+        );
     }
 
     #[test]
@@ -8186,7 +8515,10 @@ mod tests {
             Reply {
                 id: 1,
                 tag: Tag::GrowlightQueueShow,
-                result: Err((softfig_protocol_keeperd::ErrorKind::Io, "connect: no such file".into())),
+                result: Err((
+                    softfig_protocol_keeperd::ErrorKind::Io,
+                    "connect: no such file".into(),
+                )),
             },
             &mut ipc,
         );
@@ -8205,7 +8537,10 @@ mod tests {
             Reply {
                 id: 1,
                 tag: Tag::FleetStatus,
-                result: Err((softfig_protocol_keeperd::ErrorKind::Io, "connect: no such file".into())),
+                result: Err((
+                    softfig_protocol_keeperd::ErrorKind::Io,
+                    "connect: no such file".into(),
+                )),
             },
             &mut ipc,
         );
@@ -8214,14 +8549,23 @@ mod tests {
         assert!(!app.growlight_v2_stale);
 
         app.apply_reply(
-            Reply { id: 2, tag: Tag::FleetStatus, result: Ok(json!({})) },
+            Reply {
+                id: 2,
+                tag: Tag::FleetStatus,
+                result: Ok(json!({})),
+            },
             &mut ipc,
         );
         assert!(app.growlight_v2_stale, "the snapshot must be fetched again");
     }
 
     fn only_pending(app: &App) -> &PendingV2 {
-        assert_eq!(app.growlight_v2_pending.len(), 1, "{:?}", app.growlight_v2_pending);
+        assert_eq!(
+            app.growlight_v2_pending.len(),
+            1,
+            "{:?}",
+            app.growlight_v2_pending
+        );
         app.growlight_v2_pending.values().next().unwrap()
     }
 
@@ -8238,8 +8582,13 @@ mod tests {
         app.submit_queue_drop(&mut ipc);
         let p = only_pending(&app);
         assert!(p.dry_run, "the first send is the dry-run half");
-        let V2Action::Drop(args) = &p.action else { panic!("expected a drop") };
-        assert_eq!(args.id, "a", "the drop must hit the entry the overlay named");
+        let V2Action::Drop(args) = &p.action else {
+            panic!("expected a drop")
+        };
+        assert_eq!(
+            args.id, "a",
+            "the drop must hit the entry the overlay named"
+        );
     }
 
     #[test]
@@ -8284,8 +8633,20 @@ mod tests {
                 dry_run: false,
             })
         };
-        app.growlight_v2_pending.insert(1, PendingV2 { action: drop("a"), dry_run: true });
-        app.growlight_v2_pending.insert(2, PendingV2 { action: drop("b"), dry_run: false });
+        app.growlight_v2_pending.insert(
+            1,
+            PendingV2 {
+                action: drop("a"),
+                dry_run: true,
+            },
+        );
+        app.growlight_v2_pending.insert(
+            2,
+            PendingV2 {
+                action: drop("b"),
+                dry_run: false,
+            },
+        );
         let mut ipc = dummy_ipc();
         // B's commit reply lands first. It must not open a confirm overlay.
         app.apply_reply(
@@ -8307,7 +8668,10 @@ mod tests {
             },
             &mut ipc,
         );
-        let Overlay::QueueConfirm { action, preview, .. } = &app.overlay else {
+        let Overlay::QueueConfirm {
+            action, preview, ..
+        } = &app.overlay
+        else {
             panic!("expected the confirm overlay, got {:?}", app.overlay)
         };
         assert_eq!(action.target(), "a");
@@ -8322,8 +8686,14 @@ mod tests {
         let mut app = v2_app_cursor_on_b();
         app.growlight_v2.select(0, 2);
         let mut ipc = dummy_ipc();
-        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &mut ipc);
-        let Overlay::QueueStatusPick { target, selected, .. } = &app.overlay else {
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            &mut ipc,
+        );
+        let Overlay::QueueStatusPick {
+            target, selected, ..
+        } = &app.overlay
+        else {
             panic!("`s` opens the picker, got {:?}", app.overlay)
         };
         assert_eq!(*target, StatusTarget::Entry("a".into()));
@@ -8335,24 +8705,43 @@ mod tests {
         assert!(matches!(app.overlay, Overlay::None), "{:?}", app.overlay);
         let p = only_pending(&app);
         assert!(p.dry_run);
-        let V2Action::EntryUpdate(args) = &p.action else { panic!("expected an entry update") };
+        let V2Action::EntryUpdate(args) = &p.action else {
+            panic!("expected an entry update")
+        };
         assert_eq!(args.id, "a");
-        assert_eq!(args.status, Some(softfig_protocol_keeperd::verbs::QueueStatusArg::Blocked));
+        assert_eq!(
+            args.status,
+            Some(softfig_protocol_keeperd::verbs::QueueStatusArg::Blocked)
+        );
     }
 
     #[test]
     fn a_digit_picks_directly_and_esc_sends_nothing() {
         let mut app = v2_app_cursor_on_b();
         let mut ipc = dummy_ipc();
-        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &mut ipc);
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            &mut ipc,
+        );
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ipc);
         assert!(matches!(app.overlay, Overlay::None));
         assert!(app.growlight_v2_pending.is_empty());
-        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &mut ipc);
-        app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE), &mut ipc);
-        let V2Action::EntryUpdate(args) = &only_pending(&app).action else { panic!() };
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            &mut ipc,
+        );
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+            &mut ipc,
+        );
+        let V2Action::EntryUpdate(args) = &only_pending(&app).action else {
+            panic!()
+        };
         assert_eq!(args.id, "b");
-        assert_eq!(args.status, Some(softfig_protocol_keeperd::verbs::QueueStatusArg::Deferred));
+        assert_eq!(
+            args.status,
+            Some(softfig_protocol_keeperd::verbs::QueueStatusArg::Deferred)
+        );
     }
 
     // ---- queue v2 glue: keys, the action pair, the gates (review 044 V22) ---
@@ -8382,10 +8771,8 @@ mod tests {
     /// `would-be`, so a test reads what actually went over the wire.
     fn recording_ipc(tag: &str) -> (IpcClient, Wire) {
         use std::io::{BufRead, BufReader, Write};
-        let path = std::env::temp_dir().join(format!(
-            "softfig-tui-{tag}-{}.sock",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("softfig-tui-{tag}-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -8413,7 +8800,10 @@ mod tests {
         ipc: &mut IpcClient,
         wire: &Wire,
     ) -> softfig_protocol_keeperd::Request {
-        let req = wire.requests.recv_timeout(std::time::Duration::from_secs(10)).expect("a request");
+        let req = wire
+            .requests
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a request");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let replies = ipc.drain();
@@ -8423,7 +8813,10 @@ mod tests {
                 }
                 return req;
             }
-            assert!(std::time::Instant::now() < deadline, "no reply reached the client");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no reply reached the client"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -8436,10 +8829,16 @@ mod tests {
         press_char(&mut app, &mut ipc, 't');
 
         let dry = settle(&mut app, &mut ipc, &wire);
-        assert_eq!(dry.op, softfig_protocol_keeperd::verbs::op::QUEUE_UPDATE_ENTRY);
+        assert_eq!(
+            dry.op,
+            softfig_protocol_keeperd::verbs::op::QUEUE_UPDATE_ENTRY
+        );
         assert_eq!(dry.args["id"], "b");
         assert_eq!(dry.args["dry_run"], true);
-        let Overlay::QueueConfirm { action, preview, .. } = &app.overlay else {
+        let Overlay::QueueConfirm {
+            action, preview, ..
+        } = &app.overlay
+        else {
             panic!("the dry-run reply opens the confirm, got {:?}", app.overlay)
         };
         assert_eq!(action.target(), "b");
@@ -8472,14 +8871,20 @@ mod tests {
             let mut app = v2_app_cursor_on_b();
             press_char(&mut app, &mut ipc, 't');
             settle(&mut app, &mut ipc, &wire);
-            assert!(matches!(app.overlay, Overlay::QueueConfirm { .. }), "{:?}", app.overlay);
+            assert!(
+                matches!(app.overlay, Overlay::QueueConfirm { .. }),
+                "{:?}",
+                app.overlay
+            );
 
             press(&mut app, &mut ipc, key);
             assert!(matches!(app.overlay, Overlay::None), "{:?}", app.overlay);
             assert_eq!(app.status, "queue v2 action cancelled");
             assert!(app.growlight_v2_pending.is_empty());
             assert!(
-                wire.requests.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+                wire.requests
+                    .recv_timeout(std::time::Duration::from_millis(100))
+                    .is_err(),
                 "{key:?} must not send the commit"
             );
         }
@@ -8495,7 +8900,11 @@ mod tests {
                 reason: "r".into(),
                 dry_run: false,
             });
-            app.overlay = Overlay::QueueConfirm { action, preview: "p".into(), error: None };
+            app.overlay = Overlay::QueueConfirm {
+                action,
+                preview: "p".into(),
+                error: None,
+            };
             press(&mut app, &mut ipc, key);
             assert!(!only_pending(&app).dry_run, "{key:?} is the commit half");
         }
@@ -8508,10 +8917,15 @@ mod tests {
         press_char(&mut app, &mut ipc, 'K');
         let p = only_pending(&app);
         assert!(p.dry_run);
-        let V2Action::EntryUpdate(args) = &p.action else { panic!("expected an entry update") };
+        let V2Action::EntryUpdate(args) = &p.action else {
+            panic!("expected an entry update")
+        };
         assert_eq!(args.id, "b");
         let spec = args.move_spec.as_ref().expect("a move");
-        assert_eq!((spec.to.as_str(), spec.ref_id.as_deref()), ("before", Some("a")));
+        assert_eq!(
+            (spec.to.as_str(), spec.ref_id.as_deref()),
+            ("before", Some("a"))
+        );
 
         app.growlight_v2_pending.clear();
         app.growlight_v2.select(0, 2);
@@ -8521,7 +8935,10 @@ mod tests {
         };
         assert_eq!(args.id, "a");
         let spec = args.move_spec.as_ref().expect("a move");
-        assert_eq!((spec.to.as_str(), spec.ref_id.as_deref()), ("after", Some("b")));
+        assert_eq!(
+            (spec.to.as_str(), spec.ref_id.as_deref()),
+            ("after", Some("b"))
+        );
     }
 
     #[test]
@@ -8542,7 +8959,10 @@ mod tests {
             panic!("expected an entry update")
         };
         assert_eq!(args.id, "b");
-        assert_eq!(args.lane, Some(softfig_protocol_keeperd::queue_v2::Lane::Urgent));
+        assert_eq!(
+            args.lane,
+            Some(softfig_protocol_keeperd::queue_v2::Lane::Urgent)
+        );
     }
 
     #[test]
@@ -8552,7 +8972,10 @@ mod tests {
         press_char(&mut app, &mut ipc, 'd');
         press(&mut app, &mut ipc, KeyCode::Enter);
         let Overlay::QueueDrop { error, .. } = &app.overlay else {
-            panic!("an empty reason keeps the prompt open, got {:?}", app.overlay)
+            panic!(
+                "an empty reason keeps the prompt open, got {:?}",
+                app.overlay
+            )
         };
         assert!(error.is_some());
         assert!(app.growlight_v2_pending.is_empty());
@@ -8563,7 +8986,9 @@ mod tests {
         press(&mut app, &mut ipc, KeyCode::Enter);
         let p = only_pending(&app);
         assert!(p.dry_run);
-        let V2Action::Drop(args) = &p.action else { panic!("expected a drop") };
+        let V2Action::Drop(args) = &p.action else {
+            panic!("expected a drop")
+        };
         assert_eq!((args.id.as_str(), args.reason.as_str()), ("b", "old"));
     }
 
@@ -8595,7 +9020,10 @@ mod tests {
         let V2Action::EntryUpdate(args) = &only_pending(&app).action else {
             panic!("expected an entry update")
         };
-        assert_eq!(args.after.as_deref(), Some(&["a".to_string(), "c".to_string()][..]));
+        assert_eq!(
+            args.after.as_deref(),
+            Some(&["a".to_string(), "c".to_string()][..])
+        );
     }
 
     #[test]
@@ -8630,7 +9058,11 @@ mod tests {
         app.growlight_v2_view = false;
         for c in ['K', 'J', 't', 's', 'a', 'd'] {
             press_char(&mut app, &mut ipc, c);
-            assert!(matches!(app.overlay, Overlay::None), "{c}: {:?}", app.overlay);
+            assert!(
+                matches!(app.overlay, Overlay::None),
+                "{c}: {:?}",
+                app.overlay
+            );
             assert!(app.growlight_v2_pending.is_empty(), "{c}");
         }
     }
@@ -8647,7 +9079,10 @@ mod tests {
         app.growlight_v2_view = false;
         app.growlight_queue_v2.as_mut().unwrap().list = false;
         press_char(&mut app, &mut ipc, 'v');
-        assert!(!app.growlight_v2_view, "`list: false` leaves nothing to show");
+        assert!(
+            !app.growlight_v2_view,
+            "`list: false` leaves nothing to show"
+        );
     }
 
     #[test]
@@ -8655,7 +9090,11 @@ mod tests {
         let mut app = v2_app_cursor_on_b();
         let mut ipc = dummy_ipc();
         app.apply_reply(
-            Reply { id: 1, tag: Tag::GrowlightQueueShow, result: Ok(json!({"list": false})) },
+            Reply {
+                id: 1,
+                tag: Tag::GrowlightQueueShow,
+                result: Ok(json!({"list": false})),
+            },
             &mut ipc,
         );
         assert!(!app.growlight_v2_view);
@@ -8691,7 +9130,13 @@ mod tests {
             reason: "r".into(),
             dry_run: false,
         });
-        app.growlight_v2_pending.insert(7, PendingV2 { action, dry_run: false });
+        app.growlight_v2_pending.insert(
+            7,
+            PendingV2 {
+                action,
+                dry_run: false,
+            },
+        );
         app.apply_reply(
             Reply {
                 id: 7,

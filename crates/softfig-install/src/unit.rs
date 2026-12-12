@@ -90,9 +90,15 @@ mod tests {
 
     #[test]
     fn exec_start_extracts_the_binary() {
-        let rendered =
-            render_unit(TEMPLATE, Path::new("/opt/softfig/bin"), Path::new("/srv/garden"));
-        assert_eq!(exec_start(&rendered), Some("/opt/softfig/bin/softfig-keeperd"));
+        let rendered = render_unit(
+            TEMPLATE,
+            Path::new("/opt/softfig/bin"),
+            Path::new("/srv/garden"),
+        );
+        assert_eq!(
+            exec_start(&rendered),
+            Some("/opt/softfig/bin/softfig-keeperd")
+        );
     }
 
     #[test]

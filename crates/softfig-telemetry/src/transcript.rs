@@ -54,7 +54,11 @@ pub fn ingest_transcript(reader: impl BufRead, keys: &TranscriptKeys, now: i64) 
         let Ok(ev) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if let Some(ts) = ev.get("timestamp").and_then(Value::as_str).and_then(parse_iso8601_utc) {
+        if let Some(ts) = ev
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_iso8601_utc)
+        {
             at = ts;
         }
         let Some(mut req) = request_for_assistant(&ev) else {
@@ -155,7 +159,11 @@ mod tests {
     fn one_row_per_message_id_with_the_latest_usage_and_every_tool_call() {
         let rows = ingest_transcript(TRANSCRIPT.as_bytes(), &keys(), at(NOW));
         let ids: Vec<_> = rows.iter().map(|r| r.request_id.as_str()).collect();
-        assert_eq!(ids, ["msg_t1", "msg_s1", "msg_t2"], "completion order, sidechain in its own lane");
+        assert_eq!(
+            ids,
+            ["msg_t1", "msg_s1", "msg_t2"],
+            "completion order, sidechain in its own lane"
+        );
         let t1 = &rows[0];
         assert_eq!(t1.ts, at("2026-10-31T18:00:05Z"), "the request's last line");
         assert_eq!(
@@ -169,8 +177,14 @@ mod tests {
                 thinking: Some(12),
             }
         );
-        assert_eq!((t1.tool_use_count, t1.stop_reason.as_deref()), (2, Some("tool_use")));
-        assert_eq!((t1.effort.as_deref(), t1.speed), (Some("high"), Some(Speed::Standard)));
+        assert_eq!(
+            (t1.tool_use_count, t1.stop_reason.as_deref()),
+            (2, Some("tool_use"))
+        );
+        assert_eq!(
+            (t1.effort.as_deref(), t1.speed),
+            (Some("high"), Some(Speed::Standard))
+        );
         assert_eq!(rows[2].speed, Some(Speed::Fast));
         assert_eq!(rows[1].effort, None, "the sidechain line names no effort");
         let turns: Vec<_> = rows.iter().map(|r| r.turn_index).collect();
@@ -180,11 +194,23 @@ mod tests {
     #[test]
     fn rows_carry_the_keys_and_the_transcripts_own_session() {
         for r in ingest_transcript(TRANSCRIPT.as_bytes(), &keys(), at(NOW)) {
-            assert_eq!(r.session_id, "sess-t", "a line's sessionId beats the hook's");
-            assert_eq!((r.member.as_str(), r.profile.as_deref()), ("semi-auto", Some("slot2")));
+            assert_eq!(
+                r.session_id, "sess-t",
+                "a line's sessionId beats the hook's"
+            );
+            assert_eq!(
+                (r.member.as_str(), r.profile.as_deref()),
+                ("semi-auto", Some("slot2"))
+            );
             assert_eq!(r.item_id.as_deref(), Some("token-telemetry-p1"));
-            assert_eq!((r.backend, r.provider.as_str()), (Backend::Claude, "anthropic"));
-            assert_eq!((r.settled_from, r.cost_usd), (SettledFrom::Transcript, None));
+            assert_eq!(
+                (r.backend, r.provider.as_str()),
+                (Backend::Claude, "anthropic")
+            );
+            assert_eq!(
+                (r.settled_from, r.cost_usd),
+                (SettledFrom::Transcript, None)
+            );
         }
     }
 
@@ -195,8 +221,14 @@ mod tests {
         let ids: Vec<_> = rows.iter().map(|r| r.request_id.as_str()).collect();
         assert_eq!(ids, ["msg_01", "msg_02"]);
         assert_eq!(rows[0].session_id, "sess-1");
-        assert_eq!((rows[0].tokens.output, rows[0].tokens.thinking), (180, Some(120)));
-        assert!(rows.iter().all(|r| r.ts == now), "no timestamps: ingest time");
+        assert_eq!(
+            (rows[0].tokens.output, rows[0].tokens.thinking),
+            (180, Some(120))
+        );
+        assert!(
+            rows.iter().all(|r| r.ts == now),
+            "no timestamps: ingest time"
+        );
     }
 
     #[test]
@@ -225,12 +257,25 @@ mod tests {
         let rows = ingest_transcript(lines.as_bytes(), &keys(), at(NOW));
         let got: Vec<_> = rows
             .iter()
-            .map(|r| (r.session_id.as_str(), r.request_id.as_str(), r.tokens.output))
+            .map(|r| {
+                (
+                    r.session_id.as_str(),
+                    r.request_id.as_str(),
+                    r.tokens.output,
+                )
+            })
             .collect();
-        assert_eq!(got, [("sess-t", "anon:main:0", 7), ("sess-t", "anon:main:1", 9)]);
+        assert_eq!(
+            got,
+            [("sess-t", "anon:main:0", 7), ("sess-t", "anon:main:1", 9)]
+        );
         let again = ingest_transcript(lines.as_bytes(), &keys(), at(NOW));
         let key = |rs: &[RequestRow]| rs.iter().map(|r| r.request_id.clone()).collect::<Vec<_>>();
-        assert_eq!(key(&rows), key(&again), "a re-ingest names the lines the same way");
+        assert_eq!(
+            key(&rows),
+            key(&again),
+            "a re-ingest names the lines the same way"
+        );
     }
 
     #[test]
@@ -239,7 +284,13 @@ mod tests {
         let sub = r#"{"type":"assistant","sessionId":"sess-t","agentId":"b1","timestamp":"2026-10-31T18:00:06.000Z","message":{"id":"msg_b1"}}"#;
         rows.extend(ingest_transcript(sub.as_bytes(), &keys(), at(NOW)));
         renumber_turns(&mut rows);
-        let order: Vec<_> = rows.iter().map(|r| (r.request_id.as_str(), r.turn_index)).collect();
-        assert_eq!(order, [("msg_t1", 0), ("msg_b1", 1), ("msg_s1", 2), ("msg_t2", 3)]);
+        let order: Vec<_> = rows
+            .iter()
+            .map(|r| (r.request_id.as_str(), r.turn_index))
+            .collect();
+        assert_eq!(
+            order,
+            [("msg_t1", 0), ("msg_b1", 1), ("msg_s1", 2), ("msg_t2", 3)]
+        );
     }
 }

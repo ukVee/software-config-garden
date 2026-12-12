@@ -9,8 +9,14 @@ use std::process::{Command, Stdio};
 /// and no signing. A CI runner has no global `user.name` / `user.email`, so a
 /// bare `git commit` fails there ("Author identity unknown") while passing on a
 /// dev machine that has one (review 043 G64-4).
-pub const GIT_TEST_CONFIG: [&str; 6] =
-    ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+pub const GIT_TEST_CONFIG: [&str; 6] = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+];
 
 /// Run `git -C <repo> <args>` with [`GIT_TEST_CONFIG`] and `stdin`, panicking
 /// with git's stderr on a non-zero exit. The global and system git configs are

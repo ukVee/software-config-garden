@@ -10,11 +10,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use softfig_growlightd::{spawn_bus_tailer, BusError, BusSource, Daemon, GrowlightdConfig};
-use softfig_ipc::connect;
-use softfig_ipc::growlightd::{op, Event};
-use softfig_ipc::verbs::ChatMessage;
+use softfig_growlightd::{BusError, BusSource, Daemon, GrowlightdConfig, spawn_bus_tailer};
 use softfig_ipc::Request;
+use softfig_ipc::connect;
+use softfig_ipc::growlightd::{Event, op};
+use softfig_ipc::verbs::ChatMessage;
 
 /// A scripted [`BusSource`] standing in for keeperd's `tail_bus`: returns the
 /// fixed messages numbered above `since`, so the bridge runs with no live keeperd.
@@ -25,7 +25,12 @@ struct FakeSource {
 
 impl BusSource for FakeSource {
     fn messages_since(&self, since: u32) -> Result<Vec<ChatMessage>, BusError> {
-        Ok(self.msgs.iter().filter(|m| m.number > since).cloned().collect())
+        Ok(self
+            .msgs
+            .iter()
+            .filter(|m| m.number > since)
+            .cloned()
+            .collect())
     }
 }
 

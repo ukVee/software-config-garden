@@ -43,7 +43,13 @@ fn init_writes_expected_layout() {
 
     let root = tmp.path().join(".softfig/vault");
     assert!(root.is_dir(), "vault dir missing");
-    for f in ["params.toml", "active.toml", "k.self", "k.recovery", "identity.key"] {
+    for f in [
+        "params.toml",
+        "active.toml",
+        "k.self",
+        "k.recovery",
+        "identity.key",
+    ] {
         assert!(root.join(f).is_file(), "missing {f}");
     }
     assert!(root.join("master/1.key").is_file(), "missing master/1.key");
@@ -84,7 +90,10 @@ fn convergent_encryption_is_deterministic() {
     let plaintext = b"hello, garden";
     let a = session.encrypt_blob(plaintext).expect("encrypt a");
     let b = session.encrypt_blob(plaintext).expect("encrypt b");
-    assert_eq!(a, b, "same plaintext + same M must produce identical blob_file");
+    assert_eq!(
+        a, b,
+        "same plaintext + same M must produce identical blob_file"
+    );
     assert_eq!(blake3::hash(&a), blake3::hash(&b));
 }
 
@@ -103,7 +112,12 @@ fn different_plaintexts_yield_unrelated_ciphertexts() {
 fn encrypt_decrypt_round_trip() {
     let (_tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
-    for pt in [b"".as_slice(), b"x", b"the quick brown fox", &vec![0xAB; 4096]] {
+    for pt in [
+        b"".as_slice(),
+        b"x",
+        b"the quick brown fox",
+        &vec![0xAB; 4096],
+    ] {
         let ct = session.encrypt_blob(pt).expect("encrypt");
         let back = session.decrypt_blob(&ct).expect("decrypt");
         assert_eq!(back, pt);
@@ -147,8 +161,14 @@ fn rotate_key_keeps_old_blobs_readable() {
     let new = session.encrypt_blob(b"after rotation").expect("encrypt");
     assert_eq!(new[0], 2);
 
-    assert_eq!(session.decrypt_blob(&old).expect("decrypt old"), b"before rotation");
-    assert_eq!(session.decrypt_blob(&new).expect("decrypt new"), b"after rotation");
+    assert_eq!(
+        session.decrypt_blob(&old).expect("decrypt old"),
+        b"before rotation"
+    );
+    assert_eq!(
+        session.decrypt_blob(&new).expect("decrypt new"),
+        b"after rotation"
+    );
 
     // After re-unlock, the new active id and both generations persist.
     drop(session);
@@ -171,7 +191,7 @@ fn rotate_key_keeps_old_blobs_readable() {
 /// asserts both layers now reach parity across a rotation.
 #[test]
 fn rotate_key_keeps_layer_b_sealed_secrets_readable() {
-    use softfig_vault::layer_b::{read_master_id, LAYER_B_MARKER};
+    use softfig_vault::layer_b::{LAYER_B_MARKER, read_master_id};
 
     let (_tmp, vault) = fresh_vault();
     let mut session = vault.unlock(PASSPHRASE).expect("unlock");
@@ -187,7 +207,9 @@ fn rotate_key_keeps_layer_b_sealed_secrets_readable() {
     let region_ct = session
         .encrypt_layer_b_region(path, region_id, region_pt)
         .expect("seal region");
-    let layer_a_ct = session.encrypt_blob(b"layer-a survivor").expect("seal layer a");
+    let layer_a_ct = session
+        .encrypt_blob(b"layer-a survivor")
+        .expect("seal layer a");
 
     // Sanity: both Layer B blobs carry the marker and the sealing
     // generation id (1) — the very bytes the read path must honor.
@@ -205,7 +227,9 @@ fn rotate_key_keeps_layer_b_sealed_secrets_readable() {
     // Layer B reveals returned AuthFailed (the bug); Layer A always
     // worked — so passing all three together locks Layer A/B parity.
     assert_eq!(
-        session.decrypt_layer_b(path, &file_ct).expect("reveal file after rotate"),
+        session
+            .decrypt_layer_b(path, &file_ct)
+            .expect("reveal file after rotate"),
         file_pt
     );
     assert_eq!(
@@ -215,7 +239,9 @@ fn rotate_key_keeps_layer_b_sealed_secrets_readable() {
         region_pt
     );
     assert_eq!(
-        session.decrypt_blob(&layer_a_ct).expect("reveal layer a after rotate"),
+        session
+            .decrypt_blob(&layer_a_ct)
+            .expect("reveal layer a after rotate"),
         b"layer-a survivor"
     );
 
@@ -226,7 +252,9 @@ fn rotate_key_keeps_layer_b_sealed_secrets_readable() {
         .expect("seal under gen2");
     assert_eq!(read_master_id(&after_ct).unwrap(), 2);
     assert_eq!(
-        session.decrypt_layer_b(path, &after_ct).expect("reveal gen2 file"),
+        session
+            .decrypt_layer_b(path, &after_ct)
+            .expect("reveal gen2 file"),
         b"sealed after rotate"
     );
 
@@ -236,7 +264,9 @@ fn rotate_key_keeps_layer_b_sealed_secrets_readable() {
     let session = vault.unlock(PASSPHRASE).expect("re-unlock");
     assert_eq!(session.active_master_key_id(), 2);
     assert_eq!(
-        session.decrypt_layer_b(path, &file_ct).expect("reveal file after re-unlock"),
+        session
+            .decrypt_layer_b(path, &file_ct)
+            .expect("reveal file after re-unlock"),
         file_pt
     );
     assert_eq!(
@@ -273,7 +303,9 @@ fn recover_replaces_passphrase_without_disturbing_blobs() {
     );
 
     // Recovery phrase still unlocks too.
-    let _via_recovery = vault.unlock_with_recovery(&recovery).expect("recovery unlock");
+    let _via_recovery = vault
+        .unlock_with_recovery(&recovery)
+        .expect("recovery unlock");
 
     // Verify on-disk: only k.self changed; k.recovery, master, identity untouched.
     let _ = tmp;
@@ -375,8 +407,10 @@ fn init_writes_transport_key() {
 fn transport_pubkey_is_x25519_of_secret() {
     let (_tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
-    let expected =
-        x25519_dalek::x25519(*session.transport_secret(), x25519_dalek::X25519_BASEPOINT_BYTES);
+    let expected = x25519_dalek::x25519(
+        *session.transport_secret(),
+        x25519_dalek::X25519_BASEPOINT_BYTES,
+    );
     assert_eq!(session.transport_pubkey(), expected);
 }
 
@@ -388,8 +422,16 @@ fn transport_key_stable_across_unlock() {
         (s.transport_pubkey(), *s.transport_secret())
     };
     let s2 = vault.unlock(PASSPHRASE).expect("re-unlock");
-    assert_eq!(s2.transport_pubkey(), pubkey, "transport pubkey survives re-unlock");
-    assert_eq!(*s2.transport_secret(), secret, "transport secret survives re-unlock");
+    assert_eq!(
+        s2.transport_pubkey(),
+        pubkey,
+        "transport pubkey survives re-unlock"
+    );
+    assert_eq!(
+        *s2.transport_secret(),
+        secret,
+        "transport secret survives re-unlock"
+    );
 }
 
 #[test]
@@ -398,7 +440,10 @@ fn distinct_vaults_have_distinct_transport_keys() {
     let (_b, vb) = fresh_vault();
     let pa = va.unlock(PASSPHRASE).expect("unlock a").transport_pubkey();
     let pb = vb.unlock(PASSPHRASE).expect("unlock b").transport_pubkey();
-    assert_ne!(pa, pb, "two fresh vaults must mint different transport keys");
+    assert_ne!(
+        pa, pb,
+        "two fresh vaults must mint different transport keys"
+    );
 }
 
 /// Pre-M5a vaults have no `transport.key`; unlock must mint and persist one.
@@ -411,8 +456,13 @@ fn transport_key_auto_generated_on_unlock_when_absent() {
     fs::remove_file(&key_path).expect("remove transport.key");
     assert!(!key_path.exists());
 
-    let session = vault.unlock(PASSPHRASE).expect("unlock without transport key");
-    assert!(key_path.is_file(), "unlock should have minted transport.key");
+    let session = vault
+        .unlock(PASSPHRASE)
+        .expect("unlock without transport key");
+    assert!(
+        key_path.is_file(),
+        "unlock should have minted transport.key"
+    );
     let regenerated = session.transport_pubkey();
     drop(session);
 
@@ -457,7 +507,9 @@ fn relock_mint_redeem_round_trip() {
     let want_identity = session.identity_pubkey().to_bytes();
     let want_master = session.active_master_key_id();
 
-    let (token, blob) = session.mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS).expect("mint");
+    let (token, blob) = session
+        .mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS)
+        .expect("mint");
     drop(session); // the original session is gone, as it would be across a restart
 
     // A brand-new handle on the same on-disk vault (the restarted daemon).
@@ -476,7 +528,9 @@ fn relock_mint_redeem_round_trip() {
 fn relock_token_hex_round_trip_redeems() {
     let (tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
-    let (token, blob) = session.mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS).expect("mint");
+    let (token, blob) = session
+        .mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS)
+        .expect("mint");
     let hex = token.to_hex();
     drop(session);
 
@@ -491,7 +545,9 @@ fn relock_token_hex_round_trip_redeems() {
 fn relock_expired_token_is_refused() {
     let (tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
-    let (token, blob) = session.mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS).expect("mint");
+    let (token, blob) = session
+        .mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS)
+        .expect("mint");
     drop(session);
 
     let past_expiry = NOW + softfig_vault::RELOCK_TTL_SECS + 1;
@@ -506,7 +562,9 @@ fn relock_expired_token_is_refused() {
 fn relock_wrong_token_fails() {
     let (tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
-    let (_token, blob) = session.mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS).expect("mint");
+    let (_token, blob) = session
+        .mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS)
+        .expect("mint");
     drop(session);
 
     let attacker = softfig_vault::RelockToken::generate();
@@ -523,7 +581,9 @@ fn relock_wrong_token_fails() {
 fn relock_extending_expiry_breaks_aad() {
     let (tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
-    let (token, blob) = session.mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS).expect("mint");
+    let (token, blob) = session
+        .mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS)
+        .expect("mint");
     drop(session);
 
     // Forge a blob with a far-future expiry but the original ciphertext.
@@ -543,7 +603,9 @@ fn relock_extending_expiry_breaks_aad() {
 fn relock_blob_does_not_cross_gardens() {
     let (_tmp_a, vault_a) = fresh_vault();
     let session_a = vault_a.unlock(PASSPHRASE).expect("unlock a");
-    let (token, blob) = session_a.mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS).expect("mint");
+    let (token, blob) = session_a
+        .mint_relock(NOW, softfig_vault::RELOCK_TTL_SECS)
+        .expect("mint");
 
     // A second, independent vault (different KEK wrapping → different fp).
     let (tmp_b, _vault_b) = fresh_vault();
@@ -577,9 +639,7 @@ fn shared_key_roundtrips_and_is_sealed_at_rest() {
         .join(format!("{KEY_ID}.key"));
     let on_disk = fs::read(&path).expect("sealed file exists");
     assert_ne!(on_disk.as_slice(), S_KEY.as_slice());
-    assert!(!on_disk
-        .windows(S_KEY.len())
-        .any(|w| w == S_KEY.as_slice()));
+    assert!(!on_disk.windows(S_KEY.len()).any(|w| w == S_KEY.as_slice()));
 }
 
 #[test]
@@ -602,7 +662,10 @@ fn shared_key_rejects_traversal_shaped_ids() {
     let (_tmp, vault) = fresh_vault();
     let session = vault.unlock(PASSPHRASE).expect("unlock");
     for bad in ["", "../evil", "a/b", "a.b", "S-abc def", &"x".repeat(65)] {
-        assert!(session.store_shared_key(bad, &S_KEY).is_err(), "store {bad:?}");
+        assert!(
+            session.store_shared_key(bad, &S_KEY).is_err(),
+            "store {bad:?}"
+        );
         assert!(session.load_shared_key(bad).is_err(), "load {bad:?}");
         assert!(!session.has_shared_key(bad), "has {bad:?}");
     }
@@ -654,7 +717,10 @@ fn torn_shared_key_file_is_recovered_not_wedged() {
     // closed — that is the signal a recovery driver must key off, not presence.)
     fs::create_dir_all(path.parent().unwrap()).expect("mkdir shared-keys");
     fs::write(&path, b"\x01\x02torn").expect("write torn corpse");
-    assert!(session.load_shared_key(KEY_ID).is_err(), "corpse must not load");
+    assert!(
+        session.load_shared_key(KEY_ID).is_err(),
+        "corpse must not load"
+    );
 
     // The correct S re-stores over the corpse — id not wedged — and reads back.
     session
@@ -685,7 +751,10 @@ fn shared_key_store_has_private_modes() {
 fn random_bytes32_returns_distinct_material() {
     // Smoke, not a statistical test: two draws differing proves the surface
     // is wired to a live RNG rather than a constant.
-    assert_ne!(softfig_vault::random_bytes32(), softfig_vault::random_bytes32());
+    assert_ne!(
+        softfig_vault::random_bytes32(),
+        softfig_vault::random_bytes32()
+    );
 }
 
 // --- M5d slice 002: shared-chain blob crypto under S -------------------------
@@ -718,7 +787,8 @@ fn shared_blobs_converge_across_members_with_different_masters() {
         .expect("layer b b");
     assert_eq!(lb_a, lb_b, "shared layer B must be convergent too");
     assert_eq!(
-        b.decrypt_shared_layer_b("proj/secrets.toml", &lb_a).expect("b reads"),
+        b.decrypt_shared_layer_b("proj/secrets.toml", &lb_a)
+            .expect("b reads"),
         pt
     );
 
@@ -736,7 +806,9 @@ fn non_member_cannot_decrypt_shared_blobs() {
     let (_ta, vault_a) = fresh_vault();
     let a = vault_a.unlock(PASSPHRASE).expect("unlock a");
     a.store_shared_key(KEY_ID, &S_KEY).expect("store");
-    let ct = a.encrypt_shared_blob(KEY_ID, b"members only").expect("encrypt");
+    let ct = a
+        .encrypt_shared_blob(KEY_ID, b"members only")
+        .expect("encrypt");
 
     let (_tn, vault_n) = fresh_vault();
     let n = vault_n.unlock(PASSPHRASE).expect("unlock non-member");
@@ -763,7 +835,8 @@ fn shared_region_round_trips_and_needs_s() {
         .encrypt_shared_region(KEY_ID, "proj/notes.md", "alpha", b"region secret")
         .expect("encrypt region");
     assert_eq!(
-        a.decrypt_shared_region("proj/notes.md", "alpha", &ct).expect("round-trip"),
+        a.decrypt_shared_region("proj/notes.md", "alpha", &ct)
+            .expect("round-trip"),
         b"region secret"
     );
 
@@ -922,8 +995,14 @@ fn escrow_carries_every_master_generation_not_just_the_active_one() {
 
     // Historical blobs name the generation that sealed them, so an escrow that
     // dropped generation 1 would restore a vault that cannot read its own past.
-    assert!(bundle.member("master/1.key").is_some(), "gen 1 must survive rotation");
-    assert!(bundle.member("master/2.key").is_some(), "gen 2 must be present");
+    assert!(
+        bundle.member("master/1.key").is_some(),
+        "gen 1 must survive rotation"
+    );
+    assert!(
+        bundle.member("master/2.key").is_some(),
+        "gen 2 must be present"
+    );
 }
 
 #[test]
@@ -972,7 +1051,11 @@ fn escrow_leaks_no_garden_content_and_no_database() {
         b"globs = [\"CANARY-GLOB-STRING\"]",
     )
     .unwrap();
-    fs::write(vault.paths().root.join("notes.txt"), b"CANARY-PLAINTEXT-NOTE").unwrap();
+    fs::write(
+        vault.paths().root.join("notes.txt"),
+        b"CANARY-PLAINTEXT-NOTE",
+    )
+    .unwrap();
     fs::write(
         tmp.path().join(".softfig").join("db.sqlite"),
         b"SQLite format 3 CANARY-DATABASE-BYTES",
@@ -983,7 +1066,11 @@ fn escrow_leaks_no_garden_content_and_no_database() {
     escrow::export(vault.paths(), None, &dest, false).expect("export");
     let raw = fs::read_to_string(&dest).unwrap();
 
-    for canary in ["CANARY-GLOB-STRING", "CANARY-PLAINTEXT-NOTE", "CANARY-DATABASE-BYTES"] {
+    for canary in [
+        "CANARY-GLOB-STRING",
+        "CANARY-PLAINTEXT-NOTE",
+        "CANARY-DATABASE-BYTES",
+    ] {
         assert!(!raw.contains(canary), "{canary} leaked into the bundle");
     }
     let bundle = escrow::parse(&raw).unwrap();
@@ -1030,7 +1117,10 @@ fn vault_snapshot(root: &Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> 
             } else {
                 let meta = fs::metadata(&path).expect("metadata");
                 out.push((
-                    path.strip_prefix(base).unwrap().to_string_lossy().into_owned(),
+                    path.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
                     fs::read(&path).expect("read"),
                     meta.modified().expect("mtime"),
                 ));
@@ -1121,7 +1211,11 @@ fn verifying_leaves_every_byte_of_the_live_vault_alone() {
     // Even the failure path must not touch it.
     let _ = escrow::prove_openable(&bundle, WRONG_PASSPHRASE);
 
-    assert_eq!(before, vault_snapshot(&vault.paths().root), "verify mutated the vault");
+    assert_eq!(
+        before,
+        vault_snapshot(&vault.paths().root),
+        "verify mutated the vault"
+    );
     assert!(
         !vault.paths().escrow_record().exists(),
         "a record is written by an explicit, separate call — never by verifying"
@@ -1147,7 +1241,9 @@ fn a_bundle_exported_before_a_rotation_still_verifies_and_repairs_nothing() {
 
     // And the live vault is untouched — no "helpful" sync back to generation 1.
     assert_eq!(
-        softfig_vault::storage::load_active(vault.paths()).unwrap().master_key_id,
+        softfig_vault::storage::load_active(vault.paths())
+            .unwrap()
+            .master_key_id,
         2
     );
     assert!(vault.paths().master(2).exists());
@@ -1156,7 +1252,11 @@ fn a_bundle_exported_before_a_rotation_still_verifies_and_repairs_nothing() {
     let current = export_and_parse(&vault, &tmp.path().join("escrow2.toml"));
     let proof = escrow::prove_openable(&current, PASSPHRASE).expect("opens");
     assert_eq!(proof.active_master_key_id, 2);
-    assert_eq!(proof.generations_proved, vec![1, 2], "history must stay readable");
+    assert_eq!(
+        proof.generations_proved,
+        vec![1, 2],
+        "history must stay readable"
+    );
 }
 
 #[test]
@@ -1175,7 +1275,10 @@ fn a_member_that_belongs_to_another_vault_is_not_a_wrong_passphrase() {
         .find(|m| m.name == "master/1.key")
         .unwrap();
     *slot = swapped;
-    assert!(escrow::check_integrity(&bundle).is_intact(), "the swap is hash-consistent");
+    assert!(
+        escrow::check_integrity(&bundle).is_intact(),
+        "the swap is hash-consistent"
+    );
 
     match escrow::prove_openable(&bundle, PASSPHRASE) {
         Err(VaultError::EscrowMalformed(msg)) => {
@@ -1213,7 +1316,10 @@ fn the_verification_record_survives_a_round_trip_and_stays_out_of_the_bundle() {
     let latest = log.latest().expect("one row");
     assert_eq!(latest.verified_at, 1_700_000_000);
     assert_eq!(latest.outcome, escrow::OUTCOME_OPENABLE);
-    assert_eq!(latest.self_blake3, b3(&fs::read(vault.paths().kek_self()).unwrap()));
+    assert_eq!(
+        latest.self_blake3,
+        b3(&fs::read(vault.paths().kek_self()).unwrap())
+    );
     assert!(
         log.verified(&escrow::bundle_blake3(&raw)).is_some(),
         "the row is keyed by the bundle's own hash"
@@ -1221,14 +1327,22 @@ fn the_verification_record_survives_a_round_trip_and_stays_out_of_the_bundle() {
     // It records hashes, never contents: no member's bytes appear in the file.
     let record_raw = fs::read_to_string(vault.paths().escrow_record()).unwrap();
     for m in &bundle.members {
-        assert!(!record_raw.contains(&m.data), "member {} leaked into the record", m.name);
+        assert!(
+            !record_raw.contains(&m.data),
+            "member {} leaked into the record",
+            m.name
+        );
     }
 
     // And recording must not change what the vault exports — otherwise
     // verifying a copy would invalidate every copy.
     let after = tmp.path().join("escrow-after.toml");
     escrow::export(vault.paths(), Some("garden-abc"), &after, false).expect("re-export");
-    assert_eq!(raw, fs::read(&after).unwrap(), "the record must not enter the bundle");
+    assert_eq!(
+        raw,
+        fs::read(&after).unwrap(),
+        "the record must not enter the bundle"
+    );
 }
 
 #[test]
@@ -1324,7 +1438,9 @@ fn assert_policy_matches_disk(vault: &Vault) {
         "declared policy and the doors on disk disagree"
     );
     assert!(
-        softfig_vault::RecoveryStatus::read(vault.paths()).divergences.is_empty(),
+        softfig_vault::RecoveryStatus::read(vault.paths())
+            .divergences
+            .is_empty(),
         "a successful operation must leave no divergence"
     );
 }
@@ -1357,7 +1473,10 @@ fn add_phrase_creates_a_door_that_actually_opens_and_declares_it() {
     assert_eq!(recovered.active_master_key_id(), 1);
 
     let (policy, on_disk) = wrappings::shape_now(vault.paths());
-    assert!(policy.contains(RecoveryPath::Phrase), "the new door is declared");
+    assert!(
+        policy.contains(RecoveryPath::Phrase),
+        "the new door is declared"
+    );
     assert!(on_disk.phrase, "and it is on disk");
     assert_policy_matches_disk(&vault);
     drop(tmp);
@@ -1463,7 +1582,11 @@ fn drop_removes_a_dead_door_without_ever_asking_it_to_open() {
 
     // This device's actual state: a `k.recovery` whose phrase is lost. Make it
     // genuinely unopenable — no phrase in existence unwraps this.
-    fs::write(vault.paths().kek_recovery(), b"garbage where a wrapping used to be").unwrap();
+    fs::write(
+        vault.paths().kek_recovery(),
+        b"garbage where a wrapping used to be",
+    )
+    .unwrap();
 
     let session = vault.unlock(PASSPHRASE).expect("unlock");
     let plan = wrappings::drop_wrapping(&session, RecoveryPath::Phrase, RecoveryPath::Passphrase)
@@ -1543,7 +1666,10 @@ fn a_door_change_on_an_undeclared_vault_is_refused_without_writing_a_declaration
         }
         other => panic!("expected NoUsableDeclaration, got {other:?}"),
     }
-    assert!(!vault.paths().kek_recovery().exists(), "no door may be minted");
+    assert!(
+        !vault.paths().kek_recovery().exists(),
+        "no door may be minted"
+    );
     assert!(
         !vault.paths().recovery_policy().exists(),
         "nothing may write a declaration on the user's behalf"
@@ -1573,7 +1699,10 @@ fn a_door_change_refuses_to_overwrite_an_unreadable_declaration() {
         }
         other => panic!("expected NoUsableDeclaration, got {other:?}"),
     }
-    assert!(vault.paths().kek_recovery().exists(), "the door must not move");
+    assert!(
+        vault.paths().kek_recovery().exists(),
+        "the door must not move"
+    );
     assert_eq!(
         fs::read(vault.paths().recovery_policy()).unwrap(),
         broken,
@@ -1585,7 +1714,10 @@ fn a_door_change_refuses_to_overwrite_an_unreadable_declaration() {
 #[test]
 fn the_round_trip_makes_passphrase_only_a_reversible_choice() {
     let (tmp, vault) = passphrase_only_vault();
-    assert_eq!(wrappings::shape_now(vault.paths()).0.to_string(), "passphrase-only");
+    assert_eq!(
+        wrappings::shape_now(vault.paths()).0.to_string(),
+        "passphrase-only"
+    );
 
     let session = vault.unlock(PASSPHRASE).expect("unlock");
     let phrase = wrappings::add_phrase(&session).expect("add");
@@ -1594,14 +1726,19 @@ fn the_round_trip_makes_passphrase_only_a_reversible_choice() {
         wrappings::shape_now(vault.paths()).0.to_string(),
         "passphrase+phrase"
     );
-    vault.unlock_with_recovery(&phrase).expect("the new door opens");
+    vault
+        .unlock_with_recovery(&phrase)
+        .expect("the new door opens");
 
     // The escrow record still proves the *passphrase* door, which is what
     // licenses taking the phrase door back off.
     let session = vault.unlock(PASSPHRASE).expect("unlock");
     wrappings::drop_wrapping(&session, RecoveryPath::Phrase, RecoveryPath::Passphrase)
         .expect("and back off again");
-    assert_eq!(wrappings::shape_now(vault.paths()).0.to_string(), "passphrase-only");
+    assert_eq!(
+        wrappings::shape_now(vault.paths()).0.to_string(),
+        "passphrase-only"
+    );
     assert_policy_matches_disk(&vault);
     drop(tmp);
 }
@@ -1623,7 +1760,11 @@ fn plan_drop_names_what_goes_and_what_stays_without_touching_anything() {
     assert_eq!(plan.remaining, vec![RecoveryPath::Passphrase]);
     assert_eq!(plan.certified_by.bundle_blake3, record.bundle_blake3);
 
-    assert_eq!(before, vault_snapshot(&vault.paths().root), "planning is read-only");
+    assert_eq!(
+        before,
+        vault_snapshot(&vault.paths().root),
+        "planning is read-only"
+    );
     let _ = Wrappings::read(vault.paths());
 }
 
@@ -1661,7 +1802,9 @@ fn rewrapping_under_heavier_parameters_still_opens_with_the_same_passphrase() {
     let (_tmp, vault) = fresh_vault();
     rewrap_to(&vault, heavier(), None);
 
-    vault.unlock(PASSPHRASE).expect("the same passphrase opens it");
+    vault
+        .unlock(PASSPHRASE)
+        .expect("the same passphrase opens it");
     assert!(matches!(
         vault.unlock(WRONG_PASSPHRASE),
         Err(VaultError::AuthFailed)
@@ -1690,8 +1833,15 @@ fn a_door_added_after_a_rewrap_inherits_the_current_heavier_costs() {
 
     let bytes = fs::read(vault.paths().kek_recovery()).unwrap();
     let read = softfig_vault::kek::wrapping_params(&bytes, &fast_params().argon2);
-    assert!(read.embedded, "a new door is written in the self-describing format");
-    assert_eq!(read.params, heavier(), "the new door inherits the current strength");
+    assert!(
+        read.embedded,
+        "a new door is written in the self-describing format"
+    );
+    assert_eq!(
+        read.params,
+        heavier(),
+        "the new door inherits the current strength"
+    );
 
     // And the door really opens under those costs.
     vault
@@ -1706,7 +1856,9 @@ fn rewrapping_with_a_new_passphrase_opens_with_the_new_one_and_not_the_old() {
     let (_tmp, vault) = fresh_vault();
     rewrap_to(&vault, heavier(), Some(NEW_PASSPHRASE));
 
-    vault.unlock(NEW_PASSPHRASE).expect("the new passphrase opens it");
+    vault
+        .unlock(NEW_PASSPHRASE)
+        .expect("the new passphrase opens it");
     assert!(
         matches!(vault.unlock(PASSPHRASE), Err(VaultError::AuthFailed)),
         "the old passphrase must stop working"
@@ -1730,7 +1882,10 @@ fn a_rewrap_leaves_every_key_and_the_active_pointer_byte_identical() {
         "k.recovery",
         "recovery.toml",
     ];
-    let before: Vec<Vec<u8>> = watched.iter().map(|f| fs::read(root.join(f)).unwrap()).collect();
+    let before: Vec<Vec<u8>> = watched
+        .iter()
+        .map(|f| fs::read(root.join(f)).unwrap())
+        .collect();
 
     rewrap_to(&vault, heavier(), Some(NEW_PASSPHRASE));
 
@@ -1847,7 +2002,9 @@ fn the_wrapping_is_never_published_unless_it_has_been_opened() {
         Err(VaultError::AuthFailed)
     ));
     assert_eq!(fs::read(vault.paths().kek_self()).unwrap(), before);
-    vault.unlock(PASSPHRASE).expect("untouched and still opening");
+    vault
+        .unlock(PASSPHRASE)
+        .expect("untouched and still opening");
 }
 
 #[test]

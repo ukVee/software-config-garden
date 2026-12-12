@@ -25,20 +25,20 @@ pub mod tree;
 pub mod walk;
 
 pub use chain::{Chain, ChainId, ChainKind, ChainRegistry, DEVICE_CHAIN_ID};
-pub use shared_config::{
-    validate_share_add, LocalToggles, ShareValidationError, SharedSubtreeEntry,
-    SharedSubtreesConfig, INFRA_NAMES, LOCAL_TOGGLES_FILE, MACHINE_DIRS, RESERVED_TOP_DIRS,
-    SHARED_SUBTREES_FILE,
-};
-pub use commit::{verify_commit, CanonicalCommit};
+pub use commit::{CanonicalCommit, verify_commit};
 pub use error::{CoreError, Result};
-pub use fsck::{run as fsck, run_chain as fsck_chain, FsckReport};
+pub use fsck::{FsckReport, run as fsck, run_chain as fsck_chain};
 pub use gc::{
-    gc, live_blobs, reachable_extend, reachable_from, reachable_from_tree, GcReport, Reachable,
+    GcReport, Reachable, gc, live_blobs, reachable_extend, reachable_from, reachable_from_tree,
 };
-pub use ignore::{is_ignored, Ignore, IGNORE_FILE, IGNORED_TOP_LEVEL};
+pub use ignore::{IGNORE_FILE, IGNORED_TOP_LEVEL, Ignore, is_ignored};
 pub use intent::{Intent, KNOWN_INTENTS};
-pub use log::{collect as log_collect, LogIter};
-pub use repo::{CommitOutcome, Repo, SameTreePolicy, TipChangedCallback, TIP_REF};
-pub use tree::{canonical_tree_bytes, BlobEncryptor, Blueprint, LayerAEncryptor};
-pub use walk::{walk, walk_filtered, TreeNode, WalkSnapshot};
+pub use log::{LogIter, collect as log_collect};
+pub use repo::{CommitOutcome, Repo, SameTreePolicy, TIP_REF, TipChangedCallback};
+pub use shared_config::{
+    INFRA_NAMES, LOCAL_TOGGLES_FILE, LocalToggles, MACHINE_DIRS, RESERVED_TOP_DIRS,
+    SHARED_SUBTREES_FILE, ShareValidationError, SharedSubtreeEntry, SharedSubtreesConfig,
+    validate_share_add,
+};
+pub use tree::{BlobEncryptor, Blueprint, LayerAEncryptor, canonical_tree_bytes};
+pub use walk::{TreeNode, WalkSnapshot, walk, walk_filtered};

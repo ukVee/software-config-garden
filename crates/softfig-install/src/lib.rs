@@ -76,5 +76,5 @@ pub mod swap;
 pub mod unit;
 
 pub use source::Source;
-pub use stage::{stage_and_swap, StageOutcome};
-pub use swap::{swap_binaries, Result, SwapError};
+pub use stage::{StageOutcome, stage_and_swap};
+pub use swap::{Result, SwapError, swap_binaries};

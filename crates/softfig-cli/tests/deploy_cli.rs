@@ -22,9 +22,9 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use serde_json::json;
-use softfig_ipc::{connect, verbs::op, Request, Response};
+use softfig_ipc::{Request, Response, connect, verbs::op};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
-use softfig_vault::{params::VaultParams, Vault};
+use softfig_vault::{Vault, params::VaultParams};
 use softfig_vcs::Repo;
 
 const PASS: &str = "pw-test-12345";
@@ -89,7 +89,10 @@ impl Fixture {
             let handle = Daemon::new(config).start().expect("keeperd boots");
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while !socket.exists() {
-                assert!(std::time::Instant::now() < deadline, "socket never appeared");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "socket never appeared"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
             if unlock {
@@ -186,7 +189,10 @@ fn a_sealed_source_deploys_plaintext_never_the_redacted_projection() {
 fn dry_run_prints_the_plan_and_touches_nothing() {
     let fx = Fixture::start("dry", true, true);
     let out = ok(&fx.deploy(&["--dry-run"]));
-    assert!(out.contains("symlink") && out.contains("sealed-test"), "plan: {out}");
+    assert!(
+        out.contains("symlink") && out.contains("sealed-test"),
+        "plan: {out}"
+    );
     assert!(out.contains("dry run"), "dry-run notice: {out}");
     assert!(!fx.target().exists() && fs::symlink_metadata(fx.target()).is_err());
 }
@@ -212,7 +218,10 @@ fn no_daemon_is_a_clear_error_not_a_direct_read_of_the_mount() {
     let fx = Fixture::start("absent", false, false);
     let err = refused(&fx.deploy(&[]));
     assert!(err.contains("daemon"), "error names the daemon: {err}");
-    assert!(fs::symlink_metadata(fx.target()).is_err(), "nothing deployed");
+    assert!(
+        fs::symlink_metadata(fx.target()).is_err(),
+        "nothing deployed"
+    );
 }
 
 #[test]
@@ -220,7 +229,10 @@ fn a_locked_daemon_asks_for_an_unlock() {
     let fx = Fixture::start("locked", true, false);
     let err = refused(&fx.deploy(&[]));
     assert!(err.contains("unlock"), "error says to unlock: {err}");
-    assert!(fs::symlink_metadata(fx.target()).is_err(), "nothing deployed");
+    assert!(
+        fs::symlink_metadata(fx.target()).is_err(),
+        "nothing deployed"
+    );
 }
 
 /// Review 061 F15: `--socket` reaches a daemon the default lookup cannot. The
@@ -233,8 +245,14 @@ fn socket_flag_reaches_a_daemon_outside_the_runtime_dir() {
     fs::create_dir_all(&empty).unwrap();
 
     let err = refused(&fx.deploy_in(&empty, &[]));
-    assert!(err.contains("daemon not running"), "no socket in the default dir: {err}");
-    assert!(fs::symlink_metadata(fx.target()).is_err(), "nothing deployed");
+    assert!(
+        err.contains("daemon not running"),
+        "no socket in the default dir: {err}"
+    );
+    assert!(
+        fs::symlink_metadata(fx.target()).is_err(),
+        "nothing deployed"
+    );
 
     let socket = fx.socket();
     let socket = socket.to_str().unwrap();
@@ -251,7 +269,10 @@ fn socket_flag_does_not_fall_back_to_the_default_socket() {
     let missing = fx.root.join("elsewhere/none.sock");
     let err = refused(&fx.deploy(&["--socket", missing.to_str().unwrap()]));
     assert!(err.contains("daemon not running"), "{err}");
-    assert!(fs::symlink_metadata(fx.target()).is_err(), "nothing deployed");
+    assert!(
+        fs::symlink_metadata(fx.target()).is_err(),
+        "nothing deployed"
+    );
 }
 
 /// The flags this branch removed are refused by the parser, not ignored.
@@ -261,7 +282,13 @@ fn the_retired_source_flags_are_refused() {
     for flag in ["--garden-root", "--cache-root"] {
         let out = fx.deploy(&[flag, "/nonexistent"]);
         let err = refused(&out);
-        assert!(err.contains(flag) && err.contains("unexpected"), "{flag}: {err}");
-        assert!(fs::symlink_metadata(fx.target()).is_err(), "{flag}: nothing deployed");
+        assert!(
+            err.contains(flag) && err.contains("unexpected"),
+            "{flag}: {err}"
+        );
+        assert!(
+            fs::symlink_metadata(fx.target()).is_err(),
+            "{flag}: nothing deployed"
+        );
     }
 }

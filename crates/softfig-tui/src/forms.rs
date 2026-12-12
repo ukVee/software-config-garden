@@ -6,9 +6,9 @@
 //! authority — a value that slips through still gets a typed `ErrorKind`
 //! back. Pure logic; unit-tested without a terminal.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use softfig_client_core::forms::{
-    validate_date, validate_glob, validate_project_name, validate_slug, ActionKind,
+    ActionKind, validate_date, validate_glob, validate_project_name, validate_slug,
 };
 use softfig_protocol_keeperd::op;
 
@@ -91,10 +91,7 @@ impl ActionForm {
                 Field::line("path (under snapshots/)", false),
                 Field::body("content"),
             ],
-            ActionKind::ReplaceFile => vec![
-                Field::line("path", false),
-                Field::body("content"),
-            ],
+            ActionKind::ReplaceFile => vec![Field::line("path", false), Field::body("content")],
             ActionKind::VaultSeal => vec![Field::line("glob pattern (e.g. secrets/**)", false)],
             ActionKind::VaultUnseal => vec![Field::line("glob pattern to remove", false)],
         };
@@ -231,7 +228,10 @@ impl ActionForm {
                     return Err("path must be under snapshots/".into());
                 }
                 let content = self.val(1);
-                Ok((op::REFRESH_SNAPSHOT, json!({ "path": path, "content": content })))
+                Ok((
+                    op::REFRESH_SNAPSHOT,
+                    json!({ "path": path, "content": content }),
+                ))
             }
             ActionKind::ReplaceFile => {
                 let path = self.val(0);
@@ -240,7 +240,10 @@ impl ActionForm {
                     return Err("path must not be empty".into());
                 }
                 let content = self.val(1);
-                Ok((op::REPLACE_FILE, json!({ "path": path, "content": content })))
+                Ok((
+                    op::REPLACE_FILE,
+                    json!({ "path": path, "content": content }),
+                ))
             }
             ActionKind::VaultSeal => {
                 let pattern = self.val(0);

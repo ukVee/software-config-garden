@@ -61,7 +61,7 @@ pub fn check_insert(
                 "model_not_allowed: {} has no slice list in the v2 queue, so a new slice there \
                  has nothing to declare a subset of ({RULE})",
                 args.milestone
-            ))
+            ));
         }
         None => return Ok(()),
     };
@@ -87,13 +87,15 @@ pub fn check_update(
     let assignment = held_entry(member, assignment, "slice_update")?;
     within_entry(member, assignment, "slice_update", &args.milestone)?;
     if let Unit::Slice { milestone, slice } = &assignment.unit
-        && *milestone == args.milestone && *slice == args.id {
-            return Err(format!(
-                "member_not_allowed: slice {} in {milestone} is the slice member {member} is \
+        && *milestone == args.milestone
+        && *slice == args.id
+    {
+        return Err(format!(
+            "member_not_allowed: slice {} in {milestone} is the slice member {member} is \
                  working, and a member may not move its own active slice ({RULE})",
-                args.id
-            ));
-        }
+            args.id
+        ));
+    }
     Ok(())
 }
 
@@ -136,7 +138,7 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    use softfig_ipc::model_choice::{parse_declaration, Declaration, ModelChoice, ModelList};
+    use softfig_ipc::model_choice::{Declaration, ModelChoice, ModelList, parse_declaration};
     use softfig_ipc::queue_v2::SliceStatus;
     use softfig_ipc::verbs::QueueMoveSpec;
 
@@ -161,14 +163,27 @@ mod tests {
 
     fn on_slice(milestone: &str, slice: &str) -> V2Assignment {
         let entry = milestone.split('/').next().unwrap();
-        let unit = Unit::Slice { milestone: milestone.into(), slice: slice.into() };
-        assignment(if milestone.contains('/') { milestone } else { entry }, unit)
+        let unit = Unit::Slice {
+            milestone: milestone.into(),
+            slice: slice.into(),
+        };
+        assignment(
+            if milestone.contains('/') {
+                milestone
+            } else {
+                entry
+            },
+            unit,
+        )
     }
 
     /// `m` inherits `claude, flash`; its sub `m/s` resolves the same; `bare`
     /// declares nothing.
     fn snapshot() -> V2Snapshot {
-        let tree = |models: Option<ModelList>| TreeView { items: vec![], models };
+        let tree = |models: Option<ModelList>| TreeView {
+            items: vec![],
+            models,
+        };
         let mut trees = BTreeMap::new();
         trees.insert("m".to_string(), tree(Some(list("claude, flash"))));
         trees.insert("m/s".to_string(), tree(Some(list("claude, flash"))));
@@ -201,7 +216,10 @@ mod tests {
         SliceUpdateArgs {
             milestone: milestone.into(),
             id: id.into(),
-            move_spec: Some(QueueMoveSpec { to: "front".into(), ref_id: None }),
+            move_spec: Some(QueueMoveSpec {
+                to: "front".into(),
+                ref_id: None,
+            }),
             status: None,
             dry_run: false,
         }
@@ -216,12 +234,35 @@ mod tests {
     fn an_insert_reaches_only_the_members_own_entry_tree() {
         let a = on_slice("m/s", "002");
         let snap = snapshot();
-        assert_eq!(check_insert("c", Some(&a), &snap, &insert("m", "work")), Ok(()), "the entry");
-        assert_eq!(check_insert("c", Some(&a), &snap, &insert("m/s", "work")), Ok(()), "its sub");
-        assert_eq!(check_insert("c", Some(&a), &snap, &insert("m/t", "work")), Ok(()), "a sibling sub");
-        assert_eq!(code(check_insert("c", Some(&a), &snap, &insert("bare", "work"))), "member_not_allowed");
-        assert_eq!(code(check_insert("c", Some(&a), &snap, &insert("mx", "work"))), "member_not_allowed", "a prefix is not a tree");
-        assert_eq!(code(check_insert("c", None, &snap, &insert("m", "work"))), "member_not_allowed", "no entry held");
+        assert_eq!(
+            check_insert("c", Some(&a), &snap, &insert("m", "work")),
+            Ok(()),
+            "the entry"
+        );
+        assert_eq!(
+            check_insert("c", Some(&a), &snap, &insert("m/s", "work")),
+            Ok(()),
+            "its sub"
+        );
+        assert_eq!(
+            check_insert("c", Some(&a), &snap, &insert("m/t", "work")),
+            Ok(()),
+            "a sibling sub"
+        );
+        assert_eq!(
+            code(check_insert("c", Some(&a), &snap, &insert("bare", "work"))),
+            "member_not_allowed"
+        );
+        assert_eq!(
+            code(check_insert("c", Some(&a), &snap, &insert("mx", "work"))),
+            "member_not_allowed",
+            "a prefix is not a tree"
+        );
+        assert_eq!(
+            code(check_insert("c", None, &snap, &insert("m", "work"))),
+            "member_not_allowed",
+            "no entry held"
+        );
     }
 
     /// The subset matrix: an allowed subset, `auto`, and nothing declared pass;
@@ -233,39 +274,101 @@ mod tests {
         let m = on_slice("m", "001");
         let ok = |body: &str| check_insert("c", Some(&m), &snap, &insert("m", body));
         assert_eq!(ok("> Model: flash\n\nwork"), Ok(()), "a subset");
-        assert_eq!(ok("> Model: claude, flash\n\nwork"), Ok(()), "the whole list");
+        assert_eq!(
+            ok("> Model: claude, flash\n\nwork"),
+            Ok(()),
+            "the whole list"
+        );
         assert_eq!(ok("> Model: auto\n\nwork"), Ok(()), "auto declares nothing");
         assert_eq!(ok("work, no model"), Ok(()));
-        assert_eq!(code(ok("> Model: reasoning\n\nwork")), "model_not_allowed", "outside the list");
-        assert_eq!(code(ok("> Model: claude, flash, reasoning\n")), "model_not_allowed", "a superset");
-        assert_eq!(code(ok("> Model: ???\n")), "model_not_allowed", "unparsable");
+        assert_eq!(
+            code(ok("> Model: reasoning\n\nwork")),
+            "model_not_allowed",
+            "outside the list"
+        );
+        assert_eq!(
+            code(ok("> Model: claude, flash, reasoning\n")),
+            "model_not_allowed",
+            "a superset"
+        );
+        assert_eq!(
+            code(ok("> Model: ???\n")),
+            "model_not_allowed",
+            "unparsable"
+        );
 
-        let bare = assignment("bare", Unit::Slice { milestone: "bare".into(), slice: "001".into() });
-        let msg = check_insert("c", Some(&bare), &snap, &insert("bare", "> Model: flash\n")).unwrap_err();
-        assert!(msg.starts_with("model_not_allowed:") && msg.contains("may declare none"), "{msg}");
-        assert_eq!(check_insert("c", Some(&bare), &snap, &insert("bare", "work")), Ok(()));
+        let bare = assignment(
+            "bare",
+            Unit::Slice {
+                milestone: "bare".into(),
+                slice: "001".into(),
+            },
+        );
+        let msg =
+            check_insert("c", Some(&bare), &snap, &insert("bare", "> Model: flash\n")).unwrap_err();
+        assert!(
+            msg.starts_with("model_not_allowed:") && msg.contains("may declare none"),
+            "{msg}"
+        );
+        assert_eq!(
+            check_insert("c", Some(&bare), &snap, &insert("bare", "work")),
+            Ok(())
+        );
 
         let unknown = check_insert("c", Some(&m), &snap, &insert("m/new", "> Model: flash\n"));
-        assert_eq!(code(unknown), "model_not_allowed", "no tree, nothing to take a subset of");
-        assert_eq!(check_insert("c", Some(&m), &snap, &insert("m/new", "work")), Ok(()), "keeperd decides");
+        assert_eq!(
+            code(unknown),
+            "model_not_allowed",
+            "no tree, nothing to take a subset of"
+        );
+        assert_eq!(
+            check_insert("c", Some(&m), &snap, &insert("m/new", "work")),
+            Ok(()),
+            "keeperd decides"
+        );
     }
 
     #[test]
     fn an_update_is_a_move_within_the_entry_never_of_the_members_own_slice() {
         let a = on_slice("m", "002");
         assert_eq!(check_update("c", Some(&a), &update("m", "003")), Ok(()));
-        assert_eq!(check_update("c", Some(&a), &update("m/s", "002")), Ok(()), "same id, other tree");
+        assert_eq!(
+            check_update("c", Some(&a), &update("m/s", "002")),
+            Ok(()),
+            "same id, other tree"
+        );
         let own = check_update("c", Some(&a), &update("m", "002")).unwrap_err();
-        assert!(own.starts_with("member_not_allowed:") && own.contains("own active slice"), "{own}");
-        assert_eq!(code(check_update("c", Some(&a), &update("other", "001"))), "member_not_allowed");
-        assert_eq!(code(check_update("c", None, &update("m", "003"))), "member_not_allowed");
+        assert!(
+            own.starts_with("member_not_allowed:") && own.contains("own active slice"),
+            "{own}"
+        );
+        assert_eq!(
+            code(check_update("c", Some(&a), &update("other", "001"))),
+            "member_not_allowed"
+        );
+        assert_eq!(
+            code(check_update("c", None, &update("m", "003"))),
+            "member_not_allowed"
+        );
 
         let mut status = update("m", "003");
         status.status = Some(SliceStatus::Done);
         let msg = check_update("c", Some(&a), &status).unwrap_err();
-        assert!(msg.starts_with("member_not_allowed:") && msg.contains("only `move`"), "{msg}");
+        assert!(
+            msg.starts_with("member_not_allowed:") && msg.contains("only `move`"),
+            "{msg}"
+        );
 
-        let close_out = assignment("m", Unit::CloseOut { milestone: "m".into() });
-        assert_eq!(check_update("c", Some(&close_out), &update("m", "002")), Ok(()), "no active slice");
+        let close_out = assignment(
+            "m",
+            Unit::CloseOut {
+                milestone: "m".into(),
+            },
+        );
+        assert_eq!(
+            check_update("c", Some(&close_out), &update("m", "002")),
+            Ok(()),
+            "no active slice"
+        );
     }
 }

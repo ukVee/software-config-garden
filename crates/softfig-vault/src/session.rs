@@ -189,9 +189,10 @@ impl VaultSession {
             }
         })?;
         let plain = zeroize::Zeroizing::new(blob::decrypt_blob(&self.masters, &sealed)?);
-        let s: [u8; 32] = plain.as_slice().try_into().map_err(|_| {
-            crate::error::VaultError::Malformed("shared key blob is not 32 bytes")
-        })?;
+        let s: [u8; 32] = plain
+            .as_slice()
+            .try_into()
+            .map_err(|_| crate::error::VaultError::Malformed("shared key blob is not 32 bytes"))?;
         Ok(zeroize::Zeroizing::new(s))
     }
 
@@ -278,12 +279,7 @@ impl VaultSession {
     }
 
     /// M5d slice 002 — decrypt an inline shared region.
-    pub fn decrypt_shared_region(
-        &self,
-        path: &str,
-        id: &str,
-        blob_file: &[u8],
-    ) -> Result<Vec<u8>> {
+    pub fn decrypt_shared_region(&self, path: &str, id: &str, blob_file: &[u8]) -> Result<Vec<u8>> {
         let key_id = crate::shared::read_key_id(blob_file)?;
         let s = self.load_shared_key(&key_id)?;
         crate::shared::decrypt_region(&s, path, id, blob_file)
@@ -299,12 +295,8 @@ impl VaultSession {
         use crate::storage;
         let params = storage::load_params(&self.paths)?;
         let wrapped = std::fs::read(self.paths.kek_self())?;
-        let _kek = unwrap_kek_under_passphrase(
-            passphrase,
-            &wrapped,
-            &params.argon2,
-            aad::KEK_SELF,
-        )?;
+        let _kek =
+            unwrap_kek_under_passphrase(passphrase, &wrapped, &params.argon2, aad::KEK_SELF)?;
         Ok(())
     }
 

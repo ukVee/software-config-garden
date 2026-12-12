@@ -37,11 +37,13 @@ use crate::admission::BudgetUsage;
 use crate::agent_harness::{StreamError, sum_rate_windows};
 use crate::claude_backend::ClaudeBackend;
 use crate::control::AgentChild;
-use crate::drive_loop::{AgentHealthSource, AgentStderrSource, AgentStreamErrSource, BudgetSampleSource, RateMeter};
-use crate::usage::WindowResets;
+use crate::drive_loop::{
+    AgentHealthSource, AgentStderrSource, AgentStreamErrSource, BudgetSampleSource, RateMeter,
+};
 use crate::opencode_backend::{AgentSpend, OpencodeBackend};
 use crate::preapproval::AgentPaths;
 use crate::supervisor::{AgentBackend, AgentHealth, AgentSpec, SpawnError, SpawnKind};
+use crate::usage::WindowResets;
 
 /// One member's live backend. The runtime counterpart of the configured
 /// [`MemberBackend`](crate::fleet::MemberBackend): that one says what the operator
@@ -271,7 +273,8 @@ impl BackendRouter {
     /// matches the pick (slice 003 finish-check 5). An unrouted agent is `None`
     /// for the same fail-closed reason the other read seams here answer `None`.
     pub fn active_profile(&self, agent: &str) -> Option<String> {
-        self.backend_for(agent).and_then(|b| b.active_profile(agent))
+        self.backend_for(agent)
+            .and_then(|b| b.active_profile(agent))
     }
 }
 
@@ -373,17 +376,27 @@ mod tests {
     #[test]
     fn an_unrouted_agent_fails_closed_on_every_seam() {
         let router = Arc::new(BackendRouter::new());
-        let spec = AgentSpec::new("ghost", "/cfg/agents/ghost/loop.json", "/cfg/agents/ghost/mcp.json");
+        let spec = AgentSpec::new(
+            "ghost",
+            "/cfg/agents/ghost/loop.json",
+            "/cfg/agents/ghost/mcp.json",
+        );
 
         // A spawn is refused rather than sent to "some" backend: the wrong one would
         // burn the wrong pool, the exact failure the config layer's unknown-backend
         // refusal exists to prevent. The message names the agent so the operator can
         // find it.
-        let err = router.spawn(&spec).expect_err("an unrouted agent must not spawn");
+        let err = router
+            .spawn(&spec)
+            .expect_err("an unrouted agent must not spawn");
         let SpawnKind::Failed(err) = err else {
             panic!("an unrouted agent must fail (not hold): {err:?}");
         };
-        assert!(err.0.contains("ghost"), "the error names the agent: {}", err.0);
+        assert!(
+            err.0.contains("ghost"),
+            "the error names the agent: {}",
+            err.0
+        );
 
         // And every read seam answers "nothing observed" — never another member's
         // reading, which would misreport a live agent's health or fold a stranger's
@@ -392,7 +405,10 @@ mod tests {
         assert!(AgentStderrSource::stderr_tail(&router, "ghost").is_empty());
         assert_eq!(AgentStreamErrSource::stream_error(&router, "ghost"), None);
         assert_eq!(BudgetSampleSource::budget(&router, "ghost"), None);
-        assert_eq!(BudgetSampleSource::rate_limit_reopen(&router, "ghost"), None);
+        assert_eq!(
+            BudgetSampleSource::rate_limit_reopen(&router, "ghost"),
+            None
+        );
         assert_eq!(
             BudgetSampleSource::budget_resets(&router, "ghost"),
             WindowResets::UNKNOWN,
@@ -408,7 +424,10 @@ mod tests {
         // the status surface from drawing a dollar figure it cannot justify.
         assert_eq!(router.spend("ghost"), None);
         assert_eq!(
-            router.command_argv("ghost", &crate::preapproval::agent_paths(Path::new("/cfg/agents"), "ghost")),
+            router.command_argv(
+                "ghost",
+                &crate::preapproval::agent_paths(Path::new("/cfg/agents"), "ghost")
+            ),
             None,
         );
     }

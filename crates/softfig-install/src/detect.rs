@@ -80,7 +80,9 @@ pub fn parse_os_release(text: &str) -> OsRelease {
 
 /// Strip one layer of surrounding double quotes, if present.
 fn unquote(v: &str) -> &str {
-    v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(v)
+    v.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(v)
 }
 
 /// Classify a parsed release into one of the four target distros. A
@@ -178,9 +180,8 @@ impl Supervisor {
 /// Is `name` on `PATH`? Factored here so the supervisor check, the `claude`
 /// MCP-registration check and the `fusermount3` check all read the same way.
 pub fn which(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
 /// Is the installed set at `prefix` owned by the distro's package manager?
@@ -271,9 +272,11 @@ mod tests {
         assert_eq!(distro_from(&manjaro), Distro::Arch);
         let endeavour = parse_os_release("ID=endeavouros\nNAME=EndeavourOS\nID_LIKE=\"arch\"\n");
         assert_eq!(distro_from(&endeavour), Distro::Arch);
-        let mint = parse_os_release("ID=linuxmint\nNAME=\"Linux Mint\"\nID_LIKE=\"ubuntu debian\"\n");
+        let mint =
+            parse_os_release("ID=linuxmint\nNAME=\"Linux Mint\"\nID_LIKE=\"ubuntu debian\"\n");
         assert_eq!(distro_from(&mint), Distro::Ubuntu);
-        let alma = parse_os_release("ID=almalinux\nNAME=AlmaLinux\nID_LIKE=\"rhel centos fedora\"\n");
+        let alma =
+            parse_os_release("ID=almalinux\nNAME=AlmaLinux\nID_LIKE=\"rhel centos fedora\"\n");
         assert_eq!(distro_from(&alma), Distro::Fedora);
     }
 
@@ -306,9 +309,18 @@ mod tests {
 
     #[test]
     fn fuse_command_is_per_distro() {
-        assert_eq!(Distro::Arch.fuse_package_command(), Some("sudo pacman -S fuse3"));
-        assert_eq!(Distro::Ubuntu.fuse_package_command(), Some("sudo apt-get install -y fuse3"));
-        assert_eq!(Distro::Fedora.fuse_package_command(), Some("sudo dnf install -y fuse3"));
+        assert_eq!(
+            Distro::Arch.fuse_package_command(),
+            Some("sudo pacman -S fuse3")
+        );
+        assert_eq!(
+            Distro::Ubuntu.fuse_package_command(),
+            Some("sudo apt-get install -y fuse3")
+        );
+        assert_eq!(
+            Distro::Fedora.fuse_package_command(),
+            Some("sudo dnf install -y fuse3")
+        );
         assert_eq!(Distro::Unknown.fuse_package_command(), None);
     }
 
@@ -337,10 +349,16 @@ mod tests {
 
         // pacman exits 0 ⇒ the file is package-owned.
         let owned = write_fake_pacman(dir.path(), 0);
-        assert!(package_owned_with(owned.to_string_lossy().as_ref(), &prefix));
+        assert!(package_owned_with(
+            owned.to_string_lossy().as_ref(),
+            &prefix
+        ));
         // pacman exits 1 ⇒ not owned.
         let not_owned = write_fake_pacman(dir.path(), 1);
-        assert!(!package_owned_with(not_owned.to_string_lossy().as_ref(), &prefix));
+        assert!(!package_owned_with(
+            not_owned.to_string_lossy().as_ref(),
+            &prefix
+        ));
     }
 
     #[test]
@@ -361,7 +379,10 @@ mod tests {
         std::fs::create_dir_all(&prefix).unwrap();
         write_member(&prefix, "softfig");
         // A program name that is certainly not on PATH.
-        assert!(!package_owned_with("softfig-no-such-pacman-anywhere", &prefix));
+        assert!(!package_owned_with(
+            "softfig-no-such-pacman-anywhere",
+            &prefix
+        ));
     }
 
     #[test]
@@ -371,7 +392,10 @@ mod tests {
         std::fs::create_dir_all(&prefix).unwrap();
         // Nothing to own, even though pacman would claim it.
         let owned = write_fake_pacman(dir.path(), 0);
-        assert!(!package_owned_with(owned.to_string_lossy().as_ref(), &prefix));
+        assert!(!package_owned_with(
+            owned.to_string_lossy().as_ref(),
+            &prefix
+        ));
     }
 
     #[test]
@@ -382,6 +406,9 @@ mod tests {
         // `softfig` and `softfig-keeperd` are absent; `softfig-mcp` exists.
         write_member(&prefix, "softfig-mcp");
         let owned = write_fake_pacman(dir.path(), 0);
-        assert!(package_owned_with(owned.to_string_lossy().as_ref(), &prefix));
+        assert!(package_owned_with(
+            owned.to_string_lossy().as_ref(),
+            &prefix
+        ));
     }
 }

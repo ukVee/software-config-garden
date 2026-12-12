@@ -41,10 +41,10 @@
 use std::path::{Path, PathBuf};
 
 use softfig_ipc::fleet_marker;
-use softfig_ipc::item_repo::{item_repo_path, probe, RepoState};
+use softfig_ipc::item_repo::{RepoState, item_repo_path, probe};
 use softfig_ipc::model_choice::unique_numbered;
-use softfig_ipc::verbs::{op, ListTreeArgs, ListTreeReply, ReadFileArgs, ReadFileReply};
-use softfig_ipc::{call_reconnecting, ErrorKind, Request, Response, RetryPolicy};
+use softfig_ipc::verbs::{ListTreeArgs, ListTreeReply, ReadFileArgs, ReadFileReply, op};
+use softfig_ipc::{ErrorKind, Request, Response, RetryPolicy, call_reconnecting};
 
 use crate::drive_loop::{QueueSource, RepoProbe};
 use crate::scheduler::{ClaimHold, PartView, QueueView, Snapshot};
@@ -55,7 +55,7 @@ use crate::v2_repo::local_repo;
 /// (the one definition lives in [`softfig_ipc::backlog_doc`]).
 pub use softfig_ipc::backlog_doc::BACKLOG_DOC;
 use softfig_ipc::backlog_doc::{
-    is_task_id, item_rows, region_body, registry_rows, MILESTONES_DIR, TASKS_DIR,
+    MILESTONES_DIR, TASKS_DIR, is_task_id, item_rows, region_body, registry_rows,
 };
 
 /// The scheduler name of the implicit default queue. Matches keeperd's
@@ -78,7 +78,10 @@ pub const DEFAULT_QUEUE_NAME: &str = softfig_ipc::backlog_doc::DEFAULT_QUEUE;
 pub fn parse_snapshot(doc: &str) -> Snapshot {
     let mut queues = Vec::new();
     // Default queue first — the deterministic head of the fallback order.
-    queues.push(QueueView::new(DEFAULT_QUEUE_NAME, region_parts(doc, "queue")));
+    queues.push(QueueView::new(
+        DEFAULT_QUEUE_NAME,
+        region_parts(doc, "queue"),
+    ));
     // Named queues, in the registry's row order (what keeperd renders).
     for name in registry_names(doc) {
         let tag = format!("queue:{name}");
@@ -102,15 +105,20 @@ fn region_parts(doc: &str, tag: &str) -> Vec<PartView> {
 /// separator skipped; the `#` order cell is discarded, the scheduler relies on
 /// row order). The status string is classified through [`PartView::new`].
 fn parse_item_rows(body: &str) -> Vec<PartView> {
-    item_rows(body).into_iter().map(|(id, status)| PartView::new(id, &status)).collect()
+    item_rows(body)
+        .into_iter()
+        .map(|(id, status)| PartView::new(id, &status))
+        .collect()
 }
 
 /// Parse the queue registry region's queue names, in row order — the order the
 /// scheduler walks the named queues in.
 fn registry_names(doc: &str) -> Vec<String> {
-    registry_rows(doc).into_iter().map(|(name, _)| name).collect()
+    registry_rows(doc)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
-
 
 // ---------------------------------------------------------------------------
 // The live source: read the backlog doc from keeperd, then parse it.
@@ -197,9 +205,15 @@ impl KeeperdItemDocReader {
             Ok(Response::Ok { data, .. }) => serde_json::from_value(data)
                 .map(Some)
                 .map_err(|e| format!("decode {verb} reply: {e}")),
-            Ok(Response::Err { kind: ErrorKind::NotFound, .. }) => Ok(None),
+            Ok(Response::Err {
+                kind: ErrorKind::NotFound,
+                ..
+            }) => Ok(None),
             Ok(Response::Err { kind, error, .. }) => Err(format!("keeperd {kind:?}: {error}")),
-            Err(e) => Err(format!("keeperd unreachable at {}: {e}", self.keeperd_socket.display())),
+            Err(e) => Err(format!(
+                "keeperd unreachable at {}: {e}",
+                self.keeperd_socket.display()
+            )),
         }
     }
 
@@ -209,7 +223,8 @@ impl KeeperdItemDocReader {
     /// (`ClaimHold::Unreadable`) and the repo probe gives no signal; reading
     /// it as "no `> Fleet:` line" would free the item.
     fn read(&self, path: String) -> Result<Option<String>, String> {
-        let reply: Option<ReadFileReply> = self.call(op::READ_FILE, ReadFileArgs { path: path.clone() })?;
+        let reply: Option<ReadFileReply> =
+            self.call(op::READ_FILE, ReadFileArgs { path: path.clone() })?;
         match reply {
             Some(r) if r.sealed => Err(format!("{path}: the doc is whole-file sealed")),
             Some(r) => match softfig_ipc::item_meta::unreadable_metadata(&r.content) {
@@ -226,9 +241,17 @@ impl ItemDocReader for KeeperdItemDocReader {
         if !is_task_id(id) {
             return self.read(format!("{MILESTONES_DIR}/{id}/CLAUDE.md"));
         }
-        let listing: Option<ListTreeReply> =
-            self.call(op::LIST_TREE, ListTreeArgs { path: Some(TASKS_DIR.to_string()) })?;
-        let entries: Vec<_> = listing.into_iter().flat_map(|l| l.entries).filter(|e| !e.is_dir).collect();
+        let listing: Option<ListTreeReply> = self.call(
+            op::LIST_TREE,
+            ListTreeArgs {
+                path: Some(TASKS_DIR.to_string()),
+            },
+        )?;
+        let entries: Vec<_> = listing
+            .into_iter()
+            .flat_map(|l| l.entries)
+            .filter(|e| !e.is_dir)
+            .collect();
         // Review 042 G74-2: a second `<id>-*.md` beside the real doc is a shadow
         // — taking the first would let it drop a `> Fleet: no` hold or name
         // another worktree. Two docs for one id fail closed: the caller holds the
@@ -258,7 +281,9 @@ impl KeeperdQueueSource {
     /// the [`crate::bus::KeeperdBusSource`] tailer reads).
     pub fn new(keeperd_socket: PathBuf) -> Self {
         Self {
-            reader: Box::new(KeeperdBacklogReader { keeperd_socket: keeperd_socket.clone() }),
+            reader: Box::new(KeeperdBacklogReader {
+                keeperd_socket: keeperd_socket.clone(),
+            }),
             docs: Box::new(KeeperdItemDocReader { keeperd_socket }),
         }
     }
@@ -284,7 +309,9 @@ impl QueueSource for KeeperdQueueSource {
     /// doc has no marker.
     fn claim_hold(&self, _queue: &str, part: &str) -> Option<ClaimHold> {
         match self.docs.read_item_doc(part) {
-            Ok(doc) => doc.as_deref().and_then(|d| doc_hold(d, crate::agent_harness::unix_now())),
+            Ok(doc) => doc
+                .as_deref()
+                .and_then(|d| doc_hold(d, crate::agent_harness::unix_now())),
             Err(e) => Some(ClaimHold::Unreadable(e)),
         }
     }
@@ -362,7 +389,9 @@ impl KeeperdRepoProbe {
     /// the daemon's `$HOME`.
     pub fn new(keeperd_socket: PathBuf) -> Self {
         Self {
-            backlog: Box::new(KeeperdBacklogReader { keeperd_socket: keeperd_socket.clone() }),
+            backlog: Box::new(KeeperdBacklogReader {
+                keeperd_socket: keeperd_socket.clone(),
+            }),
             docs: Box::new(KeeperdItemDocReader { keeperd_socket }),
             home: std::env::var_os("HOME").map(PathBuf::from),
             user: std::env::var("USER").ok(),
@@ -435,7 +464,8 @@ mod tests {
     }
 
     fn item_table(rows: &[(&str, &str)]) -> String {
-        let mut s = String::from("| # | id | type | title | status |\n|---|----|------|-------|--------|");
+        let mut s =
+            String::from("| # | id | type | title | status |\n|---|----|------|-------|--------|");
         for (i, (id, status)) in rows.iter().enumerate() {
             s.push_str(&format!("\n| {} | {id} | task | T | {status} |", i + 1));
         }
@@ -443,7 +473,10 @@ mod tests {
     }
 
     fn ids_and_status(view: &QueueView) -> Vec<(String, PartStatus)> {
-        view.parts.iter().map(|p| (p.id.clone(), p.status)).collect()
+        view.parts
+            .iter()
+            .map(|p| (p.id.clone(), p.status))
+            .collect()
     }
 
     #[test]
@@ -531,12 +564,21 @@ mod tests {
         );
         let snap = parse_snapshot(&doc);
         assert_eq!(
-            snap.queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(),
+            snap.queues
+                .iter()
+                .map(|q| q.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["default", "beta", "alpha"],
             "default first, then named queues in registry row order",
         );
-        assert_eq!(ids_and_status(snap.queue("beta").unwrap()), vec![("b1".into(), PartStatus::Active)]);
-        assert_eq!(ids_and_status(snap.queue("alpha").unwrap()), vec![("a1".into(), PartStatus::Queued)]);
+        assert_eq!(
+            ids_and_status(snap.queue("beta").unwrap()),
+            vec![("b1".into(), PartStatus::Active)]
+        );
+        assert_eq!(
+            ids_and_status(snap.queue("alpha").unwrap()),
+            vec![("a1".into(), PartStatus::Queued)]
+        );
     }
 
     #[test]
@@ -549,8 +591,17 @@ mod tests {
             region("queue", &item_table(&[("d1", "queued")])),
         );
         let snap = parse_snapshot(&doc);
-        assert_eq!(snap.queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), vec!["default", "alpha"]);
-        assert!(snap.queue("alpha").unwrap().parts.is_empty(), "absent item region -> empty work-stream, idles");
+        assert_eq!(
+            snap.queues
+                .iter()
+                .map(|q| q.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["default", "alpha"]
+        );
+        assert!(
+            snap.queue("alpha").unwrap().parts.is_empty(),
+            "absent item region -> empty work-stream, idles"
+        );
     }
 
     #[test]
@@ -569,7 +620,10 @@ mod tests {
                     | 1 | good | task | T | queued |\nstray prose\n| only | three | cells |";
         let doc = region("queue", body);
         let snap = parse_snapshot(&doc);
-        assert_eq!(ids_and_status(&snap.queues[0]), vec![("good".into(), PartStatus::Queued)]);
+        assert_eq!(
+            ids_and_status(&snap.queues[0]),
+            vec![("good".into(), PartStatus::Queued)]
+        );
     }
 
     #[test]
@@ -578,7 +632,10 @@ mod tests {
         let body = "| # | id | type | title | status |\n|---|----|------|-------|--------|\n\
                     | 1 | x | task | a\\|b path | active |";
         let snap = parse_snapshot(&region("queue", body));
-        assert_eq!(ids_and_status(&snap.queues[0]), vec![("x".into(), PartStatus::Active)]);
+        assert_eq!(
+            ids_and_status(&snap.queues[0]),
+            vec![("x".into(), PartStatus::Active)]
+        );
     }
 
     // ---- The live source over a faked reader (no keeperd socket) -----------
@@ -620,7 +677,10 @@ mod tests {
     }
 
     fn source(reader: Box<dyn BacklogReader>) -> KeeperdQueueSource {
-        KeeperdQueueSource { reader, docs: Box::new(FixtureDocs(Ok(None))) }
+        KeeperdQueueSource {
+            reader,
+            docs: Box::new(FixtureDocs(Ok(None))),
+        }
     }
 
     /// Every item doc read answers the same scripted result.
@@ -633,7 +693,10 @@ mod tests {
     }
 
     fn with_docs(docs: Result<Option<String>, String>) -> KeeperdQueueSource {
-        KeeperdQueueSource { reader: Box::new(ErrReader), docs: Box::new(FixtureDocs(docs)) }
+        KeeperdQueueSource {
+            reader: Box::new(ErrReader),
+            docs: Box::new(FixtureDocs(docs)),
+        }
     }
 
     #[test]
@@ -642,8 +705,14 @@ mod tests {
         let at = softfig_ipc::fleet::parse_not_before("2026-10-31 02:00 -04:00").unwrap();
         assert!(!doc_timed_due(doc, at - 1));
         assert!(doc_timed_due(doc, at));
-        assert!(!doc_timed_due("# no line\n", at), "no line is not a timed item");
-        assert!(!doc_timed_due("> Not before: soon\n", at), "an unparseable time never opens");
+        assert!(
+            !doc_timed_due("# no line\n", at),
+            "no line is not a timed item"
+        );
+        assert!(
+            !doc_timed_due("> Not before: soon\n", at),
+            "an unparseable time never opens"
+        );
         assert!(
             !doc_timed_due("> Fleet: no\n> Not before: 2020-01-01 00:00 Z\n", at),
             "the exception lifts no `> Fleet:` hold",
@@ -653,11 +722,18 @@ mod tests {
     #[test]
     fn claim_hold_reads_the_marker_from_the_item_doc() {
         let marked = with_docs(Ok(Some("# x\n> Fleet: no\n".into())));
-        assert_eq!(marked.claim_hold("default", "x"), Some(ClaimHold::HumanOnly("no".into())));
+        assert_eq!(
+            marked.claim_hold("default", "x"),
+            Some(ClaimHold::HumanOnly("no".into()))
+        );
         let unmarked = with_docs(Ok(Some("# x\n> Model: claude\n".into())));
         assert_eq!(unmarked.claim_hold("default", "x"), None);
         let no_doc = with_docs(Ok(None));
-        assert_eq!(no_doc.claim_hold("default", "x"), None, "no doc, no marker: as before");
+        assert_eq!(
+            no_doc.claim_hold("default", "x"),
+            None,
+            "no doc, no marker: as before"
+        );
     }
 
     #[test]
@@ -678,10 +754,16 @@ mod tests {
     #[test]
     fn a_bad_start_time_holds_and_the_fleet_marker_wins() {
         let typo = doc_hold("> Not before: tomorrow 2am\n", 0);
-        assert!(matches!(typo, Some(ClaimHold::BadStartTime(_))), "fail-closed: {typo:?}");
+        assert!(
+            matches!(typo, Some(ClaimHold::BadStartTime(_))),
+            "fail-closed: {typo:?}"
+        );
         // No offset is a parse error too, never a guess at local time.
         let no_offset = doc_hold("> Not before: 2026-10-31 02:00\n", i64::MAX);
-        assert!(matches!(no_offset, Some(ClaimHold::BadStartTime(_))), "{no_offset:?}");
+        assert!(
+            matches!(no_offset, Some(ClaimHold::BadStartTime(_))),
+            "{no_offset:?}"
+        );
         // `> Fleet: no` holds whatever the time says.
         assert_eq!(
             doc_hold("> Fleet: no\n> Not before: 2000-01-01 00:00Z\n", i64::MAX),
@@ -694,7 +776,9 @@ mod tests {
         let src = with_docs(Err("keeperd Locked: vault is locked".into()));
         assert_eq!(
             src.claim_hold("default", "x"),
-            Some(ClaimHold::Unreadable("keeperd Locked: vault is locked".into())),
+            Some(ClaimHold::Unreadable(
+                "keeperd Locked: vault is locked".into()
+            )),
         );
     }
 
@@ -740,16 +824,27 @@ mod tests {
             region("queues", registry),
             region("queue", &item_table(&[("d1", "queued")])),
         );
-        assert_eq!(registry_repo(&doc, "psy").as_deref(), Some("/home/ukv/projects/psy-website"));
+        assert_eq!(
+            registry_repo(&doc, "psy").as_deref(),
+            Some("/home/ukv/projects/psy-website")
+        );
         assert_eq!(
             registry_repo(&doc, "roadeye").as_deref(),
             Some("otg-travel:/srv/roadeye (REMOTE — not on this device)"),
             "raw — resolve_repo is what turns a remote cell into no repo",
         );
-        assert_eq!(registry_repo(&doc, "default"), None, "the default queue has no row");
+        assert_eq!(
+            registry_repo(&doc, "default"),
+            None,
+            "the default queue has no row"
+        );
         assert_eq!(registry_repo(&doc, "nope"), None);
         assert_eq!(registry_repo("# no registry here\n", "psy"), None);
-        assert_eq!(registry_names(&doc), vec!["psy", "roadeye"], "the queue order is unchanged");
+        assert_eq!(
+            registry_names(&doc),
+            vec!["psy", "roadeye"],
+            "the queue order is unchanged"
+        );
     }
 
     /// A backlog reader the probe must not touch.
@@ -799,17 +894,28 @@ mod tests {
         );
 
         // A worktree this machine can't probe is no signal — not a registry guess.
-        let remote = repo_probe(Box::new(UnreadBacklog), Ok(Some("> Worktree: host:/x\n".into())));
+        let remote = repo_probe(
+            Box::new(UnreadBacklog),
+            Ok(Some("> Worktree: host:/x\n".into())),
+        );
         assert_eq!(remote.repo_state("psy", "069"), None);
     }
 
     #[test]
     fn the_registry_repo_is_probed_when_the_doc_names_no_worktree() {
         let repo = git_repo(1);
-        let registry = format!("| queue | repo |\n|---|---|\n| psy | {} |", repo.path().display());
-        let backlog = Box::new(FakeReader { doc: region("queues", &registry) });
+        let registry = format!(
+            "| queue | repo |\n|---|---|\n| psy | {} |",
+            repo.path().display()
+        );
+        let backlog = Box::new(FakeReader {
+            doc: region("queues", &registry),
+        });
         let probe = repo_probe(backlog, Ok(Some("# booking\n> Model: claude\n".into())));
-        assert_eq!(probe.repo_state("psy", "booking").map(|(_, s)| s.dirty), Some(1));
+        assert_eq!(
+            probe.repo_state("psy", "booking").map(|(_, s)| s.dirty),
+            Some(1)
+        );
         // The default queue has no registry row: no repo until its doc names one.
         assert_eq!(probe.repo_state("default", "booking"), None);
     }
@@ -820,10 +926,16 @@ mod tests {
         let locked = repo_probe(Box::new(UnreadBacklog), Err("Locked".into()));
         assert_eq!(locked.repo_state("psy", "x"), None);
         // The backlog failed.
-        assert_eq!(repo_probe(Box::new(ErrReader), Ok(None)).repo_state("psy", "x"), None);
+        assert_eq!(
+            repo_probe(Box::new(ErrReader), Ok(None)).repo_state("psy", "x"),
+            None
+        );
         // The path resolves but is no git repo.
         let not_git = tempfile::tempdir().unwrap();
         let doc = format!("> Worktree: {}\n", not_git.path().display());
-        assert_eq!(repo_probe(Box::new(UnreadBacklog), Ok(Some(doc))).repo_state("psy", "x"), None);
+        assert_eq!(
+            repo_probe(Box::new(UnreadBacklog), Ok(Some(doc))).repo_state("psy", "x"),
+            None
+        );
     }
 }

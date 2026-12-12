@@ -49,10 +49,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # The single pinned toolchain every release build uses. rust-toolchain.toml
-  # carries the same 1.95.0; asserting it here and in each job's version-assert
+  # carries the same 1.100.0; asserting it here and in each job's version-assert
   # step means a drift between this pin and the 1.88 MSRV declared in
   # Cargo.toml / ci.yml cannot go silently unnoticed.
-  RUSTUP_TOOLCHAIN: 1.95.0
+  RUSTUP_TOOLCHAIN: 1.100.0
 
 jobs:
   # --- gate: re-prove green main at the tag commit ---------------------------
@@ -81,7 +81,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Install system deps (protoc + libfuse3)
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Install system deps (protoc + libfuse3)
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libfuse3-dev
@@ -222,7 +222,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Assert the pinned toolchain
@@ -299,7 +299,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Assert the pinned toolchain

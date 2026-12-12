@@ -1,13 +1,13 @@
 //! `log_decision` — write `journal/decisions/decision-<slug>.md` with a
 //! daemon-stamped header, commit `decision_logged`.
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{LogDecisionArgs, LogDecisionReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{LogDecisionArgs, LogDecisionReply};
+use softfig_vcs::Intent;
 
-use super::{commit_now, conventions, WorkTree};
+use super::{WorkTree, commit_now, conventions};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 
 pub fn log_decision(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: LogDecisionArgs = serde_json::from_value(args)
@@ -24,7 +24,10 @@ pub fn log_decision(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     {
         let wt = WorkTree::new(daemon, &inner);
         if wt.exists(&rel) {
-            return Err((ErrorKind::PathAlreadyExists, format!("{rel}: already exists")));
+            return Err((
+                ErrorKind::PathAlreadyExists,
+                format!("{rel}: already exists"),
+            ));
         }
         let title = args.summary.as_deref().unwrap_or(&args.slug);
         let content = conventions::decision_doc(title, &conventions::today_hyphen(), &args.body);

@@ -14,12 +14,12 @@ use std::time::Duration;
 use std::path::Path;
 
 use softfig_ipc::growlightd::{
-    op, AgentSpendSummary, AgentSummary, BatonArgs, BatonReply, FleetStatusReply, ForceStopArgs,
-    InjectMessageArgs, InjectReply, MemberCall, MemberVerbReply, PausedReply, QueuePickArgs,
-    QueuePickAssignment, QueuePickReply, QueuePickSkip, RefusalCode, ReleaseLeaseArgs,
-    RequestLeaseArgs, RequestRestartArgs, ResumeItemArgs, ResumeItemReply, SetPolicyArgs,
-    SetResourcesArgs, SetResourcesReply, StopAfterSliceArgs, StopLevel, StopReply,
-    QueueLiveReply, QueueShowReply, BACKEND_CLAUDE, BACKEND_OPENCODE,
+    AgentSpendSummary, AgentSummary, BACKEND_CLAUDE, BACKEND_OPENCODE, BatonArgs, BatonReply,
+    FleetStatusReply, ForceStopArgs, InjectMessageArgs, InjectReply, MemberCall, MemberVerbReply,
+    PausedReply, QueueLiveReply, QueuePickArgs, QueuePickAssignment, QueuePickReply, QueuePickSkip,
+    QueueShowReply, RefusalCode, ReleaseLeaseArgs, RequestLeaseArgs, RequestRestartArgs,
+    ResumeItemArgs, ResumeItemReply, SetPolicyArgs, SetResourcesArgs, SetResourcesReply,
+    StopAfterSliceArgs, StopLevel, StopReply, op,
 };
 use softfig_ipc::model_choice::{Backend, ModelList};
 use softfig_ipc::verbs::{SliceInsertArgs, SliceUpdateArgs};
@@ -33,9 +33,9 @@ use crate::drive_loop::AgentHealthSource;
 use crate::fleet::{FleetMemberConfig, MemberBackend};
 use crate::member_slices;
 use crate::member_verbs::{self, MemberVerb, Refusal, VerbError};
-use crate::scheduler_v2::{self, Member, ScheduleGate, Unit};
 use crate::opencode_backend::ModelSelection;
 use crate::resume::ResumeOutcome;
+use crate::scheduler_v2::{self, Member, ScheduleGate, Unit};
 use crate::state::State;
 use crate::supervisor::AgentHealth;
 
@@ -127,7 +127,7 @@ fn handle_connection(daemon: Daemon, mut stream: UnixStream) -> Result<()> {
             return write_one_shot(
                 &mut stream,
                 Response::err(ErrorKind::BadArgs, format!("decode: {e}")),
-            )
+            );
         }
     };
 
@@ -177,7 +177,12 @@ fn handle_connection(daemon: Daemon, mut stream: UnixStream) -> Result<()> {
         // refusals ask it. Answered from memory, never from a read.
         op::QUEUE_LIVE => write_one_shot(
             &mut stream,
-            ok_reply(&QueueLiveReply { held: daemon.v2_live() }, "queue_live"),
+            ok_reply(
+                &QueueLiveReply {
+                    held: daemon.v2_live(),
+                },
+                "queue_live",
+            ),
         ),
         // Coordinate family — arbitrated shared-action leases (spec §4c / §14).
         // One-shot; growlightd grants/queues/denies and (for a restart) acts.
@@ -190,7 +195,9 @@ fn handle_connection(daemon: Daemon, mut stream: UnixStream) -> Result<()> {
         | op::GROWLIGHT_COMPLETE_SLICE
         | op::GROWLIGHT_COMPLETE_ENTRY
         | op::GROWLIGHT_BLOCK
-        | op::GROWLIGHT_ADD_SUB_MILESTONE => write_one_shot(&mut stream, member_verb(&daemon, &req)),
+        | op::GROWLIGHT_ADD_SUB_MILESTONE => {
+            write_one_shot(&mut stream, member_verb(&daemon, &req))
+        }
         // A member's §6.8 slice verbs (§6.7), relayed by keeperd — one-shot.
         op::MEMBER_SLICE_INSERT | op::MEMBER_SLICE_UPDATE => {
             write_one_shot(&mut stream, member_slice_verb(&daemon, &req))
@@ -236,7 +243,11 @@ fn stream_subscription(daemon: &Daemon, mut stream: UnixStream) -> Result<()> {
                 let mut bytes = serde_json::to_vec(&event)?;
                 bytes.push(b'\n');
                 // A write error means the client hung up — end the subscription.
-                if stream.write_all(&bytes).and_then(|_| stream.flush()).is_err() {
+                if stream
+                    .write_all(&bytes)
+                    .and_then(|_| stream.flush())
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -265,7 +276,18 @@ fn stream_subscription(daemon: &Daemon, mut stream: UnixStream) -> Result<()> {
 fn status(daemon: &Daemon) -> Response {
     let router = daemon.backend_router();
     // Everything the daemon lock owns, taken in one brief hold.
-    let (state, garden_root, policy, paused, fleet_enabled, queue, members, lifecycles, held, schedule) = {
+    let (
+        state,
+        garden_root,
+        policy,
+        paused,
+        fleet_enabled,
+        queue,
+        members,
+        lifecycles,
+        held,
+        schedule,
+    ) = {
         let inner = daemon.inner.lock().unwrap();
         (
             inner.state.label().to_string(),
@@ -384,9 +406,10 @@ fn health_label(
     lifecycle: Option<&crate::supervisor::MemberLifecycle>,
 ) -> String {
     if let Some(l) = lifecycle
-        && let Some(label) = l.status_label(health) {
-            return label;
-        }
+        && let Some(label) = l.status_label(health)
+    {
+        return label;
+    }
     match health {
         None => "idle".to_string(),
         Some(AgentHealth::Alive { .. }) => "running".to_string(),
@@ -424,12 +447,13 @@ fn baton(req: &Request) -> Response {
     // client only ever sends a roster id; this keeps a malformed request from
     // reading an arbitrary file rather than soft-failing to empty.
     if let Some(id) = args.agent.as_deref()
-        && !is_simple_agent_id(id) {
-            return Response::err(
-                ErrorKind::BadArgs,
-                format!("agent id {id:?} must be a bare name (no path separators)"),
-            );
-        }
+        && !is_simple_agent_id(id)
+    {
+        return Response::err(
+            ErrorKind::BadArgs,
+            format!("agent id {id:?} must be a bare name (no path separators)"),
+        );
+    }
     let dir = crate::fleet::runtime_growlight_dir();
     ok_reply(&read_runtime_baton(&dir, args.agent.as_deref()), "baton")
 }
@@ -655,12 +679,13 @@ fn set_resources(daemon: &Daemon, req: &Request) -> Response {
     // failure must NOT fail the verb — we log it and carry on. A `None` hook (a
     // test, or no keeperd socket) skips the persist entirely.
     if let Some(persister) = daemon.persister.as_ref()
-        && let Err(e) = persister.persist(&new) {
-            eprintln!(
-                "growlightd set_resources: persist to config/growlight.toml failed \
+        && let Err(e) = persister.persist(&new)
+    {
+        eprintln!(
+            "growlightd set_resources: persist to config/growlight.toml failed \
                  (live adjust kept): {e}"
-            );
-        }
+        );
+    }
 
     ok_reply(
         &SetResourcesReply {
@@ -791,7 +816,10 @@ fn request_lease(daemon: &Daemon, req: &Request) -> Response {
     if args.key.is_empty() {
         return Response::err(ErrorKind::BadArgs, "key must be non-empty");
     }
-    ok_reply(&daemon.request_lease(&args.agent, &args.key), "request_lease")
+    ok_reply(
+        &daemon.request_lease(&args.agent, &args.key),
+        "request_lease",
+    )
 }
 
 /// `release_lease`: release a held lease, promoting the head waiter (spec §4c).
@@ -807,7 +835,10 @@ fn release_lease(daemon: &Daemon, req: &Request) -> Response {
     if args.key.is_empty() {
         return Response::err(ErrorKind::BadArgs, "key must be non-empty");
     }
-    ok_reply(&daemon.release_lease(&args.agent, &args.key), "release_lease")
+    ok_reply(
+        &daemon.release_lease(&args.agent, &args.key),
+        "release_lease",
+    )
 }
 
 /// `request_restart`: ask growlightd to restart another agent (spec §4c/§8).
@@ -863,13 +894,15 @@ pub(crate) fn member_verb(daemon: &Daemon, req: &Request) -> Response {
                 message: "there is no queue-v2 list (growlight/backlog/queue.toml), so no \
                           session holds a v2 entry"
                     .into(),
-            })
+            });
         }
         Err(e) => {
             return Response::err(
                 ErrorKind::Io,
-                format!("{name}: the queue-v2 list can't be read, so the call can't be validated: {e}"),
-            )
+                format!(
+                    "{name}: the queue-v2 list can't be read, so the call can't be validated: {e}"
+                ),
+            );
         }
     };
     // §9's `urgent_waiting` is not in this build (it rides the bus overhaul),
@@ -881,7 +914,7 @@ pub(crate) fn member_verb(daemon: &Daemon, req: &Request) -> Response {
         Ok(v) => v,
         Err(VerbError::Refused(r)) => return refused(r),
         Err(VerbError::BadArgs(m)) => {
-            return Response::err(ErrorKind::BadArgs, format!("{name}: {m}"))
+            return Response::err(ErrorKind::BadArgs, format!("{name}: {m}"));
         }
     };
     let unit = member_verbs::unit_label(&v.assignment.unit);
@@ -909,7 +942,10 @@ pub(crate) fn member_verb(daemon: &Daemon, req: &Request) -> Response {
     match crate::member_handoff::execute(&v, &snapshot, &seams) {
         Ok(done) => {
             for w in &done.warnings {
-                eprintln!("growlightd: {name} for {member} on {}: {w}", v.assignment.entry);
+                eprintln!(
+                    "growlightd: {name} for {member} on {}: {w}",
+                    v.assignment.entry
+                );
             }
             let reply = MemberVerbReply::ok(
                 name,
@@ -962,7 +998,7 @@ pub(crate) fn member_slice_verb(daemon: &Daemon, req: &Request) -> Response {
                             "slice_insert: the queue-v2 list can't be read, so the call can't be \
                              validated: {e}"
                         ),
-                    )
+                    );
                 }
             };
             member_slices::check_insert(&member, assignment.as_ref(), &snapshot, args)
@@ -1022,9 +1058,7 @@ pub(crate) fn queue_pick(daemon: &Daemon, req: &Request) -> Response {
     };
     let member = match resolve_pick_member(&members, args.member.as_deref()) {
         Ok(member) => member,
-        Err(message) => {
-            return Response::err(ErrorKind::BadArgs, format!("queue_pick: {message}"))
-        }
+        Err(message) => return Response::err(ErrorKind::BadArgs, format!("queue_pick: {message}")),
     };
     let base = QueuePickReply {
         // §3.4: a garden with no v2 file shows nothing, and does so as a reply —
@@ -1043,7 +1077,7 @@ pub(crate) fn queue_pick(daemon: &Daemon, req: &Request) -> Response {
             return Response::err(
                 ErrorKind::Io,
                 format!("queue_pick: the queue-v2 list can't be read: {e}"),
-            )
+            );
         }
     };
     // The runtime holders and accepted model changes, as of the loop's last tick
@@ -1094,13 +1128,13 @@ fn queue_show(daemon: &Daemon) -> Response {
                     trees: Vec::new(),
                 },
                 "queue_show",
-            )
+            );
         }
         Err(e) => {
             return Response::err(
                 ErrorKind::Io,
                 format!("queue_show: the queue-v2 list can't be read: {e}"),
-            )
+            );
         }
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1234,9 +1268,7 @@ fn ok_reply<T: serde::Serialize>(reply: &T, what: &str) -> Response {
 /// Decode a request's `args` into a typed payload, mapping a decode failure to a
 /// `BadArgs` `Response` the caller returns as-is. (Fully-qualified `Result` — the
 /// crate's `daemon::Result` alias is in scope here.)
-fn parse_args<T: serde::de::DeserializeOwned>(
-    req: &Request,
-) -> std::result::Result<T, Response> {
+fn parse_args<T: serde::de::DeserializeOwned>(req: &Request) -> std::result::Result<T, Response> {
     serde_json::from_value(req.args.clone())
         .map_err(|e| Response::err(ErrorKind::BadArgs, format!("decode args: {e}")))
 }
@@ -1258,7 +1290,10 @@ mod tests {
     }
     impl SpyPersister {
         fn new(fail: bool) -> Arc<Self> {
-            Arc::new(Self { fail, calls: Mutex::new(Vec::new()) })
+            Arc::new(Self {
+                fail,
+                calls: Mutex::new(Vec::new()),
+            })
         }
     }
     impl ResourcePersister for SpyPersister {
@@ -1273,8 +1308,11 @@ mod tests {
     }
 
     fn test_daemon_with(persister: Arc<SpyPersister>) -> Daemon {
-        Daemon::new(GrowlightdConfig::new("/run/g.sock".into(), "/garden".into()))
-            .with_resource_persister(persister)
+        Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            "/garden".into(),
+        ))
+        .with_resource_persister(persister)
     }
 
     /// `queue_show` reads the stack through the daemon's bounded probes: a wedged
@@ -1282,7 +1320,9 @@ mod tests {
     /// the next call the wait.
     #[test]
     fn queue_show_answers_a_wedged_repo_through_the_bounded_probes() {
-        use softfig_ipc::queue_v2::{Entry, EntryKind, EntryStatus, Lane, Project, QueueToml, QUEUE_FILE};
+        use softfig_ipc::queue_v2::{
+            Entry, EntryKind, EntryStatus, Lane, Project, QUEUE_FILE, QueueToml,
+        };
         use std::os::unix::fs::PermissionsExt;
 
         let (garden, repo, bin) = (
@@ -1323,7 +1363,10 @@ mod tests {
         std::fs::write(&git, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let mut daemon = Daemon::new(GrowlightdConfig::new("/run/g.sock".into(), garden.path().into()));
+        let mut daemon = Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            garden.path().into(),
+        ));
         daemon.surface_probes = crate::git_probe::ProbeCache::with(Duration::from_millis(300), git);
         let show = || -> QueueShowReply {
             serde_json::from_value(queue_show(&daemon).into_result().unwrap()).unwrap()
@@ -1336,7 +1379,11 @@ mod tests {
         // The holds come straight from `queue.toml` through `assemble` — no
         // runtime overlay is needed for them to reach the surfaces.
         let e = &reply.entries[0];
-        assert_eq!((e.fleet, e.not_before.as_deref()), (false, Some("2026-11-08 09:00Z")), "{e:?}");
+        assert_eq!(
+            (e.fleet, e.not_before.as_deref()),
+            (false, Some("2026-11-08 09:00Z")),
+            "{e:?}"
+        );
 
         let reply = show();
         let why = reply.projects[0].stack_unknown.clone().unwrap_or_default();
@@ -1350,19 +1397,25 @@ mod tests {
     /// nothing.
     #[test]
     fn a_members_slice_verb_is_checked_then_relayed_to_keeperd_as_a_human_verb() {
-        use crate::member_handoff::{tests::SpyKeeper, HandoffSeams};
+        use crate::member_handoff::{HandoffSeams, tests::SpyKeeper};
         use crate::scheduler_v2::Unit;
         let garden = tempfile::tempdir().unwrap();
         let spy = Arc::new(SpyKeeper::default());
-        let daemon = Daemon::new(GrowlightdConfig::new("/run/g.sock".into(), garden.path().into()))
-            .with_v2_handoff(HandoffSeams {
-                keeper: Box::new(spy.clone()),
-                entries: crate::baton_store::FsEntryBatonStore::new(garden.path().join("e"), "g"),
-            });
+        let daemon = Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            garden.path().into(),
+        ))
+        .with_v2_handoff(HandoffSeams {
+            keeper: Box::new(spy.clone()),
+            entries: crate::baton_store::FsEntryBatonStore::new(garden.path().join("e"), "g"),
+        });
         let assignment = crate::drive_loop::V2Assignment {
             agent: "c".into(),
             entry: "m1".into(),
-            unit: Unit::Slice { milestone: "m1".into(), slice: "001".into() },
+            unit: Unit::Slice {
+                milestone: "m1".into(),
+                slice: "001".into(),
+            },
             resolved_model: softfig_ipc::model_choice::ModelChoice::claude(),
             repo: None,
         };
@@ -1388,22 +1441,48 @@ mod tests {
         let e = refusal(call(None, op::MEMBER_SLICE_INSERT, insert("m1")));
         assert!(e.starts_with("not_a_member:"), "{e}");
         let e = refusal(call(Some("z"), op::MEMBER_SLICE_INSERT, insert("m1")));
-        assert!(e.starts_with("member_not_allowed:") && e.contains("holds no v2 entry"), "{e}");
+        assert!(
+            e.starts_with("member_not_allowed:") && e.contains("holds no v2 entry"),
+            "{e}"
+        );
         let e = refusal(call(Some("c"), op::MEMBER_SLICE_INSERT, insert("m2")));
-        assert!(e.starts_with("member_not_allowed:") && e.contains("outside"), "{e}");
+        assert!(
+            e.starts_with("member_not_allowed:") && e.contains("outside"),
+            "{e}"
+        );
         let e = refusal(call(Some("c"), op::MEMBER_SLICE_UPDATE, mv("001")));
         assert!(e.contains("own active slice"), "{e}");
-        assert!(spy.relayed.lock().unwrap().is_empty(), "a refusal relays nothing");
+        assert!(
+            spy.relayed.lock().unwrap().is_empty(),
+            "a refusal relays nothing"
+        );
 
         for (op_, args, human) in [
-            (op::MEMBER_SLICE_INSERT, insert("m1/sub"), softfig_ipc::op::SLICE_INSERT),
-            (op::MEMBER_SLICE_UPDATE, mv("002"), softfig_ipc::op::SLICE_UPDATE),
+            (
+                op::MEMBER_SLICE_INSERT,
+                insert("m1/sub"),
+                softfig_ipc::op::SLICE_INSERT,
+            ),
+            (
+                op::MEMBER_SLICE_UPDATE,
+                mv("002"),
+                softfig_ipc::op::SLICE_UPDATE,
+            ),
         ] {
             let resp = call(Some("c"), op_, args.clone());
-            assert!(matches!(&resp, Response::Ok { data, .. } if data["relayed"] == human), "{resp:?}");
+            assert!(
+                matches!(&resp, Response::Ok { data, .. } if data["relayed"] == human),
+                "{resp:?}"
+            );
             let relayed = spy.relayed.lock().unwrap().pop().expect("relayed");
-            assert_eq!((relayed.op.as_str(), relayed.member.as_deref()), (human, None));
-            assert_eq!(relayed.args["milestone"], args["milestone"], "the human verb's own args");
+            assert_eq!(
+                (relayed.op.as_str(), relayed.member.as_deref()),
+                (human, None)
+            );
+            assert_eq!(
+                relayed.args["milestone"], args["milestone"],
+                "the human verb's own args"
+            );
         }
     }
 
@@ -1428,9 +1507,7 @@ mod tests {
 
     /// Decode a `status` response's reply payload.
     fn status_reply(daemon: &Daemon) -> FleetStatusReply {
-        let data = status(daemon)
-            .into_result()
-            .expect("status succeeds");
+        let data = status(daemon).into_result().expect("status succeeds");
         serde_json::from_value(data).expect("the reply decodes")
     }
 
@@ -1453,11 +1530,11 @@ mod tests {
 
         // `b` bills some real work; `c` stays untouched, so it is a metered member
         // that has not billed yet (a distinct case from `b` — see below).
-        let router = daemon.backend_router().expect("assembly registered the router");
+        let router = daemon
+            .backend_router()
+            .expect("assembly registered the router");
         match router.backend_for("b").expect("a roster member is routed") {
-            crate::backend_router::BackendHandle::Opencode(b) => {
-                b.accrue_spend_for_test("b", 0.14)
-            }
+            crate::backend_router::BackendHandle::Opencode(b) => b.accrue_spend_for_test("b", 0.14),
             crate::backend_router::BackendHandle::Claude(_) => {
                 unreachable!("b is configured as an opencode member")
             }
@@ -1466,7 +1543,11 @@ mod tests {
         let reply = status_reply(&daemon);
         assert_eq!(reply.agents.len(), 4, "every armed member gets a row");
         assert_eq!(
-            reply.agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            reply
+                .agents
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
             ["a", "b", "c", "d"],
             "rows follow config order, like the roster",
         );
@@ -1494,7 +1575,10 @@ mod tests {
         // Their cost is the shared 5h/7d reserve on the policy line, which is a
         // fleet-level reading; a per-member dollar figure there would be invented.
         for claude_member in [&reply.agents[0], &reply.agents[3]] {
-            assert_eq!(claude_member.backend, softfig_ipc::growlightd::BACKEND_CLAUDE);
+            assert_eq!(
+                claude_member.backend,
+                softfig_ipc::growlightd::BACKEND_CLAUDE
+            );
             assert_eq!(claude_member.model, None);
             assert_eq!(
                 claude_member.spend, None,
@@ -1512,7 +1596,11 @@ mod tests {
             "an un-spawned member is a row, not a running agent",
         );
         assert_eq!(
-            reply.agents.iter().map(|a| a.status.as_str()).collect::<Vec<_>>(),
+            reply
+                .agents
+                .iter()
+                .map(|a| a.status.as_str())
+                .collect::<Vec<_>>(),
             ["idle"; 4],
         );
     }
@@ -1548,7 +1636,10 @@ mod tests {
         daemon.set_fleet_config(config);
         let reply = status_reply(&daemon);
         assert_eq!(reply.queue, "v2");
-        assert!(!reply.fleet_enabled, "the switch reads the same on a disarmed fleet");
+        assert!(
+            !reply.fleet_enabled,
+            "the switch reads the same on a disarmed fleet"
+        );
     }
 
     #[test]
@@ -1556,7 +1647,10 @@ mod tests {
         // Task 068: a hold leaves the item `queued` and pages no one, so `status` is
         // where it shows: whatever the drive loop last recorded, reason included.
         let daemon = test_daemon_with(SpyPersister::new(false));
-        assert!(status_reply(&daemon).held.is_empty(), "nothing held before a tick");
+        assert!(
+            status_reply(&daemon).held.is_empty(),
+            "nothing held before a tick"
+        );
 
         let held = vec![softfig_ipc::growlightd::HeldPartSummary {
             queue: "default".into(),
@@ -1567,7 +1661,10 @@ mod tests {
         assert_eq!(status_reply(&daemon).held, held);
 
         daemon.record_held_parts(Vec::new());
-        assert!(status_reply(&daemon).held.is_empty(), "a freed part leaves the list");
+        assert!(
+            status_reply(&daemon).held.is_empty(),
+            "a freed part leaves the list"
+        );
     }
 
     #[test]
@@ -1576,7 +1673,11 @@ mod tests {
         let daemon = test_daemon_with(SpyPersister::new(false));
         let reply = status_reply(&daemon);
         assert_eq!(reply.schedule, None, "no schedule before a tick");
-        assert_eq!(reply.build_caps.test_threads, Some(2), "the default test-thread cap");
+        assert_eq!(
+            reply.build_caps.test_threads,
+            Some(2),
+            "the default test-thread cap"
+        );
         assert_eq!(reply.build_caps.cpu_quota, None);
 
         let schedule = softfig_ipc::growlightd::ScheduleSummary {
@@ -1592,7 +1693,11 @@ mod tests {
         assert_eq!(status_reply(&daemon).schedule, Some(schedule));
 
         daemon.record_schedule_summary(None);
-        assert_eq!(status_reply(&daemon).schedule, None, "a disabled schedule leaves status");
+        assert_eq!(
+            status_reply(&daemon).schedule,
+            None,
+            "a disabled schedule leaves status"
+        );
     }
 
     #[test]
@@ -1606,8 +1711,14 @@ mod tests {
             health_label(Some(AgentHealth::Alive { last_active: 7 }), None),
             "running"
         );
-        assert_eq!(health_label(Some(AgentHealth::Exited { code: 0 }), None), "exited");
-        assert_eq!(health_label(Some(AgentHealth::Exited { code: 1 }), None), "crashed (1)");
+        assert_eq!(
+            health_label(Some(AgentHealth::Exited { code: 0 }), None),
+            "exited"
+        );
+        assert_eq!(
+            health_label(Some(AgentHealth::Exited { code: 1 }), None),
+            "crashed (1)"
+        );
         // Deliberately absent: "hung". Classifying a stale `last_active` needs the
         // hang window and the current instant, which are the drive loop's — a
         // second, differently-fed judgement here could disagree with the one the
@@ -1671,13 +1782,20 @@ mod tests {
         let daemon = test_daemon_with(Arc::clone(&spy));
         let resp = call_set_resources(
             &daemon,
-            SetResourcesArgs { build_jobs: Some(4), ..Default::default() },
+            SetResourcesArgs {
+                build_jobs: Some(4),
+                ..Default::default()
+            },
         );
         assert!(
             matches!(resp, Response::Ok { .. }),
             "a persist Err is swallowed — the verb still succeeds: {resp:?}",
         );
-        assert_eq!(spy.calls.lock().unwrap().len(), 1, "the persist was attempted once");
+        assert_eq!(
+            spy.calls.lock().unwrap().len(),
+            1,
+            "the persist was attempted once"
+        );
         // The live default still took the change despite the failed persist.
         assert_eq!(daemon.build_caps().cargo_build_jobs, Some(4));
     }
@@ -1690,14 +1808,25 @@ mod tests {
         let daemon = test_daemon_with(Arc::clone(&spy));
         let resp = call_set_resources(
             &daemon,
-            SetResourcesArgs { build_jobs: Some(4), ..Default::default() },
+            SetResourcesArgs {
+                build_jobs: Some(4),
+                ..Default::default()
+            },
         );
         assert!(matches!(resp, Response::Ok { .. }));
         let calls = spy.calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "persist invoked exactly once");
         assert_eq!(calls[0].cargo_build_jobs, Some(4), "the changed knob");
-        assert_eq!(calls[0].memory_high.as_deref(), Some("3G"), "the merged (untouched) default");
-        assert_eq!(calls[0].cpu_weight, Some(50), "the merged (untouched) default");
+        assert_eq!(
+            calls[0].memory_high.as_deref(),
+            Some("3G"),
+            "the merged (untouched) default"
+        );
+        assert_eq!(
+            calls[0].cpu_weight,
+            Some(50),
+            "the merged (untouched) default"
+        );
     }
 
     #[test]
@@ -1707,8 +1836,15 @@ mod tests {
         std::fs::write(tmp.path().join("baton.md"), "# NEXT ACTION\ngo").unwrap();
         let reply = read_runtime_baton(tmp.path(), None);
         assert_eq!(reply.agent, None, "the default read echoes no agent");
-        assert!(reply.path.ends_with("/baton.md"), "resolves the legacy root baton: {}", reply.path);
-        assert!(!reply.path.contains("/agents/"), "the default baton is NOT under agents/");
+        assert!(
+            reply.path.ends_with("/baton.md"),
+            "resolves the legacy root baton: {}",
+            reply.path
+        );
+        assert!(
+            !reply.path.contains("/agents/"),
+            "the default baton is NOT under agents/"
+        );
         assert_eq!(reply.text, "# NEXT ACTION\ngo");
     }
 
@@ -1720,8 +1856,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("baton.md"), "member a baton").unwrap();
         let reply = read_runtime_baton(tmp.path(), Some("a"));
-        assert_eq!(reply.agent.as_deref(), Some("a"), "echoes the requested member");
-        assert!(reply.path.ends_with("/agents/a/baton.md"), "per-member path: {}", reply.path);
+        assert_eq!(
+            reply.agent.as_deref(),
+            Some("a"),
+            "echoes the requested member"
+        );
+        assert!(
+            reply.path.ends_with("/agents/a/baton.md"),
+            "per-member path: {}",
+            reply.path
+        );
         assert_eq!(reply.text, "member a baton");
     }
 
@@ -1731,11 +1875,21 @@ mod tests {
         // an error and never a panic — for both the default and per-member reads.
         let tmp = tempfile::tempdir().unwrap();
         let default = read_runtime_baton(tmp.path(), None);
-        assert!(default.text.is_empty(), "a missing default baton → empty text");
-        assert!(default.path.ends_with("/baton.md"), "the path is still reported: {}", default.path);
+        assert!(
+            default.text.is_empty(),
+            "a missing default baton → empty text"
+        );
+        assert!(
+            default.path.ends_with("/baton.md"),
+            "the path is still reported: {}",
+            default.path
+        );
 
         let member = read_runtime_baton(tmp.path(), Some("ghost"));
-        assert!(member.text.is_empty(), "a missing per-member baton → empty text");
+        assert!(
+            member.text.is_empty(),
+            "a missing per-member baton → empty text"
+        );
         assert_eq!(member.agent.as_deref(), Some("ghost"));
     }
 
@@ -1744,8 +1898,14 @@ mod tests {
         // A malformed agent id (path traversal) is a BadArgs refusal, so the verb
         // can never read an arbitrary file behind an `agent` arg. A clean id
         // (missing baton) still soft-fails to Ok/empty.
-        let bad = Request::new(op::BATON, serde_json::json!({ "agent": "../../etc/passwd" }));
-        assert!(matches!(baton(&bad), Response::Err { .. }), "traversal id refused");
+        let bad = Request::new(
+            op::BATON,
+            serde_json::json!({ "agent": "../../etc/passwd" }),
+        );
+        assert!(
+            matches!(baton(&bad), Response::Err { .. }),
+            "traversal id refused"
+        );
         assert!(!is_simple_agent_id("../x"));
         assert!(!is_simple_agent_id("a/b"));
         assert!(!is_simple_agent_id(".."));
@@ -1759,7 +1919,10 @@ mod tests {
         // build-jobs-only change: ONLY CARGO_BUILD_JOBS is next-spawn — never
         // MemoryHigh/CPUWeight the operator didn't touch (slice 004, the bug was
         // reporting off the always-Some merged caps).
-        let jobs_only = SetResourcesArgs { build_jobs: Some(4), ..Default::default() };
+        let jobs_only = SetResourcesArgs {
+            build_jobs: Some(4),
+            ..Default::default()
+        };
         assert_eq!(
             shape_set_resources_effects(&jobs_only, 2),
             (vec![], vec!["CARGO_BUILD_JOBS".to_string()]),
@@ -1768,7 +1931,10 @@ mod tests {
 
         // memory-only change WITH a scope that took it → applied_live=[MemoryHigh],
         // and crucially next_spawn is empty (no spurious CARGO_BUILD_JOBS).
-        let mem_only = SetResourcesArgs { memory_high: Some("6G".into()), ..Default::default() };
+        let mem_only = SetResourcesArgs {
+            memory_high: Some("6G".into()),
+            ..Default::default()
+        };
         assert_eq!(
             shape_set_resources_effects(&mem_only, 1),
             (vec!["MemoryHigh".to_string()], vec![]),

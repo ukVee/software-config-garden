@@ -23,15 +23,15 @@
 //! the three SOFT knobs — there is no `MemoryMax`/hard-cap key — so a persisted
 //! change can only ever slow a build, never abort it.
 
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{DocumentMut, Item, Table, value};
 
-use softfig_ipc::verbs::{GrowlightSetResourcesArgs, GrowlightSetResourcesReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{GrowlightSetResourcesArgs, GrowlightSetResourcesReply};
 use softfig_vcs::Intent;
 
-use super::super::{commit_now, WorkTree};
+use super::super::{WorkTree, commit_now};
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 use crate::server::err_to_response;
 
 /// The `[build_caps]` table name in `config/growlight.toml`.
@@ -57,8 +57,12 @@ fn config_rel() -> String {
 }
 
 pub fn growlight_set_resources(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: GrowlightSetResourcesArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("growlight_set_resources args: {e}")))?;
+    let args: GrowlightSetResourcesArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("growlight_set_resources args: {e}"),
+        )
+    })?;
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
@@ -146,9 +150,17 @@ fn apply_build_caps(current: &str, caps: &GrowlightSetResourcesArgs) -> Result<S
         table.decor_mut().set_prefix(FRESH_TABLE_PREFIX);
     }
 
-    set_or_remove(table, "cargo_build_jobs", caps.cargo_build_jobs.map(|v| value(v as i64)));
+    set_or_remove(
+        table,
+        "cargo_build_jobs",
+        caps.cargo_build_jobs.map(|v| value(v as i64)),
+    );
     set_or_remove(table, "memory_high", caps.memory_high.clone().map(value));
-    set_or_remove(table, "cpu_weight", caps.cpu_weight.map(|v| value(v as i64)));
+    set_or_remove(
+        table,
+        "cpu_weight",
+        caps.cpu_weight.map(|v| value(v as i64)),
+    );
 
     Ok(doc.to_string())
 }

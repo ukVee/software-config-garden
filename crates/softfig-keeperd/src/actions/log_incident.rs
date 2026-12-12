@@ -1,13 +1,13 @@
 //! `log_incident` — write `journal/incidents/incident-<date>-<slug>.md`
 //! with a daemon-stamped header, commit `incident_logged`.
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{LogIncidentArgs, LogIncidentReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{LogIncidentArgs, LogIncidentReply};
+use softfig_vcs::Intent;
 
-use super::{commit_now, conventions, WorkTree};
+use super::{WorkTree, commit_now, conventions};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 
 pub fn log_incident(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: LogIncidentArgs = serde_json::from_value(args)
@@ -35,7 +35,10 @@ pub fn log_incident(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     {
         let wt = WorkTree::new(daemon, &inner);
         if wt.exists(&rel) {
-            return Err((ErrorKind::PathAlreadyExists, format!("{rel}: already exists")));
+            return Err((
+                ErrorKind::PathAlreadyExists,
+                format!("{rel}: already exists"),
+            ));
         }
         let hyphen = conventions::compact_to_hyphen(&date);
         let content = conventions::incident_doc(&hyphen, &args.summary, &args.body);

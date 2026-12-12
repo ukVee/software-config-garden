@@ -35,19 +35,25 @@ pub enum VaultError {
     #[error("malformed relock blob: {0}")]
     RelockMalformed(&'static str),
 
-    #[error("escrow target {0} already exists and differs from this export (pass --force to replace it)")]
+    #[error(
+        "escrow target {0} already exists and differs from this export (pass --force to replace it)"
+    )]
     EscrowTargetExists(std::path::PathBuf),
 
     #[error("malformed escrow bundle: {0}")]
     EscrowMalformed(String),
 
-    #[error("a '{0}' wrapping of K already exists — remove it explicitly before adding another, so a live door is never silently replaced")]
+    #[error(
+        "a '{0}' wrapping of K already exists — remove it explicitly before adding another, so a live door is never silently replaced"
+    )]
     WrappingExists(crate::recovery_policy::RecoveryPath),
 
     #[error("there is no '{0}' wrapping of K in this vault to remove")]
     WrappingAbsent(crate::recovery_policy::RecoveryPath),
 
-    #[error("refusing to remove '{0}': it is the only remaining way into this vault, and a vault with no way into K is unrecoverable")]
+    #[error(
+        "refusing to remove '{0}': it is the only remaining way into this vault, and a vault with no way into K is unrecoverable"
+    )]
     LastWrapping(crate::recovery_policy::RecoveryPath),
 
     #[error("refusing to remove '{removing}': {reason}")]
@@ -56,7 +62,9 @@ pub enum VaultError {
         reason: String,
     },
 
-    #[error("refusing to remove '{0}': it is the wrapping this session is authenticated through, and nothing verified would remain")]
+    #[error(
+        "refusing to remove '{0}': it is the wrapping this session is authenticated through, and nothing verified would remain"
+    )]
     AuthenticatedWrapping(crate::recovery_policy::RecoveryPath),
 
     #[error("peer wrappings of K are managed by the trust-matrix ledger, not by this verb")]
@@ -68,7 +76,9 @@ pub enum VaultError {
     #[error("invalid Argon2 parameters {0}")]
     InvalidArgon2Params(String),
 
-    #[error("refusing to rewrap under {target}: that is weaker than {what} ({floor}). Rehardening must never be able to quietly weaken a vault; pass --allow-downgrade to say you mean it")]
+    #[error(
+        "refusing to rewrap under {target}: that is weaker than {what} ({floor}). Rehardening must never be able to quietly weaken a vault; pass --allow-downgrade to say you mean it"
+    )]
     WeakerParams {
         target: String,
         floor: String,

@@ -108,10 +108,11 @@ impl BatonSeeder for FsBatonStore {
         // The kept baton's last write is the item's last handoff (task 064
         // review G64-2) — the boot dirty-tree guard compares the tree against it.
         if let Ok(existing) = fs::read_to_string(&path)
-            && parse_baton(&existing).item.as_deref() == Some(part) {
-                let handoff = fs::metadata(&path).and_then(|md| md.modified()).ok();
-                return Ok(SeedOutcome::Kept { handoff });
-            }
+            && parse_baton(&existing).item.as_deref() == Some(part)
+        {
+            let handoff = fs::metadata(&path).and_then(|md| md.modified()).ok();
+            return Ok(SeedOutcome::Kept { handoff });
+        }
         // The agent dir is created by the pre-approval generator on spawn, but the
         // seed is written BEFORE that spawn (so the SessionStart hook finds a
         // baton), so create it here too — idempotent with `generate`'s create.
@@ -130,8 +131,12 @@ impl BatonSeeder for FsBatonStore {
     fn warn_dirty_tree(&self, agent: &str, signal: &str) -> Result<(), String> {
         let path = self.baton_path(agent);
         let existing = fs::read_to_string(&path).unwrap_or_default();
-        fs::write(&path, with_dirty_tree_section(&existing, signal))
-            .map_err(|e| format!("write the dirty-tree warning to baton {}: {e}", path.display()))
+        fs::write(&path, with_dirty_tree_section(&existing, signal)).map_err(|e| {
+            format!(
+                "write the dirty-tree warning to baton {}: {e}",
+                path.display()
+            )
+        })
     }
 }
 
@@ -192,7 +197,9 @@ impl crate::drive_loop::MemberBatonWriter for FsBatonStore {
 
 impl BatonStatusSource for FsBatonStore {
     fn baton_mtime(&self, agent: &str) -> Option<std::time::SystemTime> {
-        fs::metadata(self.baton_path(agent)).and_then(|md| md.modified()).ok()
+        fs::metadata(self.baton_path(agent))
+            .and_then(|md| md.modified())
+            .ok()
     }
 
     fn baton_slice(&self, agent: &str, item: &str) -> Option<String> {
@@ -246,45 +253,49 @@ impl BatonStatusSource for FsBatonStore {
         // deterministically) is task 035; this keeps the fleet self-sustaining until
         // that lands.
         if let Some(legacy_path) = self.legacy_baton_path()
-            && let Ok(legacy_raw) = fs::read_to_string(&legacy_path) {
-                let legacy = parse_baton(&legacy_raw);
-                // Hardening (a): the seed `item:` to cross-check against (absent when
-                // the per-member file is missing/unparseable → the guard is
-                // inapplicable and defers to the agent-stamp + fresher checks).
-                let seed_item = per_member_raw
-                    .as_deref()
-                    .and_then(|raw| parse_baton(raw).item);
-                // Reject only a POSITIVE mismatch (both sides name an item and they
-                // differ); either side silent → match-unknown, defer to the guards
-                // above (see the block comment — task 044).
-                let item_matches = match (seed_item.as_deref(), legacy.item.as_deref()) {
-                    (Some(seed), Some(legacy_item)) => seed == legacy_item,
-                    _ => true,
+            && let Ok(legacy_raw) = fs::read_to_string(&legacy_path)
+        {
+            let legacy = parse_baton(&legacy_raw);
+            // Hardening (a): the seed `item:` to cross-check against (absent when
+            // the per-member file is missing/unparseable → the guard is
+            // inapplicable and defers to the agent-stamp + fresher checks).
+            let seed_item = per_member_raw
+                .as_deref()
+                .and_then(|raw| parse_baton(raw).item);
+            // Reject only a POSITIVE mismatch (both sides name an item and they
+            // differ); either side silent → match-unknown, defer to the guards
+            // above (see the block comment — task 044).
+            let item_matches = match (seed_item.as_deref(), legacy.item.as_deref()) {
+                (Some(seed), Some(legacy_item)) => seed == legacy_item,
+                _ => true,
+            };
+            if frontmatter_agent(&legacy_raw).as_deref() == Some(agent)
+                && legacy.status.is_some()
+                && legacy_is_fresher(&legacy_path, &per_member_path)
+                && item_matches
+            {
+                return BatonRead {
+                    status: legacy.status,
+                    // The NEXT ACTION comes from the SAME (legacy) baton the status
+                    // was read from, so the spin guard compares like with like even
+                    // through the misroute fallback (task 038).
+                    next_action: legacy.next_action,
+                    misroute: Some((
+                        legacy_path.display().to_string(),
+                        per_member_path.display().to_string(),
+                    )),
                 };
-                if frontmatter_agent(&legacy_raw).as_deref() == Some(agent)
-                    && legacy.status.is_some()
-                    && legacy_is_fresher(&legacy_path, &per_member_path)
-                    && item_matches
-                {
-                    return BatonRead {
-                        status: legacy.status,
-                        // The NEXT ACTION comes from the SAME (legacy) baton the status
-                        // was read from, so the spin guard compares like with like even
-                        // through the misroute fallback (task 038).
-                        next_action: legacy.next_action,
-                        misroute: Some((
-                            legacy_path.display().to_string(),
-                            per_member_path.display().to_string(),
-                        )),
-                    };
-                }
             }
+        }
 
         // A missing/unreadable baton is the clean-exit fallback (None → re-roll),
         // identical to the deferred source slice 001 shipped against. Parse ONCE and
         // carry both the status and the NEXT ACTION (the spin-guard progress signal,
         // task 038) off the same read.
-        let view = per_member_raw.as_deref().map(parse_baton).unwrap_or_default();
+        let view = per_member_raw
+            .as_deref()
+            .map(parse_baton)
+            .unwrap_or_default();
         BatonRead {
             status: view.status,
             next_action: view.next_action,
@@ -340,7 +351,13 @@ fn legacy_is_fresher(legacy: &Path, per_member: &Path) -> bool {
 /// baton out from (mission + finish criteria live in the item doc, which the agent
 /// reads — growlightd does not embed them, matching the single-agent reseed where
 /// the agent fills them in on its first iteration).
-fn seed_baton(garden_name: &str, agent: &str, queue: &str, part: &str, baton_path: &Path) -> String {
+fn seed_baton(
+    garden_name: &str,
+    agent: &str,
+    queue: &str,
+    part: &str,
+    baton_path: &Path,
+) -> String {
     // The full status vocabulary, sourced from the single shared list so the seed
     // can never drift from the classifier (cosmetic gap #3). A fleet member may
     // legitimately write any of these.
@@ -472,7 +489,9 @@ impl FsEntryBatonStore {
     /// §6.3 store step is this store's only post-seed writer. `None` when
     /// there is no baton or its metadata is unreadable.
     pub fn mtime(&self, entry_id: &str) -> Option<std::time::SystemTime> {
-        fs::metadata(self.entry_path(entry_id)).and_then(|md| md.modified()).ok()
+        fs::metadata(self.entry_path(entry_id))
+            .and_then(|md| md.modified())
+            .ok()
     }
 
     /// Write an entry's baton — the §6.3 handshake's store step ("growlightd
@@ -615,7 +634,11 @@ mod tests {
 
         // No baton yet → the clean-exit fallback (None → re-roll), exactly like the
         // deferred source slice 001 shipped against.
-        assert_eq!(s.status("builder").status, None, "no baton yet reads as None");
+        assert_eq!(
+            s.status("builder").status,
+            None,
+            "no baton yet reads as None"
+        );
 
         // Seed it: the member boots WITH a baton (no `(no baton yet)`), and the
         // reader reads back the seed's IN_PROGRESS continue status.
@@ -630,10 +653,18 @@ mod tests {
         // runnable NEXT ACTION naming both.
         let raw = fs::read_to_string(s.baton_path("builder")).unwrap();
         let view = parse_baton(&raw);
-        assert_eq!(view.item.as_deref(), Some("001-foo"), "seed names the claimed item");
-        assert!(raw.contains("queue: queue:build"), "seed names the claimed queue");
+        assert_eq!(
+            view.item.as_deref(),
+            Some("001-foo"),
+            "seed names the claimed item"
+        );
         assert!(
-            view.next_action.is_some_and(|na| na.contains("001-foo") && na.contains("queue:build")),
+            raw.contains("queue: queue:build"),
+            "seed names the claimed queue"
+        );
+        assert!(
+            view.next_action
+                .is_some_and(|na| na.contains("001-foo") && na.contains("queue:build")),
             "NEXT ACTION names the assigned item + queue",
         );
     }
@@ -665,7 +696,10 @@ mod tests {
         s.seed("a", "default", "035").expect("seeds");
 
         let abs = s.baton_path("a").to_str().unwrap().to_string();
-        assert!(abs.ends_with("/agents/a/baton.md"), "sanity: per-member baton path");
+        assert!(
+            abs.ends_with("/agents/a/baton.md"),
+            "sanity: per-member baton path"
+        );
 
         let raw = fs::read_to_string(s.baton_path("a")).unwrap();
         assert!(
@@ -705,11 +739,16 @@ mod tests {
                        # NEXT ACTION\nslice B on branch feat/020 — design is locked.\n";
         fs::write(s.baton_path("a1"), curated).unwrap();
 
-        s.seed("a1", "default", "020").expect("same-item re-seed is a keep");
+        s.seed("a1", "default", "020")
+            .expect("same-item re-seed is a keep");
         let kept = fs::read_to_string(s.baton_path("a1")).unwrap();
-        assert_eq!(kept, curated, "a same-item seed preserves the curated baton");
+        assert_eq!(
+            kept, curated,
+            "a same-item seed preserves the curated baton"
+        );
 
-        s.seed("a1", "default", "021").expect("new-item seed writes fresh");
+        s.seed("a1", "default", "021")
+            .expect("new-item seed writes fresh");
         let fresh = parse_baton(&fs::read_to_string(s.baton_path("a1")).unwrap());
         assert_eq!(
             fresh.item.as_deref(),
@@ -747,7 +786,11 @@ mod tests {
         // Agent worked t1 then it drained; later a fresh start assigns t2.
         s.seed("a1", "default", "t2").expect("reseeds");
         let view = parse_baton(&fs::read_to_string(s.baton_path("a1")).unwrap());
-        assert_eq!(view.item.as_deref(), Some("t2"), "a fresh seed reflects the new item");
+        assert_eq!(
+            view.item.as_deref(),
+            Some("t2"),
+            "a fresh seed reflects the new item"
+        );
         assert_eq!(view.status.as_deref(), Some("IN_PROGRESS"));
     }
 
@@ -759,7 +802,10 @@ mod tests {
 
         s.seed("a", "default", "t1").expect("seeds");
         let mtime = s.baton_mtime("a").expect("a seeded baton has an mtime");
-        let file_mtime = std::fs::metadata(s.baton_path("a")).unwrap().modified().unwrap();
+        let file_mtime = std::fs::metadata(s.baton_path("a"))
+            .unwrap()
+            .modified()
+            .unwrap();
         assert_eq!(mtime, file_mtime, "the trait reads the real file mtime");
     }
 
@@ -767,16 +813,39 @@ mod tests {
     fn baton_slice_reads_the_slice_only_for_the_same_item() {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
-        assert_eq!(s.baton_slice("a", "t1"), None, "no baton yet reads as no slice");
+        assert_eq!(
+            s.baton_slice("a", "t1"),
+            None,
+            "no baton yet reads as no slice"
+        );
 
         std::fs::create_dir_all(s.baton_path("a").parent().unwrap()).unwrap();
-        std::fs::write(s.baton_path("a"), "---\nstatus: IN_PROGRESS\nitem: t1\nslice: \"004\"\n---\n")
-            .unwrap();
-        assert_eq!(s.baton_slice("a", "t1").as_deref(), Some("004"), "quotes are trimmed");
-        assert_eq!(s.baton_slice("a", "t2"), None, "a baton on another item names no slice");
+        std::fs::write(
+            s.baton_path("a"),
+            "---\nstatus: IN_PROGRESS\nitem: t1\nslice: \"004\"\n---\n",
+        )
+        .unwrap();
+        assert_eq!(
+            s.baton_slice("a", "t1").as_deref(),
+            Some("004"),
+            "quotes are trimmed"
+        );
+        assert_eq!(
+            s.baton_slice("a", "t2"),
+            None,
+            "a baton on another item names no slice"
+        );
 
-        std::fs::write(s.baton_path("a"), "---\nstatus: IN_PROGRESS\nitem: t1\n---\n").unwrap();
-        assert_eq!(s.baton_slice("a", "t1"), None, "a task baton names no slice");
+        std::fs::write(
+            s.baton_path("a"),
+            "---\nstatus: IN_PROGRESS\nitem: t1\n---\n",
+        )
+        .unwrap();
+        assert_eq!(
+            s.baton_slice("a", "t1"),
+            None,
+            "a task baton names no slice"
+        );
     }
 
     /// A first spawn is attributed to the slice the baton on disk names, read
@@ -788,18 +857,35 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
         std::fs::create_dir_all(s.baton_path("a").parent().unwrap()).unwrap();
-        std::fs::write(s.baton_path("a"), "---\nstatus: IN_PROGRESS\nitem: t1\nslice: \"004\"\n---\n")
-            .unwrap();
+        std::fs::write(
+            s.baton_path("a"),
+            "---\nstatus: IN_PROGRESS\nitem: t1\nslice: \"004\"\n---\n",
+        )
+        .unwrap();
 
         // Same item: the seed keeps the baton, and the slice read before it is the baton's.
         assert_eq!(s.baton_slice("a", "t1").as_deref(), Some("004"));
-        assert!(matches!(s.seed("a", "default", "t1"), Ok(SeedOutcome::Kept { .. })));
-        assert_eq!(s.baton_slice("a", "t1").as_deref(), Some("004"), "kept through the seed");
+        assert!(matches!(
+            s.seed("a", "default", "t1"),
+            Ok(SeedOutcome::Kept { .. })
+        ));
+        assert_eq!(
+            s.baton_slice("a", "t1").as_deref(),
+            Some("004"),
+            "kept through the seed"
+        );
 
         // Another item: the old baton's slice is not this item's, and the fresh seed names none.
         assert_eq!(s.baton_slice("a", "t2"), None);
-        assert!(matches!(s.seed("a", "default", "t2"), Ok(SeedOutcome::Fresh)));
-        assert_eq!(s.baton_slice("a", "t2"), None, "a fresh seed names no slice");
+        assert!(matches!(
+            s.seed("a", "default", "t2"),
+            Ok(SeedOutcome::Fresh)
+        ));
+        assert_eq!(
+            s.baton_slice("a", "t2"),
+            None,
+            "a fresh seed names no slice"
+        );
     }
 
     /// Review 043 G64-8: a second warning replaces the first in place — one
@@ -814,19 +900,44 @@ mod tests {
         std::fs::create_dir_all(s.baton_path("a").parent().unwrap()).unwrap();
         std::fs::write(s.baton_path("a"), body).unwrap();
 
-        s.warn_dirty_tree("a", "boot dirty tree: x: /r has 2 uncommitted path(s), newest ~5s newer").unwrap();
-        s.warn_dirty_tree("a", "boot dirty tree: x: /r has 3 uncommitted path(s), newest ~9s newer").unwrap();
+        s.warn_dirty_tree(
+            "a",
+            "boot dirty tree: x: /r has 2 uncommitted path(s), newest ~5s newer",
+        )
+        .unwrap();
+        s.warn_dirty_tree(
+            "a",
+            "boot dirty tree: x: /r has 3 uncommitted path(s), newest ~9s newer",
+        )
+        .unwrap();
         let after = std::fs::read_to_string(s.baton_path("a")).unwrap();
-        assert_eq!(after.matches(DIRTY_TREE_HEADING).count(), 1, "one section: {after}");
-        assert!(after.contains("3 uncommitted") && !after.contains("2 uncommitted"), "{after}");
-        assert!(after.starts_with(body.trim_end()), "the rest is untouched: {after}");
-        assert_eq!(parse_baton(&after), parse_baton(body), "the parse is unchanged");
+        assert_eq!(
+            after.matches(DIRTY_TREE_HEADING).count(),
+            1,
+            "one section: {after}"
+        );
+        assert!(
+            after.contains("3 uncommitted") && !after.contains("2 uncommitted"),
+            "{after}"
+        );
+        assert!(
+            after.starts_with(body.trim_end()),
+            "the rest is untouched: {after}"
+        );
+        assert_eq!(
+            parse_baton(&after),
+            parse_baton(body),
+            "the parse is unchanged"
+        );
 
         // A member that kept the warning above its own sections still loses
         // only the warning.
         let mid = format!("{}\n\n# NOTES\n\nmine\n", after.trim_end());
-        let again = with_dirty_tree_section(&mid, "boot dirty tree: x: /r has 1 uncommitted path(s)");
-        assert!(again.contains("# NOTES\n\nmine") && again.matches(DIRTY_TREE_HEADING).count() == 1);
+        let again =
+            with_dirty_tree_section(&mid, "boot dirty tree: x: /r has 1 uncommitted path(s)");
+        assert!(
+            again.contains("# NOTES\n\nmine") && again.matches(DIRTY_TREE_HEADING).count() == 1
+        );
     }
 
     #[test]
@@ -836,8 +947,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = store(tmp.path());
         assert!(!s.baton_path("new").parent().unwrap().exists());
-        s.seed("new", "default", "t9").expect("creates the dir + seeds");
-        assert!(s.baton_path("new").exists(), "the baton was written under a freshly-created dir");
+        s.seed("new", "default", "t9")
+            .expect("creates the dir + seeds");
+        assert!(
+            s.baton_path("new").exists(),
+            "the baton was written under a freshly-created dir"
+        );
     }
 
     #[test]
@@ -848,7 +963,10 @@ mod tests {
         let blocker = tmp.path().join("agents");
         fs::write(&blocker, b"x").unwrap();
         let s = Arc::new(FsBatonStore::new(&blocker, "garden"));
-        assert!(s.seed("a1", "default", "t1").is_err(), "an un-creatable dir fails closed");
+        assert!(
+            s.seed("a1", "default", "t1").is_err(),
+            "an un-creatable dir fails closed"
+        );
     }
 
     /// The legacy single-agent baton lives one level ABOVE the `agents/` namespace.
@@ -879,7 +997,11 @@ mod tests {
 
         // The per-member file is the stale spawn seed (IN_PROGRESS).
         s.seed("a", "default", "020").expect("seeds");
-        assert_eq!(s.status("a").status.as_deref(), Some("IN_PROGRESS"), "seed reads IN_PROGRESS");
+        assert_eq!(
+            s.status("a").status.as_deref(),
+            Some("IN_PROGRESS"),
+            "seed reads IN_PROGRESS"
+        );
 
         // The member wrote its REAL terminal handoff to the legacy path instead.
         let legacy = legacy_path(tmp.path());
@@ -932,7 +1054,10 @@ mod tests {
             Some("ITEM_COMPLETE"),
             "the fresher per-member write wins — the stale legacy baton is ignored",
         );
-        assert!(read.misroute.is_none(), "the normal per-member read reports no misroute");
+        assert!(
+            read.misroute.is_none(),
+            "the normal per-member read reports no misroute"
+        );
     }
 
     /// One member's misroute can never be read as ANOTHER member's status: the
@@ -984,7 +1109,10 @@ mod tests {
             Some("IN_PROGRESS"),
             "a fresher legacy baton for a DIFFERENT item does not shadow the per-member seed",
         );
-        assert!(read.misroute.is_none(), "a mismatched-item legacy baton is not a misroute");
+        assert!(
+            read.misroute.is_none(),
+            "a mismatched-item legacy baton is not a misroute"
+        );
     }
 
     /// TASK 044 — the protocol-shaped SHORT terminal baton. Fleet protocol step 7
@@ -1035,7 +1163,11 @@ mod tests {
 
         // A fresher, agent-stamped, same-item legacy baton — but truncated: no status.
         let legacy = legacy_path(tmp.path());
-        std::fs::write(&legacy, "---\nmode: fleet\nagent: a\nitem: 020\n---\n# NEXT ACTION\n").unwrap();
+        std::fs::write(
+            &legacy,
+            "---\nmode: fleet\nagent: a\nitem: 020\n---\n# NEXT ACTION\n",
+        )
+        .unwrap();
         set_mtime(&s.baton_path("a"), 1_000);
         set_mtime(&legacy, 2_000);
 
@@ -1045,7 +1177,10 @@ mod tests {
             Some("IN_PROGRESS"),
             "a status-less legacy baton falls through to the per-member file, not a re-roll",
         );
-        assert!(read.misroute.is_none(), "a status-less legacy baton is not honored as a misroute");
+        assert!(
+            read.misroute.is_none(),
+            "a status-less legacy baton is not honored as a misroute"
+        );
     }
 
     // --- queue v2 §3.6: the per-entry store (slice 007) -----------------------
@@ -1088,7 +1223,10 @@ mod tests {
             "the seed has a NEXT ACTION section (the placeholder)",
         );
         let abs = s.entry_path("queue-v2-state").to_str().unwrap().to_string();
-        assert!(abs.ends_with("/entries/queue-v2-state/baton.md"), "sanity: per-entry baton path");
+        assert!(
+            abs.ends_with("/entries/queue-v2-state/baton.md"),
+            "sanity: per-entry baton path"
+        );
         assert!(
             raw.contains(&format!("baton-path: {abs}")),
             "the seed stamps the entry baton path in a `baton-path:` frontmatter field",
@@ -1106,14 +1244,23 @@ mod tests {
     fn seed_renders_the_concrete_base_line_when_given() {
         let tmp = tempfile::tempdir().unwrap();
         let s = entry_store(tmp.path());
-        s.seed("queue-v2-state", Some(FirstStep::Create { branch: "feat/queue-v2-state", base: "main" }))
-            .expect("seeds");
+        s.seed(
+            "queue-v2-state",
+            Some(FirstStep::Create {
+                branch: "feat/queue-v2-state",
+                base: "main",
+            }),
+        )
+        .expect("seeds");
         let raw = s.read("queue-v2-state").unwrap();
         assert!(
             raw.contains("create feat/queue-v2-state from main"),
             "the concrete §8 base line lands in the baton",
         );
-        assert!(raw.contains(FIRST_STEP_HEADING), "the line sits under its heading");
+        assert!(
+            raw.contains(FIRST_STEP_HEADING),
+            "the line sits under its heading"
+        );
     }
 
     /// V18: a rewrite touches the base line alone, and only under FIRST STEP.
@@ -1122,7 +1269,13 @@ mod tests {
         let baton = "# NEXT ACTION\ncreate the fixture\n\n# FIRST STEP\ncreate feat/x from old\n\n\
                      # STATE\ncreate nothing\nno trailing newline";
         assert_eq!(
-            with_base_line(baton, FirstStep::Create { branch: "feat/x", base: "new" }),
+            with_base_line(
+                baton,
+                FirstStep::Create {
+                    branch: "feat/x",
+                    base: "new"
+                }
+            ),
             baton.replace("from old", "from new"),
         );
     }
@@ -1133,9 +1286,18 @@ mod tests {
     fn with_base_line_swaps_create_and_resume() {
         let baton = "# FIRST STEP\ncreate feat/x from old\n\n# STATE\nresume nothing\n";
         let resumed = with_base_line(baton, FirstStep::Resume { branch: "feat/x" });
-        assert_eq!(resumed, "# FIRST STEP\nresume feat/x\n\n# STATE\nresume nothing\n");
         assert_eq!(
-            with_base_line(&resumed, FirstStep::Create { branch: "feat/x", base: "abc" }),
+            resumed,
+            "# FIRST STEP\nresume feat/x\n\n# STATE\nresume nothing\n"
+        );
+        assert_eq!(
+            with_base_line(
+                &resumed,
+                FirstStep::Create {
+                    branch: "feat/x",
+                    base: "abc"
+                }
+            ),
             "# FIRST STEP\ncreate feat/x from abc\n\n# STATE\nresume nothing\n",
         );
     }
@@ -1163,8 +1325,21 @@ mod tests {
     /// A baton with no base line states no base, so there is nothing to rewrite.
     #[test]
     fn with_base_line_leaves_a_baton_without_one_alone() {
-        for baton in ["", "# NEXT ACTION\ngo\n", "# FIRST STEP\nread the doc\n# STATE\ncreate x\n"] {
-            assert_eq!(with_base_line(baton, FirstStep::Create { branch: "feat/x", base: "new" }), baton);
+        for baton in [
+            "",
+            "# NEXT ACTION\ngo\n",
+            "# FIRST STEP\nread the doc\n# STATE\ncreate x\n",
+        ] {
+            assert_eq!(
+                with_base_line(
+                    baton,
+                    FirstStep::Create {
+                        branch: "feat/x",
+                        base: "new"
+                    }
+                ),
+                baton
+            );
         }
     }
 
@@ -1178,8 +1353,11 @@ mod tests {
         let s = entry_store(tmp.path());
         s.seed("e1", None).expect("seeds");
 
-        s.write("e1", "---\nstatus: ITEM_COMPLETE\nitem: e1\n---\n# NEXT ACTION\ndone\n")
-            .expect("writes");
+        s.write(
+            "e1",
+            "---\nstatus: ITEM_COMPLETE\nitem: e1\n---\n# NEXT ACTION\ndone\n",
+        )
+        .expect("writes");
         assert_eq!(
             parse_baton(&s.read("e1").unwrap()).status.as_deref(),
             Some("ITEM_COMPLETE"),
@@ -1204,7 +1382,11 @@ mod tests {
         let baton =
             "---\nstatus: ITEM_DEFERRED\nitem: t9\niteration: 3\n---\n# NEXT ACTION\ndeferred\n";
         s.write("t9", baton).expect("write creates the dir + file");
-        assert_eq!(s.read("t9").unwrap(), baton, "read returns the stored baton verbatim");
+        assert_eq!(
+            s.read("t9").unwrap(),
+            baton,
+            "read returns the stored baton verbatim"
+        );
     }
 
     /// A FILE where the entries dir should be → `create_dir_all` under it fails
@@ -1216,8 +1398,14 @@ mod tests {
         let blocker = tmp.path().join("entries");
         fs::write(&blocker, b"x").unwrap();
         let s = FsEntryBatonStore::new(&blocker, "garden");
-        assert!(s.seed("e1", None).is_err(), "an un-creatable dir fails the seed");
-        assert!(s.write("e1", "x").is_err(), "an un-creatable dir fails the write");
+        assert!(
+            s.seed("e1", None).is_err(),
+            "an un-creatable dir fails the seed"
+        );
+        assert!(
+            s.write("e1", "x").is_err(),
+            "an un-creatable dir fails the write"
+        );
     }
 
     /// A missing dir reads fail-closed as `None` — and read NEVER creates it
@@ -1229,6 +1417,9 @@ mod tests {
         let parent = s.entry_path("e1").parent().unwrap().to_path_buf();
         assert!(!parent.exists(), "fresh tempdir: no entries dir yet");
         assert_eq!(s.read("e1"), None, "a missing dir reads as no baton");
-        assert!(!parent.exists(), "read never creates the entry dir — seed is the only creator");
+        assert!(
+            !parent.exists(),
+            "read never creates the entry dir — seed is the only creator"
+        );
     }
 }

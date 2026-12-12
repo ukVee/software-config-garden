@@ -25,12 +25,12 @@
 use std::io::{Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::attest::{verify_static_attestation, KEY_LEN, SIG_LEN};
+use crate::attest::{KEY_LEN, SIG_LEN, verify_static_attestation};
 use crate::error::{NetError, Result};
 use crate::proto::HelloPayload;
 use crate::ring::RingEntry;
 use crate::sas::Sas;
-use crate::transport::{xx_initiator, xx_responder, NoiseSession};
+use crate::transport::{NoiseSession, xx_initiator, xx_responder};
 
 /// This device's pairing material. The Ed25519 identity secret is *not* here:
 /// `static_attestation` is the precomputed signature over this device's own
@@ -272,7 +272,10 @@ mod tests {
         let bob = device("bob", 3, 4);
 
         let (init, resp) = pair(alice, bob);
-        assert!(resp.is_err(), "responder must reject bad initiator attestation");
+        assert!(
+            resp.is_err(),
+            "responder must reject bad initiator attestation"
+        );
         assert!(init.is_ok());
     }
 

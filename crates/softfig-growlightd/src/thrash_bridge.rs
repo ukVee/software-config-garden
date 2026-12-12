@@ -175,7 +175,10 @@ mod tests {
         let fake = FakeClear::new();
         let bridge = KeeperThrashClear::new(Box::new(Arc::clone(&fake)));
 
-        assert!(bridge.clear_flag("doc.md §Layout"), "the fake reports a flag");
+        assert!(
+            bridge.clear_flag("doc.md §Layout"),
+            "the fake reports a flag"
+        );
         assert!(bridge.clear_flag("whole.rs"));
         assert_eq!(
             fake.cleared(),
@@ -194,8 +197,11 @@ mod tests {
     fn a_granted_lease_clears_the_parsed_target_a_queued_one_does_not() {
         let fake = FakeClear::new();
         let bridge = KeeperThrashClear::new(Box::new(Arc::clone(&fake)));
-        let daemon = Daemon::new(GrowlightdConfig::new("/run/g.sock".into(), "/garden".into()))
-            .with_thrash_clear(Arc::new(bridge));
+        let daemon = Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            "/garden".into(),
+        ))
+        .with_thrash_clear(Arc::new(bridge));
 
         // Grant → the bridge fires, clearing the parsed (path, heading) target.
         let granted = daemon.request_lease("a", "doc.md §Layout");
@@ -208,6 +214,10 @@ mod tests {
         // A second agent is queued, NOT granted → no further clear.
         let queued = daemon.request_lease("b", "doc.md §Layout");
         assert_eq!(queued.state, "waiting");
-        assert_eq!(fake.cleared().len(), 1, "a queued request clears nothing new");
+        assert_eq!(
+            fake.cleared().len(),
+            1,
+            "a queued request clears nothing new"
+        );
     }
 }

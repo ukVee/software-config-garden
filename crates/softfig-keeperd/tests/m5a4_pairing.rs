@@ -19,22 +19,21 @@ use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
-use softfig_vcs::Repo;
 use softfig_ipc::{
-    self,
+    self, ErrorKind, Request, Response,
     verbs::{
-        op, DiscoverListReply, LogReply, MigrateConfigReply, PairBeginArgs, PairBeginReply,
+        DiscoverListReply, LogReply, MigrateConfigReply, PairBeginArgs, PairBeginReply,
         PairConfirmArgs, PairConfirmReply, PairListReply, PairRemoveArgs, PairRemoveReply,
-        UnlockArgs,
+        UnlockArgs, op,
     },
-    ErrorKind, Request, Response,
 };
 use softfig_keeperd::{Daemon, KeeperConfig};
 use softfig_net::endpoint_cache::endpoint_cache_path;
-use softfig_net::pairing::{pair_responder, LocalDevice};
-use softfig_net::ring::{ring_path, Ring, RingEntry};
+use softfig_net::pairing::{LocalDevice, pair_responder};
+use softfig_net::ring::{Ring, RingEntry, ring_path};
 use softfig_net::static_attestation_message;
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::fast_params;
@@ -62,7 +61,11 @@ fn expect_err(resp: Response) -> ErrorKind {
 
 /// Spin up an unlocked daemon (no watcher, no live net host) in a fresh
 /// tempdir, returning the handle, socket path, and the temp guard.
-fn unlocked_daemon() -> (softfig_keeperd::DaemonHandle, std::path::PathBuf, tempfile::TempDir) {
+fn unlocked_daemon() -> (
+    softfig_keeperd::DaemonHandle,
+    std::path::PathBuf,
+    tempfile::TempDir,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path();
     let (_v, session, _r) =
@@ -179,7 +182,10 @@ fn migrate_config_lifts_peers_membership() {
         serde_json::from_value(unwrap_ok(rpc(&socket, op::PAIR_LIST, json!({})))).unwrap();
     assert_eq!(list.peers.len(), 1);
     assert_eq!(list.peers[0].fingerprint, peer_fp);
-    assert_eq!(list.peers[0].endpoints, vec!["192.168.1.40:9100".to_string()]);
+    assert_eq!(
+        list.peers[0].endpoints,
+        vec!["192.168.1.40:9100".to_string()]
+    );
 
     handle.shutdown();
     handle.join().unwrap();
@@ -503,8 +509,7 @@ fn pairing_verbs_require_unlock() {
 /// dependency is runtime-resolved (kernel + setuid helper), not build-time.
 fn fuse_available() -> bool {
     Path::new("/dev/fuse").exists()
-        && (Path::new("/usr/bin/fusermount3").exists()
-            || Path::new("/usr/bin/fusermount").exists())
+        && (Path::new("/usr/bin/fusermount3").exists() || Path::new("/usr/bin/fusermount").exists())
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {

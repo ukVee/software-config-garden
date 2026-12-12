@@ -206,7 +206,11 @@ mod tests {
     fn the_first_iteration_draws() {
         let mut h = Harness::new();
         h.step();
-        assert_eq!(h.draws(), 1, "the gate starts dirty, so frame one is painted");
+        assert_eq!(
+            h.draws(),
+            1,
+            "the gate starts dirty, so frame one is painted"
+        );
     }
 
     /// The revert check for report 093: with no input, no replies and no mark,
@@ -231,7 +235,11 @@ mod tests {
         h.log.clear();
         h.keeperd.send(Harness::reply(Tag::Status)).unwrap();
         h.step();
-        assert_eq!(h.log, ["draw", "poll"], "painted before the loop blocks again");
+        assert_eq!(
+            h.log,
+            ["draw", "poll"],
+            "painted before the loop blocks again"
+        );
         h.step();
         assert_eq!(h.draws(), 1, "and the next idle iteration draws nothing");
     }
@@ -244,7 +252,11 @@ mod tests {
         h.log.clear();
         h.fleet.send(Harness::reply(Tag::FleetStatus)).unwrap();
         h.step();
-        assert_eq!(h.log, ["draw", "poll"], "painted before the loop blocks again");
+        assert_eq!(
+            h.log,
+            ["draw", "poll"],
+            "painted before the loop blocks again"
+        );
         h.step();
         assert_eq!(h.draws(), 1, "and the next idle iteration draws nothing");
     }
@@ -280,10 +292,7 @@ mod tests {
         h.app.should_quit = true;
         let mut keep_going = true;
         let (a, i, g) = (&mut h.app, &mut h.ipc, &mut h.growlightd);
-        keep_going &= h
-            .event_loop
-            .step(a, i, g, |_| Ok(()), || Ok(None))
-            .unwrap();
+        keep_going &= h.event_loop.step(a, i, g, |_| Ok(()), || Ok(None)).unwrap();
         assert!(!keep_going);
     }
 }

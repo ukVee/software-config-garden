@@ -227,7 +227,10 @@ impl fmt::Display for QueueRefusal {
                 write!(f, "member_not_allowed: '{verb}' is not allowed to members")
             }
             QueueRefusal::BadStartTime { value, reason } => {
-                write!(f, "bad_start_time: not_before '{value}' does not parse ({reason})")
+                write!(
+                    f,
+                    "bad_start_time: not_before '{value}' does not parse ({reason})"
+                )
             }
             QueueRefusal::AmbiguousRepo { repo } => write!(
                 f,
@@ -350,12 +353,19 @@ impl QueueToml {
         // 6. An active restack runs alone in its repo: it rewrites branches a
         // live session may hold, and the claim backstop is what closes the
         // race between two members' picks. Grouped by repo path, as 5 is.
-        let active = || self.entries.iter().filter(|e| e.status == EntryStatus::Active);
+        let active = || {
+            self.entries
+                .iter()
+                .filter(|e| e.status == EntryStatus::Active)
+        };
         for restack in active().filter(|e| e.kind == EntryKind::Restack) {
             if let Some(other) = active().find(|e| {
-                e.id != restack.id && repo_of.get(e.project.as_str()) == repo_of.get(restack.project.as_str())
+                e.id != restack.id
+                    && repo_of.get(e.project.as_str()) == repo_of.get(restack.project.as_str())
             }) {
-                return Err(QueueRefusal::Started { id: other.id.clone() });
+                return Err(QueueRefusal::Started {
+                    id: other.id.clone(),
+                });
             }
         }
 
@@ -364,7 +374,10 @@ impl QueueToml {
         // as 5 is, and 4 proved every project is in the table.
         let mut restacked: HashSet<&str> = HashSet::new();
         for e in self.entries.iter().filter(|e| e.kind == EntryKind::Restack) {
-            if repo_of.get(e.project.as_str()).is_some_and(|repo| !restacked.insert(repo)) {
+            if repo_of
+                .get(e.project.as_str())
+                .is_some_and(|repo| !restacked.insert(repo))
+            {
                 return Err(QueueRefusal::Exists { id: e.id.clone() });
             }
         }
@@ -373,7 +386,9 @@ impl QueueToml {
         // as an option there.
         for p in &self.projects {
             if !valid_branch_name(&p.main) {
-                return Err(QueueRefusal::BadName { name: p.main.clone() });
+                return Err(QueueRefusal::BadName {
+                    name: p.main.clone(),
+                });
             }
         }
 
@@ -395,7 +410,9 @@ pub fn valid_branch_name(name: &str) -> bool {
         && !name.ends_with('.')
         && !name.contains("..")
         && !name.contains("@{")
-        && !name.chars().any(|c| c.is_ascii_control() || " ~^:?*[\\".contains(c))
+        && !name
+            .chars()
+            .any(|c| c.is_ascii_control() || " ~^:?*[\\".contains(c))
         && name.split('/').all(component)
 }
 
@@ -405,7 +422,9 @@ pub fn valid_branch_name(name: &str) -> bool {
 /// `git rebase --onto` steps (review 061 F7), so the verbs take the narrower set.
 pub fn safe_ref_name(name: &str) -> bool {
     valid_branch_name(name)
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
 }
 
 fn dfs_cycle(
@@ -423,9 +442,10 @@ fn dfs_cycle(
     state[idx] = 1;
     for link in &entries[idx].after {
         if let Some(&next) = live.get(link.as_str())
-            && let Some(cycle) = dfs_cycle(next, entries, live, state) {
-                return Some(cycle);
-            }
+            && let Some(cycle) = dfs_cycle(next, entries, live, state)
+        {
+            return Some(cycle);
+        }
     }
     state[idx] = 2;
     None
@@ -452,11 +472,15 @@ impl SlicesToml {
         let mut seen: HashSet<&str> = HashSet::with_capacity(self.items.len());
         for item in &self.items {
             if !seen.insert(item.id.as_str()) {
-                return Err(QueueRefusal::Exists { id: item.id.clone() });
+                return Err(QueueRefusal::Exists {
+                    id: item.id.clone(),
+                });
             }
             match (item.kind, &item.follow_ups) {
                 (SliceKind::Slice, None) | (SliceKind::Sub, Some(_)) => {
-                    return Err(QueueRefusal::InvalidItemShape { id: item.id.clone() });
+                    return Err(QueueRefusal::InvalidItemShape {
+                        id: item.id.clone(),
+                    });
                 }
                 _ => {}
             }
@@ -494,13 +518,43 @@ mod tests {
     /// V20. Each row's verdict is what `git check-ref-format --branch` says.
     #[test]
     fn valid_branch_name_follows_gits_rule() {
-        for good in ["main", "trunk", "release/1.2", "feat/x-y", "refs/heads/main", "a@b"] {
+        for good in [
+            "main",
+            "trunk",
+            "release/1.2",
+            "feat/x-y",
+            "refs/heads/main",
+            "a@b",
+        ] {
             assert!(valid_branch_name(good), "{good}");
         }
         for bad in [
-            "", "--show-toplevel", "-x", "HEAD", "@", "a b", " main", "a..b", "a~1", "a^", "a:b",
-            "a?", "a*", "a[b", "a\\b", "a@{1}", "a/", "/a", "a//b", ".a", "a/.b", "a.", "a.lock",
-            "a.lock/b", "a\nb", "a\u{7f}b",
+            "",
+            "--show-toplevel",
+            "-x",
+            "HEAD",
+            "@",
+            "a b",
+            " main",
+            "a..b",
+            "a~1",
+            "a^",
+            "a:b",
+            "a?",
+            "a*",
+            "a[b",
+            "a\\b",
+            "a@{1}",
+            "a/",
+            "/a",
+            "a//b",
+            ".a",
+            "a/.b",
+            "a.",
+            "a.lock",
+            "a.lock/b",
+            "a\nb",
+            "a\u{7f}b",
         ] {
             assert!(!valid_branch_name(bad), "{bad:?}");
         }
@@ -525,8 +579,15 @@ mod tests {
     fn a_main_git_would_read_as_an_option_fails_validation() {
         let mut hostile = softfig_project();
         hostile.main = "--show-toplevel".to_string();
-        let err = queue(vec![hostile], vec![]).validate(&archive(vec![])).unwrap_err();
-        assert_eq!(err, QueueRefusal::BadName { name: "--show-toplevel".into() });
+        let err = queue(vec![hostile], vec![])
+            .validate(&archive(vec![]))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            QueueRefusal::BadName {
+                name: "--show-toplevel".into()
+            }
+        );
     }
 
     fn softfig_project() -> super::super::Project {
@@ -605,7 +666,12 @@ mod tests {
         let err = queue(vec![softfig_project()], vec![entry("normal-a"), u])
             .validate(&archive(vec![]))
             .unwrap_err();
-        assert_eq!(err, QueueRefusal::LaneMismatch { id: "urgent-a".into() });
+        assert_eq!(
+            err,
+            QueueRefusal::LaneMismatch {
+                id: "urgent-a".into()
+            }
+        );
     }
 
     #[test]
@@ -774,7 +840,12 @@ mod tests {
         let err = queue(vec![softfig_project()], vec![e])
             .validate(&archive(vec![]))
             .unwrap_err();
-        assert_eq!(err, QueueRefusal::UnknownProject { project: "nope".into() });
+        assert_eq!(
+            err,
+            QueueRefusal::UnknownProject {
+                project: "nope".into()
+            }
+        );
     }
 
     // -- §3.1 invariant 5: one active/paused normal-lane entry per repo ------
@@ -839,7 +910,10 @@ mod tests {
             (vec![restack("r", EntryStatus::Active), normal], "n"),
             (vec![restack("r", EntryStatus::Active), urgent], "u"),
             (
-                vec![restack("r", EntryStatus::Active), restack("s", EntryStatus::Active)],
+                vec![
+                    restack("r", EntryStatus::Active),
+                    restack("s", EntryStatus::Active),
+                ],
                 "s",
             ),
         ] {
@@ -900,8 +974,13 @@ mod tests {
 
     #[test]
     fn a_project_has_one_restack_row_whatever_its_status() {
-        let two = vec![restack("001", EntryStatus::Blocked), restack("002", EntryStatus::Queued)];
-        let err = queue(vec![softfig_project()], two).validate(&archive(vec![])).unwrap_err();
+        let two = vec![
+            restack("001", EntryStatus::Blocked),
+            restack("002", EntryStatus::Queued),
+        ];
+        let err = queue(vec![softfig_project()], two)
+            .validate(&archive(vec![]))
+            .unwrap_err();
         assert_eq!(err, QueueRefusal::Exists { id: "002".into() });
 
         let mut other = restack("002", EntryStatus::Queued);
@@ -1006,10 +1085,7 @@ mod tests {
         let mut it = item(SliceKind::Slice, "001");
         it.follow_ups = None;
         let err = slices("m", vec![it]).validate("m").unwrap_err();
-        assert_eq!(
-            err,
-            QueueRefusal::InvalidItemShape { id: "001".into() }
-        );
+        assert_eq!(err, QueueRefusal::InvalidItemShape { id: "001".into() });
     }
 
     #[test]
@@ -1017,10 +1093,7 @@ mod tests {
         let mut it = item(SliceKind::Sub, "sub-a");
         it.follow_ups = Some(0);
         let err = slices("m", vec![it]).validate("m").unwrap_err();
-        assert_eq!(
-            err,
-            QueueRefusal::InvalidItemShape { id: "sub-a".into() }
-        );
+        assert_eq!(err, QueueRefusal::InvalidItemShape { id: "sub-a".into() });
     }
 
     #[test]
@@ -1077,7 +1150,9 @@ mod tests {
 
     #[test]
     fn refusal_unknown_project() {
-        let r = QueueRefusal::UnknownProject { project: "x".into() };
+        let r = QueueRefusal::UnknownProject {
+            project: "x".into(),
+        };
         assert_eq!(r.code(), "unknown_project");
         assert!(r.to_string().contains("x"));
     }
@@ -1133,7 +1208,9 @@ mod tests {
 
     #[test]
     fn refusal_member_not_allowed() {
-        let r = QueueRefusal::MemberNotAllowed { verb: "queue_drop".into() };
+        let r = QueueRefusal::MemberNotAllowed {
+            verb: "queue_drop".into(),
+        };
         assert_eq!(r.code(), "member_not_allowed");
         assert!(r.to_string().contains("queue_drop"));
     }
@@ -1150,14 +1227,19 @@ mod tests {
 
     #[test]
     fn refusal_bad_start_time() {
-        let r = QueueRefusal::BadStartTime { value: "soon".into(), reason: "why".into() };
+        let r = QueueRefusal::BadStartTime {
+            value: "soon".into(),
+            reason: "why".into(),
+        };
         assert_eq!(r.code(), "bad_start_time");
         assert!(r.to_string().starts_with("bad_start_time:") && r.to_string().contains("soon"));
     }
 
     #[test]
     fn refusal_ambiguous_repo() {
-        let r = QueueRefusal::AmbiguousRepo { repo: "~bob/p".into() };
+        let r = QueueRefusal::AmbiguousRepo {
+            repo: "~bob/p".into(),
+        };
         assert_eq!(r.code(), "ambiguous_repo");
         assert!(r.to_string().starts_with("ambiguous_repo:") && r.to_string().contains("~bob/p"));
     }
@@ -1176,7 +1258,9 @@ mod tests {
         let cases = [
             QueueRefusal::Exists { id: "x".into() },
             QueueRefusal::BadName { name: "x".into() },
-            QueueRefusal::UnknownProject { project: "x".into() },
+            QueueRefusal::UnknownProject {
+                project: "x".into(),
+            },
             QueueRefusal::UnknownId { id: "x".into() },
             QueueRefusal::LinkCycle { id: "x".into() },
             QueueRefusal::LinkedFrom { id: "x".into() },
@@ -1184,8 +1268,13 @@ mod tests {
             QueueRefusal::Started { id: "x".into() },
             QueueRefusal::Running { id: "x".into() },
             QueueRefusal::DaemonOwned { id: "x".into() },
-            QueueRefusal::MemberNotAllowed { verb: "queue_drop".into() },
-            QueueRefusal::BadStartTime { value: "x".into(), reason: "y".into() },
+            QueueRefusal::MemberNotAllowed {
+                verb: "queue_drop".into(),
+            },
+            QueueRefusal::BadStartTime {
+                value: "x".into(),
+                reason: "y".into(),
+            },
             QueueRefusal::AmbiguousRepo { repo: "x".into() },
             QueueRefusal::MilestoneMismatch {
                 found: "x".into(),

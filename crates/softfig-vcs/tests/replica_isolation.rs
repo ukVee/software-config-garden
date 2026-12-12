@@ -18,8 +18,8 @@
 use std::path::Path;
 
 use softfig_store::Hash;
-use softfig_vcs::{reachable_from, Chain, ChainRegistry, Intent, Repo, WalkSnapshot};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
+use softfig_vcs::{Chain, ChainRegistry, Intent, Repo, WalkSnapshot, reachable_from};
 
 const PASS: &[u8] = b"correct horse battery staple";
 const SHARED_REF: &str = "chain/journals";
@@ -88,8 +88,14 @@ fn shared_blob_never_enters_the_device_tips_reachable_set() {
 
     let dev_tip = repo.tip().unwrap().unwrap();
     let shared_tip = repo.tip_of(SHARED_REF).unwrap().unwrap();
-    assert_ne!(dev_tip, genesis, "the device chain advanced with its own file");
-    assert_ne!(shared_tip, dev_tip, "the shared chain has its own distinct tip");
+    assert_ne!(
+        dev_tip, genesis,
+        "the device chain advanced with its own file"
+    );
+    assert_ne!(
+        shared_tip, dev_tip,
+        "the shared chain has its own distinct tip"
+    );
 
     // Reachability closures from each tip.
     let dev_blobs = reachable_from(repo.db(), dev_tip).unwrap().blobs;

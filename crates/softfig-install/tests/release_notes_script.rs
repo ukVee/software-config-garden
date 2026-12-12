@@ -14,7 +14,12 @@ fn notes(version: &str, changelog: &str) -> Result<String, String> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("CHANGELOG.md");
     std::fs::write(&path, changelog).unwrap();
-    let out = Command::new("bash").arg(script()).arg(version).arg(&path).output().unwrap();
+    let out = Command::new("bash")
+        .arg(script())
+        .arg(version)
+        .arg(&path)
+        .output()
+        .unwrap();
     if out.status.success() {
         Ok(String::from_utf8(out.stdout).unwrap())
     } else {
@@ -40,7 +45,11 @@ fn a_missing_section_fails() {
 
 #[test]
 fn an_empty_section_fails() {
-    let err = notes("1.0.0", "## [Unreleased]\n\n## [1.0.0] - 2026-11-01\n\n## [0.9.0]\n- old\n").unwrap_err();
+    let err = notes(
+        "1.0.0",
+        "## [Unreleased]\n\n## [1.0.0] - 2026-11-01\n\n## [0.9.0]\n- old\n",
+    )
+    .unwrap_err();
     assert!(err.contains("is empty"), "{err}");
 }
 
@@ -50,7 +59,10 @@ fn an_empty_section_fails() {
 fn entries_left_under_unreleased_fail() {
     let stale = "## [Unreleased]\n\n### Added\n\n- new pipeline\n\n## [1.0.0] - 2026-10-17\n\n- pre-pipeline\n";
     let err = notes("1.0.0", stale).unwrap_err();
-    assert!(err.contains("still lists entries under [Unreleased]"), "{err}");
+    assert!(
+        err.contains("still lists entries under [Unreleased]"),
+        "{err}"
+    );
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::error::{Result, VaultError};
 use crate::identity::{self, Identity};
 use crate::kek::{self, Kek};
 use crate::master::{self, MasterKey, MasterKeyStore};
-use crate::params::{aad, ActiveKey, VaultParams};
+use crate::params::{ActiveKey, VaultParams, aad};
 use crate::recovery::RecoveryPhrase;
 use crate::recovery_policy::{self, RecoveryPath, RecoveryPolicy};
 use crate::session::VaultSession;
@@ -138,7 +138,12 @@ impl Vault {
         self.unlock_with(&bytes, aad::KEK_RECOVERY, &self.paths.kek_recovery())
     }
 
-    fn unlock_with(&self, secret: &[u8], wrap_aad: &[u8], wrap_path: &PathBuf) -> Result<VaultSession> {
+    fn unlock_with(
+        &self,
+        secret: &[u8],
+        wrap_aad: &[u8],
+        wrap_path: &PathBuf,
+    ) -> Result<VaultSession> {
         if !self.is_initialized() {
             return Err(VaultError::NotInitialized(self.paths.root.clone()));
         }

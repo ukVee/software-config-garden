@@ -33,7 +33,7 @@
 //! `author_pubkey`.
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use softfig_store::Hash;
 
 use crate::error::{CoreError, Result};

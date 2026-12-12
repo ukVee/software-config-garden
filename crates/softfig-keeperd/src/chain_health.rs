@@ -417,9 +417,10 @@ mod tests {
     #[test]
     fn a_changed_reason_speaks_immediately() {
         let mut h = ChainHealth::new();
-        assert!(h
-            .observe(Role::Outbound, "chain/personal", peer(1), NOT_READY, 0)
-            .is_some());
+        assert!(
+            h.observe(Role::Outbound, "chain/personal", peer(1), NOT_READY, 0)
+                .is_some()
+        );
         let line = h
             .observe(Role::Outbound, "chain/personal", peer(1), NOT_MEMBER, 10)
             .expect("a changed class speaks");
@@ -445,9 +446,10 @@ mod tests {
     fn healthy_rows_never_produce_summaries() {
         let mut h = ChainHealth::new();
         for i in 0..200 {
-            assert!(h
-                .observe(Role::Outbound, "chain/work", peer(2), Class::Ok, i * 50)
-                .is_none());
+            assert!(
+                h.observe(Role::Outbound, "chain/work", peer(2), Class::Ok, i * 50)
+                    .is_none()
+            );
         }
     }
 
@@ -456,18 +458,22 @@ mod tests {
     #[test]
     fn role_chain_and_peer_are_all_part_of_the_identity() {
         let mut h = ChainHealth::new();
-        assert!(h
-            .observe(Role::Inbound, "chain/personal", peer(1), UNKNOWN, 0)
-            .is_some());
-        assert!(h
-            .observe(Role::Outbound, "chain/personal", peer(1), NOT_MEMBER, 0)
-            .is_some());
-        assert!(h
-            .observe(Role::Inbound, "chain/personal", peer(2), UNKNOWN, 0)
-            .is_some());
-        assert!(h
-            .observe(Role::Inbound, "chain/other", peer(1), UNKNOWN, 0)
-            .is_some());
+        assert!(
+            h.observe(Role::Inbound, "chain/personal", peer(1), UNKNOWN, 0)
+                .is_some()
+        );
+        assert!(
+            h.observe(Role::Outbound, "chain/personal", peer(1), NOT_MEMBER, 0)
+                .is_some()
+        );
+        assert!(
+            h.observe(Role::Inbound, "chain/personal", peer(2), UNKNOWN, 0)
+                .is_some()
+        );
+        assert!(
+            h.observe(Role::Inbound, "chain/other", peer(1), UNKNOWN, 0)
+                .is_some()
+        );
         assert_eq!(h.len(), 4);
     }
 
@@ -476,11 +482,7 @@ mod tests {
         let mut h = ChainHealth::new();
         h.observe(Role::Outbound, "chain/personal", peer(1), NOT_MEMBER, 0);
         assert!(h.pushes_suppressed("chain/personal", &peer(1), 50));
-        assert!(h.pushes_suppressed(
-            "chain/personal",
-            &peer(1),
-            REPROBE_INTERVAL_SECS - 1
-        ));
+        assert!(h.pushes_suppressed("chain/personal", &peer(1), REPROBE_INTERVAL_SECS - 1));
         assert!(
             !h.pushes_suppressed("chain/personal", &peer(1), REPROBE_INTERVAL_SECS),
             "a re-probe must be allowed through once the window passes"

@@ -13,13 +13,13 @@
 //! any index upkeep. The derivation is a fixed point, so a second run reports
 //! no regions and commits nothing.
 
-use softfig_ipc::verbs::{MigrateReindexArgs, MigrateReindexReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{MigrateReindexArgs, MigrateReindexReply};
 use softfig_vcs::Intent;
 
-use super::{commit_now, WorkTree};
+use super::{WorkTree, commit_now};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 
 pub fn migrate_reindex(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: MigrateReindexArgs = serde_json::from_value(args)

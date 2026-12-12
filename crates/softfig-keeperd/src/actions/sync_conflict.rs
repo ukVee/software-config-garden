@@ -214,10 +214,10 @@ fn read_file_from_tree(
     subtree: &str,
     tree: Hash,
 ) -> Result<Option<LoserFile>, (ErrorKind, String)> {
-    let stripped = subtree
-        .is_empty()
-        .then(|| path.to_string())
-        .or_else(|| path.strip_prefix(&format!("{subtree}/")).map(str::to_string));
+    let stripped = subtree.is_empty().then(|| path.to_string()).or_else(|| {
+        path.strip_prefix(&format!("{subtree}/"))
+            .map(str::to_string)
+    });
     let candidates: Vec<String> = match stripped {
         Some(s) if s != path => vec![path.to_string(), s],
         _ => vec![path.to_string()],
@@ -303,10 +303,10 @@ mod tests {
     use std::sync::Arc;
 
     use softfig_store::Hash;
-    use softfig_vault::{params::VaultParams, Vault, VaultSession};
+    use softfig_vault::{Vault, VaultSession, params::VaultParams};
     use softfig_vcs::{Intent, Repo, WalkSnapshot};
 
-    use super::{resolve_sync_conflict, ConflictResolution, ConflictSides};
+    use super::{ConflictResolution, ConflictSides, resolve_sync_conflict};
     use crate::actions::conventions::sanitize_name_component;
     use crate::config::KeeperConfig;
     use crate::daemon::DaemonInner;
@@ -420,10 +420,22 @@ mod tests {
         let incoming_tree = commit_file(&mut inner, "chain/peer-src", b"incoming content");
         let tip_before = inner.repo.as_ref().unwrap().tip_of(SHARED_REF).unwrap();
 
-        let s = sides(&inner, incoming_tree, "peerbox", 200, local_tree, "thisbox", 100);
+        let s = sides(
+            &inner,
+            incoming_tree,
+            "peerbox",
+            200,
+            local_tree,
+            "thisbox",
+            100,
+        );
         let out = resolve_sync_conflict(&mut inner, s).unwrap();
         let (kept, sidecar) = match out {
-            ConflictResolution::Resolved { kept_device, loser_sidecar, .. } => (kept_device, loser_sidecar),
+            ConflictResolution::Resolved {
+                kept_device,
+                loser_sidecar,
+                ..
+            } => (kept_device, loser_sidecar),
             other => panic!("expected Resolved, got {other:?}"),
         };
         assert_eq!(kept, "peerbox", "the newer (incoming) writer wins");
@@ -463,10 +475,22 @@ mod tests {
         let incoming_tree = commit_file(&mut inner, "chain/peer-src", b"incoming content");
 
         // Local timestamp newer → local wins; the incoming (older) loses.
-        let s = sides(&inner, incoming_tree, "peerbox", 100, local_tree, "thisbox", 200);
+        let s = sides(
+            &inner,
+            incoming_tree,
+            "peerbox",
+            100,
+            local_tree,
+            "thisbox",
+            200,
+        );
         let out = resolve_sync_conflict(&mut inner, s).unwrap();
         let (kept, sidecar) = match out {
-            ConflictResolution::Resolved { kept_device, loser_sidecar, .. } => (kept_device, loser_sidecar),
+            ConflictResolution::Resolved {
+                kept_device,
+                loser_sidecar,
+                ..
+            } => (kept_device, loser_sidecar),
             other => panic!("expected Resolved, got {other:?}"),
         };
         assert_eq!(kept, "thisbox", "the newer (local) writer wins");
@@ -527,7 +551,15 @@ mod tests {
 
         // Incoming wins, so the loser is LOCAL, but we name a path that isn't in
         // the tree.
-        let mut s = sides(&inner, incoming_tree, "peerbox", 200, local_tree, "thisbox", 100);
+        let mut s = sides(
+            &inner,
+            incoming_tree,
+            "peerbox",
+            200,
+            local_tree,
+            "thisbox",
+            100,
+        );
         s.path = "proj/missing.md".to_string();
         match resolve_sync_conflict(&mut inner, s).unwrap() {
             ConflictResolution::LoserUnresolvable { path } => {
@@ -558,7 +590,15 @@ mod tests {
                 let local_tree = commit_file(&mut inner, SHARED_REF, b"winner");
                 let incoming_tree = commit_file(&mut inner, "chain/peer-src", b"loser bytes");
                 // local ts newer → local wins → loser = incoming (hostile name).
-                let s = sides(&inner, incoming_tree, hostile, 100, local_tree, "thisbox", 200);
+                let s = sides(
+                    &inner,
+                    incoming_tree,
+                    hostile,
+                    100,
+                    local_tree,
+                    "thisbox",
+                    200,
+                );
                 let sidecar = match resolve_sync_conflict(&mut inner, s).unwrap() {
                     ConflictResolution::Resolved { loser_sidecar, .. } => loser_sidecar,
                     other => panic!("expected Resolved, got {other:?}"),
@@ -567,7 +607,10 @@ mod tests {
                 // sanitized device name, injects no separator, climbs nowhere.
                 assert_eq!(
                     sidecar,
-                    format!("proj/a.md.conflict-{}-100.md", sanitize_name_component(hostile)),
+                    format!(
+                        "proj/a.md.conflict-{}-100.md",
+                        sanitize_name_component(hostile)
+                    ),
                     "sidecar uses the sanitized device component ({hostile})",
                 );
                 assert_eq!(
@@ -592,7 +635,10 @@ mod tests {
                 );
                 sidecars.push(sidecar);
             }
-            assert_eq!(sidecars[0], sidecars[1], "convergent sidecar path for {hostile}");
+            assert_eq!(
+                sidecars[0], sidecars[1],
+                "convergent sidecar path for {hostile}"
+            );
         }
     }
 
@@ -610,14 +656,29 @@ mod tests {
         let local_tree = commit_files(
             &mut inner,
             SHARED_REF,
-            &[("proj/a.md", b"winner"), ("proj/secret-100.md", b"do not overwrite")],
+            &[
+                ("proj/a.md", b"winner"),
+                ("proj/secret-100.md", b"do not overwrite"),
+            ],
         );
         let incoming_tree = commit_file(&mut inner, "chain/peer-src", b"loser bytes");
 
         // local ts newer → local wins → loser = incoming with the hostile name.
-        let s = sides(&inner, incoming_tree, "x/../secret", 100, local_tree, "thisbox", 200);
+        let s = sides(
+            &inner,
+            incoming_tree,
+            "x/../secret",
+            100,
+            local_tree,
+            "thisbox",
+            200,
+        );
         let sidecar = match resolve_sync_conflict(&mut inner, s).unwrap() {
-            ConflictResolution::Resolved { kept_device, loser_sidecar, .. } => {
+            ConflictResolution::Resolved {
+                kept_device,
+                loser_sidecar,
+                ..
+            } => {
                 assert_eq!(kept_device, "thisbox");
                 loser_sidecar
             }

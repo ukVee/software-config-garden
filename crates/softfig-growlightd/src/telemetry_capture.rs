@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 use softfig_telemetry::{
-    Backend, ClaudeFold, ClosedRequest, PriceTable, Recorder, RequestRow, SettledFrom,
-    TokenCounts, request_for_assistant,
+    Backend, ClaudeFold, ClosedRequest, PriceTable, Recorder, RequestRow, SettledFrom, TokenCounts,
+    request_for_assistant,
 };
 
 /// The backlog coordinates a spawn's rows are keyed by. Filled by the drive
@@ -358,7 +358,8 @@ mod tests {
     /// A claude 2.x stream-json run built from the slice-001-verified keys
     /// only: `system`/`init`, one response split over two `assistant` events
     /// sharing `msg_01`, a second response `msg_02`, then `result`.
-    const CLAUDE_RUN: &str = include_str!("../../softfig-telemetry/tests/fixtures/claude-assistant-usage-run.jsonl");
+    const CLAUDE_RUN: &str =
+        include_str!("../../softfig-telemetry/tests/fixtures/claude-assistant-usage-run.jsonl");
 
     #[test]
     fn two_assistant_events_sharing_a_message_id_make_one_row() {
@@ -571,7 +572,10 @@ mod tests {
     fn an_unpriced_opencode_step_stays_null_and_keeps_the_wire_total_apart() {
         let c = ctx(Arc::new(Collect::default()), None);
         let row = flash_step(&c, OFF_PEAK, Some(0.0002));
-        assert_eq!(row.cost_usd, None, "no table price: null, never the wire figure");
+        assert_eq!(
+            row.cost_usd, None,
+            "no table price: null, never the wire figure"
+        );
         assert_eq!(row.vendor_cost_usd, Some(0.0002));
     }
 
@@ -586,11 +590,26 @@ mod tests {
         let peak = flash_step(&c, PEAK, Some(vendor));
         // 167 in + 49 out + 14 reasoning (at output) + 5376 cache read, per Mtok.
         let peak_usd = (167.0 * 0.30 + 63.0 * 1.20 + 5376.0 * 0.006) / 1e6;
-        assert!((peak.cost_usd.unwrap() - peak_usd).abs() < 1e-12, "{:?}", peak.cost_usd);
-        assert!((off.cost_usd.unwrap() - peak_usd / 2.0).abs() < 1e-12, "{:?}", off.cost_usd);
-        assert!((off.cost_usd.unwrap() - vendor).abs() < 1e-9, "off-peak matches the vendor");
+        assert!(
+            (peak.cost_usd.unwrap() - peak_usd).abs() < 1e-12,
+            "{:?}",
+            peak.cost_usd
+        );
+        assert!(
+            (off.cost_usd.unwrap() - peak_usd / 2.0).abs() < 1e-12,
+            "{:?}",
+            off.cost_usd
+        );
+        assert!(
+            (off.cost_usd.unwrap() - vendor).abs() < 1e-9,
+            "off-peak matches the vendor"
+        );
         for row in [&off, &peak] {
-            assert_eq!(row.vendor_cost_usd, Some(vendor), "the wire total is stored apart");
+            assert_eq!(
+                row.vendor_cost_usd,
+                Some(vendor),
+                "the wire total is stored apart"
+            );
         }
     }
 
@@ -599,33 +618,74 @@ mod tests {
         let prices = PriceTable::parse(FLASH_TABLE).unwrap();
         let rec = Arc::new(Collect::default());
         let c = ctx(Arc::clone(&rec), Some(prices));
-        let row = opencode_ledger_row(&c, "deepseek/deepseek-flash", "ses_1", 4, step_tokens(), 0.01, PEAK);
+        let row = opencode_ledger_row(
+            &c,
+            "deepseek/deepseek-flash",
+            "ses_1",
+            4,
+            step_tokens(),
+            0.01,
+            PEAK,
+        );
         assert_eq!(row.settled_from, SettledFrom::Ledger);
         assert_eq!((row.tokens.input, row.tokens.cache_read), (167, 5376));
         assert_eq!((row.tokens.output, row.tokens.thinking), (49, Some(14)));
         let peak_usd = (167.0 * 0.30 + 63.0 * 1.20 + 5376.0 * 0.006) / 1e6;
-        assert!((row.cost_usd.unwrap() - peak_usd).abs() < 1e-12, "{:?}", row.cost_usd);
+        assert!(
+            (row.cost_usd.unwrap() - peak_usd).abs() < 1e-12,
+            "{:?}",
+            row.cost_usd
+        );
         assert_eq!(row.vendor_cost_usd, Some(0.01));
         c.emit(row);
         let rows = rec.0.lock().unwrap();
-        assert!((rows[0].cost_usd.unwrap() - peak_usd).abs() < 1e-12, "emit prices it again to the same figure");
+        assert!(
+            (rows[0].cost_usd.unwrap() - peak_usd).abs() < 1e-12,
+            "emit prices it again to the same figure"
+        );
     }
 
     #[test]
     fn an_unpriced_ledger_row_stays_null_with_a_non_negative_vendor_difference() {
         let c = ctx(Arc::new(Collect::default()), None);
-        let row = opencode_ledger_row(&c, "deepseek/deepseek-flash", "ses_1", 4, step_tokens(), -0.5, 9);
+        let row = opencode_ledger_row(
+            &c,
+            "deepseek/deepseek-flash",
+            "ses_1",
+            4,
+            step_tokens(),
+            -0.5,
+            9,
+        );
         assert_eq!(row.cost_usd, None);
         assert_eq!(row.vendor_cost_usd, Some(0.0));
     }
 
     #[test]
     fn step_tokens_subtract_per_class_without_going_negative() {
-        let a = StepTokens { input: 5, output: 1, reasoning: 0, cache_read: 9, cache_write: 2 };
-        let b = StepTokens { input: 2, output: 4, reasoning: 0, cache_read: 9, cache_write: 0 };
+        let a = StepTokens {
+            input: 5,
+            output: 1,
+            reasoning: 0,
+            cache_read: 9,
+            cache_write: 2,
+        };
+        let b = StepTokens {
+            input: 2,
+            output: 4,
+            reasoning: 0,
+            cache_read: 9,
+            cache_write: 0,
+        };
         assert_eq!(
             a.saturating_sub(b),
-            StepTokens { input: 3, output: 0, reasoning: 0, cache_read: 0, cache_write: 2 }
+            StepTokens {
+                input: 3,
+                output: 0,
+                reasoning: 0,
+                cache_read: 0,
+                cache_write: 2
+            }
         );
         assert_eq!(a.saturating_add(b).total(), a.total() + b.total());
     }

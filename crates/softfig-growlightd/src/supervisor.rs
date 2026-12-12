@@ -89,7 +89,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use softfig_ipc::baton::{classify_status, BatonDisposition};
+use softfig_ipc::baton::{BatonDisposition, classify_status};
 use softfig_ipc::item_repo::RepoState;
 
 use crate::admission::{
@@ -176,10 +176,7 @@ impl AgentSpec {
     /// overriding the backend's roster default for THIS spawn. The choice
     /// carries its own backend; each flavor extracts the argv shape it needs.
     #[must_use]
-    pub fn with_model(
-        mut self,
-        model: softfig_ipc::model_choice::ModelChoice,
-    ) -> Self {
+    pub fn with_model(mut self, model: softfig_ipc::model_choice::ModelChoice) -> Self {
         self.model = Some(model);
         self
     }
@@ -817,16 +814,12 @@ impl Supervisor {
 
     /// Whether `agent` is registered and currently running.
     pub fn is_running(&self, agent: &str) -> bool {
-        self.agents
-            .get(agent)
-            .is_some_and(|s| s.child.is_some())
+        self.agents.get(agent).is_some_and(|s| s.child.is_some())
     }
 
     /// `agent`'s consecutive-crash count (0 if unknown or last run was clean).
     pub fn failures(&self, agent: &str) -> u32 {
-        self.agents
-            .get(agent)
-            .map_or(0, |s| s.consecutive_failures)
+        self.agents.get(agent).map_or(0, |s| s.consecutive_failures)
     }
 
     /// Whether `agent` is registered with the supervisor at all — running OR
@@ -870,10 +863,7 @@ impl Supervisor {
     /// [`on_model_refused_exit`](Self::on_model_refused_exit) from the member's
     /// live `spec.model` at park time. `None` when the member is not in a
     /// model-refused park (the drive loop's reconcile skips it in that case).
-    pub fn refused_model(
-        &self,
-        agent: &str,
-    ) -> Option<&softfig_ipc::model_choice::ModelChoice> {
+    pub fn refused_model(&self, agent: &str) -> Option<&softfig_ipc::model_choice::ModelChoice> {
         self.agents
             .get(agent)
             .and_then(|s| s.last_refused_model.as_ref())
@@ -1180,12 +1170,16 @@ impl Supervisor {
     /// streak, schedule the backoff re-roll, and surface the [`NotifyEvent`] alert.
     fn on_crash(&mut self, agent: &str, health: AgentHealth, now: i64) -> PollOutcome {
         let backoff = self.backoff;
-        let sup = self.agents.get_mut(agent).expect("agent exists (checked in poll)");
+        let sup = self
+            .agents
+            .get_mut(agent)
+            .expect("agent exists (checked in poll)");
         let was_hung = matches!(health, AgentHealth::Alive { .. });
         if let Some(child) = sup.child.take()
-            && was_hung {
-                child.kill();
-            }
+            && was_hung
+        {
+            child.kill();
+        }
         sup.consecutive_failures = sup.consecutive_failures.saturating_add(1);
         sup.not_before = now.saturating_add(backoff.delay(sup.consecutive_failures));
         PollOutcome::Crashed {
@@ -1214,9 +1208,10 @@ impl Supervisor {
             .expect("agent exists (checked in poll)");
         let was_hung = matches!(health, AgentHealth::Alive { .. });
         if let Some(child) = sup.child.take()
-            && was_hung {
-                child.kill();
-            }
+            && was_hung
+        {
+            child.kill();
+        }
         // Transient: the failure streak is left untouched (a network blip is not a
         // failure, so it neither counts nor resets a real streak), and the member is
         // immediately re-rollable — no punitive backoff. The connectivity gate paces
@@ -1578,7 +1573,9 @@ impl Supervisor {
             // M-A) so a sibling pooled on a different claude-login slot is not
             // refused on another slot's `allowed_warning`.
             let fleet = self.live_count();
-            let decision = self.governor.decide(Intent::Roll, fleet, budget(&agent), rate);
+            let decision = self
+                .governor
+                .decide(Intent::Roll, fleet, budget(&agent), rate);
             if !decision.is_admit() {
                 out.push(RerollOutcome::HeldForAdmission { agent, decision });
                 continue;
@@ -1603,7 +1600,11 @@ impl Supervisor {
                 // admission check short-circuits via `member_fully_held`
                 // without re-running the picker.
                 Err(SpawnKind::Hold { slots, until }) => {
-                    out.push(RerollOutcome::HeldForSlot { agent, slots, until });
+                    out.push(RerollOutcome::HeldForSlot {
+                        agent,
+                        slots,
+                        until,
+                    });
                 }
                 Err(SpawnKind::Failed(e)) => {
                     let backoff = self.backoff;
@@ -1726,7 +1727,11 @@ mod tests {
     }
 
     fn spec(id: &str) -> AgentSpec {
-        AgentSpec::new(id, format!("/cfg/{id}/loop.json"), format!("/cfg/{id}/mcp.json"))
+        AgentSpec::new(
+            id,
+            format!("/cfg/{id}/loop.json"),
+            format!("/cfg/{id}/mcp.json"),
+        )
     }
 
     fn gov() -> AdmissionGovernor {
@@ -1884,7 +1889,11 @@ mod tests {
         // 2. Admitted and the claim succeeds → spawned + registered.
         let out = s.start_claiming(spec("a1"), fresh_budget(), fresh_rate(), 0, || Ok(()));
         assert_eq!(out, StartOutcome::Started);
-        assert_eq!(backend.spawns(), vec!["a1"], "a confirmed claim spawns the agent");
+        assert_eq!(
+            backend.spawns(),
+            vec!["a1"],
+            "a confirmed claim spawns the agent"
+        );
 
         // 3. A budget-refused start never reaches the claim (admit gates first).
         let backend2 = FakeBackend::new();
@@ -1901,7 +1910,11 @@ mod tests {
                 reason: RefuseReason::Budget5h
             }
         );
-        assert_eq!(calls2.load(Ordering::SeqCst), 0, "a refused start never claims");
+        assert_eq!(
+            calls2.load(Ordering::SeqCst),
+            0,
+            "a refused start never claims"
+        );
         assert_eq!(backend2.spawn_count(), 0);
     }
 
@@ -1921,7 +1934,10 @@ mod tests {
         assert_eq!(backend.spawn_count(), 1, "no re-spawn for a healthy agent");
         assert_eq!(backend.kill_count(), 0, "no kill for a healthy agent");
         // tick has no candidate (the child is live).
-        assert!(s.tick(&|_| fresh_budget(), fresh_rate(), 1000, &any_work).is_empty());
+        assert!(
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1000, &any_work)
+                .is_empty()
+        );
     }
 
     /// An errored exit is detected as a crash, alerts, and re-rolls only after the
@@ -1943,7 +1959,11 @@ mod tests {
             }
         );
         assert!(!s.is_running("a1"), "the crashed child was dropped");
-        assert_eq!(backend.kill_count(), 0, "an exited child is not killed again");
+        assert_eq!(
+            backend.kill_count(),
+            0,
+            "an exited child is not killed again"
+        );
 
         // Inside the backoff window → held, no re-spawn.
         assert_eq!(
@@ -2046,9 +2066,17 @@ mod tests {
             || true,
         );
         assert_eq!(out, PollOutcome::RateLimitDeath);
-        assert_eq!(s.failures("a1"), 0, "a rate-limit death never bumps the crash streak");
+        assert_eq!(
+            s.failures("a1"),
+            0,
+            "a rate-limit death never bumps the crash streak"
+        );
         assert!(!s.is_running("a1"), "the dead child was dropped");
-        assert_eq!(backend.kill_count(), 0, "an exited child is not killed again");
+        assert_eq!(
+            backend.kill_count(),
+            0,
+            "an exited child is not killed again"
+        );
 
         // The member is immediately re-rollable (no backoff): `not_before = now`.
         // The drive loop's timed rate-limit hold — not the supervisor — paces the
@@ -2064,11 +2092,27 @@ mod tests {
         let mut s2 = sup(Arc::clone(&backend2));
         s2.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
         assert_eq!(
-            s2.poll_with_exits("a1", AgentHealth::Exited { code: 1 }, None, None, 0, || false, || true),
+            s2.poll_with_exits(
+                "a1",
+                AgentHealth::Exited { code: 1 },
+                None,
+                None,
+                0,
+                || false,
+                || true
+            ),
             PollOutcome::RateLimitDeath
         );
         assert_eq!(
-            s2.poll_with_exits("a1", AgentHealth::Exited { code: 1 }, None, None, 1, || false, || true),
+            s2.poll_with_exits(
+                "a1",
+                AgentHealth::Exited { code: 1 },
+                None,
+                None,
+                1,
+                || false,
+                || true
+            ),
             PollOutcome::Down,
             "the consumed rate-limit death re-observes inert",
         );
@@ -2099,7 +2143,10 @@ mod tests {
         );
         match out {
             PollOutcome::ModelRefused { ref reason, .. } => {
-                assert!(reason.contains("model_not_found"), "reason carries API text: {reason}");
+                assert!(
+                    reason.contains("model_not_found"),
+                    "reason carries API text: {reason}"
+                );
             }
             other => panic!("expected ModelRefused, got {other:?}"),
         }
@@ -2116,7 +2163,8 @@ mod tests {
         // never a Rerolled; only a daemon reconcile re-admits it.
         let out = s.tick(&|_| fresh_budget(), fresh_rate(), 10, &any_work);
         assert!(
-            out.iter().all(|o| !matches!(o, RerollOutcome::Rerolled { .. })),
+            out.iter()
+                .all(|o| !matches!(o, RerollOutcome::Rerolled { .. })),
             "a parked model-refused member is NEVER re-rolled: {out:?}",
         );
     }
@@ -2156,7 +2204,15 @@ mod tests {
         let mut s2 = sup(Arc::clone(&backend2));
         s2.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
         assert_eq!(
-            s2.poll_with_exits("a1", AgentHealth::Exited { code: 1 }, None, None, 0, || true, || true),
+            s2.poll_with_exits(
+                "a1",
+                AgentHealth::Exited { code: 1 },
+                None,
+                None,
+                0,
+                || true,
+                || true
+            ),
             PollOutcome::Reconnecting
         );
     }
@@ -2210,7 +2266,10 @@ mod tests {
             Some("crashed (1)".to_string())
         );
         // Non-overriding lifecycles fall back to the health-derived label.
-        assert_eq!(MemberLifecycle::Running.status_label(Some(AgentHealth::Alive { last_active: 0 })), None);
+        assert_eq!(
+            MemberLifecycle::Running.status_label(Some(AgentHealth::Alive { last_active: 0 })),
+            None
+        );
     }
 
     /// A clean exit (code 0) re-rolls immediately with no alert and clears the
@@ -2329,10 +2388,19 @@ mod tests {
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
         // A network-classified non-zero exit → Reconnecting, no streak bump, no alert.
-        let out = s.poll_with_network("a1", AgentHealth::Exited { code: 1 }, None, None, 0, || true);
+        let out = s.poll_with_network("a1", AgentHealth::Exited { code: 1 }, None, None, 0, || {
+            true
+        });
         assert_eq!(out, PollOutcome::Reconnecting);
-        assert_eq!(s.failures("a1"), 0, "a network exit bumps no failure streak");
-        assert!(s.is_registered("a1"), "the member stays registered for its re-roll");
+        assert_eq!(
+            s.failures("a1"),
+            0,
+            "a network exit bumps no failure streak"
+        );
+        assert!(
+            s.is_registered("a1"),
+            "the member stays registered for its re-roll"
+        );
 
         // Re-roll it live again (a network exit is immediately re-rollable) — the
         // consumed-exit guard (task 044) makes a DOWN member's re-observation
@@ -2343,8 +2411,16 @@ mod tests {
         );
 
         // A genuine (non-network) exit still crashes with backoff — the unchanged path.
-        let out2 = s.poll_with_network("a1", AgentHealth::Exited { code: 1 }, None, None, 0, || false);
-        let PollOutcome::Crashed { failures, not_before, .. } = out2 else {
+        let out2 =
+            s.poll_with_network("a1", AgentHealth::Exited { code: 1 }, None, None, 0, || {
+                false
+            });
+        let PollOutcome::Crashed {
+            failures,
+            not_before,
+            ..
+        } = out2
+        else {
             panic!("expected a crash, got {out2:?}");
         };
         assert_eq!(failures, 1, "a genuine crash bumps the streak");
@@ -2368,15 +2444,28 @@ mod tests {
         // First observation: the genuine crash — streak 1, backoff armed for t=2.
         let out = s.poll("a1", AgentHealth::Exited { code: 1 }, None, 0);
         assert!(
-            matches!(out, PollOutcome::Crashed { failures: 1, not_before: 2, .. }),
+            matches!(
+                out,
+                PollOutcome::Crashed {
+                    failures: 1,
+                    not_before: 2,
+                    ..
+                }
+            ),
             "the first observation runs the crash path: {out:?}",
         );
 
         // Every subsequent tick re-observes the SAME latched exit: inert — no new
         // crash event, no streak bump, no backoff push (the pre-fix behaviour
         // bumped to failures 2/3 here and pushed not_before to 5 then 10).
-        assert_eq!(s.poll("a1", AgentHealth::Exited { code: 1 }, None, 1), PollOutcome::Down);
-        assert_eq!(s.poll("a1", AgentHealth::Exited { code: 1 }, None, 2), PollOutcome::Down);
+        assert_eq!(
+            s.poll("a1", AgentHealth::Exited { code: 1 }, None, 1),
+            PollOutcome::Down
+        );
+        assert_eq!(
+            s.poll("a1", AgentHealth::Exited { code: 1 }, None, 2),
+            PollOutcome::Down
+        );
         assert_eq!(s.failures("a1"), 1, "a re-observed exit bumps no streak");
 
         // The armed backoff elapses → the re-roll fires. Before the guard this was
@@ -2390,7 +2479,10 @@ mod tests {
         // The killed-hung twin: a hang crashes (kill + streak) once; the stale
         // `Alive` lingering until the reaper flips it re-observes as `Down` too.
         let out = s.poll("a1", AgentHealth::Alive { last_active: 2 }, None, 102);
-        assert!(matches!(out, PollOutcome::Crashed { failures: 2, .. }), "got {out:?}");
+        assert!(
+            matches!(out, PollOutcome::Crashed { failures: 2, .. }),
+            "got {out:?}"
+        );
         assert_eq!(backend.kill_count(), 1, "the hung child was killed");
         assert_eq!(
             s.poll("a1", AgentHealth::Alive { last_active: 2 }, None, 103),
@@ -2405,9 +2497,9 @@ mod tests {
     /// fires end to end with the existing notification machinery.
     #[test]
     fn the_crash_alert_routes_through_the_notify_dispatcher() {
+        use crate::Channel;
         use crate::notifications::NotifyPolicy;
         use crate::notify_dispatch::{LogNotifier, LogSink, NotifyDispatcher};
-        use crate::Channel;
 
         #[derive(Debug, Default)]
         struct SpyLog(Mutex<Vec<String>>);
@@ -2454,7 +2546,11 @@ mod tests {
         assert_eq!(b.delay(2), 10);
         assert_eq!(b.delay(3), 20);
         assert_eq!(b.delay(7), 300, "5<<6 == 320 → capped at 300");
-        assert_eq!(b.delay(1000), 300, "a long streak never overflows, pins at cap");
+        assert_eq!(
+            b.delay(1000),
+            300,
+            "a long streak never overflows, pins at cap"
+        );
     }
 
     /// `is_registered` tracks membership across a crash (awaiting re-roll is still
@@ -2472,7 +2568,10 @@ mod tests {
         // not re-`start` it — `tick` rolls it).
         s.poll("a1", AgentHealth::Exited { code: 1 }, None, 0);
         assert!(!s.is_running("a1"));
-        assert!(s.is_registered("a1"), "awaiting a re-roll is still registered");
+        assert!(
+            s.is_registered("a1"),
+            "awaiting a re-roll is still registered"
+        );
 
         // Retire drops it entirely (no live child while awaiting a re-roll).
         assert!(s.retire("a1").is_none());
@@ -2513,7 +2612,12 @@ mod tests {
 
         // Clean exit carrying a QUEUE_EMPTY baton → retire, not re-roll.
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("QUEUE_EMPTY"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("QUEUE_EMPTY"),
+                10
+            ),
             PollOutcome::Retired
         );
         assert!(!s.is_registered("a1"), "a retired member left the fleet");
@@ -2521,10 +2625,15 @@ mod tests {
 
         // The whole point: no re-roll. A tick well past any backoff spawns nothing.
         assert!(
-            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work).is_empty(),
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work)
+                .is_empty(),
             "a retired member is never a re-roll candidate"
         );
-        assert_eq!(backend.spawn_count(), 1, "NO fresh claude -p on a drained queue");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "NO fresh claude -p on a drained queue"
+        );
         assert_eq!(backend.kill_count(), 0, "the clean exit needs no kill");
     }
 
@@ -2549,7 +2658,8 @@ mod tests {
         assert!(!s.is_registered("a1"), "a blocked member releases its slot");
         assert_eq!(s.committed_count(), 0, "the slot is freed for a pivot");
         assert!(
-            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work).is_empty(),
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work)
+                .is_empty(),
             "a released member has nothing to re-roll"
         );
         assert_eq!(backend.spawn_count(), 1, "no re-roll of a released member");
@@ -2565,14 +2675,22 @@ mod tests {
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("BLOCKED_ON_HUMAN"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("BLOCKED_ON_HUMAN"),
+                10
+            ),
             PollOutcome::Blocked {
                 status: "BLOCKED_ON_HUMAN".into(),
                 spin_guard: false,
             }
         );
         assert!(!s.is_registered("a1"), "a blocked member releases its slot");
-        assert!(s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work).is_empty());
+        assert!(
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work)
+                .is_empty()
+        );
     }
 
     /// An unrecognized terminal status is a `Stuck(_)` disposition — it releases the
@@ -2585,7 +2703,12 @@ mod tests {
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("WAT_IS_THIS"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("WAT_IS_THIS"),
+                10
+            ),
             PollOutcome::Blocked {
                 status: "WAT_IS_THIS".into(),
                 spin_guard: false,
@@ -2607,7 +2730,12 @@ mod tests {
 
         // The rate-limit baton parks it without an alert, slot kept.
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("HALTED_RATE_LIMIT"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("HALTED_RATE_LIMIT"),
+                10
+            ),
             PollOutcome::ParkedRateLimited
         );
         assert!(s.is_registered("a1"), "a rate-parked member keeps its slot");
@@ -2644,7 +2772,12 @@ mod tests {
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
         // A continue-status clean exit arms a re-roll (child down, registered).
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("IN_PROGRESS"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("IN_PROGRESS"),
+                10
+            ),
             PollOutcome::Rolling
         );
 
@@ -2681,13 +2814,22 @@ mod tests {
         let mut s = Supervisor::with_backoff(
             Box::new(Arc::clone(&backend)),
             AdmissionGovernor::new(policy),
-            Backoff { base_secs: 10, cap_secs: 100 },
+            Backoff {
+                base_secs: 10,
+                cap_secs: 100,
+            },
             100,
         );
         // a1 starts and then crashes → down, registered, inside its backoff window.
-        assert_eq!(s.start(spec("a1"), fresh_budget(), fresh_rate(), 0), StartOutcome::Started);
+        assert_eq!(
+            s.start(spec("a1"), fresh_budget(), fresh_rate(), 0),
+            StartOutcome::Started
+        );
         s.poll("a1", AgentHealth::Exited { code: 1 }, None, 0); // crash → not_before = 10
-        assert!(!s.is_running("a1"), "a1 is down, awaiting its backoff re-roll");
+        assert!(
+            !s.is_running("a1"),
+            "a1 is down, awaiting its backoff re-roll"
+        );
         assert_eq!(s.committed_count(), 1, "a1 still OWNS its slot while down");
 
         // A fresh a2 must be QUEUED — the committed cap is full even though no
@@ -2710,7 +2852,12 @@ mod tests {
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("IN_PROGRESS"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("IN_PROGRESS"),
+                10
+            ),
             PollOutcome::Rolling
         );
         assert!(s.is_registered("a1"));
@@ -2749,7 +2896,10 @@ mod tests {
             ),
             PollOutcome::Rolling
         );
-        assert!(s.is_registered("a1"), "still in the fleet after the first repeat");
+        assert!(
+            s.is_registered("a1"),
+            "still in the fleet after the first repeat"
+        );
         assert_eq!(
             s.tick(&|_| fresh_budget(), fresh_rate(), 10, &any_work),
             vec![RerollOutcome::Rerolled { agent: "a1".into() }]
@@ -2775,8 +2925,15 @@ mod tests {
         // Released like an agent-written STUCK — slot freed, never re-rolled, so no
         // further sessions (no shared-budget burn) are spent on the wedged member.
         assert!(!s.is_registered("a1"), "the spun-out member left the fleet");
-        assert!(s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work).is_empty());
-        assert_eq!(backend.spawn_count(), 2, "no re-roll of the released member");
+        assert!(
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work)
+                .is_empty()
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            2,
+            "no re-roll of the released member"
+        );
         assert_eq!(backend.kill_count(), 0, "the clean exit needs no kill");
     }
 
@@ -2814,7 +2971,9 @@ mod tests {
             s.tick(&|_| hot_budget(), fresh_rate(), 11, &any_work),
             vec![RerollOutcome::HeldForAdmission {
                 agent: "a1".into(),
-                decision: AdmissionDecision::Refuse { reason: RefuseReason::Budget5h }
+                decision: AdmissionDecision::Refuse {
+                    reason: RefuseReason::Budget5h
+                }
             }]
         );
 
@@ -2834,7 +2993,10 @@ mod tests {
                 "a held member's re-observed clean exit must stay inert (t={t})",
             );
         }
-        assert!(s.is_registered("a1"), "the held member never left the fleet");
+        assert!(
+            s.is_registered("a1"),
+            "the held member never left the fleet"
+        );
 
         // Admission recovers → the timed resume re-rolls the SAME member.
         assert_eq!(
@@ -2894,7 +3056,11 @@ mod tests {
             s.tick(&|_| fresh_budget(), fresh_rate(), now, &any_work);
         }
         assert!(s.is_registered("a1"), "progress never trips the guard");
-        assert_eq!(backend.spawn_count(), 5, "start + one re-roll per progressing exit");
+        assert_eq!(
+            backend.spawn_count(),
+            5,
+            "start + one re-roll per progressing exit"
+        );
     }
 
     /// A `HALTED_RATE_LIMIT` park between two identical continue-exits RESETS the spin
@@ -3033,7 +3199,10 @@ mod tests {
         let mut s = sup(Arc::clone(&backend));
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 0), 10), PollOutcome::Rolling);
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 0), 10),
+            PollOutcome::Rolling
+        );
         assert_eq!(
             continue_exit(&mut s, "build it", repo("h1", 7), 20),
             PollOutcome::Rolling,
@@ -3057,8 +3226,14 @@ mod tests {
         let mut s = sup(Arc::clone(&backend));
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 3), 10), PollOutcome::Rolling);
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 3), 20), spin_trip());
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 3), 10),
+            PollOutcome::Rolling
+        );
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 3), 20),
+            spin_trip()
+        );
         assert!(!s.is_registered("a1"));
     }
 
@@ -3071,9 +3246,18 @@ mod tests {
         let mut s = sup(Arc::clone(&backend));
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 1), 10), PollOutcome::Rolling);
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 2), 20), PollOutcome::Rolling);
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 1), 30), spin_trip());
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 1), 10),
+            PollOutcome::Rolling
+        );
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 2), 20),
+            PollOutcome::Rolling
+        );
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 1), 30),
+            spin_trip()
+        );
     }
 
     /// Task 069: a member that churns its tree forever without a handoff is still
@@ -3085,7 +3269,10 @@ mod tests {
         let mut s = sup(Arc::clone(&backend));
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
 
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 0), 10), PollOutcome::Rolling);
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 0), 10),
+            PollOutcome::Rolling
+        );
         for i in 1..=REPO_EXCUSE_LIMIT {
             let now = 10 + i64::from(i) * 10;
             assert_eq!(
@@ -3095,7 +3282,10 @@ mod tests {
             );
         }
         // A handoff resets the run, so the excuses are available again.
-        assert_eq!(continue_exit(&mut s, "test it", repo("h1", 50), 100), PollOutcome::Rolling);
+        assert_eq!(
+            continue_exit(&mut s, "test it", repo("h1", 50), 100),
+            PollOutcome::Rolling
+        );
         for i in 1..=REPO_EXCUSE_LIMIT {
             let now = 100 + i64::from(i) * 10;
             assert_eq!(
@@ -3122,7 +3312,10 @@ mod tests {
 
         for (i, action) in ["read it", "plan it", "build it"].into_iter().enumerate() {
             let now = (i as i64 + 1) * 10;
-            assert_eq!(continue_exit(&mut s, action, repo("h1", 5), now), PollOutcome::Rolling);
+            assert_eq!(
+                continue_exit(&mut s, action, repo("h1", 5), now),
+                PollOutcome::Rolling
+            );
         }
         assert!(s.is_registered("a1"));
     }
@@ -3154,7 +3347,10 @@ mod tests {
             PollOutcome::ParkedRateLimited
         );
         s.tick(&|_| fresh_budget(), fresh_rate(), 100, &any_work);
-        assert_eq!(continue_exit(&mut s, "build it", repo("h1", 0), 110), PollOutcome::Rolling);
+        assert_eq!(
+            continue_exit(&mut s, "build it", repo("h1", 0), 110),
+            PollOutcome::Rolling
+        );
         assert_eq!(
             continue_exit(&mut s, "build it", repo("h1", 1), 120),
             PollOutcome::Rolling,
@@ -3203,7 +3399,10 @@ mod tests {
             "a latched re-observation reads nothing"
         );
         s.tick(&|_| fresh_budget(), fresh_rate(), 6, &any_work);
-        assert_eq!(continue_exit(&mut s, "build it", None, 10), PollOutcome::Rolling);
+        assert_eq!(
+            continue_exit(&mut s, "build it", None, 10),
+            PollOutcome::Rolling
+        );
         assert_eq!(continue_exit(&mut s, "build it", None, 20), spin_trip());
     }
 
@@ -3222,18 +3421,31 @@ mod tests {
 
         // Clean exit carrying an ITEM_COMPLETE baton → release to idle, not re-roll.
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("ITEM_COMPLETE"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("ITEM_COMPLETE"),
+                10
+            ),
             PollOutcome::Completed
         );
-        assert!(!s.is_registered("a1"), "a released member left the fleet (slot freed)");
+        assert!(
+            !s.is_registered("a1"),
+            "a released member left the fleet (slot freed)"
+        );
         assert!(!s.is_running("a1"));
 
         // The supervisor never re-rolls it — the finished part is not re-run.
         assert!(
-            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work).is_empty(),
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work)
+                .is_empty(),
             "a released member is not a re-roll candidate",
         );
-        assert_eq!(backend.spawn_count(), 1, "no supervisor self-roll on an item boundary");
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "no supervisor self-roll on an item boundary"
+        );
         assert_eq!(backend.kill_count(), 0, "the clean exit needs no kill");
     }
 
@@ -3245,11 +3457,23 @@ mod tests {
         let mut s = sup(Arc::clone(&backend));
         s.start(spec("a1"), fresh_budget(), fresh_rate(), 0);
         assert_eq!(
-            s.poll("a1", AgentHealth::Exited { code: 0 }, Some("ITEM_DEFERRED"), 10),
+            s.poll(
+                "a1",
+                AgentHealth::Exited { code: 0 },
+                Some("ITEM_DEFERRED"),
+                10
+            ),
             PollOutcome::Completed
         );
         assert!(!s.is_registered("a1"), "ITEM_DEFERRED also frees the slot");
-        assert!(s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work).is_empty());
-        assert_eq!(backend.spawn_count(), 1, "no self-roll on a deferred boundary");
+        assert!(
+            s.tick(&|_| fresh_budget(), fresh_rate(), 1_000, &any_work)
+                .is_empty()
+        );
+        assert_eq!(
+            backend.spawn_count(),
+            1,
+            "no self-roll on a deferred boundary"
+        );
     }
 }

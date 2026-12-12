@@ -21,7 +21,7 @@ use std::thread::sleep;
 use std::time::{Duration, UNIX_EPOCH};
 
 use softfig_fuse::{DirtyEventSink, FuseMount, MountHandle};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
 use softfig_vcs::{Chain, ChainRegistry, Intent, Repo};
 
 const PASS: &[u8] = b"correct horse battery staple";
@@ -108,12 +108,23 @@ fn an_untouched_file_keeps_its_mtime_across_looks_and_rotations() {
     let a = fx.handle.modified_at("a.md").expect("a.md resolves");
     let b = fx.handle.modified_at("b.md").expect("b.md resolves");
     tick();
-    assert_eq!(fx.handle.modified_at("a.md"), Some(a), "a second look is the same time");
+    assert_eq!(
+        fx.handle.modified_at("a.md"),
+        Some(a),
+        "a second look is the same time"
+    );
 
     fx.handle.stage_write("b.md", b"b2".to_vec());
     fx.commit();
-    assert_eq!(fx.handle.modified_at("a.md"), Some(a), "another file's commit leaves a.md alone");
-    assert!(fx.handle.modified_at("b.md").unwrap() > b, "b.md changed, so its mtime moved");
+    assert_eq!(
+        fx.handle.modified_at("a.md"),
+        Some(a),
+        "another file's commit leaves a.md alone"
+    );
+    assert!(
+        fx.handle.modified_at("b.md").unwrap() > b,
+        "b.md changed, so its mtime moved"
+    );
 }
 
 #[test]
@@ -149,9 +160,20 @@ fn a_change_below_a_directory_moves_its_mtime_and_not_a_siblings() {
     tick();
     fx.handle.stage_write("d/y.md", b"y".to_vec());
     fx.commit();
-    assert!(fx.handle.modified_at("d").unwrap() > d, "a new child moves the directory");
-    assert_eq!(fx.handle.modified_at("e"), Some(e), "the sibling directory is untouched");
-    assert_eq!(fx.handle.modified_at("gone"), None, "an absent path has no mtime");
+    assert!(
+        fx.handle.modified_at("d").unwrap() > d,
+        "a new child moves the directory"
+    );
+    assert_eq!(
+        fx.handle.modified_at("e"),
+        Some(e),
+        "the sibling directory is untouched"
+    );
+    assert_eq!(
+        fx.handle.modified_at("gone"),
+        None,
+        "an absent path has no mtime"
+    );
 }
 
 #[test]

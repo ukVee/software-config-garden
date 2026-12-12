@@ -1,13 +1,13 @@
 //! `add_project` — atomically stamp the four reserved-name stubs under
 //! `projects/<name>/` and commit a single `project_added` (Pick G).
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{AddProjectArgs, AddProjectReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{AddProjectArgs, AddProjectReply};
+use softfig_vcs::Intent;
 
-use super::{commit_now, conventions, WorkTree};
+use super::{WorkTree, commit_now, conventions};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 
 pub fn add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: AddProjectArgs = serde_json::from_value(args)
@@ -53,7 +53,10 @@ pub fn add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let written = {
         let wt = WorkTree::new(daemon, &inner);
         if wt.exists(&dir_rel) {
-            return Err((ErrorKind::PathAlreadyExists, format!("{dir_rel}: already exists")));
+            return Err((
+                ErrorKind::PathAlreadyExists,
+                format!("{dir_rel}: already exists"),
+            ));
         }
         let mut written = Vec::with_capacity(files.len());
         for (rel, content) in &files {

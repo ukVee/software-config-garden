@@ -38,8 +38,8 @@ use softfig_ipc::growlightd::{
     QueueShowTree, QueueStackBranch,
 };
 use softfig_ipc::queue_v2::{
-    milestone_doc, milestone_path, sessions_file, EntryKind, QueueArchiveToml, SliceKind,
-    QUEUE_ARCHIVE_FILE,
+    EntryKind, QUEUE_ARCHIVE_FILE, QueueArchiveToml, SliceKind, milestone_doc, milestone_path,
+    sessions_file,
 };
 
 use crate::git_probe::{Probe, ProbeCache};
@@ -131,7 +131,11 @@ pub fn build(
             });
         }
         reply.projects.push(QueueProjectStack {
-            name: group.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "),
+            name: group
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
             repo: project.repo.clone(),
             main: project.main.clone(),
             local,
@@ -256,7 +260,9 @@ impl StackRead {
             }
             Repo::Remote => {
                 let nowhere = Git::new(PathBuf::new());
-                Self::Remote(git_stack::stack_candidates(&repo, &main, &entries, &nowhere))
+                Self::Remote(git_stack::stack_candidates(
+                    &repo, &main, &entries, &nowhere,
+                ))
             }
         }
     }
@@ -328,12 +334,16 @@ fn entry_doc(root: &Path, entry: &EntryView) -> Option<String> {
 /// can warn when one disagrees with the entry. A missing or unreadable doc
 /// carries neither.
 fn doc_hold_lines(root: &Path, entry: &EntryView) -> (Option<String>, Option<String>) {
-    let Some(text) = entry_doc(root, entry).and_then(|doc| std::fs::read_to_string(root.join(doc)).ok())
+    let Some(text) =
+        entry_doc(root, entry).and_then(|doc| std::fs::read_to_string(root.join(doc)).ok())
     else {
         return (None, None);
     };
     let line = |key| softfig_ipc::item_meta::field(&text, key).map(str::to_string);
-    (line(softfig_ipc::item_meta::FLEET), line(softfig_ipc::item_meta::NOT_BEFORE))
+    (
+        line(softfig_ipc::item_meta::FLEET),
+        line(softfig_ipc::item_meta::NOT_BEFORE),
+    )
 }
 
 /// Read `rel`'s `## Sessions` section and append one [`QueueShowSession`] when
@@ -496,7 +506,10 @@ mod tests {
             projects: vec![ProjectView {
                 name: "softfig".into(),
                 repo: repo.display().to_string(),
-                locality: softfig_ipc::queue_v2::RepoLocality::of(&repo.display().to_string(), None),
+                locality: softfig_ipc::queue_v2::RepoLocality::of(
+                    &repo.display().to_string(),
+                    None,
+                ),
                 main: "main".into(),
             }],
             entries,
@@ -524,9 +537,27 @@ mod tests {
         let repo = seeded_repo();
         let root = repo.path();
         let entries = vec![
-            entry("open", "feat/open", Lane::Normal, EntryStatus::Active, "2026-10-01T00:00:00Z"),
-            entry("merged", "feat/merged", Lane::Normal, EntryStatus::Blocked, "2026-10-02T00:00:00Z"),
-            entry("queued", "feat/queued", Lane::Normal, EntryStatus::Queued, ""),
+            entry(
+                "open",
+                "feat/open",
+                Lane::Normal,
+                EntryStatus::Active,
+                "2026-10-01T00:00:00Z",
+            ),
+            entry(
+                "merged",
+                "feat/merged",
+                Lane::Normal,
+                EntryStatus::Blocked,
+                "2026-10-02T00:00:00Z",
+            ),
+            entry(
+                "queued",
+                "feat/queued",
+                Lane::Normal,
+                EntryStatus::Queued,
+                "",
+            ),
         ];
         let snapshot = snap(root, entries, BTreeMap::new());
         let reply = show(&snapshot, root);
@@ -557,12 +588,27 @@ mod tests {
         // until the handshake applies it; the reply must say what is waiting.
         let repo = seeded_repo();
         let root = repo.path();
-        let mut waiting = entry("w", "feat/w", Lane::Normal, EntryStatus::Active, "2026-10-01T00:00:00Z");
+        let mut waiting = entry(
+            "w",
+            "feat/w",
+            Lane::Normal,
+            EntryStatus::Active,
+            "2026-10-01T00:00:00Z",
+        );
         waiting.pending = Some(EntryStatus::Blocked);
-        let plain = entry("p", "feat/p", Lane::Normal, EntryStatus::Active, "2026-10-01T00:00:00Z");
+        let plain = entry(
+            "p",
+            "feat/p",
+            Lane::Normal,
+            EntryStatus::Active,
+            "2026-10-01T00:00:00Z",
+        );
         let reply = show(&snap(root, vec![waiting, plain], BTreeMap::new()), root);
         let w = reply.entries.iter().find(|e| e.id == "w").unwrap();
-        assert_eq!((w.status.as_str(), w.pending_status.as_deref()), ("active", Some("blocked")));
+        assert_eq!(
+            (w.status.as_str(), w.pending_status.as_deref()),
+            ("active", Some("blocked"))
+        );
         let p = reply.entries.iter().find(|e| e.id == "p").unwrap();
         assert_eq!(p.pending_status, None);
         // Absent on the wire when none is pending, and tolerated when absent.
@@ -594,7 +640,10 @@ mod tests {
         let gone = entry("g", "feat/g", Lane::Normal, EntryStatus::Queued, "");
         let milestones = root.join("growlight/backlog/milestones");
         for (id, doc) in [
-            ("m", "# m\n\n> Fleet: no\n> Not before: 2026-11-08 09:00 +00:00\n"),
+            (
+                "m",
+                "# m\n\n> Fleet: no\n> Not before: 2026-11-08 09:00 +00:00\n",
+            ),
             ("h", "# h\n\n```\n> Fleet: yes\n```\n> Fleet: no\n"),
             ("b", "# b\n\n> Model: flash\n"),
         ] {
@@ -602,28 +651,65 @@ mod tests {
             fs::write(milestones.join(id).join("CLAUDE.md"), doc).unwrap();
         }
         fs::create_dir_all(root.join(TASKS_DIR)).unwrap();
-        fs::write(root.join(TASKS_DIR).join("007-fix.md"), "# 007\n\n> Not before: 2026-12-01 00:00Z\n").unwrap();
+        fs::write(
+            root.join(TASKS_DIR).join("007-fix.md"),
+            "# 007\n\n> Not before: 2026-12-01 00:00Z\n",
+        )
+        .unwrap();
 
-        let reply = show(&snap(root, vec![held, resumed, habit, task, bare, gone], BTreeMap::new()), root);
+        let reply = show(
+            &snap(
+                root,
+                vec![held, resumed, habit, task, bare, gone],
+                BTreeMap::new(),
+            ),
+            root,
+        );
         let row = |id: &str| reply.entries.iter().find(|e| e.id == id).unwrap();
         let m = row("m");
-        assert_eq!((m.fleet, m.not_before.as_deref()), (false, Some("2026-11-08 09:00Z")));
+        assert_eq!(
+            (m.fleet, m.not_before.as_deref()),
+            (false, Some("2026-11-08 09:00Z"))
+        );
         assert_eq!(m.doc_fleet.as_deref(), Some("no"));
         assert_eq!(m.doc_not_before.as_deref(), Some("2026-11-08 09:00 +00:00"));
         assert_eq!(m.doc_hold_warning(), None, "the doc agrees with the entry");
         assert!(m.auto_restack, "an entry at the default is not annotated");
-        assert_eq!(m.hold_annotation(), " (human-only) (not before 2026-11-08 09:00Z)");
+        assert_eq!(
+            m.hold_annotation(),
+            " (human-only) (not before 2026-11-08 09:00Z)"
+        );
         let r = row("r");
-        assert!(!r.auto_restack, "a branch held out of the restack reaches the reply");
+        assert!(
+            !r.auto_restack,
+            "a branch held out of the restack reaches the reply"
+        );
         assert_eq!(r.hold_annotation(), " (no auto-restack)");
         let h = row("h");
-        assert_eq!((h.fleet, h.doc_fleet.as_deref()), (true, Some("no")), "the fenced line is skipped");
-        assert!(h.doc_hold_warning().is_some(), "a habit `> Fleet: no` holds nothing under v2");
+        assert_eq!(
+            (h.fleet, h.doc_fleet.as_deref()),
+            (true, Some("no")),
+            "the fenced line is skipped"
+        );
+        assert!(
+            h.doc_hold_warning().is_some(),
+            "a habit `> Fleet: no` holds nothing under v2"
+        );
         let t = row("007");
-        assert_eq!((t.doc_fleet.as_deref(), t.doc_not_before.as_deref()), (None, Some("2026-12-01 00:00Z")));
+        assert_eq!(
+            (t.doc_fleet.as_deref(), t.doc_not_before.as_deref()),
+            (None, Some("2026-12-01 00:00Z"))
+        );
         assert!(t.doc_hold_warning().is_some());
         for id in ["b", "g"] {
-            assert_eq!((row(id).doc_fleet.as_deref(), row(id).doc_not_before.as_deref()), (None, None), "{id}");
+            assert_eq!(
+                (
+                    row(id).doc_fleet.as_deref(),
+                    row(id).doc_not_before.as_deref()
+                ),
+                (None, None),
+                "{id}"
+            );
         }
     }
 
@@ -631,9 +717,21 @@ mod tests {
     fn a_remote_repo_is_list_state_and_never_runs_git() {
         // A `host:path` project: every claimed branch is open (no git), and the
         // git handle is pointed nowhere but never touched.
-        let mut one = entry("one", "feat/one", Lane::Normal, EntryStatus::Blocked, "2026-10-01T00:00:00Z");
+        let mut one = entry(
+            "one",
+            "feat/one",
+            Lane::Normal,
+            EntryStatus::Blocked,
+            "2026-10-01T00:00:00Z",
+        );
         one.project = "phone".into();
-        let mut two = entry("two", "feat/two", Lane::Normal, EntryStatus::Active, "2026-10-02T00:00:00Z");
+        let mut two = entry(
+            "two",
+            "feat/two",
+            Lane::Normal,
+            EntryStatus::Active,
+            "2026-10-02T00:00:00Z",
+        );
         two.project = "phone".into();
         let entries = vec![one, two];
         let snapshot = V2Snapshot {
@@ -654,7 +752,11 @@ mod tests {
         let reply = show(&snapshot, Path::new("/nonexistent"));
         assert_eq!(reply.projects.len(), 1);
         assert!(!reply.projects[0].local);
-        assert_eq!(reply.projects[0].stack.len(), 2, "list state: every claimed entry");
+        assert_eq!(
+            reply.projects[0].stack.len(),
+            2,
+            "list state: every claimed entry"
+        );
         assert!(reply.entries.iter().all(|e| e.open));
     }
 
@@ -676,12 +778,28 @@ mod tests {
         sh_git(repo.path(), &["checkout", "-q", "main"]);
 
         let entries = vec![
-            entry("ghost", "feat/ghost", Lane::Normal, EntryStatus::Active, "2026-10-01T00:00:00Z"),
-            entry("real", "feat/real", Lane::Normal, EntryStatus::Active, "2026-10-02T00:00:00Z"),
+            entry(
+                "ghost",
+                "feat/ghost",
+                Lane::Normal,
+                EntryStatus::Active,
+                "2026-10-01T00:00:00Z",
+            ),
+            entry(
+                "real",
+                "feat/real",
+                Lane::Normal,
+                EntryStatus::Active,
+                "2026-10-02T00:00:00Z",
+            ),
         ];
         let snapshot = snap(repo.path(), entries, BTreeMap::new());
         let reply = show(&snapshot, repo.path());
-        assert_eq!(reply.projects[0].stack.len(), 1, "only the cut branch is in the stack");
+        assert_eq!(
+            reply.projects[0].stack.len(),
+            1,
+            "only the cut branch is in the stack"
+        );
         assert_eq!(reply.projects[0].stack[0].entry, "real");
         let open = |id: &str| reply.entries.iter().find(|e| e.id == id).unwrap().open;
         assert!(!open("ghost"));
@@ -724,7 +842,13 @@ mod tests {
 
     /// A started entry of `project`, on `branch`.
     fn started(id: &str, project: &str, branch: &str) -> EntryView {
-        let mut e = entry(id, branch, Lane::Normal, EntryStatus::Active, "2026-10-01T00:00:00Z");
+        let mut e = entry(
+            id,
+            branch,
+            Lane::Normal,
+            EntryStatus::Active,
+            "2026-10-01T00:00:00Z",
+        );
         e.project = project.into();
         e
     }
@@ -771,7 +895,11 @@ mod tests {
         let begun = Instant::now();
         let reply = build(&snapshot, bin.path(), None, None, &probes, 1000);
         // One after another, these would cost three deadlines.
-        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+        assert!(
+            begun.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            begun.elapsed()
+        );
 
         let wire = |id: &str| reply.entries.iter().find(|e| e.id == id).unwrap();
         for p in &reply.projects[..3] {
@@ -782,7 +910,10 @@ mod tests {
         for id in ["a", "b", "c"] {
             assert!(wire(id).open_unknown && !wire(id).open, "{:?}", wire(id));
         }
-        assert!(!wire("queued").open_unknown, "a never-claimed entry has no branch to be unsure of");
+        assert!(
+            !wire("queued").open_unknown,
+            "a never-claimed entry has no branch to be unsure of"
+        );
 
         // The wedged repos don't touch their healthy neighbour's answer.
         assert_eq!(reply.projects[3].stack_unknown, None);
@@ -804,14 +935,24 @@ mod tests {
         let unknown = |reply: &QueueShowReply| reply.projects[0].stack_unknown.clone();
 
         let first = build(&snapshot, bin.path(), None, None, &probes, 1000);
-        assert!(unknown(&first).is_some_and(|why| why.contains("timed out")), "{first:?}");
+        assert!(
+            unknown(&first).is_some_and(|why| why.contains("timed out")),
+            "{first:?}"
+        );
         let spawned = fs::read_to_string(&log).unwrap().lines().count();
 
         // The next `queue show` doesn't wait the deadline out again, and spawns nothing.
         let begun = Instant::now();
         let held = build(&snapshot, bin.path(), None, None, &probes, 1001);
-        assert!(begun.elapsed() < Duration::from_millis(250), "{:?}", begun.elapsed());
-        assert!(unknown(&held).is_some_and(|why| why.contains("held")), "{held:?}");
+        assert!(
+            begun.elapsed() < Duration::from_millis(250),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert!(
+            unknown(&held).is_some_and(|why| why.contains("held")),
+            "{held:?}"
+        );
         assert!(held.entries[0].open_unknown, "{held:?}");
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), spawned);
 
@@ -821,7 +962,10 @@ mod tests {
         let reply = build(&snapshot, bin.path(), None, None, &probes, back);
         assert_eq!(unknown(&reply), None, "{reply:?}");
         assert_eq!(reply.projects[0].stack.len(), 1);
-        assert!(reply.entries[0].open && !reply.entries[0].open_unknown, "{reply:?}");
+        assert!(
+            reply.entries[0].open && !reply.entries[0].open_unknown,
+            "{reply:?}"
+        );
     }
 
     /// §8: `queue show` lists the stack per repo, so two projects on one repo
@@ -837,7 +981,10 @@ mod tests {
         let mut two = started("two", "mirror", "feat/two");
         two.claimed = "2026-10-02T00:00:00Z".into();
         let snapshot = snapshot_of(
-            vec![project("softfig", repo.path()), project("mirror", repo.path())],
+            vec![
+                project("softfig", repo.path()),
+                project("mirror", repo.path()),
+            ],
             vec![started("one", "softfig", "feat/open"), two],
         );
 
@@ -845,8 +992,11 @@ mod tests {
 
         assert_eq!(reply.projects.len(), 1, "{:?}", reply.projects);
         assert_eq!(reply.projects[0].name, "softfig, mirror");
-        let branches: Vec<&str> =
-            reply.projects[0].stack.iter().map(|b| b.branch.as_str()).collect();
+        let branches: Vec<&str> = reply.projects[0]
+            .stack
+            .iter()
+            .map(|b| b.branch.as_str())
+            .collect();
         assert_eq!(branches, ["feat/open", "feat/two"]);
         assert!(reply.entries.iter().all(|e| e.open), "{:?}", reply.entries);
     }
@@ -925,10 +1075,17 @@ mod tests {
         // Close-out + slice 001 have lines; slice 002 has none.
         assert_eq!(reply.sessions.len(), 2, "{:?}", reply.sessions);
         let close = reply.sessions.iter().find(|s| s.unit.is_none()).unwrap();
-        assert!(close.path.ends_with("milestones/m/sessions.md"), "{close:?}");
+        assert!(
+            close.path.ends_with("milestones/m/sessions.md"),
+            "{close:?}"
+        );
         assert_eq!(close.lines.len(), 1);
         assert!(close.lines[0].contains("completed"));
-        let slice = reply.sessions.iter().find(|s| s.unit.as_deref() == Some("001")).unwrap();
+        let slice = reply
+            .sessions
+            .iter()
+            .find(|s| s.unit.as_deref() == Some("001"))
+            .unwrap();
         assert!(slice.path.ends_with("001-first.md"), "{slice:?}");
         assert!(slice.lines[0].contains("context_full"));
     }
@@ -949,7 +1106,10 @@ mod tests {
         for identity in ["m", "m/rest"] {
             trees.insert(
                 identity.to_string(),
-                TreeView { items: vec![item(SliceKind::Slice, "001")], models: None },
+                TreeView {
+                    items: vec![item(SliceKind::Slice, "001")],
+                    models: None,
+                },
             );
         }
         let snapshot = snap(root, entries, trees);
@@ -959,7 +1119,11 @@ mod tests {
         for d in [&parent, &sub] {
             fs::create_dir_all(d.join("slices")).unwrap();
         }
-        fs::write(parent.join("slices/001-a.md"), "## Sessions\n\n- parent slice\n").unwrap();
+        fs::write(
+            parent.join("slices/001-a.md"),
+            "## Sessions\n\n- parent slice\n",
+        )
+        .unwrap();
         fs::write(sub.join("slices/001-b.md"), "## Sessions\n\n- sub slice\n").unwrap();
         fs::write(sub.join("sessions.md"), "## Sessions\n\n- sub close-out\n").unwrap();
 
@@ -967,11 +1131,20 @@ mod tests {
         collect_sessions(&snapshot, &snapshot.entries[0], root, &mut out);
         let of = |line: &str| out.iter().find(|s| s.lines == [line]).unwrap();
         let parent_slice = of("- parent slice");
-        assert_eq!((parent_slice.tree.as_deref(), parent_slice.unit.as_deref()), (None, Some("001")));
+        assert_eq!(
+            (parent_slice.tree.as_deref(), parent_slice.unit.as_deref()),
+            (None, Some("001"))
+        );
         let sub_slice = of("- sub slice");
-        assert_eq!((sub_slice.tree.as_deref(), sub_slice.unit.as_deref()), (Some("m/rest"), Some("001")));
+        assert_eq!(
+            (sub_slice.tree.as_deref(), sub_slice.unit.as_deref()),
+            (Some("m/rest"), Some("001"))
+        );
         let close = of("- sub close-out");
-        assert_eq!((close.tree.as_deref(), close.unit.as_deref()), (Some("m/rest"), None));
+        assert_eq!(
+            (close.tree.as_deref(), close.unit.as_deref()),
+            (Some("m/rest"), None)
+        );
         assert!(out.iter().all(|s| s.entry == "m"), "{out:?}");
     }
 

@@ -18,8 +18,8 @@
 use zeroize::Zeroizing;
 
 use crate::error::{Result, VaultError};
-use crate::params::aad;
 use crate::params::KEY_LEN;
+use crate::params::aad;
 use crate::storage::VaultPaths;
 
 /// Token length: 256 bits, matching the KEK.

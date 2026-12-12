@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 
 use softfig_growlightd::fleet::FleetConfig;
 use softfig_growlightd::{Daemon, GrowlightdConfig};
-use softfig_ipc::growlightd::{op, QueuePickArgs, QueuePickReply};
+use softfig_ipc::growlightd::{QueuePickArgs, QueuePickReply, op};
 use softfig_ipc::queue_v2::{
-    slices_file, Entry, EntryKind, EntryStatus, Lane, Project, QueueToml, SliceItem, SliceKind,
-    SliceStatus, SlicesToml, QUEUE_FILE,
+    Entry, EntryKind, EntryStatus, Lane, Project, QUEUE_FILE, QueueToml, SliceItem, SliceKind,
+    SliceStatus, SlicesToml, slices_file,
 };
-use softfig_ipc::{connect, ErrorKind, Request};
+use softfig_ipc::{ErrorKind, Request, connect};
 
 /// Boot growlightd with a scripted roster (a disarmed fleet: the pick is
 /// read-only and the roster is all it needs).
@@ -25,11 +25,7 @@ fn boot(socket: PathBuf, garden: PathBuf, fleet_toml: &str) -> softfig_growlight
     daemon.start().expect("daemon boots")
 }
 
-fn call_ok<T: serde::de::DeserializeOwned>(
-    socket: &Path,
-    op: &str,
-    args: serde_json::Value,
-) -> T {
+fn call_ok<T: serde::de::DeserializeOwned>(socket: &Path, op: &str, args: serde_json::Value) -> T {
     let mut stream = connect(socket).expect("client connects");
     let resp = softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
     let value = resp.into_result().expect("verb ok");
@@ -90,7 +86,10 @@ fn v2_garden(root: &Path) {
     let mut task = entry("t", "other", EntryStatus::Queued);
     task.kind = EntryKind::Task;
     let queue = QueueToml::new(
-        vec![project("default", "~/projects/default"), project("other", "~/projects/other")],
+        vec![
+            project("default", "~/projects/default"),
+            project("other", "~/projects/other"),
+        ],
         vec![
             entry("blocked", "other", EntryStatus::Blocked),
             entry("m", "default", EntryStatus::Queued),
@@ -138,8 +137,7 @@ fn an_unpinned_pick_reports_the_assignment_and_the_blocked_skip() {
     let socket = dir.path().join("growlightd.sock");
     let _handle = boot(socket.clone(), garden, ROSTER);
 
-    let reply: QueuePickReply =
-        call_ok(&socket, op::QUEUE_PICK, serde_json::json!({}));
+    let reply: QueuePickReply = call_ok(&socket, op::QUEUE_PICK, serde_json::json!({}));
 
     assert!(reply.list, "a v2 garden reports its list");
     assert_eq!(reply.member, None, "no --member is an unnamed member");
@@ -157,7 +155,10 @@ fn an_unpinned_pick_reports_the_assignment_and_the_blocked_skip() {
         .find(|s| s.entry == "blocked")
         .expect("the blocked entry is reported, not silently dropped");
     assert_eq!(blocked.reason, "not_eligible");
-    assert!(!blocked.detail.is_empty(), "every skip carries its explanation");
+    assert!(
+        !blocked.detail.is_empty(),
+        "every skip carries its explanation"
+    );
 }
 
 #[test]
@@ -190,7 +191,11 @@ fn a_pinned_member_gets_its_own_project_and_another_gets_theirs() {
 
     // An unknown id is a bad argument, never a guessed pick.
     assert_eq!(
-        call_err(&socket, op::QUEUE_PICK, serde_json::json!({ "member": "zz" })),
+        call_err(
+            &socket,
+            op::QUEUE_PICK,
+            serde_json::json!({ "member": "zz" })
+        ),
         ErrorKind::BadArgs,
     );
 }

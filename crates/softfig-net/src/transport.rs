@@ -280,11 +280,12 @@ fn recv_bytes_inner<R: Read>(
             expected = Some(len);
         }
         if let Some(len) = expected
-            && acc.len() >= 4 + len {
-                acc.drain(..4);
-                acc.truncate(len);
-                return Ok(acc);
-            }
+            && acc.len() >= 4 + len
+        {
+            acc.drain(..4);
+            acc.truncate(len);
+            return Ok(acc);
+        }
     }
 }
 
@@ -425,7 +426,9 @@ fn handshake_hash(hs: &HandshakeState) -> Result<[u8; HASH_LEN]> {
 
 fn remote_static(hs: &HandshakeState) -> Result<[u8; KEY_LEN]> {
     hs.get_remote_static()
-        .ok_or(NetError::Protocol("peer static key missing after handshake"))?
+        .ok_or(NetError::Protocol(
+            "peer static key missing after handshake",
+        ))?
         .try_into()
         .map_err(|_| NetError::Protocol("peer static key wrong length"))
 }
@@ -575,9 +578,13 @@ mod tests {
         });
 
         iw.send_frame(&Frame::ping(1)).unwrap();
-        assert!(matches!(ir.recv_frame().unwrap().kind, Some(frame::Kind::Pong(p)) if p.nonce == 1));
+        assert!(
+            matches!(ir.recv_frame().unwrap().kind, Some(frame::Kind::Pong(p)) if p.nonce == 1)
+        );
         iw.send_frame(&Frame::ping(2)).unwrap();
-        assert!(matches!(ir.recv_frame().unwrap().kind, Some(frame::Kind::Pong(p)) if p.nonce == 2));
+        assert!(
+            matches!(ir.recv_frame().unwrap().kind, Some(frame::Kind::Pong(p)) if p.nonce == 2)
+        );
         responder.join().unwrap();
     }
 }

@@ -48,18 +48,33 @@ mod tests {
     fn holds_any_value_but_yes() {
         let doc = "# hover-view-sticky\n\n> Last reviewed: 2026-10-17\n> Fleet: no\n\n## Mission\n";
         assert_eq!(fleet_marker(doc), Some("no"));
-        assert_eq!(fleet_marker("> fleet: No"), Some("No"), "case-insensitive key");
+        assert_eq!(
+            fleet_marker("> fleet: No"),
+            Some("No"),
+            "case-insensitive key"
+        );
         // A typo fails closed rather than quietly letting the fleet in.
         assert_eq!(fleet_marker("> Fleet: nope"), Some("nope"));
-        assert_eq!(fleet_marker("> Fleet: yes"), None, "an explicit yes is claimable");
+        assert_eq!(
+            fleet_marker("> Fleet: yes"),
+            None,
+            "an explicit yes is claimable"
+        );
         assert!(held(doc));
         assert!(!held("> Fleet: yes\n"));
     }
 
     #[test]
     fn is_absent_without_a_blockquote_line() {
-        assert_eq!(fleet_marker("# t\n\n> Model: claude\n\nFleet: no in prose\n"), None);
-        assert_eq!(fleet_marker("Mark it with `> Fleet: no`.\n"), None, "inline code is prose");
+        assert_eq!(
+            fleet_marker("# t\n\n> Model: claude\n\nFleet: no in prose\n"),
+            None
+        );
+        assert_eq!(
+            fleet_marker("Mark it with `> Fleet: no`.\n"),
+            None,
+            "inline code is prose"
+        );
         // A fenced example does not mark the doc that shows it.
         assert_eq!(fleet_marker("```\n> Fleet: no\n```\n"), None);
         assert_eq!(
@@ -81,10 +96,16 @@ mod tests {
     #[test]
     fn not_before_reads_the_doc_line_like_the_fleet_marker() {
         let doc = "# t\n\n```\n> Not before: 2000-01-01 00:00Z\n```\n> Not before: 2026-10-31 02:00 -04:00\n";
-        assert_eq!(not_before(doc), Some(("2026-10-31 02:00 -04:00", Ok(1_793_426_400))));
+        assert_eq!(
+            not_before(doc),
+            Some(("2026-10-31 02:00 -04:00", Ok(1_793_426_400)))
+        );
         assert_eq!(not_before("# t\n\n> Fleet: no\n"), None);
         let (raw, parsed) = not_before("> not before: soon\n").unwrap();
         assert_eq!(raw, "soon");
-        assert!(parsed.is_err(), "a bad value is surfaced, so the caller can hold");
+        assert!(
+            parsed.is_err(),
+            "a bad value is surfaced, so the caller can hold"
+        );
     }
 }

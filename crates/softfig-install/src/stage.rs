@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use softfig_ipc::compat::{SetReport, INSTALLED_SET};
+use softfig_ipc::compat::{INSTALLED_SET, SetReport};
 
 use crate::swap::swap_binaries;
 
@@ -49,7 +49,9 @@ impl StageOutcome {
     /// The build identity the installed set is at now.
     pub fn build_id(&self) -> &str {
         match self {
-            StageOutcome::Noop { build_id, .. } | StageOutcome::Swapped { build_id, .. } => build_id,
+            StageOutcome::Noop { build_id, .. } | StageOutcome::Swapped { build_id, .. } => {
+                build_id
+            }
         }
     }
 
@@ -278,7 +280,8 @@ fn save_previous(prefix: &Path) -> Result<()> {
         std::fs::remove_dir_all(&previous)
             .with_context(|| format!("removing the prior previous set {}", previous.display()))?;
     }
-    std::fs::create_dir_all(&previous).with_context(|| format!("creating {}", previous.display()))?;
+    std::fs::create_dir_all(&previous)
+        .with_context(|| format!("creating {}", previous.display()))?;
     for name in INSTALLED_SET {
         let (from, to) = (prefix.join(name), previous.join(name));
         if std::fs::hard_link(&from, &to).is_err() {
@@ -317,8 +320,8 @@ fn fsync_dir(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use softfig_ipc::compat::{SWAP_IN_PROGRESS_MARKER, stamp_with_identity};
     use std::os::unix::fs::PermissionsExt;
-    use softfig_ipc::compat::{stamp_with_identity, SWAP_IN_PROGRESS_MARKER};
 
     /// Write a fake binary carrying the build stamp for `version` and the
     /// placeholder identity `"test"`, mode `0755`.
@@ -389,7 +392,10 @@ mod tests {
 
         let report = SetReport::scan(&prefix);
         assert_eq!(report.consistent_version(), Some("1.0.1"));
-        assert!(!report.swap_in_progress, "a clean swap must not leave the marker");
+        assert!(
+            !report.swap_in_progress,
+            "a clean swap must not leave the marker"
+        );
         assert!(!prefix.join(SWAP_IN_PROGRESS_MARKER).exists());
     }
 
@@ -426,7 +432,10 @@ mod tests {
 
         let outcome = stage_and_swap(source.path(), &prefix, false).unwrap();
         assert!(!outcome.is_noop(), "changed bytes must swap: {outcome:?}");
-        assert_eq!(std::fs::read(prefix.join("softfig-keeperd")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(prefix.join("softfig-keeperd")).unwrap(),
+            bytes
+        );
     }
 
     /// A partial built set must abort before any rename — the staging step
@@ -444,7 +453,10 @@ mod tests {
         let prefix = prefix_root.path().join(".local/bin");
 
         let err = stage_and_swap(source.path(), &prefix, false).unwrap_err();
-        assert!(format!("{err:#}").contains("not one consistent version"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("not one consistent version"),
+            "{err:#}"
+        );
     }
 
     /// The core of task 077: a same-version rebuild (same version, different
@@ -458,7 +470,10 @@ mod tests {
         write_set_id(&prefix, "1.0.0-alpha.1", "aaa");
 
         let outcome = stage_and_swap(source.path(), &prefix, false).unwrap();
-        assert!(!outcome.is_noop(), "same version, new build must swap: {outcome:?}");
+        assert!(
+            !outcome.is_noop(),
+            "same version, new build must swap: {outcome:?}"
+        );
         assert_eq!(outcome.version(), "1.0.0-alpha.1");
         assert_eq!(outcome.build_id(), "bbb");
         assert_eq!(
@@ -491,7 +506,11 @@ mod tests {
         let before = SetReport::scan(&prefix);
         // The version agrees — the pre-077 idempotency key would have called
         // this clean and kept the mix.
-        assert_eq!(before.consistent_version(), Some("1.0.0-alpha.1"), "{before}");
+        assert_eq!(
+            before.consistent_version(),
+            Some("1.0.0-alpha.1"),
+            "{before}"
+        );
         assert_eq!(
             before.consistent_identity(),
             None,
@@ -499,7 +518,10 @@ mod tests {
         );
 
         let outcome = stage_and_swap(source.path(), &prefix, false).unwrap();
-        assert!(!outcome.is_noop(), "a mixed prefix must be repaired, not kept: {outcome:?}");
+        assert!(
+            !outcome.is_noop(),
+            "a mixed prefix must be repaired, not kept: {outcome:?}"
+        );
         assert_eq!(
             SetReport::scan(&prefix).consistent_identity(),
             Some(("1.0.0-alpha.1", "bbb"))
@@ -520,17 +542,31 @@ mod tests {
             let id = if i < 3 { "bbb" } else { "aaa" };
             write_binary_id(&prefix, name, "1.0.0-alpha.1", id);
         }
-        std::fs::write(prefix.join(SWAP_IN_PROGRESS_MARKER), b"version 1.0.0-alpha.1\n").unwrap();
+        std::fs::write(
+            prefix.join(SWAP_IN_PROGRESS_MARKER),
+            b"version 1.0.0-alpha.1\n",
+        )
+        .unwrap();
 
         let before = SetReport::scan(&prefix);
         assert!(before.swap_in_progress);
-        assert_eq!(before.consistent_identity(), None, "a marked set reads partial: {before}");
+        assert_eq!(
+            before.consistent_identity(),
+            None,
+            "a marked set reads partial: {before}"
+        );
 
         let outcome = stage_and_swap(source.path(), &prefix, false).unwrap();
-        assert!(!outcome.is_noop(), "an interrupted swap must be repaired, not skipped: {outcome:?}");
+        assert!(
+            !outcome.is_noop(),
+            "an interrupted swap must be repaired, not skipped: {outcome:?}"
+        );
 
         let after = SetReport::scan(&prefix);
-        assert!(!after.swap_in_progress, "the repair must clear the marker: {after}");
+        assert!(
+            !after.swap_in_progress,
+            "the repair must clear the marker: {after}"
+        );
         assert_eq!(after.consistent_identity(), Some(("1.0.0-alpha.1", "bbb")));
         assert!(!prefix.join(SWAP_IN_PROGRESS_MARKER).exists());
     }
@@ -617,9 +653,16 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names.len(), INSTALLED_SET.len(), "exactly the set, no stack: {names:?}");
+        assert_eq!(
+            names.len(),
+            INSTALLED_SET.len(),
+            "exactly the set, no stack: {names:?}"
+        );
         for name in INSTALLED_SET {
-            assert!(names.contains(&name.to_string()), "missing {name} in {names:?}");
+            assert!(
+                names.contains(&name.to_string()),
+                "missing {name} in {names:?}"
+            );
         }
     }
 
@@ -645,12 +688,24 @@ mod tests {
         let source = source_with_id("1.0.1", "new");
         let outcome = stage_and_swap(source.path(), &prefix, false).unwrap();
         assert!(!outcome.is_noop());
-        assert_eq!(SetReport::scan(&prefix).consistent_identity(), Some(("1.0.1", "new")));
-        assert_eq!(SetReport::scan(&previous).consistent_identity(), Some(("1.0.0", "old")));
+        assert_eq!(
+            SetReport::scan(&prefix).consistent_identity(),
+            Some(("1.0.1", "new"))
+        );
+        assert_eq!(
+            SetReport::scan(&previous).consistent_identity(),
+            Some(("1.0.0", "old"))
+        );
 
         let restored = rollback(&prefix).unwrap();
-        assert_eq!((restored.version.as_str(), restored.build_id.as_str()), ("1.0.0", "old"));
-        assert_eq!(SetReport::scan(&prefix).consistent_identity(), Some(("1.0.0", "old")));
+        assert_eq!(
+            (restored.version.as_str(), restored.build_id.as_str()),
+            ("1.0.0", "old")
+        );
+        assert_eq!(
+            SetReport::scan(&prefix).consistent_identity(),
+            Some(("1.0.0", "old"))
+        );
     }
 
     /// Report 074: saving the previous set leaves the prefix whole — the old
@@ -664,9 +719,15 @@ mod tests {
 
         save_previous(&prefix).unwrap();
 
-        assert_eq!(SetReport::scan(&prefix).consistent_identity(), Some(("1.0.0", "old")));
+        assert_eq!(
+            SetReport::scan(&prefix).consistent_identity(),
+            Some(("1.0.0", "old"))
+        );
         let previous = prefix.join(PREVIOUS_SET_DIR);
-        assert_eq!(SetReport::scan(&previous).consistent_identity(), Some(("1.0.0", "old")));
+        assert_eq!(
+            SetReport::scan(&previous).consistent_identity(),
+            Some(("1.0.0", "old"))
+        );
         assert!(sets_byte_identical(&prefix, &previous));
     }
 
@@ -711,7 +772,10 @@ mod tests {
             "a held lock must refuse: {err:#}"
         );
         // Nothing was swapped.
-        assert_eq!(SetReport::scan(&prefix).consistent_identity(), Some(("1.0.0", "test")));
+        assert_eq!(
+            SetReport::scan(&prefix).consistent_identity(),
+            Some(("1.0.0", "test"))
+        );
     }
 
     /// `rollback` restores the one previous set over the current set.

@@ -179,7 +179,10 @@ impl ProbeCache {
                     memo: slot.memo.clone(),
                 };
             }
-            slot.workers.push(Worker { alive: Arc::downgrade(&alive), until });
+            slot.workers.push(Worker {
+                alive: Arc::downgrade(&alive),
+                until,
+            });
             slot.memo.clone()
         };
         let mut git = Git::new(repo)
@@ -276,7 +279,9 @@ impl<T> Probe<T> {
 
 impl<T> std::fmt::Debug for Probe<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Probe").field("repo", &self.repo).finish_non_exhaustive()
+        f.debug_struct("Probe")
+            .field("repo", &self.repo)
+            .finish_non_exhaustive()
     }
 }
 
@@ -293,7 +298,10 @@ pub(crate) mod tests {
         let script = dir.join("fake-git");
         fs::write(
             &script,
-            format!("#!/bin/sh\necho \"$@\" >> '{}'\nsleep {delay}\necho deadbeef\n", log.display()),
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nsleep {delay}\necho deadbeef\n",
+                log.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -315,7 +323,11 @@ pub(crate) mod tests {
             .wait()
             .unwrap_err();
         assert!(matches!(err, GitError::Timeout { .. }), "{err:?}");
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -334,9 +346,20 @@ pub(crate) mod tests {
                 Ok(())
             })
             .wait();
-        assert!(matches!(result, Err(GitError::Timeout { .. })), "{result:?}");
-        assert!(started.elapsed() < Duration::from_millis(1800), "{:?}", started.elapsed());
-        assert!(calls(&log) < 10, "the spent budget stops spawning: {}", calls(&log));
+        assert!(
+            matches!(result, Err(GitError::Timeout { .. })),
+            "{result:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            calls(&log) < 10,
+            "the spent budget stops spawning: {}",
+            calls(&log)
+        );
     }
 
     #[test]
@@ -346,14 +369,20 @@ pub(crate) mod tests {
         let cache = ProbeCache::with(Duration::from_secs(5), git);
         cache.begin_tick(100);
         for _ in 0..3 {
-            let tip = cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().unwrap();
+            let tip = cache
+                .spawn(dir.path(), |g| g.rev_parse("main"))
+                .wait()
+                .unwrap();
             assert_eq!(tip, "deadbeef");
         }
         assert_eq!(calls(&log), 1, "three probes, one git process");
         assert_eq!(cache.spawned(dir.path()), 1);
         // A new tick asks git again.
         cache.begin_tick(101);
-        cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().unwrap();
+        cache
+            .spawn(dir.path(), |g| g.rev_parse("main"))
+            .wait()
+            .unwrap();
         assert_eq!(calls(&log), 2);
     }
 
@@ -363,8 +392,14 @@ pub(crate) mod tests {
         let (git, log) = fake_git(dir.path(), "0");
         let cache = ProbeCache::with(Duration::from_secs(5), git);
         cache.begin_tick(100);
-        cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().unwrap();
-        cache.spawn_fresh(dir.path(), |g| g.rev_parse("main")).wait().unwrap();
+        cache
+            .spawn(dir.path(), |g| g.rev_parse("main"))
+            .wait()
+            .unwrap();
+        cache
+            .spawn_fresh(dir.path(), |g| g.rev_parse("main"))
+            .wait()
+            .unwrap();
         assert_eq!(calls(&log), 2);
     }
 
@@ -374,23 +409,43 @@ pub(crate) mod tests {
         let (git, log) = fake_git(dir.path(), "30");
         let cache = ProbeCache::with(Duration::from_millis(200), git);
         cache.begin_tick(1000);
-        assert!(cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().is_err());
+        assert!(
+            cache
+                .spawn(dir.path(), |g| g.rev_parse("main"))
+                .wait()
+                .is_err()
+        );
         let after_first = calls(&log);
         assert_eq!(after_first, 1);
 
         // Same tick: the repo is known hung, nothing more is spawned or waited on.
         let started = Instant::now();
-        assert!(cache.spawn(dir.path(), |g| g.rev_parse("other")).wait().is_err());
+        assert!(
+            cache
+                .spawn(dir.path(), |g| g.rev_parse("other"))
+                .wait()
+                .is_err()
+        );
         assert!(started.elapsed() < Duration::from_millis(100));
 
         // Next ticks inside the backoff: held, no process.
         cache.begin_tick(1000 + v2_claim_backoff_secs(1) - 1);
-        assert!(cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().is_err());
+        assert!(
+            cache
+                .spawn(dir.path(), |g| g.rev_parse("main"))
+                .wait()
+                .is_err()
+        );
         assert_eq!(calls(&log), after_first, "a held repo is not probed");
 
         // Past the backoff it is probed again.
         cache.begin_tick(1000 + v2_claim_backoff_secs(1));
-        assert!(cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().is_err());
+        assert!(
+            cache
+                .spawn(dir.path(), |g| g.rev_parse("main"))
+                .wait()
+                .is_err()
+        );
         assert_eq!(calls(&log), after_first + 1);
     }
 
@@ -402,7 +457,10 @@ pub(crate) mod tests {
         cache.begin_tick(10);
         cache.record(dir.path(), true);
         cache.begin_tick(10 + v2_claim_backoff_secs(1));
-        cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().unwrap();
+        cache
+            .spawn(dir.path(), |g| g.rev_parse("main"))
+            .wait()
+            .unwrap();
         assert_eq!(cache.repos().get(dir.path()).unwrap().streak, 0);
     }
 
@@ -428,10 +486,17 @@ pub(crate) mod tests {
             });
             errors.push(probe.wait().unwrap_err().to_string());
         }
-        assert_eq!(started.load(Ordering::SeqCst), MAX_PARKED as i64, "{errors:?}");
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            MAX_PARKED as i64,
+            "{errors:?}"
+        );
         assert!(errors[MAX_PARKED].contains("still parked"), "{errors:?}");
         // A refusal is not another timeout: the backoff doesn't grow behind it.
-        assert_eq!(cache.repos().get(dir.path()).unwrap().streak, MAX_PARKED as u32);
+        assert_eq!(
+            cache.repos().get(dir.path()).unwrap().streak,
+            MAX_PARKED as u32
+        );
 
         // The workers exit, and the repo is probed again.
         drop(release);

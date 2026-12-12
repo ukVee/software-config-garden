@@ -260,7 +260,10 @@ fn clean_components(path: &str) -> Option<Vec<&str>> {
     if path.starts_with('/') {
         return None;
     }
-    let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
+    let comps: Vec<&str> = path
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
     if comps.is_empty() || comps.contains(&"..") {
         return None;
     }
@@ -280,8 +283,8 @@ pub fn validate_share_add(
     membership: &SharedSubtreesConfig,
     mount_path: &str,
 ) -> Result<(), ShareValidationError> {
-    let comps =
-        clean_components(mount_path).ok_or_else(|| ShareValidationError::NotGardenRelative(mount_path.to_string()))?;
+    let comps = clean_components(mount_path)
+        .ok_or_else(|| ShareValidationError::NotGardenRelative(mount_path.to_string()))?;
 
     if MACHINE_DIRS.contains(&comps[0]) {
         return Err(ShareValidationError::MachineDir(mount_path.to_string()));
@@ -317,8 +320,12 @@ impl ChainRegistry {
             .iter()
             .map(|e| {
                 let enabled = !local.is_disabled(&e.id);
-                let mut chain =
-                    Chain::shared(e.id.clone(), e.ref_name.clone(), PathBuf::from(&e.mount_path), enabled);
+                let mut chain = Chain::shared(
+                    e.id.clone(),
+                    e.ref_name.clone(),
+                    PathBuf::from(&e.mount_path),
+                    enabled,
+                );
                 chain.key_id = e.key_id.clone();
                 chain
             })
@@ -357,13 +364,22 @@ recommended_path = "shared/wiki"
         // recommendation is advisory — the registry mounts at THIS device's
         // `mount_path` (`notes/wiki`), never at the sharer's recommendation.
         assert_eq!(cfg.subtrees[0].recommended_path, None);
-        assert_eq!(cfg.subtrees[1].recommended_path.as_deref(), Some("shared/wiki"));
+        assert_eq!(
+            cfg.subtrees[1].recommended_path.as_deref(),
+            Some("shared/wiki")
+        );
 
         let reg = ChainRegistry::from_shared_config(&cfg, &LocalToggles::default());
         // device + 2 enabled shared chains all live.
         assert_eq!(reg.enabled_chains().count(), 3);
-        assert_eq!(reg.owning_chain(Path::new("projects/journals/2026.md")).id, "journals");
-        assert_eq!(reg.owning_chain(Path::new("notes/wiki/index.md")).id, "wiki");
+        assert_eq!(
+            reg.owning_chain(Path::new("projects/journals/2026.md")).id,
+            "journals"
+        );
+        assert_eq!(
+            reg.owning_chain(Path::new("notes/wiki/index.md")).id,
+            "wiki"
+        );
         // The recommendation is NOT a mount: content there stays device-owned.
         assert!(reg.is_device_owned(Path::new("shared/wiki/index.md")));
         // Elsewhere → device.
@@ -374,7 +390,10 @@ recommended_path = "shared/wiki"
 
     #[test]
     fn empty_membership_is_byte_identical_to_device_only() {
-        let reg = ChainRegistry::from_shared_config(&SharedSubtreesConfig::default(), &LocalToggles::default());
+        let reg = ChainRegistry::from_shared_config(
+            &SharedSubtreesConfig::default(),
+            &LocalToggles::default(),
+        );
         for p in ["a.md", "projects/app/x", "hardware/cpu", ""] {
             let c = reg.owning_chain(Path::new(p));
             assert_eq!(c.kind, ChainKind::Device);
@@ -400,7 +419,10 @@ recommended_path = "shared/wiki"
         // Re-enable recomposes the full view.
         assert!(local.enable("journals"));
         let reg = ChainRegistry::from_shared_config(&cfg, &local);
-        assert_eq!(reg.owning_chain(Path::new("projects/journals/x")).id, "journals");
+        assert_eq!(
+            reg.owning_chain(Path::new("projects/journals/x")).id,
+            "journals"
+        );
         assert_eq!(reg.enabled_chains().count(), 3);
 
         // Crucially, the committed membership is untouched by the toggle: same
@@ -412,9 +434,18 @@ recommended_path = "shared/wiki"
     #[test]
     fn validate_rejects_machine_dirs() {
         let empty = SharedSubtreesConfig::default();
-        for p in ["hardware", "services/waydroid", "os/boot", "storage/luks", "snapshots/packages"] {
+        for p in [
+            "hardware",
+            "services/waydroid",
+            "os/boot",
+            "storage/luks",
+            "snapshots/packages",
+        ] {
             assert!(
-                matches!(validate_share_add(&empty, p), Err(ShareValidationError::MachineDir(_))),
+                matches!(
+                    validate_share_add(&empty, p),
+                    Err(ShareValidationError::MachineDir(_))
+                ),
                 "{p} should be rejected as a machine dir"
             );
         }
@@ -467,16 +498,35 @@ recommended_path = "shared/wiki"
     fn validate_rejects_reserved_and_infra_names() {
         let empty = SharedSubtreesConfig::default();
         // Top-level reserved dirs — first component only.
-        for p in ["config", "config/deploy", "growlight", "growlight/backlog", "journal", "inbox"] {
+        for p in [
+            "config",
+            "config/deploy",
+            "growlight",
+            "growlight/backlog",
+            "journal",
+            "inbox",
+        ] {
             assert!(
-                matches!(validate_share_add(&empty, p), Err(ShareValidationError::ReservedPath(_))),
+                matches!(
+                    validate_share_add(&empty, p),
+                    Err(ShareValidationError::ReservedPath(_))
+                ),
                 "{p} should be rejected as reserved"
             );
         }
         // Infrastructure names — rejected at any depth.
-        for p in [".softfig", ".claude", ".softfigignore", "projects/app/.claude", "notes/.softfig/x"] {
+        for p in [
+            ".softfig",
+            ".claude",
+            ".softfigignore",
+            "projects/app/.claude",
+            "notes/.softfig/x",
+        ] {
             assert!(
-                matches!(validate_share_add(&empty, p), Err(ShareValidationError::ReservedPath(_))),
+                matches!(
+                    validate_share_add(&empty, p),
+                    Err(ShareValidationError::ReservedPath(_))
+                ),
                 "{p} should be rejected as infrastructure"
             );
         }
@@ -505,7 +555,10 @@ write_turn = "device-b"
         let cfg = SharedSubtreesConfig::from_toml_str_lenient(newer).unwrap();
         assert_eq!(cfg.subtrees.len(), 1);
         assert_eq!(cfg.subtrees[0].id, "journals");
-        assert_eq!(cfg.subtrees[0].recommended_path.as_deref(), Some("projects/journals"));
+        assert_eq!(
+            cfg.subtrees[0].recommended_path.as_deref(),
+            Some("projects/journals")
+        );
         // A row missing a required field is corrupt for both.
         let corrupt = "[[subtree]]\nid = \"x\"\n";
         assert!(SharedSubtreesConfig::from_toml_str_lenient(corrupt).is_err());
@@ -517,7 +570,10 @@ write_turn = "device-b"
         let empty = SharedSubtreesConfig::default();
         for p in ["", "/abs/path", "..", "projects/../hardware", "/"] {
             assert!(
-                matches!(validate_share_add(&empty, p), Err(ShareValidationError::NotGardenRelative(_))),
+                matches!(
+                    validate_share_add(&empty, p),
+                    Err(ShareValidationError::NotGardenRelative(_))
+                ),
                 "{p:?} should be rejected as not garden-relative"
             );
         }

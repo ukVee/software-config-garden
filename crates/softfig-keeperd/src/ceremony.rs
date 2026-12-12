@@ -150,7 +150,10 @@ impl<L: CeremonyLink> SessionTransport<L> {
     /// nothing yet, so its first `broadcast` sends our commit and its first
     /// `recv` reads the peer's — nothing is buffered.
     pub fn initiator(link: L) -> Self {
-        Self { link, pending: None }
+        Self {
+            link,
+            pending: None,
+        }
     }
 
     /// The responder's transport. `serve_established` already read the
@@ -201,12 +204,12 @@ impl<L: CeremonyLink> CeremonyTransport for SessionTransport<L> {
 // atomically pairing "the key exists" with "the subtree uses it".
 
 use serde::{Deserialize, Serialize};
-use softfig_net::ceremony::{key_id, SharedKey, Transcript, TranscriptEntry};
+use softfig_ipc::ErrorKind;
+use softfig_net::ceremony::{SharedKey, Transcript, TranscriptEntry, key_id};
 use softfig_store::{Hash, TreeEntryKind};
 use softfig_vcs::Intent;
-use softfig_ipc::ErrorKind;
 
-use crate::actions::{commit_now, WorkTree};
+use crate::actions::{WorkTree, commit_now};
 use crate::daemon::{Daemon, DaemonInner};
 use crate::handlers::{
     read_committed_shared_subtrees_for_mutation, require_unlocked, shared_subtrees_rel,
@@ -214,7 +217,10 @@ use crate::handlers::{
 
 /// Repo-relative path of a ceremony's committed transcript record.
 pub fn ceremony_record_rel(key_id: &str) -> String {
-    format!("{}/shared-ceremonies/{key_id}.toml", crate::keeper_toml::CONFIG_DIR)
+    format!(
+        "{}/shared-ceremonies/{key_id}.toml",
+        crate::keeper_toml::CONFIG_DIR
+    )
 }
 
 /// The committed record's TOML shape: scalar identity fields, then one
@@ -339,7 +345,12 @@ pub fn persist_ceremony_outcome(
         ));
     }
     let chain_id = std::str::from_utf8(&transcript.chain_id)
-        .map_err(|_| (ErrorKind::Internal, "ceremony chain_id is not UTF-8".to_string()))?
+        .map_err(|_| {
+            (
+                ErrorKind::Internal,
+                "ceremony chain_id is not UTF-8".to_string(),
+            )
+        })?
         .to_string();
     let rel = ceremony_record_rel(&transcript.key_id);
     let record = render_transcript_record(transcript).map_err(|e| (ErrorKind::Internal, e))?;
@@ -435,7 +446,10 @@ pub fn persist_ceremony_outcome(
         }
         if changed {
             Some(membership.to_toml().map_err(|e| {
-                (ErrorKind::Internal, format!("serialize shared-subtrees: {e}"))
+                (
+                    ErrorKind::Internal,
+                    format!("serialize shared-subtrees: {e}"),
+                )
             })?)
         } else {
             None
@@ -550,7 +564,12 @@ pub fn rotate_shared_key(
         ));
     }
     let chain_id = std::str::from_utf8(&new_transcript.chain_id)
-        .map_err(|_| (ErrorKind::Internal, "rotation chain_id is not UTF-8".to_string()))?
+        .map_err(|_| {
+            (
+                ErrorKind::Internal,
+                "rotation chain_id is not UTF-8".to_string(),
+            )
+        })?
         .to_string();
     let new_key_id = new_transcript.key_id.clone();
     let rel = ceremony_record_rel(&new_key_id);
@@ -603,7 +622,9 @@ pub fn rotate_shared_key(
         if old == new_key_id {
             return Err((
                 ErrorKind::Internal,
-                format!("cannot rotate {chain_id}: S' equals the live key {old} (rotation needs a fresh key)"),
+                format!(
+                    "cannot rotate {chain_id}: S' equals the live key {old} (rotation needs a fresh key)"
+                ),
             ));
         }
         (old, row.mount_path.clone())
@@ -616,7 +637,12 @@ pub fn rotate_shared_key(
         let session = inner.session.as_ref().expect("unlocked");
         session
             .store_shared_key(&new_key_id, s_prime.expose())
-            .map_err(|e| (ErrorKind::Internal, format!("store rotated shared key: {e}")))?;
+            .map_err(|e| {
+                (
+                    ErrorKind::Internal,
+                    format!("store rotated shared key: {e}"),
+                )
+            })?;
     }
 
     // Flip the row key_id → new and stage the new transcript record. Both are
@@ -632,9 +658,12 @@ pub fn rotate_shared_key(
                 row.key_id = Some(new_key_id.clone());
             }
         }
-        membership
-            .to_toml()
-            .map_err(|e| (ErrorKind::Internal, format!("serialize shared-subtrees: {e}")))?
+        membership.to_toml().map_err(|e| {
+            (
+                ErrorKind::Internal,
+                format!("serialize shared-subtrees: {e}"),
+            )
+        })?
     };
     {
         let wt = WorkTree::new(daemon, &inner);
@@ -736,10 +765,12 @@ pub(crate) fn snapshot_chain_plaintext(
     else {
         return Ok(snap);
     };
-    let row = repo
-        .db()
-        .get_commit(&tip)
-        .map_err(|e| (ErrorKind::Internal, format!("read {ref_name} tip commit: {e}")))?;
+    let row = repo.db().get_commit(&tip).map_err(|e| {
+        (
+            ErrorKind::Internal,
+            format!("read {ref_name} tip commit: {e}"),
+        )
+    })?;
     collect_chain_plaintext(repo, session, &row.root_tree, "", mount_path, &mut snap)?;
     Ok(snap)
 }
@@ -789,14 +820,19 @@ pub(crate) fn snapshot_device_subtree_plaintext(
                     return Ok(snap); // path descends through a file → absent
                 }
                 // A lone-file source: decrypt at its garden path, key by basename.
-                let cipher = repo
-                    .objects()
-                    .get(&entry.target)
-                    .map_err(|e| (ErrorKind::Internal, format!("read blob {subtree_path}: {e}")))?;
+                let cipher = repo.objects().get(&entry.target).map_err(|e| {
+                    (
+                        ErrorKind::Internal,
+                        format!("read blob {subtree_path}: {e}"),
+                    )
+                })?;
                 let plain = session
                     .decrypt_tracked_blob(subtree_path, &cipher)
                     .map_err(|e| {
-                        (ErrorKind::Internal, format!("decrypt {subtree_path} for migrate: {e}"))
+                        (
+                            ErrorKind::Internal,
+                            format!("decrypt {subtree_path} for migrate: {e}"),
+                        )
                     })?;
                 snap.insert_file(std::path::Path::new(comp), entry.mode, plain)
                     .map_err(|e| (ErrorKind::Internal, format!("snapshot {comp}: {e}")))?;
@@ -831,10 +867,9 @@ fn collect_chain_plaintext(
         };
         match e.kind {
             TreeEntryKind::Blob => {
-                let cipher = repo
-                    .objects()
-                    .get(&e.target)
-                    .map_err(|err| (ErrorKind::Internal, format!("read blob {chain_rel}: {err}")))?;
+                let cipher = repo.objects().get(&e.target).map_err(|err| {
+                    (ErrorKind::Internal, format!("read blob {chain_rel}: {err}"))
+                })?;
                 let garden_path = if mount_path.is_empty() {
                     chain_rel.clone()
                 } else {
@@ -843,7 +878,10 @@ fn collect_chain_plaintext(
                 let plain = session
                     .decrypt_tracked_blob(&garden_path, &cipher)
                     .map_err(|err| {
-                        (ErrorKind::Internal, format!("decrypt {garden_path} for re-encrypt: {err}"))
+                        (
+                            ErrorKind::Internal,
+                            format!("decrypt {garden_path} for re-encrypt: {err}"),
+                        )
                     })?;
                 snap.insert_file(std::path::Path::new(&chain_rel), e.mode, plain)
                     .map_err(|err| (ErrorKind::Internal, format!("snapshot {chain_rel}: {err}")))?;
@@ -898,10 +936,21 @@ pub(crate) fn reconcile_reencrypt_completeness(daemon: &Daemon) {
         let state_dir = inner.config.state_dir().to_path_buf();
         crate::handlers::refresh_mount_registry(&inner, &state_dir);
     }
-    for LaggingChain { ref_name, mount_path, live_key_id } in lagging {
+    for LaggingChain {
+        ref_name,
+        mount_path,
+        live_key_id,
+    } in lagging
+    {
         // old == new == the live key: this is a completeness re-seal to the row's
         // committed `S`, not a key change (the audit shape is shared with rotation).
-        match reencrypt_shared_chain(&mut inner, &ref_name, &mount_path, &live_key_id, &live_key_id) {
+        match reencrypt_shared_chain(
+            &mut inner,
+            &ref_name,
+            &mount_path,
+            &live_key_id,
+            &live_key_id,
+        ) {
             Ok(()) => eprintln!(
                 "keeperd: net: re-encrypt completeness: {ref_name} healed — tip now sealed under {live_key_id}"
             ),
@@ -970,10 +1019,12 @@ fn tip_has_foreign_shared_key(
     else {
         return Ok(false);
     };
-    let row = repo
-        .db()
-        .get_commit(&tip)
-        .map_err(|e| (ErrorKind::Internal, format!("read {ref_name} tip commit: {e}")))?;
+    let row = repo.db().get_commit(&tip).map_err(|e| {
+        (
+            ErrorKind::Internal,
+            format!("read {ref_name} tip commit: {e}"),
+        )
+    })?;
     tree_has_foreign_shared_key(repo, &row.root_tree, live_key_id)
 }
 
@@ -982,20 +1033,26 @@ fn tree_has_foreign_shared_key(
     tree: &Hash,
     live_key_id: &str,
 ) -> std::result::Result<bool, (ErrorKind, String)> {
-    let entries = repo
-        .db()
-        .get_tree(tree)
-        .map_err(|e| (ErrorKind::Internal, format!("read tree for re-encrypt scan: {e}")))?;
+    let entries = repo.db().get_tree(tree).map_err(|e| {
+        (
+            ErrorKind::Internal,
+            format!("read tree for re-encrypt scan: {e}"),
+        )
+    })?;
     for e in entries {
         match e.kind {
             TreeEntryKind::Blob => {
                 let cipher = repo.objects().get(&e.target).map_err(|err| {
-                    (ErrorKind::Internal, format!("read blob for re-encrypt scan: {err}"))
+                    (
+                        ErrorKind::Internal,
+                        format!("read blob for re-encrypt scan: {err}"),
+                    )
                 })?;
                 if let Ok(kid) = softfig_vault::shared::read_key_id(&cipher)
-                    && kid != live_key_id {
-                        return Ok(true);
-                    }
+                    && kid != live_key_id
+                {
+                    return Ok(true);
+                }
             }
             TreeEntryKind::Tree => {
                 if tree_has_foreign_shared_key(repo, &e.target, live_key_id)? {
@@ -1011,8 +1068,8 @@ fn tree_has_foreign_shared_key(
 mod tests {
     use super::*;
     use softfig_net::ceremony::{
-        commit_signing_bytes, commitment, member_set_digest, reveal_signing_bytes, run_ceremony,
-        verify_commit_sig, Ceremony, Phase,
+        Ceremony, Phase, commit_signing_bytes, commitment, member_set_digest, reveal_signing_bytes,
+        run_ceremony, verify_commit_sig,
     };
     use softfig_net::{NetError, RingEntry};
 
@@ -1060,7 +1117,7 @@ mod tests {
 
     #[test]
     fn vault_signed_commit_verifies_under_the_device_id() {
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
 
         let tmp = tempfile::tempdir().unwrap();
         let mut params = VaultParams::default();
@@ -1084,21 +1141,27 @@ mod tests {
         let peer_id = [9u8; 32];
         let msd = member_set_digest(&[device_id, peer_id]);
         let comm = commitment(&nonce, &device_id, &r);
-        let sig = signer.sign(&commit_signing_bytes(&nonce, chain_id, &msd, &device_id, &comm));
+        let sig = signer.sign(&commit_signing_bytes(
+            &nonce, chain_id, &msd, &device_id, &comm,
+        ));
 
         // The vault-signed bytes verify byte-for-byte under the driver's verifier
         // — the whole point of the trait impl (the vault-sign ↔ net-verify
         // contract that the live mesh rides on).
-        assert!(verify_commit_sig(&nonce, chain_id, &msd, &device_id, &comm, &sig));
+        assert!(verify_commit_sig(
+            &nonce, chain_id, &msd, &device_id, &comm, &sig
+        ));
         // A tampered commitment no longer verifies under the same signature.
         let mut bad = comm;
         bad[0] ^= 1;
-        assert!(!verify_commit_sig(&nonce, chain_id, &msd, &device_id, &bad, &sig));
+        assert!(!verify_commit_sig(
+            &nonce, chain_id, &msd, &device_id, &bad, &sig
+        ));
     }
 
     // --- SessionTransport (the live-session CeremonyTransport) --------------
 
-    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread;
 
     /// A vault-backed test device: an unlocked session (its identity key doubles
@@ -1107,7 +1170,7 @@ mod tests {
     /// session signs from in-memory key material, so signing outlives the dir,
     /// but holding it is tidy and matches the sibling vault test.
     fn device() -> (Arc<VaultSession>, tempfile::TempDir) {
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
         let tmp = tempfile::tempdir().unwrap();
         let mut params = VaultParams::default();
         params.argon2.m_cost = 8;
@@ -1264,10 +1327,10 @@ mod tests {
     // --- persist_ceremony_outcome (CHUNK B0) --------------------------------
 
     use ed25519_dalek::{Signer, SigningKey};
-    use softfig_net::ceremony::{derive_shared_key, MemberContribution};
+    use softfig_net::ceremony::{MemberContribution, derive_shared_key};
 
-    use crate::handlers;
     use crate::KeeperConfig;
+    use crate::handlers;
 
     const PASS: &[u8] = b"pw-test-12345";
 
@@ -1275,7 +1338,7 @@ mod tests {
     /// unmounted-FUSE attach seam (the m5c fixture's harness, without the
     /// serve loop — the handlers are called directly).
     fn unlocked_daemon() -> (Daemon, tempfile::TempDir) {
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
         let tmp = tempfile::tempdir().unwrap();
         let mut params = VaultParams::default();
         params.argon2.m_cost = 8;
@@ -1343,11 +1406,17 @@ mod tests {
     /// outcome for `chain` over an arbitrary member list, each member signing its
     /// own entry over the slice-013 member-set-bound signing bytes. Used to
     /// fabricate the padded/>2 shapes the persist ring-equality gate must refuse.
-    fn build_signed_outcome_n(chain: &[u8], members: &[SignedMember<'_>]) -> (SharedKey, Transcript) {
+    fn build_signed_outcome_n(
+        chain: &[u8],
+        members: &[SignedMember<'_>],
+    ) -> (SharedKey, Transcript) {
         let nonce = [7u8; 32];
         let contributions: Vec<MemberContribution> = members
             .iter()
-            .map(|m| MemberContribution { device_id: m.0, r: m.1 })
+            .map(|m| MemberContribution {
+                device_id: m.0,
+                r: m.1,
+            })
             .collect();
         let s = derive_shared_key(&nonce, &contributions);
         // Slice 013: every commit/reveal signature binds the member-set digest.
@@ -1397,7 +1466,9 @@ mod tests {
                 name: format!("peer-{seed}"),
                 transport_pubkey,
                 endpoints: vec![],
-                attestation: sk.sign(&static_attestation_message(&transport_pubkey)).to_bytes(),
+                attestation: sk
+                    .sign(&static_attestation_message(&transport_pubkey))
+                    .to_bytes(),
                 paired_at: 1,
             });
         }
@@ -1416,8 +1487,12 @@ mod tests {
         let sk1 = peer_sk(seeds[1]);
         let (s, t) = build_signed_outcome(
             chain,
-            (sk0.verifying_key().to_bytes(), [0x11; 32], &|m| sk0.sign(m).to_bytes()),
-            (sk1.verifying_key().to_bytes(), [0x22; 32], &|m| sk1.sign(m).to_bytes()),
+            (sk0.verifying_key().to_bytes(), [0x11; 32], &|m| {
+                sk0.sign(m).to_bytes()
+            }),
+            (sk1.verifying_key().to_bytes(), [0x22; 32], &|m| {
+                sk1.sign(m).to_bytes()
+            }),
         );
         assert!(t.verify());
         (s, t)
@@ -1440,7 +1515,9 @@ mod tests {
         let (s, t) = build_signed_outcome(
             chain,
             (self_id, [0x11; 32], &|m| session.sign(m).to_bytes()),
-            (peer.verifying_key().to_bytes(), [0x22; 32], &|m| peer.sign(m).to_bytes()),
+            (peer.verifying_key().to_bytes(), [0x22; 32], &|m| {
+                peer.sign(m).to_bytes()
+            }),
         );
         assert!(t.verify());
         (s, t)
@@ -1455,8 +1532,14 @@ mod tests {
         assert!(text.contains("chain_id = \"chain/demo\""));
         assert!(text.contains(&format!("nonce = \"{}\"", hex::encode(transcript.nonce))));
         // The signatures round-trip too — the whole point of slice 007's record.
-        assert!(text.contains(&format!("commit_sig = \"{}\"", hex::encode(transcript.members[0].commit_sig))));
-        assert!(text.contains(&format!("reveal_sig = \"{}\"", hex::encode(transcript.members[0].reveal_sig))));
+        assert!(text.contains(&format!(
+            "commit_sig = \"{}\"",
+            hex::encode(transcript.members[0].commit_sig)
+        )));
+        assert!(text.contains(&format!(
+            "reveal_sig = \"{}\"",
+            hex::encode(transcript.members[0].reveal_sig)
+        )));
         let parsed = parse_transcript_record(&text).unwrap();
         assert_eq!(parsed, transcript);
         assert!(parsed.verify());
@@ -1481,7 +1564,10 @@ mod tests {
         let repo = inner.repo.as_ref().unwrap();
 
         // 1. `S` is sealed under the vault, addressable by key_id.
-        assert_eq!(&*session.load_shared_key(&transcript.key_id).unwrap(), s.expose());
+        assert_eq!(
+            &*session.load_shared_key(&transcript.key_id).unwrap(),
+            s.expose()
+        );
 
         // 2. The committed record re-parses + re-verifies, at the locked path.
         let rel = ceremony_record_rel(&transcript.key_id);
@@ -1540,7 +1626,10 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let session = inner.session.as_ref().unwrap();
         let repo = inner.repo.as_ref().unwrap();
-        assert_eq!(&*session.load_shared_key(&transcript.key_id).unwrap(), s.expose());
+        assert_eq!(
+            &*session.load_shared_key(&transcript.key_id).unwrap(),
+            s.expose()
+        );
         let membership = read_committed_shared_subtrees_for_mutation(repo, session).unwrap();
         assert!(membership.subtrees.is_empty());
     }
@@ -1593,7 +1682,10 @@ mod tests {
         let contributions: Vec<MemberContribution> = ids
             .iter()
             .zip(rs.iter())
-            .map(|(id, r)| MemberContribution { device_id: *id, r: *r })
+            .map(|(id, r)| MemberContribution {
+                device_id: *id,
+                r: *r,
+            })
             .collect();
         let s = derive_shared_key(&nonce, &contributions);
         let members = ids
@@ -1621,7 +1713,13 @@ mod tests {
         assert!(persist_ceremony_outcome(&daemon, &s, &forged).is_err());
 
         let inner = daemon.inner.lock().unwrap();
-        assert!(!inner.session.as_ref().unwrap().has_shared_key(&forged.key_id));
+        assert!(
+            !inner
+                .session
+                .as_ref()
+                .unwrap()
+                .has_shared_key(&forged.key_id)
+        );
     }
 
     /// One key per chain (slice 006 pin): once a membership row is filled, a
@@ -1734,7 +1832,12 @@ mod tests {
         persist_ceremony_outcome(&daemon, &s, &t).expect("persists once the ring matches the set");
         let inner = daemon.inner.lock().unwrap();
         assert_eq!(
-            &*inner.session.as_ref().unwrap().load_shared_key(&t.key_id).unwrap(),
+            &*inner
+                .session
+                .as_ref()
+                .unwrap()
+                .load_shared_key(&t.key_id)
+                .unwrap(),
             s.expose()
         );
     }
@@ -1784,14 +1887,21 @@ mod tests {
         {
             let mut inner = daemon.inner.lock().unwrap();
             let mut snap = softfig_vcs::WalkSnapshot::empty();
-            snap.insert_file(std::path::Path::new("note.md"), 0o644, b"shared secret".to_vec())
-                .unwrap();
+            snap.insert_file(
+                std::path::Path::new("note.md"),
+                0o644,
+                b"shared secret".to_vec(),
+            )
+            .unwrap();
             crate::actions::commit_snapshot_to_now(
                 &mut inner,
                 &ref_name,
                 snap,
-                Intent::new("shared_subtrees_changed", serde_json::json!({ "summary": "seed" }))
-                    .unwrap(),
+                Intent::new(
+                    "shared_subtrees_changed",
+                    serde_json::json!({ "summary": "seed" }),
+                )
+                .unwrap(),
             )
             .expect("seed blob");
         }
@@ -1898,14 +2008,21 @@ mod tests {
         {
             let mut inner = daemon.inner.lock().unwrap();
             let mut snap = softfig_vcs::WalkSnapshot::empty();
-            snap.insert_file(std::path::Path::new("note.md"), 0o644, b"shared secret".to_vec())
-                .unwrap();
+            snap.insert_file(
+                std::path::Path::new("note.md"),
+                0o644,
+                b"shared secret".to_vec(),
+            )
+            .unwrap();
             crate::actions::commit_snapshot_to_now(
                 &mut inner,
                 &ref_name,
                 snap,
-                Intent::new("shared_subtrees_changed", serde_json::json!({ "summary": "seed" }))
-                    .unwrap(),
+                Intent::new(
+                    "shared_subtrees_changed",
+                    serde_json::json!({ "summary": "seed" }),
+                )
+                .unwrap(),
             )
             .expect("seed blob");
         }
@@ -1940,12 +2057,18 @@ mod tests {
             let record = render_transcript_record(&t2).unwrap();
             {
                 let wt = WorkTree::new(&daemon, &inner);
-                wt.write(&ceremony_record_rel(&t2.key_id), record.as_bytes()).unwrap();
-                wt.write(&shared_subtrees_rel(), membership_toml.as_bytes()).unwrap();
+                wt.write(&ceremony_record_rel(&t2.key_id), record.as_bytes())
+                    .unwrap();
+                wt.write(&shared_subtrees_rel(), membership_toml.as_bytes())
+                    .unwrap();
             }
             commit_now(
                 &mut inner,
-                Intent::new("shared_rekey", serde_json::json!({ "summary": "flip only" })).unwrap(),
+                Intent::new(
+                    "shared_rekey",
+                    serde_json::json!({ "summary": "flip only" }),
+                )
+                .unwrap(),
             )
             .unwrap();
             let state_dir = inner.config.state_dir().to_path_buf();
@@ -1957,7 +2080,11 @@ mod tests {
             let session = inner.session.as_ref().unwrap();
             let repo = inner.repo.as_ref().unwrap();
             let membership = read_committed_shared_subtrees_for_mutation(repo, session).unwrap();
-            let row = membership.subtrees.iter().find(|r| r.ref_name == ref_name).unwrap();
+            let row = membership
+                .subtrees
+                .iter()
+                .find(|r| r.ref_name == ref_name)
+                .unwrap();
             assert_eq!(row.key_id.as_deref(), Some(t2.key_id.as_str()));
         }
         assert_eq!(chain_blob_key_id(&daemon, &ref_name, "note.md"), t1.key_id);
@@ -1983,7 +2110,9 @@ mod tests {
             .unwrap();
         let cipher = repo.objects().get(&entry.target).unwrap();
         assert_eq!(
-            session.decrypt_tracked_blob("projects/journals/note.md", &cipher).unwrap(),
+            session
+                .decrypt_tracked_blob("projects/journals/note.md", &cipher)
+                .unwrap(),
             b"shared secret"
         );
         // No live-tip blob remains decryptable under the old S: S1 fails the AEAD

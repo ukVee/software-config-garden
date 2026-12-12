@@ -27,8 +27,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use softfig_ipc::verbs::{op, GrowlightSetResourcesArgs};
-use softfig_ipc::{call_reconnecting, ReconnectError, Request, Response, RetryPolicy};
+use softfig_ipc::verbs::{GrowlightSetResourcesArgs, op};
+use softfig_ipc::{ReconnectError, Request, Response, RetryPolicy, call_reconnecting};
 
 use crate::config::BuildCaps;
 
@@ -111,14 +111,18 @@ mod tests {
         assert_eq!(
             classify_persist(
                 &s,
-                Ok(Response::ok(serde_json::json!({ "committed": true, "path": "config/growlight.toml" })))
+                Ok(Response::ok(
+                    serde_json::json!({ "committed": true, "path": "config/growlight.toml" })
+                ))
             ),
             Ok(()),
         );
         assert_eq!(
             classify_persist(
                 &s,
-                Ok(Response::ok(serde_json::json!({ "committed": false, "path": "config/growlight.toml" })))
+                Ok(Response::ok(
+                    serde_json::json!({ "committed": false, "path": "config/growlight.toml" })
+                ))
             ),
             Ok(()),
         );
@@ -131,7 +135,10 @@ mod tests {
         let s = socket();
         let e = classify_persist(
             &s,
-            Ok(Response::err(ErrorKind::NotFound, "config/growlight.toml: absent")),
+            Ok(Response::err(
+                ErrorKind::NotFound,
+                "config/growlight.toml: absent",
+            )),
         )
         .unwrap_err();
         assert!(e.contains("refused persist"), "{e}");

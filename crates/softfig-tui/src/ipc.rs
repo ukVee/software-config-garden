@@ -20,21 +20,33 @@ pub type ReqId = u64;
 pub enum Tag {
     Status,
     Unlock,
-    ListTree { dir: String },
-    ReadFile { path: String },
+    ListTree {
+        dir: String,
+    },
+    ReadFile {
+        path: String,
+    },
     /// M3c: open a Browse file in the in-TUI editor (`read_file`); the reply
     /// builds the editor buffer and switches the view. Kept distinct from
     /// [`Tag::ReadFile`] so opening the editor never clobbers the preview pane.
-    EditorReadFile { path: String },
+    EditorReadFile {
+        path: String,
+    },
     /// M3c slice 004: an editor save (`patch_file`); the reply carries the
     /// daemon's new content version — the editor's next `expected_version`.
     /// Kept distinct so a save reply never clobbers the preview or tree.
-    EditorSave { path: String },
+    EditorSave {
+        path: String,
+    },
     History,
     Show,
-    Action { title: String },
+    Action {
+        title: String,
+    },
     VaultList,
-    Reveal { path: String },
+    Reveal {
+        path: String,
+    },
     /// M5a: list the network trust ring + pending pairings (`pair_list`).
     PairList,
     /// Pairing-UX Slice A: list nearby unpaired devices (`discover_list`).
@@ -77,7 +89,9 @@ pub enum Tag {
     GrowlightTasks,
     /// growlight: read a milestone `CLAUDE.md` (`read_file`) to populate its
     /// slice-index children in the backlog tree (lazy, on first expand).
-    GrowlightSliceIndex { milestone: String },
+    GrowlightSliceIndex {
+        milestone: String,
+    },
     /// growlight: read the selected tree node's markdown body for the right pane
     /// (`read_file`), resolved through `GrowlightSource`. `slice` carries the
     /// node's `(milestone_id, num)` when it is a slice, so the reply can refine
@@ -90,7 +104,9 @@ pub enum Tag {
     /// find the highest-numbered entry (the latest handoff).
     GrowlightBatonList,
     /// growlight: read the latest baton-log entry (`read_file <path>`).
-    GrowlightBaton { path: String },
+    GrowlightBaton {
+        path: String,
+    },
     /// growlight: a one-shot growlightd `status` poll for the live fleet header
     /// (slice 003). Rides the SECOND, growlightd-only [`IpcClient`] channel, not
     /// the keeperd one — process-state is the one permanent growlightd read and

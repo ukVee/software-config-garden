@@ -13,17 +13,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::json;
-use softfig_vcs::Repo;
 use softfig_ipc::{
-    self,
+    self, ErrorKind, Request, Response,
     verbs::{
-        op, LogReply, UnlockArgs, VaultListSealedReply, VaultRevealArgs, VaultRevealReply,
-        VaultSealArgs, VaultSealReply, VaultUnsealArgs, VaultUnsealReply,
+        LogReply, UnlockArgs, VaultListSealedReply, VaultRevealArgs, VaultRevealReply,
+        VaultSealArgs, VaultSealReply, VaultUnsealArgs, VaultUnsealReply, op,
     },
-    ErrorKind, Request, Response,
 };
-use softfig_keeperd::{layer_b, Daemon, KeeperConfig};
-use softfig_vault::{is_layer_b, Vault};
+use softfig_keeperd::{Daemon, KeeperConfig, layer_b};
+use softfig_vault::{Vault, is_layer_b};
+use softfig_vcs::Repo;
 
 mod common;
 use common::{fast_params, wait_for_socket};
@@ -105,7 +104,9 @@ fn layer_b_seal_writes_layer_b_blob() {
         serde_json::from_value(unwrap_ok(rpc(&socket, op::VAULT_SEAL, seal_args))).unwrap();
     assert!(seal_reply.seal_commit.is_some(), "auto-migration commit");
     assert!(
-        seal_reply.newly_sealed.contains(&"secrets/foo.toml".to_string()),
+        seal_reply
+            .newly_sealed
+            .contains(&"secrets/foo.toml".to_string()),
         "newly sealed should include secrets/foo.toml; got {:?}",
         seal_reply.newly_sealed
     );
@@ -114,8 +115,7 @@ fn layer_b_seal_writes_layer_b_blob() {
     //
     // Look up the tip via `softfig log`, then resolve the tree on-disk.
     let log: LogReply =
-        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0}))))
-            .unwrap();
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     // Genesis (init) + ONE `vault_seal` migration commit, newest first.
     //
     // Task 028: sealing used to mint two commits — a `schema_change` that did
@@ -156,8 +156,8 @@ fn layer_b_seal_writes_layer_b_blob() {
     );
 
     // Also verify `public.md` is NOT Layer B.
-    let public_hash = resolve_path(&db, &row.root_tree, &["public.md"])
-        .expect("public.md present in tip");
+    let public_hash =
+        resolve_path(&db, &row.root_tree, &["public.md"]).expect("public.md present in tip");
     let public_cipher = objects.get(&public_hash).unwrap();
     assert!(
         !is_layer_b(&public_cipher),
@@ -210,12 +210,9 @@ fn auto_migrate_on_glob_add() {
     unlock(&socket);
 
     // Confirm no globs are loaded yet.
-    let list: VaultListSealedReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::VAULT_LIST_SEALED,
-        json!(null),
-    )))
-    .unwrap();
+    let list: VaultListSealedReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::VAULT_LIST_SEALED, json!(null))))
+            .unwrap();
     assert!(list.globs.is_empty());
     assert!(list.matching_files.is_empty());
 
@@ -233,18 +230,14 @@ fn auto_migrate_on_glob_add() {
     assert!(reply.seal_commit.is_some());
 
     // list-sealed now reports both files.
-    let list: VaultListSealedReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::VAULT_LIST_SEALED,
-        json!(null),
-    )))
-    .unwrap();
+    let list: VaultListSealedReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::VAULT_LIST_SEALED, json!(null))))
+            .unwrap();
     assert_eq!(list.globs, vec!["secrets/**".to_string()]);
     assert_eq!(list.matching_files.len(), 2);
 
     // sealed-paths.toml exists on disk and is itself Layer A.
-    let sp_path = garden
-        .join(".softfig/vault/sealed-paths.toml");
+    let sp_path = garden.join(".softfig/vault/sealed-paths.toml");
     assert!(sp_path.exists(), "sealed-paths.toml present");
     let raw = fs::read_to_string(&sp_path).unwrap();
     assert!(raw.contains("secrets/**"));
@@ -341,8 +334,7 @@ fn reveal_writes_temp_file_and_audits() {
     // change (the temp file is outside the garden), so this also pins that the
     // same-tree guard does not swallow it.
     let log: LogReply =
-        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0}))))
-            .unwrap();
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(log.commits[0].intent, "vault_reveal");
     {
         let store_paths = softfig_store::StorePaths::for_garden(garden);
@@ -477,8 +469,8 @@ fn unseal_removes_glob_but_keeps_blobs_sealed() {
     let db = softfig_store::Db::open(&store_paths).unwrap();
     let tip = db.try_get_ref(softfig_vcs::TIP_REF).unwrap().unwrap();
     let row = db.get_commit(&tip).unwrap();
-    let blob_hash = resolve_path(&db, &row.root_tree, &["secrets", "foo.toml"])
-        .expect("path in tip tree");
+    let blob_hash =
+        resolve_path(&db, &row.root_tree, &["secrets", "foo.toml"]).expect("path in tip tree");
     let objects = softfig_store::ObjectStore::new(store_paths);
     let cipher = objects.get(&blob_hash).unwrap();
     assert!(
@@ -487,12 +479,9 @@ fn unseal_removes_glob_but_keeps_blobs_sealed() {
     );
 
     // The matcher itself is empty after unseal.
-    let list: VaultListSealedReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::VAULT_LIST_SEALED,
-        json!(null),
-    )))
-    .unwrap();
+    let list: VaultListSealedReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::VAULT_LIST_SEALED, json!(null))))
+            .unwrap();
     assert!(list.globs.is_empty());
     assert!(list.matching_files.is_empty());
 
@@ -504,24 +493,20 @@ fn unseal_removes_glob_but_keeps_blobs_sealed() {
 
 #[test]
 fn layer_b_hook_routes_sealed_paths() {
-    use softfig_vcs::BlobEncryptor;
     use softfig_fuse::SealedQuery;
     use softfig_keeperd::layer_b::{LayerBHook, SealedPaths};
     use softfig_vault::is_layer_b;
+    use softfig_vcs::BlobEncryptor;
 
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path();
     let (_v, session, _r) =
         Vault::init_with_params(garden, PASS.as_bytes(), fast_params()).unwrap();
 
-    let hook = LayerBHook::new(
-        SealedPaths::compile(&["secrets/**".to_string()]).unwrap(),
-    );
+    let hook = LayerBHook::new(SealedPaths::compile(&["secrets/**".to_string()]).unwrap());
 
     // Sealed path routes through Layer B (0xFF marker).
-    let ct_sealed = hook
-        .encrypt("secrets/foo.toml", b"hi", &session)
-        .unwrap();
+    let ct_sealed = hook.encrypt("secrets/foo.toml", b"hi", &session).unwrap();
     assert!(is_layer_b(&ct_sealed));
     assert!(SealedQuery::is_sealed(&hook, "secrets/foo.toml"));
 
@@ -540,8 +525,7 @@ fn layer_b_hook_routes_sealed_paths() {
 /// dependency is runtime-resolved (kernel + setuid helper), not build-time.
 fn fuse_available() -> bool {
     Path::new("/dev/fuse").exists()
-        && (Path::new("/usr/bin/fusermount3").exists()
-            || Path::new("/usr/bin/fusermount").exists())
+        && (Path::new("/usr/bin/fusermount3").exists() || Path::new("/usr/bin/fusermount").exists())
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -662,7 +646,10 @@ fn fuse_seal_reveal_unseal_commit_from_snapshot() {
     //     placeholder, public is untouched plaintext (no placeholder committed).
     let mount_secret = fs::read_to_string(garden.join("secrets/foo.toml")).unwrap();
     assert_eq!(mount_secret, "[sealed:secrets/foo.toml]\n");
-    assert_eq!(fs::read_to_string(garden.join("public.md")).unwrap(), PUBLIC);
+    assert_eq!(
+        fs::read_to_string(garden.join("public.md")).unwrap(),
+        PUBLIC
+    );
 
     // --- The committed blob is Layer B and BYTE-IDENTICAL to a direct
     //     encrypt_layer_b of the plaintext (convergent) → parity with the
@@ -683,8 +670,7 @@ fn fuse_seal_reveal_unseal_commit_from_snapshot() {
         secret_blob, expected,
         "snapshot-built sealed blob must equal a direct encrypt_layer_b (parity)"
     );
-    let public_hash =
-        resolve_path(&db, &row.root_tree, &["public.md"]).expect("public.md in tip");
+    let public_hash = resolve_path(&db, &row.root_tree, &["public.md"]).expect("public.md in tip");
     assert!(
         !is_layer_b(&objects.get(&public_hash).unwrap()),
         "public.md must stay Layer A"

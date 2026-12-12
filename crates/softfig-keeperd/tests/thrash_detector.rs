@@ -15,11 +15,11 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_vcs::Repo;
-use softfig_ipc::verbs::{op, ChatMessage, TailBusReply};
+use softfig_ipc::verbs::{ChatMessage, TailBusReply, op};
 use softfig_ipc::{Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::{fast_params, ok_data, send, wait_for_socket};
@@ -72,7 +72,10 @@ impl Fixture {
             op::REPLACE_FILE,
             serde_json::json!({ "path": path, "content": content }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "write {path}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "write {path}: {resp:?}"
+        );
     }
 }
 
@@ -90,7 +93,10 @@ fn edit_section(fx: &Fixture, path: &str, heading: &str, body: &str, editor: &st
         op::EDIT_SECTION,
         serde_json::json!({ "path": path, "heading": heading, "body": body, "editor": editor }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "edit {heading}: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "edit {heading}: {resp:?}"
+    );
 }
 
 fn append_to_section(fx: &Fixture, path: &str, heading: &str, text: &str, editor: &str) {
@@ -98,15 +104,19 @@ fn append_to_section(fx: &Fixture, path: &str, heading: &str, text: &str, editor
         op::APPEND_TO_SECTION,
         serde_json::json!({ "path": path, "heading": heading, "text": text, "editor": editor }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "append {heading}: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "append {heading}: {resp:?}"
+    );
 }
 
 /// Every bus message posted by the system sender `growlightd` (i.e. a thrash
 /// nudge), in total order.
 fn growlightd_nudges(fx: &Fixture) -> Vec<ChatMessage> {
-    let reply: TailBusReply =
-        serde_json::from_value(ok_data(fx.call(op::TAIL_BUS, serde_json::json!({ "since": 0 }))))
-            .unwrap();
+    let reply: TailBusReply = serde_json::from_value(ok_data(
+        fx.call(op::TAIL_BUS, serde_json::json!({ "since": 0 })),
+    ))
+    .unwrap();
     reply
         .messages
         .into_iter()
@@ -132,13 +142,25 @@ fn ping_pong_over_edit_section_nudges_the_bus_once() {
     let n = &nudges[0];
     assert_eq!(n.kind, "coord-request");
     assert_eq!(n.to, "@all");
-    assert!(n.body.contains("doc.md §Layout"), "names the target: {}", n.body);
-    assert!(n.body.contains("agent-a") && n.body.contains("agent-b"), "names both: {}", n.body);
+    assert!(
+        n.body.contains("doc.md §Layout"),
+        "names the target: {}",
+        n.body
+    );
+    assert!(
+        n.body.contains("agent-a") && n.body.contains("agent-b"),
+        "names both: {}",
+        n.body
+    );
 
     // Continuing the ping-pong inside the cooldown stays at one nudge.
     edit_section(&fx, "doc.md", "Layout", "by a #3", "agent-a");
     edit_section(&fx, "doc.md", "Layout", "by b #3", "agent-b");
-    assert_eq!(growlightd_nudges(&fx).len(), 1, "cooldown suppresses repeats");
+    assert_eq!(
+        growlightd_nudges(&fx).len(),
+        1,
+        "cooldown suppresses repeats"
+    );
 }
 
 // ---- a single editor (the single-agent loop) never trips ---------------
@@ -152,7 +174,10 @@ fn non_alternating_edits_do_not_nudge() {
     for i in 0..6 {
         edit_section(&fx, "doc.md", "Layout", &format!("solo {i}"), "agent-a");
     }
-    assert!(growlightd_nudges(&fx).is_empty(), "single editor never thrashes");
+    assert!(
+        growlightd_nudges(&fx).is_empty(),
+        "single editor never thrashes"
+    );
 }
 
 // ---- the append verb feeds the same detector ---------------------------
@@ -168,7 +193,11 @@ fn ping_pong_over_append_to_section_also_nudges() {
     append_to_section(&fx, "doc.md", "Log", "- b2", "agent-b");
 
     let nudges = growlightd_nudges(&fx);
-    assert_eq!(nudges.len(), 1, "append-driven ping-pong nudges too: {nudges:?}");
+    assert_eq!(
+        nudges.len(),
+        1,
+        "append-driven ping-pong nudges too: {nudges:?}"
+    );
     assert!(nudges[0].body.contains("doc.md §Log"));
 }
 

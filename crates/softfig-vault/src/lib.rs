@@ -40,26 +40,26 @@ pub mod session;
 pub mod shared;
 pub mod storage;
 pub mod transport;
-pub mod wrappings;
 mod vault;
+pub mod wrappings;
 
 pub use error::{Result, VaultError};
 pub use escrow::{
-    EscrowBundle, EscrowLog, ExportSummary, Finding, IntegrityReport, Member, OpenProof,
-    VerificationRecord, ESCROW_FORMAT_VERSION,
+    ESCROW_FORMAT_VERSION, EscrowBundle, EscrowLog, ExportSummary, Finding, IntegrityReport,
+    Member, OpenProof, VerificationRecord,
 };
-pub use layer_b::{is_layer_b, LayerBKey};
-pub use shared::{is_shared, is_shared_blob, is_shared_layer_b};
+pub use layer_b::{LayerBKey, is_layer_b};
 pub use recovery::RecoveryPhrase;
 pub use recovery_policy::{
     DeclaredPolicy, Divergence, RecoveryPath, RecoveryPolicy, RecoveryStatus, Wrappings,
 };
-pub use relock::{RelockBlob, RelockToken, RELOCK_TTL_SECS};
+pub use relock::{RELOCK_TTL_SECS, RelockBlob, RelockToken};
 pub use rewrap::{Calibration, RewrapPlan};
 pub use session::VaultSession;
-pub use storage::{discover_garden, VaultPaths};
-pub use wrappings::DropPlan;
+pub use shared::{is_shared, is_shared_blob, is_shared_layer_b};
+pub use storage::{VaultPaths, discover_garden};
 pub use vault::Vault;
+pub use wrappings::DropPlan;
 
 /// 32 bytes of OS-sourced cryptographically secure randomness. The vault is
 /// the workspace's keygen surface (it mints every key), so callers needing

@@ -12,8 +12,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -80,22 +80,24 @@ impl Rig {
     /// reaches the user's runtime, state or config dirs.
     fn spawn(&self, keeperd: &Path) -> Daemon {
         let p = self.dir.path();
-        Daemon(Command::new(env!("CARGO_BIN_EXE_softfig-growlightd"))
-            .arg("--socket")
-            .arg(self.socket())
-            .arg("--keeperd-socket")
-            .arg(keeperd)
-            .arg("--garden-root")
-            .arg(p.join("garden"))
-            .env("HOME", p.join("home"))
-            .env("XDG_RUNTIME_DIR", p.join("run"))
-            .env("XDG_STATE_HOME", p.join("state"))
-            .env("XDG_CONFIG_HOME", p.join("config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap())
+        Daemon(
+            Command::new(env!("CARGO_BIN_EXE_softfig-growlightd"))
+                .arg("--socket")
+                .arg(self.socket())
+                .arg("--keeperd-socket")
+                .arg(keeperd)
+                .arg("--garden-root")
+                .arg(p.join("garden"))
+                .env("HOME", p.join("home"))
+                .env("XDG_RUNTIME_DIR", p.join("run"))
+                .env("XDG_STATE_HOME", p.join("state"))
+                .env("XDG_CONFIG_HOME", p.join("config"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
     }
 }
 
@@ -131,7 +133,9 @@ fn a_second_instance_exits_without_touching_the_socket_or_reconciling_and_a_late
     let holder_keeperd = FakeKeeperd::start(run.join("holder-keeperd.sock"));
     let mut holder = rig.spawn(&holder_keeperd.path);
     wait_until("the holder's socket", || rig.socket().exists());
-    wait_until("the holder's boot reconcile to dial keeperd", || holder_keeperd.dials() > 0);
+    wait_until("the holder's boot reconcile to dial keeperd", || {
+        holder_keeperd.dials() > 0
+    });
     let inode = std::fs::metadata(rig.socket()).unwrap().ino();
 
     // The intruder.
@@ -141,7 +145,10 @@ fn a_second_instance_exits_without_touching_the_socket_or_reconciling_and_a_late
         intruder.0.try_wait().unwrap().is_some()
     });
     let status = intruder.0.wait().unwrap();
-    assert!(!status.success(), "a second instance must exit non-zero, got {status}");
+    assert!(
+        !status.success(),
+        "a second instance must exit non-zero, got {status}"
+    );
 
     let mut stderr = String::new();
     std::io::Read::read_to_string(intruder.0.stderr.as_mut().unwrap(), &mut stderr).unwrap();
@@ -165,7 +172,10 @@ fn a_second_instance_exits_without_touching_the_socket_or_reconciling_and_a_late
         0,
         "the second instance reached the boot reconcile"
     );
-    assert!(holder.0.try_wait().unwrap().is_none(), "the holder is still running");
+    assert!(
+        holder.0.try_wait().unwrap().is_none(),
+        "the holder is still running"
+    );
 
     // The holder dies without cleaning up (SIGKILL): the kernel frees the lock,
     // so the next start needs no stale-pidfile handling.
@@ -175,5 +185,8 @@ fn a_second_instance_exits_without_touching_the_socket_or_reconciling_and_a_late
     wait_until("the next instance's boot reconcile to dial keeperd", || {
         heir_keeperd.dials() > 0
     });
-    assert!(heir.0.try_wait().unwrap().is_none(), "the next instance is serving");
+    assert!(
+        heir.0.try_wait().unwrap().is_none(),
+        "the next instance is serving"
+    );
 }
