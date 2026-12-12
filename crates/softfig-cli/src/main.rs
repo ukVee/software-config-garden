@@ -16,6 +16,9 @@ mod cmd_uninstall;
 mod cmd_upgrade;
 mod cmd_vault;
 mod growlight_backend;
+mod model_match;
+mod model_picker;
+mod model_sources;
 mod opencode_catalog;
 mod slot_layout;
 

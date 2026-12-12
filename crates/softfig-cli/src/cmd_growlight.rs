@@ -42,15 +42,21 @@ use softfig_ipc::{
 };
 
 use softfig_growlightd_client::{decode_frame, Frame};
+use softfig_ipc::model_choice::DeclaredModels;
 
 use crate::cmd_daemon::try_daemon_call;
 use crate::growlight_backend::{
-    Backend, DEEPSEEK_FLASH, DEEPSEEK_REASONING, InteractiveLaunch, LaunchSlot, ModelChoice,
+    Backend, DEEPSEEK_FLASH, InteractiveLaunch, LaunchSlot, ModelChoice,
     ModelSpec, OpencodeConfigInputs, agent_bin, interactive_command, item_doc_candidates,
     opencode_config, opencode_context, opencode_interactive_args, parse_model_spec,
     resolve_item_models,
 };
 use crate::opencode_catalog;
+use crate::model_picker;
+use crate::model_sources::{
+    EnumerateCtx, ModelCandidate, ModelKind, ModelsConfig, ROUTER_BASE_URL, ROUTER_KEY_FILE,
+    enumerate,
+};
 
 /// Agent backend (spec §12: a documented, swappable seam). Claude Code is the
 /// supported backend; `--name` tags the loop session, `--settings` loads the
@@ -827,19 +833,30 @@ fn resolve_model_choice(
     let flagged = args.opencode || args.backend.is_some() || args.model.is_some();
 
     let spec = if should_prompt(flagged, args.no_launch, stdin().is_terminal()) {
-        // Slice 002: the picker lists all available claude models. The extras
-        // come from two best-effort sources — the active slot's `.claude.json`
-        // `additionalModelOptionsCache[].value` (pre-switcher-merge the slot's
-        // `.claude.json` is `~/.claude.json`) and `config/growlight.toml`
-        // `[claude] models = [...]`, in that order, deduped first-wins. Any
-        // read error → the row is simply absent.
-        let claude_json = home_dir().ok().map(|h| h.join(".claude.json"));
-        let growlight_toml = garden_root
-            .join("config")
-            .join(softfig_ipc::GROWLIGHT_CONFIG_FILE);
-        let extras = claude_picker_extras(claude_json.as_deref(), Some(&growlight_toml));
-        let mut stdin = BufReader::new(stdin().lock());
-        prompt_for_model_in(&mut stdin, &extras)?
+        // growlight-model-picker slice 003: the live incremental picker over the
+        // enumerated candidate list (claude + opencode + router + custom), plus
+        // the leading `growlight-auto(…)` entry (let growlight decide). The old
+        // numbered menu is gone — selection is by name, and a unique prefix
+        // auto-selects.
+        let candidates = picker_candidates(garden_root, baton_path);
+        match model_picker::run(&candidates)? {
+            Some(candidate) => match parse_model_spec(&candidate.spec) {
+                Ok(spec) => spec,
+                // A candidate spec is always well-formed; this is a guard, not an
+                // expected path. Fall back to the documented default rather than
+                // fail the launch.
+                Err(e) => {
+                    eprintln!(
+                        "picker choice `{}` unusable ({e}); launching claude",
+                        candidate.spec
+                    );
+                    ModelSpec::Fixed(ModelChoice::claude())
+                }
+            },
+            // Cancel (Ctrl-C) or a closed stdin: the documented default, never a
+            // prompt into a terminal that can't answer.
+            None => ModelSpec::Fixed(ModelChoice::claude()),
+        }
     } else if let Some(spec) = flag_spec(args)? {
         spec
     } else {
@@ -893,175 +910,67 @@ fn should_prompt(flagged: bool, no_launch: bool, stdin_is_tty: bool) -> bool {
     !flagged && !no_launch && stdin_is_tty
 }
 
-/// The claude-alias rows the picker always shows after `1) claude`, in menu
-/// order: `opus | sonnet | haiku | fable`. Slice 002 widened the picker to
-/// cover claude's full family without the human having to type the suffix.
-const CLAUDE_PICKER_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+/// The candidate list the picker offers: the leading `growlight-auto(…)` entry
+/// (let growlight decide, labelled with what it would pick) + every enabled
+/// source (claude + opencode + router + custom), enumerated best-effort — a dead
+/// router or an unreadable config never blocks the picker.
+fn picker_candidates(garden_root: &Path, baton_path: &Path) -> Vec<ModelCandidate> {
+    let claude_json = home_dir().ok().map(|h| h.join(".claude.json"));
+    let growlight_toml = garden_root
+        .join("config")
+        .join(softfig_ipc::GROWLIGHT_CONFIG_FILE);
+    let cfg = ModelsConfig::from_growlight_toml(
+        &fs::read_to_string(&growlight_toml).unwrap_or_default(),
+    );
+    let ctx = EnumerateCtx {
+        garden_root,
+        claude_json: claude_json.as_deref(),
+        router_base_url: ROUTER_BASE_URL,
+        router_key_file: Some(Path::new(ROUTER_KEY_FILE)),
+    };
+    let mut candidates = enumerate(&cfg, &ctx);
+    candidates.insert(0, auto_candidate(garden_root, baton_path));
+    candidates
+}
 
-/// The interactive picker (slice 002). Thin wrapper around
-/// [`prompt_for_model_in`] that locks real stdin.
-fn prompt_for_model_in<R: BufRead>(reader: &mut R, extras: &[String]) -> Result<ModelSpec> {
-    // The extras list is capped only by what the sources deliver; the picker
-    // never limits it, so a human who added five entries to `[claude] models`
-    // can select any of them by number.
-    let first_extra = 2 + CLAUDE_PICKER_ALIASES.len();
-    loop {
-        println!("\nbackend + model:");
-        println!("  1) claude                (harness default)");
-        for (i, alias) in CLAUDE_PICKER_ALIASES.iter().enumerate() {
-            println!("  {}) claude:{alias}", 2 + i);
-        }
-        for (i, extra) in extras.iter().enumerate() {
-            println!("  {}) claude:{extra}", first_extra + i);
-        }
-        println!("  r) reasoning            ({DEEPSEEK_REASONING})");
-        println!("  f) flash                ({DEEPSEEK_FLASH})");
-        println!("  a) let growlight decide (the active backlog item's `> Model:`, else flash)");
-        println!("     or type any spec, e.g. `claude:claude-opus-4-7 effort=high`");
-        print!("choice [1]: ");
-        // The prompt has no newline, so it sits in the line buffer until flushed.
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).unwrap_or(0);
-        if n == 0 {
-            // EOF (stdin closed mid-run): fall back to the documented default
-            // rather than loop forever on empty reads.
-            println!();
-            return Ok(ModelSpec::Fixed(ModelChoice::claude()));
-        }
-        let input = line.trim();
-        if let Some(spec) = picker_fixed_choice(input, extras)? {
-            return Ok(spec);
-        }
-        // Typed input: route through the shared grammar so the words that work
-        // here, on `--model`, and on `> Model:` lines stay the same.
-        match parse_model_spec(input) {
-            Ok(spec) => return Ok(spec),
-            Err(e) => {
-                // A bad typed spec re-prompts rather than failing the launch —
-                // the picker is the last thing between the human and the agent.
-                eprintln!("  not understood ({e}); try again");
-            }
-        }
+/// The leading picker entry: "let growlight decide", labelled with the model the
+/// active backlog item declares (or the default). Its spec is literally `auto`,
+/// so selecting it resolves through the same `> Model:` chain as `--model auto`.
+fn auto_candidate(garden_root: &Path, baton_path: &Path) -> ModelCandidate {
+    let label = resolve_declared(garden_root, baton_path)
+        .map(|r| r.field)
+        .unwrap_or_else(|| DEFAULT_OPENCODE_MODEL.to_string());
+    ModelCandidate {
+        display: format!("growlight-auto({label})"),
+        spec: "auto".to_string(),
+        kind: ModelKind::Auto,
     }
 }
 
-/// Resolve one picker key — the fixed menu rows (`1`, `2..=5`, extras numbers,
-/// `r`/`R`, `f`/`F`, `a`/`A`, empty) to a `ModelSpec`. Returns `Ok(None)` for
-/// anything that isn't a menu key, so the caller can try the typed-spec path.
-/// Pure, so the number mapping (aliases + extras ordering) is unit-testable
-/// without the stdin seam.
-fn picker_fixed_choice(input: &str, extras: &[String]) -> Result<Option<ModelSpec>> {
-    let first_extra = 2 + CLAUDE_PICKER_ALIASES.len();
-    Ok(Some(match input {
-        "" | "1" => ModelSpec::Fixed(ModelChoice::claude()),
-        "r" | "R" => ModelSpec::Fixed(ModelChoice::opencode(DEEPSEEK_REASONING)),
-        "f" | "F" => ModelSpec::Fixed(ModelChoice::opencode(DEEPSEEK_FLASH)),
-        "a" | "A" => ModelSpec::Auto,
-        other => {
-            if let Ok(n) = other.parse::<usize>() {
-                if (2..first_extra).contains(&n) {
-                    let alias = CLAUDE_PICKER_ALIASES[n - 2];
-                    return Ok(Some(ModelSpec::Fixed(ModelChoice::claude_on(
-                        Some(alias.to_string()),
-                        None,
-                    ))));
-                }
-                if n >= first_extra && n < first_extra + extras.len() {
-                    let m = &extras[n - first_extra];
-                    // Validate through the shared parser so a slot-local id
-                    // picked by number produces the same argv a typed
-                    // `claude:<m>` would.
-                    return Ok(Some(parse_model_spec(&format!("claude:{m}")).with_context(
-                        || format!("picker extra `claude:{m}` (from .claude.json / growlight.toml)"),
-                    )?));
-                }
-            }
-            return Ok(None);
-        }
-    }))
-}
-
-/// The extras list the picker shows under `6…)`: the active slot's
-/// `.claude.json` `additionalModelOptionsCache[].value` first, then
-/// `config/growlight.toml`'s `[claude] models = [...]`, deduped **first-wins**.
-/// Any read / parse error → the source is simply absent (best-effort), because
-/// a stale user file must never block the launch picker. An entry that duplicates
-/// a built-in alias (`opus`/`sonnet`/`haiku`/`fable`) is dropped — the alias
-/// already has a numbered row.
-fn claude_picker_extras(
-    claude_json: Option<&Path>,
-    growlight_toml: Option<&Path>,
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if let Some(path) = claude_json {
-        out.extend(read_claude_json_models(path));
-    }
-    if let Some(path) = growlight_toml {
-        out.extend(read_growlight_toml_claude_models(path));
-    }
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    out.retain(|v| {
-        if CLAUDE_PICKER_ALIASES.contains(&v.as_str()) {
-            return false;
-        }
-        seen.insert(v.clone())
+/// Resolve the active item's `> Model:` declaration to a [`DeclaredModels`], or
+/// `None` when there is nothing usable (no baton, no item, no declaration, or a
+/// malformed one). Read-only, no printing — the shared core behind both
+/// [`declared_model`] (which prints) and the picker's `growlight-auto` label.
+fn resolve_declared(garden_root: &Path, baton_path: &Path) -> Option<DeclaredModels> {
+    let baton = fs::read_to_string(baton_path).ok()?;
+    let view = parse_baton(&baton);
+    let item = view.item.as_deref()?;
+    let candidates = item_doc_candidates(garden_root, item, view.slice.as_deref()).ok()?;
+    let docs = candidates.into_iter().map(|doc_path| {
+        let label = doc_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| item.to_string());
+        let content = fs::read_to_string(&doc_path).ok();
+        (label, content)
     });
-    out
+    resolve_item_models(docs).ok().flatten()
 }
 
-/// Pull `additionalModelOptionsCache[].value` out of a `.claude.json`
-/// (claude-login-switcher-aware eventually; today it points at the active slot's
-/// `.claude.json`, else `~/.claude.json`). Best-effort: an absent file, an
-/// unreadable file, malformed JSON or a missing/wrong-shaped key all yield an
-/// empty list — the picker row is quietly absent, never a launch failure.
-fn read_claude_json_models(path: &Path) -> Vec<String> {
-    let Ok(bytes) = fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(root) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
-    };
-    let Some(arr) = root
-        .get("additionalModelOptionsCache")
-        .and_then(|v| v.as_array())
-    else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|entry| entry.get("value").and_then(|v| v.as_str()))
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Pull `[claude] models = [...]` out of `config/growlight.toml`. Same
-/// best-effort posture as [`read_claude_json_models`]: a missing file / bad
-/// TOML / wrong-shaped section is an empty list. The growlightd parse of the
-/// same file does not know about `[claude]` and ignores it (the top-level
-/// `Doc` struct has no `deny_unknown_fields`), so adding this section cannot
-/// disable the fleet.
-fn read_growlight_toml_claude_models(path: &Path) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(root) = text.parse::<toml::Value>() else {
-        return Vec::new();
-    };
-    let Some(arr) = root
-        .get("claude")
-        .and_then(|c| c.get("models"))
-        .and_then(|m| m.as_array())
-    else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
+// claude-extras reading moved to `model_sources` (growlight-model-picker slice
+// 001); re-exported here so the existing tests keep their names.
+#[cfg(test)]
+use crate::model_sources::{claude_picker_extras, read_claude_json_models};
 
 /// "Let growlight decide": use the model the ACTIVE backlog item declares for
 /// itself. The judgement of which model suits a piece of work belongs to whoever
@@ -1074,36 +983,8 @@ fn read_growlight_toml_claude_models(path: &Path) -> Vec<String> {
 /// a bad metadata line must not stand between the human and their loop.
 fn declared_model(garden_root: &Path, baton_path: &Path) -> ModelChoice {
     let default = || ModelChoice::opencode(DEFAULT_OPENCODE_MODEL);
-
-    let Ok(baton) = fs::read_to_string(baton_path) else {
-        println!("growlight decides: {DEFAULT_OPENCODE_MODEL} (no readable baton)");
-        return default();
-    };
-    let view = parse_baton(&baton);
-    let Some(item) = view.item.as_deref() else {
-        println!("growlight decides: {DEFAULT_OPENCODE_MODEL} (baton names no active item)");
-        return default();
-    };
-
-    let candidates = match item_doc_candidates(garden_root, item, view.slice.as_deref()) {
-        Ok(candidates) => candidates,
-        Err(e) => {
-            println!("growlight decides: {DEFAULT_OPENCODE_MODEL} — ignoring the declarations: {e}");
-            return default();
-        }
-    };
-    let docs = candidates
-        .into_iter()
-        .map(|doc_path| {
-            let label = doc_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| item.to_string());
-            let content = fs::read_to_string(&doc_path).ok();
-            (label, content)
-        });
-    match resolve_item_models(docs) {
-        Ok(Some(resolved)) => {
+    match resolve_declared(garden_root, baton_path) {
+        Some(resolved) => {
             println!(
                 "growlight decides: {} (declared by {})",
                 resolved.field, resolved.origin
@@ -1112,12 +993,10 @@ fn declared_model(garden_root: &Path, baton_path: &Path) -> ModelChoice {
             // (single-entry lines behave exactly as before).
             resolved.list.first().clone()
         }
-        Ok(None) => {
-            println!("growlight decides: {DEFAULT_OPENCODE_MODEL} (no `> Model:` declared by {item})");
-            default()
-        }
-        Err(e) => {
-            println!("growlight decides: {DEFAULT_OPENCODE_MODEL} — ignoring: {e}");
+        None => {
+            println!(
+                "growlight decides: {DEFAULT_OPENCODE_MODEL} (no usable `> Model:` declaration)"
+            );
             default()
         }
     }
@@ -3930,6 +3809,7 @@ mod tests {
     }
 
     use super::*;
+    use softfig_ipc::model_choice::DEEPSEEK_REASONING;
 
     fn unique_tmp(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -6578,101 +6458,26 @@ mod tests {
         );
     }
 
-    /// The picker's number mapping is pure: `1`/Enter is the harness default,
-    /// `2..=5` are the aliases in menu order, `6..` are the extras in the
-    /// order the dedup produced, and `r`/`f`/`a` take DeepSeek + auto. A key
-    /// outside the menu returns `None` so the caller tries a typed spec.
+    /// growlight-model-picker slice 003: the picker's leading `growlight-auto(…)`
+    /// entry is labelled with the active item's declared model (or the default),
+    /// and its spec is literally `auto` so selecting it resolves through the same
+    /// `> Model:` chain as `--model auto`.
     #[test]
-    fn slice_002_picker_number_mapping_covers_aliases_and_extras() {
-        let extras = vec!["claude-opus-4-7".to_string(), "claude-fable-5-1[1m]".to_string()];
+    fn slice_003_picker_auto_entry_labels_the_resolved_pick() {
+        let root = declaring_garden("auto-label");
 
-        // Enter and `1` both resolve to the harness default (muscle memory).
-        for key in ["", "1"] {
-            match picker_fixed_choice(key, &extras).unwrap().unwrap() {
-                ModelSpec::Fixed(c) => assert_eq!(c, ModelChoice::claude()),
-                ModelSpec::Auto => panic!("`{key}` must not resolve to auto"),
-            }
-        }
+        // Slice 005 declares `reasoning` → the auto entry shows it.
+        let auto = auto_candidate(&root, &baton_at(&root, "m-x", "005"));
+        assert_eq!(auto.display, "growlight-auto(reasoning)");
+        assert_eq!(auto.spec, "auto");
+        assert_eq!(auto.kind, ModelKind::Auto);
+        assert_eq!(parse_model_spec(&auto.spec).unwrap(), ModelSpec::Auto);
 
-        // 2..=5 → opus/sonnet/haiku/fable, in menu order.
-        for (n, alias) in ["2", "3", "4", "5"].iter().zip(CLAUDE_PICKER_ALIASES) {
-            match picker_fixed_choice(n, &extras).unwrap().unwrap() {
-                ModelSpec::Fixed(c) => assert_eq!(
-                    c,
-                    ModelChoice::claude_on(Some((*alias).to_string()), None),
-                    "`{n}` must map to `claude:{alias}`",
-                ),
-                ModelSpec::Auto => panic!("`{n}` must not resolve to auto"),
-            }
-        }
+        // An item with no readable declaration anywhere → the default model label.
+        let bare = auto_candidate(&root, &baton_at(&root, "ghost", "001"));
+        assert_eq!(bare.display, format!("growlight-auto({DEFAULT_OPENCODE_MODEL})"));
 
-        // 6/7 are the two extras — same identity as a typed `claude:<extra>`
-        // (validated through `parse_model_spec`).
-        let typed6 = match parse_model_spec("claude:claude-opus-4-7").unwrap() {
-            ModelSpec::Fixed(c) => c,
-            ModelSpec::Auto => unreachable!(),
-        };
-        match picker_fixed_choice("6", &extras).unwrap().unwrap() {
-            ModelSpec::Fixed(c) => assert_eq!(c, typed6),
-            ModelSpec::Auto => panic!(),
-        }
-        let typed7 = match parse_model_spec("claude:claude-fable-5-1[1m]").unwrap() {
-            ModelSpec::Fixed(c) => c,
-            ModelSpec::Auto => unreachable!(),
-        };
-        match picker_fixed_choice("7", &extras).unwrap().unwrap() {
-            ModelSpec::Fixed(c) => assert_eq!(c, typed7),
-            ModelSpec::Auto => panic!(),
-        }
-
-        // Letter keys cover opencode + auto.
-        match picker_fixed_choice("r", &extras).unwrap().unwrap() {
-            ModelSpec::Fixed(c) => assert_eq!(c, ModelChoice::opencode(DEEPSEEK_REASONING)),
-            ModelSpec::Auto => panic!(),
-        }
-        match picker_fixed_choice("f", &extras).unwrap().unwrap() {
-            ModelSpec::Fixed(c) => assert_eq!(c, ModelChoice::opencode(DEEPSEEK_FLASH)),
-            ModelSpec::Auto => panic!(),
-        }
-        match picker_fixed_choice("a", &extras).unwrap().unwrap() {
-            ModelSpec::Fixed(_) => panic!("`a` is let-growlight-decide"),
-            ModelSpec::Auto => {}
-        }
-
-        // Out-of-range numbers and arbitrary words aren't menu keys — the
-        // caller must try the typed-spec path, not refuse the launch.
-        assert!(picker_fixed_choice("8", &extras).unwrap().is_none());
-        assert!(picker_fixed_choice("99", &extras).unwrap().is_none());
-        assert!(picker_fixed_choice("claude:opus", &extras).unwrap().is_none());
-    }
-
-    /// The picker stdin seam carries typed specs through the shared grammar;
-    /// an unparseable one re-prompts rather than fails the launch.
-    #[test]
-    fn slice_002_picker_typed_spec_through_shared_grammar_and_reprompts() {
-        // Typed `claude:opus` resolves to the same choice the number row does.
-        let mut r = std::io::Cursor::new(b"claude:opus\n".to_vec());
-        match prompt_for_model_in(&mut r, &[]).unwrap() {
-            ModelSpec::Fixed(c) => {
-                assert_eq!(c, ModelChoice::claude_on(Some("opus".to_string()), None))
-            }
-            ModelSpec::Auto => panic!("typed `claude:opus` must not be auto"),
-        }
-
-        // A bad spec re-prompts; the second line is a good one.
-        let mut r = std::io::Cursor::new(b"not-a-model\nclaude\n".to_vec());
-        match prompt_for_model_in(&mut r, &[]).unwrap() {
-            ModelSpec::Fixed(c) => assert_eq!(c, ModelChoice::claude()),
-            ModelSpec::Auto => panic!(),
-        }
-
-        // EOF (closed stdin mid-run) falls back to the harness default rather
-        // than looping — the same posture as the pre-slice-002 picker.
-        let mut r = std::io::Cursor::new(Vec::new());
-        match prompt_for_model_in(&mut r, &[]).unwrap() {
-            ModelSpec::Fixed(c) => assert_eq!(c, ModelChoice::claude()),
-            ModelSpec::Auto => panic!(),
-        }
+        fs::remove_dir_all(&root).ok();
     }
 
     /// `claude_picker_extras` orders .claude.json first, then growlight.toml,

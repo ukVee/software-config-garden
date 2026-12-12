@@ -19,12 +19,14 @@ use softfig_ipc::opencode::{
     Context as SessionContext, Floor, MemoryPolicy, Posture, context, file_ref, floor,
 };
 
+use crate::model_sources::{ROUTER_BASE_URL, ROUTER_KEY_FILE, ROUTER_PROVIDER};
+
 /// The model grammar + resolution now live in `softfig-ipc` (queue v2 §6.4 —
 /// also needed by the grants spec): re-exported here so this crate's call sites
 /// and tests keep their names. The **launch** machinery (argv/env/cwd
 /// construction) stays in this crate, as free functions below.
 pub use softfig_ipc::model_choice::{
-    Backend, DEEPSEEK_FLASH, DEEPSEEK_REASONING, ModelChoice, ModelSpec, item_doc_candidates,
+    Backend, DEEPSEEK_FLASH, ModelChoice, ModelSpec, item_doc_candidates,
     parse_model_spec, resolve_item_models,
 };
 
@@ -382,7 +384,7 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         serde_json::json!({ "mode": "primary", "system": system }),
     );
 
-    let v = serde_json::json!({
+    let mut v = serde_json::json!({
         "$schema": "https://opencode.ai/config.json",
         // Top-level, where 2.x honors it (see the doc above). No variant → the bare
         // id, which leaves the model on its own default variant.
@@ -402,14 +404,85 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         },
         "agents": Value::Object(agents),
     });
+    // growlight-model-picker slice 004: a router preset (`llm-router/<id>`) needs
+    // its provider emitted here or opencode has no route for it — a `provider/model`
+    // id with no provider silently falls back to opencode/exo-free. claude /
+    // deepseek / custom resolve exactly as before (no provider block).
+    if let Some(id) = router_model_id(model) {
+        v["providers"] = router_provider_block(id);
+    }
     Ok(format!("{}\n", serde_json::to_string_pretty(&v).unwrap()))
+}
+
+/// The router preset id a resolved model names, when it is one — the part after
+/// `llm-router/`. `None` for claude / deepseek / custom, which emit no provider
+/// block and resolve as today.
+fn router_model_id(model: &str) -> Option<&str> {
+    model
+        .strip_prefix(ROUTER_PROVIDER)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|id| !id.is_empty())
+}
+
+/// The context size a router preset id names, from its `<N>k` token
+/// (`qwen3.6-128k-ub2048` → 131072, `qwen3.6-mtp-96k-ub1024` → 98304). `None`
+/// when the id carries no `<N>k` token, so the emitted model simply omits the
+/// context limit and compaction falls back to opencode's own budget rather than
+/// firing at the exact boundary.
+fn router_context_limit(id: &str) -> Option<u32> {
+    id.split('-').find_map(|token| {
+        let n = token.strip_suffix('k')?;
+        n.parse::<u32>().ok().map(|k| k * 1024)
+    })
+}
+
+/// The `providers` entry for the llm-router, listing exactly `id` as the
+/// selectable model, so opencode can route `llm-router/<id>` to the local
+/// llama.cpp router. Native 2.x keys only (`providers`, `package`, `settings` —
+/// never the deprecated `provider`/`npm`). The model wires tool calling and the
+/// `reasoning_content` field (llama.cpp surfaces reasoning there); its context
+/// limit is parsed from the preset name.
+fn router_provider_block(id: &str) -> Value {
+    let mut model = serde_json::json!({
+        "name": format!("{id} (local)"),
+        // The id is also the upstream id llama-server serves; spelling it keeps the
+        // request's `model` field unambiguous.
+        "modelID": id,
+        "capabilities": {
+            "tools": true,
+            "reasoning": { "supported": true },
+        },
+        "compatibility": {
+            "reasoningField": "reasoning_content",
+        },
+    });
+    if let Some(context) = router_context_limit(id) {
+        model["limit"] = serde_json::json!({ "context": context, "output": 32768 });
+    }
+    let mut models = serde_json::Map::new();
+    models.insert(id.to_string(), model);
+    serde_json::json!({
+        "llm-router": {
+            "package": "aisdk:@ai-sdk/openai-compatible",
+            "name": "llm-router (local)",
+            "settings": {
+                // The OpenAI-compatible API base: the router's `/v1` prefix, which
+                // `ROUTER_BASE_URL` (host:port) omits.
+                "baseURL": format!("{ROUTER_BASE_URL}/v1"),
+                // The key is read at runtime via `{file:}`, so only the path lands
+                // in the store (the same spelling the nix opencode config uses).
+                "apiKey": format!("{{file:{ROUTER_KEY_FILE}}}"),
+            },
+            "models": Value::Object(models),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use softfig_ipc::model_choice::item_model_field;
+    use softfig_ipc::model_choice::{item_model_field, DEEPSEEK_REASONING};
 
     /// The claude launch argv is the hardwired seam contract: `--name` /
     /// `--settings` / `--mcp-config`, rooted at the garden.
@@ -876,5 +949,68 @@ mod tests {
         assert_eq!(item_model_field("Model: flash\n"), None);
         // First declaration wins.
         assert_eq!(item_model_field("> Model: claude\n> Model: flash\n"), Some("claude"));
+    }
+
+    // ---- llm-router provider block (growlight-model-picker slice 004) ----
+
+    #[test]
+    fn opencode_config_emits_the_llm_router_provider_for_a_router_model() {
+        let cfg = opencode_config(&opencode_inputs("llm-router/qwen3.6-128k-ub2048", None))
+            .expect("generates");
+        let v: Value = serde_json::from_str(&cfg).expect("valid JSON");
+
+        // Native 2.x keys only: `providers` (plural), never the deprecated
+        // `provider` (singular) the v1 schema accepted.
+        assert!(v.get("provider").is_none(), "deprecated `provider` key emitted: {v}");
+        let provider = &v["providers"]["llm-router"];
+        assert_eq!(provider["package"], "aisdk:@ai-sdk/openai-compatible");
+        assert_eq!(provider["settings"]["baseURL"], "http://127.0.0.1:8080/v1");
+        assert_eq!(
+            provider["settings"]["apiKey"],
+            "{file:/var/lib/llm-router-client/opencode.key}"
+        );
+
+        // The chosen preset is listed and wired for the loop: tools + the
+        // llama.cpp reasoning field, and its context limit parsed from the name.
+        let model = &provider["models"]["qwen3.6-128k-ub2048"];
+        assert_eq!(model["modelID"], "qwen3.6-128k-ub2048");
+        assert_eq!(model["capabilities"]["tools"], true);
+        assert_eq!(model["capabilities"]["reasoning"]["supported"], true);
+        assert_eq!(model["compatibility"]["reasoningField"], "reasoning_content");
+        assert_eq!(model["limit"]["context"], 131072);
+        assert_eq!(model["limit"]["output"], 32768);
+
+        // The top-level model still names the provider+preset, unchanged.
+        assert_eq!(v["model"], "llm-router/qwen3.6-128k-ub2048");
+    }
+
+    #[test]
+    fn opencode_config_emits_no_provider_for_deepseek() {
+        // claude/deepseek/custom resolve as today: no provider block.
+        let cfg = opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).expect("generates");
+        let v: Value = serde_json::from_str(&cfg).expect("valid JSON");
+        assert!(v.get("providers").is_none(), "deepseek needs no provider: {v}");
+    }
+
+    #[test]
+    fn router_model_id_matches_only_the_llm_router_provider() {
+        assert_eq!(router_model_id("llm-router/qwen3.6-128k-ub2048"), Some("qwen3.6-128k-ub2048"));
+        assert_eq!(router_model_id("llm-router/qwen4-128k"), Some("qwen4-128k"));
+        // DeepSeek and custom ids are passthrough, not router models.
+        assert_eq!(router_model_id("deepseek/deepseek-flash"), None);
+        assert_eq!(router_model_id("local-extra/m-a"), None);
+        // A bare provider or an empty id is not a model.
+        assert_eq!(router_model_id("llm-router"), None);
+        assert_eq!(router_model_id("llm-router/"), None);
+    }
+
+    #[test]
+    fn router_context_limit_parses_the_n_k_token() {
+        assert_eq!(router_context_limit("qwen3.6-128k-ub2048"), Some(131072));
+        assert_eq!(router_context_limit("qwen3.6-mtp-96k-ub1024"), Some(98304));
+        assert_eq!(router_context_limit("qwen4-128k"), Some(131072));
+        // No `<N>k` token → None (the emitted model omits its context limit).
+        assert_eq!(router_context_limit("qwen3.6-ub2048"), None);
+        assert_eq!(router_context_limit("some-model"), None);
     }
 }
