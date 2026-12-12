@@ -983,85 +983,11 @@ fn picker_fixed_choice(input: &str, extras: &[String]) -> Result<Option<ModelSpe
     }))
 }
 
-/// The extras list the picker shows under `6…)`: the active slot's
-/// `.claude.json` `additionalModelOptionsCache[].value` first, then
-/// `config/growlight.toml`'s `[claude] models = [...]`, deduped **first-wins**.
-/// Any read / parse error → the source is simply absent (best-effort), because
-/// a stale user file must never block the launch picker. An entry that duplicates
-/// a built-in alias (`opus`/`sonnet`/`haiku`/`fable`) is dropped — the alias
-/// already has a numbered row.
-fn claude_picker_extras(
-    claude_json: Option<&Path>,
-    growlight_toml: Option<&Path>,
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if let Some(path) = claude_json {
-        out.extend(read_claude_json_models(path));
-    }
-    if let Some(path) = growlight_toml {
-        out.extend(read_growlight_toml_claude_models(path));
-    }
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    out.retain(|v| {
-        if CLAUDE_PICKER_ALIASES.contains(&v.as_str()) {
-            return false;
-        }
-        seen.insert(v.clone())
-    });
-    out
-}
-
-/// Pull `additionalModelOptionsCache[].value` out of a `.claude.json`
-/// (claude-login-switcher-aware eventually; today it points at the active slot's
-/// `.claude.json`, else `~/.claude.json`). Best-effort: an absent file, an
-/// unreadable file, malformed JSON or a missing/wrong-shaped key all yield an
-/// empty list — the picker row is quietly absent, never a launch failure.
-fn read_claude_json_models(path: &Path) -> Vec<String> {
-    let Ok(bytes) = fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(root) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
-    };
-    let Some(arr) = root
-        .get("additionalModelOptionsCache")
-        .and_then(|v| v.as_array())
-    else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|entry| entry.get("value").and_then(|v| v.as_str()))
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Pull `[claude] models = [...]` out of `config/growlight.toml`. Same
-/// best-effort posture as [`read_claude_json_models`]: a missing file / bad
-/// TOML / wrong-shaped section is an empty list. The growlightd parse of the
-/// same file does not know about `[claude]` and ignores it (the top-level
-/// `Doc` struct has no `deny_unknown_fields`), so adding this section cannot
-/// disable the fleet.
-fn read_growlight_toml_claude_models(path: &Path) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(root) = text.parse::<toml::Value>() else {
-        return Vec::new();
-    };
-    let Some(arr) = root
-        .get("claude")
-        .and_then(|c| c.get("models"))
-        .and_then(|m| m.as_array())
-    else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
+// claude-extras reading moved to `model_sources` (growlight-model-picker slice
+// 001); re-exported here so the existing picker and its tests keep their names.
+use crate::model_sources::claude_picker_extras;
+#[cfg(test)]
+use crate::model_sources::read_claude_json_models;
 
 /// "Let growlight decide": use the model the ACTIVE backlog item declares for
 /// itself. The judgement of which model suits a piece of work belongs to whoever
