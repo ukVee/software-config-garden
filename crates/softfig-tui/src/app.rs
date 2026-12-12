@@ -11,6 +11,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::{Value, json};
+use softfig_client_core::command::{Command, parse_command};
+use softfig_client_core::forms::ActionKind;
+use softfig_client_core::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
+use softfig_client_core::slice_index::{derive_slice_status, parse_slice_index};
 use softfig_protocol_growlightd::{BatonReply, FleetStatusReply, QueueShowReply};
 use softfig_protocol_keeperd::{
     ChainDivergenceInfo, ChatMessage, CoordinationStatusReply, DeployAction, DeployApplyReply,
@@ -25,19 +29,15 @@ use softfig_protocol_keeperd::{
 
 use crate::bionic;
 use crate::clip;
-use crate::command::{Command, parse_command}; // M3c editor — additive imports (see `meta/spec-keeper.md` "M3c").
+// M3c editor — additive imports (see `meta/spec-keeper.md` "M3c").
 use crate::editor::{Editor, EditorMode};
-use crate::forms::{ActionForm, ActionKind};
-use crate::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
+use crate::forms::ActionForm;
 use crate::hit::{self, Hit, HitMap, ListId};
 use crate::ipc::{IpcClient, Reply, ReqId, Tag};
 use crate::listpane::ListPane;
 use crate::prefs::{self, UiPrefs};
 use crate::queue_v2_view::{self, HumanStatus, QueueV2View, StatusTarget, V2Action, V2RowKind};
-use crate::tree::{
-    BacklogItem, BacklogKind, BacklogTree, LoopContextNode, SliceChild, TreeModel,
-    derive_slice_status, parse_slice_index,
-};
+use crate::tree::{BacklogItem, BacklogKind, BacklogTree, LoopContextNode, SliceChild, TreeModel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {

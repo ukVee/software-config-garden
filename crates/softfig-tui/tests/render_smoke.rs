@@ -1286,7 +1286,8 @@ fn the_palette_list_scrolls_for_rows_past_the_budget() {
 
 #[test]
 fn tapping_a_form_field_focuses_it() {
-    use softfig_tui::forms::{ActionForm, ActionKind};
+    use softfig_client_core::forms::ActionKind;
+    use softfig_tui::forms::ActionForm;
 
     let mut app = App::new();
     app.locked = false;
