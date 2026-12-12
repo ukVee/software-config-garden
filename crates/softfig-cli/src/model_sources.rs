@@ -36,6 +36,11 @@ pub const CLAUDE_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 pub const ROUTER_BASE_URL: &str = "http://127.0.0.1:8080";
 pub const ROUTER_KEY_FILE: &str = "/var/lib/llm-router-client/opencode.key";
 
+/// The llm-router's provider id in opencode's config: a router candidate's spec
+/// is `llm-router/<preset>`, so the generated opencode.json emits a `providers`
+/// entry under this key (growlight-model-picker slice 004).
+pub const ROUTER_PROVIDER: &str = "llm-router";
+
 // ---- config -----------------------------------------------------------
 
 /// The `[models]` section of `config/growlight.toml`: which sources feed the
