@@ -14,7 +14,10 @@
 
 use std::path::PathBuf;
 
-use softfig_ipc::verbs::{op, BatchReply, ChatMessage, DocEditReply, LogReply, PatchFileReply, ReadFileReply, ReadVersionsReply, ShowReply, TailBusReply, UnlinkReply};
+use softfig_ipc::verbs::{
+    BatchReply, ChatMessage, DocEditReply, LogReply, PatchFileReply, ReadFileReply,
+    ReadVersionsReply, ShowReply, TailBusReply, UnlinkReply, op,
+};
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
@@ -75,7 +78,10 @@ impl Fixture {
             op::REPLACE_FILE,
             serde_json::json!({ "path": path, "content": content }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "write {path}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "write {path}: {resp:?}"
+        );
     }
 }
 
@@ -89,16 +95,17 @@ impl Drop for Fixture {
 }
 
 fn versions(fx: &Fixture, path: &str) -> ReadVersionsReply {
-    serde_json::from_value(ok_data(fx.call(
-        op::READ_VERSIONS,
-        serde_json::json!({ "path": path }),
-    )))
+    serde_json::from_value(ok_data(
+        fx.call(op::READ_VERSIONS, serde_json::json!({ "path": path })),
+    ))
     .unwrap()
 }
 
 fn read(fx: &Fixture, path: &str) -> ReadFileReply {
-    serde_json::from_value(ok_data(fx.call(op::READ_FILE, serde_json::json!({ "path": path }))))
-        .unwrap()
+    serde_json::from_value(ok_data(
+        fx.call(op::READ_FILE, serde_json::json!({ "path": path })),
+    ))
+    .unwrap()
 }
 
 // ---- read_versions (slice 001) ----------------------------------------
@@ -122,10 +129,10 @@ fn read_versions_agrees_with_read_file_phase_3() {
     // Sections are addressable ATX headings in document order.
     let headings: Vec<&str> = v.sections.iter().map(|s| s.heading.as_str()).collect();
     assert_eq!(headings, vec!["conventions", "Naming", "Cross-refs"]);
-    assert!(v
-        .sections
-        .iter()
-        .all(|s| !s.version.is_empty()), "every section carries a version");
+    assert!(
+        v.sections.iter().all(|s| !s.version.is_empty()),
+        "every section carries a version"
+    );
 }
 
 /// `read_versions` returns tokens only — no content field on the wire, ever
@@ -136,7 +143,10 @@ fn read_versions_reply_carries_no_content() {
     fx.write_file("doc.md", "body text\n");
     let resp = fx.call(op::READ_VERSIONS, serde_json::json!({ "path": "doc.md" }));
     let data = ok_data(resp);
-    assert!(data.get("content").is_none(), "no content on the wire: {data:?}");
+    assert!(
+        data.get("content").is_none(),
+        "no content on the wire: {data:?}"
+    );
     assert!(data.get("version").and_then(|v| v.as_str()).is_some());
 }
 
@@ -144,7 +154,10 @@ fn read_versions_reply_carries_no_content() {
 fn read_versions_sealed_file_flags_and_hashes_the_placeholder() {
     let fx = Fixture::start(true);
     // Seal first, then write the secret so it commits Layer B directly.
-    let resp = fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "secrets/**" }));
+    let resp = fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "secrets/**" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "seal: {resp:?}");
     fx.write_file("secrets/key.txt", "TOPSECRET-do-not-leak");
 
@@ -158,7 +171,10 @@ fn read_versions_sealed_file_flags_and_hashes_the_placeholder() {
     // The version is that of the redacted `[sealed:…]` placeholder — the same
     // content a (refused) write verb would hash, never the plaintext's.
     let r = read(&fx, "secrets/key.txt");
-    assert_eq!(v.version, r.version, "placeholder version must agree with read_file");
+    assert_eq!(
+        v.version, r.version,
+        "placeholder version must agree with read_file"
+    );
     // Proof the version isn't the secret's: hash the projected content.
     let projected = "[sealed:secrets/key.txt]\n";
     let hash = softfig_store::Hash::of(projected.as_bytes()).to_hex();
@@ -169,7 +185,10 @@ fn read_versions_sealed_file_flags_and_hashes_the_placeholder() {
 fn read_versions_rejects_traversal() {
     let fx = Fixture::start(true);
     assert_eq!(
-        err_kind(fx.call(op::READ_VERSIONS, serde_json::json!({ "path": "../etc/passwd" }))),
+        err_kind(fx.call(
+            op::READ_VERSIONS,
+            serde_json::json!({ "path": "../etc/passwd" })
+        )),
         ErrorKind::BadArgs
     );
 }
@@ -179,7 +198,10 @@ fn read_versions_missing_is_not_found() {
     let fx = Fixture::start(true);
     fx.write_file("present.md", "x");
     assert_eq!(
-        err_kind(fx.call(op::READ_VERSIONS, serde_json::json!({ "path": "absent.md" }))),
+        err_kind(fx.call(
+            op::READ_VERSIONS,
+            serde_json::json!({ "path": "absent.md" })
+        )),
         ErrorKind::NotFound
     );
 }
@@ -188,20 +210,17 @@ fn read_versions_missing_is_not_found() {
 fn read_versions_refuses_when_locked() {
     let fx = Fixture::start(false); // do NOT unlock
     assert_eq!(
-        err_kind(fx.call(op::READ_VERSIONS, serde_json::json!({ "path": "anything.md" }))),
+        err_kind(fx.call(
+            op::READ_VERSIONS,
+            serde_json::json!({ "path": "anything.md" })
+        )),
         ErrorKind::VaultLocked
     );
 }
 
 // ---- patch_file (slice 002) --------------------------------------------
 
-fn patch(
-    fx: &Fixture,
-    path: &str,
-    old: &str,
-    new: &str,
-    extra: serde_json::Value,
-) -> Response {
+fn patch(fx: &Fixture, path: &str, old: &str, new: &str, extra: serde_json::Value) -> Response {
     let mut args = serde_json::json!({ "path": path, "old": old, "new": new });
     if let serde_json::Value::Object(map) = &extra {
         for (k, v) in map {
@@ -268,7 +287,13 @@ fn patch_anchor_narrows_the_search_window() {
     );
 
     // Without the anchor: three occurrences → ambiguous.
-    let resp = patch(&fx, "doc.md", "value: one", "value: two", serde_json::json!({}));
+    let resp = patch(
+        &fx,
+        "doc.md",
+        "value: one",
+        "value: two",
+        serde_json::json!({}),
+    );
     assert_eq!(err_kind(resp), ErrorKind::TextAmbiguous);
 
     // The anchor's LINE RANGE is the window (spec-literal): a same-line unique
@@ -282,7 +307,10 @@ fn patch_anchor_narrows_the_search_window() {
         "port = 9090",
         serde_json::json!({ "anchor": "# prod" }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "anchored patch: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "anchored patch: {resp:?}"
+    );
     assert_eq!(
         read(&fx, "doc2.md").content,
         "port = 8080 # staging\nport = 9090 # prod\n"
@@ -296,7 +324,10 @@ fn patch_anchor_narrows_the_search_window() {
         "value: two",
         serde_json::json!({ "anchor": "## B\n\nvalue: one" }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "spanning anchor: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "spanning anchor: {resp:?}"
+    );
     assert_eq!(
         read(&fx, "doc.md").content,
         "## A\n\nvalue: one\n\n## B\n\nvalue: two\n\n## C\n\nvalue: one\n"
@@ -367,11 +398,20 @@ fn patch_cas_guard_conflicts_on_stale_version() {
 #[test]
 fn patch_refuses_vault_sealed_targets() {
     let fx = Fixture::start(true);
-    let resp = fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "secrets/**" }));
+    let resp = fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "secrets/**" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "seal: {resp:?}");
     fx.write_file("secrets/key.txt", "TOPSECRET");
 
-    let resp = patch(&fx, "secrets/key.txt", "TOPSECRET", "x", serde_json::json!({}));
+    let resp = patch(
+        &fx,
+        "secrets/key.txt",
+        "TOPSECRET",
+        "x",
+        serde_json::json!({}),
+    );
     assert_eq!(err_kind(resp), ErrorKind::VaultProtected);
 }
 
@@ -385,7 +425,13 @@ fn patch_rejects_bad_args() {
         ErrorKind::BadArgs
     );
     assert_eq!(
-        err_kind(patch(&fx, "doc.md", "x", "y", serde_json::json!({ "anchor": "" }))),
+        err_kind(patch(
+            &fx,
+            "doc.md",
+            "x",
+            "y",
+            serde_json::json!({ "anchor": "" })
+        )),
         ErrorKind::BadArgs
     );
     assert_eq!(
@@ -411,7 +457,10 @@ fn patch_ping_pong_nudges_the_bus_once() {
     let fx = Fixture::start(true);
     fx.write_file("doc.md", "v0\n");
 
-    for (i, editor) in ["agent-a", "agent-b", "agent-a", "agent-b"].iter().enumerate() {
+    for (i, editor) in ["agent-a", "agent-b", "agent-a", "agent-b"]
+        .iter()
+        .enumerate()
+    {
         let old = format!("v{i}");
         let new = format!("v{}", i + 1);
         let resp = patch(
@@ -421,13 +470,15 @@ fn patch_ping_pong_nudges_the_bus_once() {
             &new,
             serde_json::json!({ "editor": editor }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "patch {i} by {editor}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "patch {i} by {editor}: {resp:?}"
+        );
     }
 
-    let reply: TailBusReply = serde_json::from_value(ok_data(fx.call(
-        op::TAIL_BUS,
-        serde_json::json!({ "since": 0 }),
-    )))
+    let reply: TailBusReply = serde_json::from_value(ok_data(
+        fx.call(op::TAIL_BUS, serde_json::json!({ "since": 0 })),
+    ))
     .unwrap();
     let nudges: Vec<ChatMessage> = reply
         .messages
@@ -436,7 +487,11 @@ fn patch_ping_pong_nudges_the_bus_once() {
         .collect();
     assert_eq!(nudges.len(), 1, "exactly one nudge: {nudges:?}");
     assert_eq!(nudges[0].kind, "coord-request");
-    assert!(nudges[0].body.contains("doc.md"), "names the target: {}", nudges[0].body);
+    assert!(
+        nudges[0].body.contains("doc.md"),
+        "names the target: {}",
+        nudges[0].body
+    );
     assert!(
         !nudges[0].body.contains('§'),
         "a whole-file patch has no heading address: {}",
@@ -454,12 +509,14 @@ fn patch_ping_pong_nudges_the_bus_once() {
             &format!("s{}", i + 1),
             serde_json::json!({ "editor": "agent-a" }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "solo patch {i}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "solo patch {i}: {resp:?}"
+        );
     }
-    let reply: TailBusReply = serde_json::from_value(ok_data(fx2.call(
-        op::TAIL_BUS,
-        serde_json::json!({ "since": 0 }),
-    )))
+    let reply: TailBusReply = serde_json::from_value(ok_data(
+        fx2.call(op::TAIL_BUS, serde_json::json!({ "since": 0 })),
+    ))
     .unwrap();
     assert!(
         !reply.messages.iter().any(|m| m.from == "growlightd"),
@@ -488,13 +545,8 @@ fn remove_section_deletes_heading_body_and_subsections() {
         "# T\n\n## A\n\nintro\n\n### sub\n\ndetail\n\n## B\n\nb\n",
     );
 
-    let reply: DocEditReply = serde_json::from_value(ok_data(remove(
-        &fx,
-        "doc.md",
-        "A",
-        serde_json::json!({}),
-    )))
-    .unwrap();
+    let reply: DocEditReply =
+        serde_json::from_value(ok_data(remove(&fx, "doc.md", "A", serde_json::json!({})))).unwrap();
     assert_eq!(reply.path, "doc.md");
     assert!(!reply.hash.is_empty());
     assert_eq!(read(&fx, "doc.md").content, "# T\n\n## B\n\nb\n");
@@ -605,7 +657,9 @@ fn remove_section_refuses_over_managed_regions() {
     let resp = remove(&fx, "folder/CLAUDE.md", "folder", serde_json::json!({}));
     assert_eq!(err_kind(resp), ErrorKind::BadArgs);
     assert!(
-        read(&fx, "folder/CLAUDE.md").content.contains("<!-- softfig:index notes -->"),
+        read(&fx, "folder/CLAUDE.md")
+            .content
+            .contains("<!-- softfig:index notes -->"),
         "region must survive a refused removal"
     );
 
@@ -616,9 +670,15 @@ fn remove_section_refuses_over_managed_regions() {
         "# T\n\n## A\n\n<!-- softfig:index notes -->\n\n| # |\n\n<!-- /softfig:index notes -->\n\n## B\n\nx\n",
     );
     let resp = remove(&fx, "two.md", "B", serde_json::json!({}));
-    assert!(matches!(resp, Response::Ok { .. }), "clear section: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "clear section: {resp:?}"
+    );
     let content = read(&fx, "two.md").content;
-    assert!(content.contains("<!-- softfig:index notes -->"), "region intact: {content}");
+    assert!(
+        content.contains("<!-- softfig:index notes -->"),
+        "region intact: {content}"
+    );
     assert!(content.contains("## A"), "sibling intact: {content}");
     assert!(!content.contains("## B"), "B gone: {content}");
 }
@@ -626,7 +686,10 @@ fn remove_section_refuses_over_managed_regions() {
 #[test]
 fn remove_section_refuses_vault_targets() {
     let fx = Fixture::start(true);
-    let resp = fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "secrets/**" }));
+    let resp = fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "secrets/**" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "seal: {resp:?}");
     fx.write_file("secrets/doc.md", "# S\n\nsecret body\n");
 
@@ -657,21 +720,21 @@ fn remove_section_rejects_bad_args_and_locked() {
 fn remove_section_ping_pong_nudges_the_bus_once() {
     let fx = Fixture::start(true);
 
-    for (i, editor) in ["agent-a", "agent-b", "agent-a", "agent-b"].iter().enumerate() {
+    for (i, editor) in ["agent-a", "agent-b", "agent-a", "agent-b"]
+        .iter()
+        .enumerate()
+    {
         fx.write_file("doc.md", &format!("# T\n\n## G\n\nbody v{i}\n"));
-        let resp = remove(
-            &fx,
-            "doc.md",
-            "G",
-            serde_json::json!({ "editor": editor }),
+        let resp = remove(&fx, "doc.md", "G", serde_json::json!({ "editor": editor }));
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "remove {i} by {editor}: {resp:?}"
         );
-        assert!(matches!(resp, Response::Ok { .. }), "remove {i} by {editor}: {resp:?}");
     }
 
-    let reply: TailBusReply = serde_json::from_value(ok_data(fx.call(
-        op::TAIL_BUS,
-        serde_json::json!({ "since": 0 }),
-    )))
+    let reply: TailBusReply = serde_json::from_value(ok_data(
+        fx.call(op::TAIL_BUS, serde_json::json!({ "since": 0 })),
+    ))
     .unwrap();
     let nudges: Vec<ChatMessage> = reply
         .messages
@@ -704,12 +767,8 @@ fn unlink_deletes_a_leaf_and_commits_file_unlinked() {
     let fx = Fixture::start(true);
     fx.write_file("junk.md", "triage leftover\n");
 
-    let reply: UnlinkReply = serde_json::from_value(ok_data(unlink(
-        &fx,
-        "junk.md",
-        serde_json::json!({}),
-    )))
-    .unwrap();
+    let reply: UnlinkReply =
+        serde_json::from_value(ok_data(unlink(&fx, "junk.md", serde_json::json!({})))).unwrap();
     assert_eq!(reply.path, "junk.md");
     assert!(!reply.hash.is_empty());
     assert_eq!(
@@ -718,11 +777,9 @@ fn unlink_deletes_a_leaf_and_commits_file_unlinked() {
     );
 
     // The tip commit carries the `file_unlinked` intent.
-    let log: LogReply = serde_json::from_value(ok_data(fx.call(
-        op::LOG,
-        serde_json::json!({ "limit": 1 }),
-    )))
-    .unwrap();
+    let log: LogReply =
+        serde_json::from_value(ok_data(fx.call(op::LOG, serde_json::json!({ "limit": 1 }))))
+            .unwrap();
     assert_eq!(log.commits[0].intent, "file_unlinked");
 }
 
@@ -739,7 +796,10 @@ fn unlink_refuses_when_listed_in_a_managed_index() {
 
     let resp = unlink(&fx, "folder/notes/001-a.md", serde_json::json!({}));
     assert_eq!(err_kind(resp), ErrorKind::ReferencedElsewhere);
-    assert_eq!(read(&fx, "folder/notes/001-a.md").content, "# A note\n\nbody\n");
+    assert_eq!(
+        read(&fx, "folder/notes/001-a.md").content,
+        "# A note\n\nbody\n"
+    );
 
     // The table is derived from the folder (task 060), so a numbered note that
     // lands there by any verb — even break-glass `replace_file` — is listed by
@@ -752,7 +812,10 @@ fn unlink_refuses_when_listed_in_a_managed_index() {
     // leaf → deletable.
     fx.write_file("folder/notes/scratch.md", "# scratch\n");
     let resp = unlink(&fx, "folder/notes/scratch.md", serde_json::json!({}));
-    assert!(matches!(resp, Response::Ok { .. }), "unlisted leaf: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "unlisted leaf: {resp:?}"
+    );
 }
 
 #[test]
@@ -788,7 +851,9 @@ fn unlink_drops_the_deleted_file_from_backlinks_regions() {
     );
     assert!(matches!(resp, Response::Ok { .. }), "patch: {resp:?}");
     assert!(
-        read(&fx, "notes/002-target.md").content.contains("001-source"),
+        read(&fx, "notes/002-target.md")
+            .content
+            .contains("001-source"),
         "region materialized"
     );
 
@@ -835,7 +900,10 @@ fn unlink_refuses_directories() {
 fn unlink_deletes_a_sealed_file_with_a_sealed_payload_flag() {
     let fx = Fixture::start(true);
     // Seal first, then write the secret so it commits Layer B directly.
-    let resp = fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "secrets/**" }));
+    let resp = fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "secrets/**" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "seal: {resp:?}");
     fx.write_file("secrets/key.txt", "TOPSECRET-do-not-leak");
 
@@ -847,10 +915,9 @@ fn unlink_deletes_a_sealed_file_with_a_sealed_payload_flag() {
         serde_json::json!({}),
     )))
     .unwrap();
-    let show: ShowReply = serde_json::from_value(ok_data(fx.call(
-        op::SHOW,
-        serde_json::json!({ "hash": reply.hash }),
-    )))
+    let show: ShowReply = serde_json::from_value(ok_data(
+        fx.call(op::SHOW, serde_json::json!({ "hash": reply.hash })),
+    ))
     .unwrap();
     assert_eq!(show.commit.intent, "file_unlinked");
     let payload: serde_json::Value = serde_json::from_str(&show.commit.payload).unwrap();
@@ -912,9 +979,15 @@ fn batch_multi_op_happy_path_one_commit_ops_compose() {
     let resp = batch(
         &fx,
         serde_json::json!([
-            subop("edit_section", serde_json::json!({ "path": "a.md", "heading": "A", "body": "new body text" })),
+            subop(
+                "edit_section",
+                serde_json::json!({ "path": "a.md", "heading": "A", "body": "new body text" })
+            ),
             // Op 2 searches the file op 1 just rewrote: "new body" occurs once.
-            subop("patch_file", serde_json::json!({ "path": "a.md", "old": "new body", "new": "NEW BODY" })),
+            subop(
+                "patch_file",
+                serde_json::json!({ "path": "a.md", "old": "new body", "new": "NEW BODY" })
+            ),
             subop("set_reviewed", serde_json::json!({ "path": "b.md" })),
         ]),
         serde_json::json!({}),
@@ -926,16 +999,18 @@ fn batch_multi_op_happy_path_one_commit_ops_compose() {
     assert_eq!(reply.paths, vec!["a.md", "b.md"]);
     assert!(!reply.hash.is_empty());
 
-    assert_eq!(read(&fx, "a.md").content, "# T\n\n## A\n\nNEW BODY text\n\n## B\n\nkeep\n");
+    assert_eq!(
+        read(&fx, "a.md").content,
+        "# T\n\n## A\n\nNEW BODY text\n\n## B\n\nkeep\n"
+    );
     let b = read(&fx, "b.md").content;
     assert!(b.contains("Last reviewed:"), "stamped: {b}");
     assert!(!b.contains("2026-01-01"), "date bumped: {b}");
 
     // ONE commit, and it carries the compact `{ops: [{op, path}]}` payload.
-    let show: ShowReply = serde_json::from_value(ok_data(fx.call(
-        op::SHOW,
-        serde_json::json!({ "hash": reply.hash }),
-    )))
+    let show: ShowReply = serde_json::from_value(ok_data(
+        fx.call(op::SHOW, serde_json::json!({ "hash": reply.hash })),
+    ))
     .unwrap();
     assert_eq!(show.commit.intent, "batch_applied");
     let payload: serde_json::Value = serde_json::from_str(&show.commit.payload).unwrap();
@@ -960,9 +1035,15 @@ fn batch_mid_failure_aborts_with_nothing_written_and_names_the_op() {
     let resp = batch(
         &fx,
         serde_json::json!([
-            subop("patch_file", serde_json::json!({ "path": "a.md", "old": "body", "new": "body2" })),
+            subop(
+                "patch_file",
+                serde_json::json!({ "path": "a.md", "old": "body", "new": "body2" })
+            ),
             // Invalid heading: op 1 would fail — the batch must abort first.
-            subop("edit_section", serde_json::json!({ "path": "a.md", "heading": "Nope", "body": "x" })),
+            subop(
+                "edit_section",
+                serde_json::json!({ "path": "a.md", "heading": "Nope", "body": "x" })
+            ),
         ]),
         serde_json::json!({}),
     );
@@ -972,16 +1053,20 @@ fn batch_mid_failure_aborts_with_nothing_written_and_names_the_op() {
         _ => panic!("expected error"),
     };
     assert!(msg.contains("op[1]"), "names the failing op index: {msg}");
-    assert!(msg.contains("edit_section"), "names the failing op kind: {msg}");
+    assert!(
+        msg.contains("edit_section"),
+        "names the failing op kind: {msg}"
+    );
 
     // Nothing written: op 0's valid patch is rolled back with the rest.
     assert_eq!(read(&fx, "a.md").content, before);
-    let log: LogReply = serde_json::from_value(ok_data(fx.call(
-        op::LOG,
-        serde_json::json!({ "limit": 1 }),
-    )))
-    .unwrap();
-    assert_ne!(log.commits[0].intent, "batch_applied", "no batch commit minted");
+    let log: LogReply =
+        serde_json::from_value(ok_data(fx.call(op::LOG, serde_json::json!({ "limit": 1 }))))
+            .unwrap();
+    assert_ne!(
+        log.commits[0].intent, "batch_applied",
+        "no batch commit minted"
+    );
 }
 
 /// The whitelist is closed: unlink, growlight ops, and batch itself (no
@@ -994,7 +1079,10 @@ fn batch_rejects_non_whitelisted_ops() {
 
     for (bad, args) in [
         ("unlink", serde_json::json!({ "path": "junk.md" })),
-        ("set_item_status", serde_json::json!({ "id": "x", "status": "queued" })),
+        (
+            "set_item_status",
+            serde_json::json!({ "id": "x", "status": "queued" }),
+        ),
         ("archive", serde_json::json!({ "src": "junk.md" })),
         (
             "batch",
@@ -1011,9 +1099,15 @@ fn batch_rejects_non_whitelisted_ops() {
             Response::Err { error, .. } => error,
             _ => panic!("expected error for {bad}"),
         };
-        assert!(msg.contains("not a batch sub-op"), "names the refusal: {msg}");
+        assert!(
+            msg.contains("not a batch sub-op"),
+            "names the refusal: {msg}"
+        );
         assert!(msg.contains("op[0]"), "names the op index: {msg}");
-        assert!(msg.contains("patch_file") && msg.contains("edit_section"), "enumerates the whitelist: {msg}");
+        assert!(
+            msg.contains("patch_file") && msg.contains("edit_section"),
+            "enumerates the whitelist: {msg}"
+        );
     }
     // The rejected batches wrote nothing.
     assert_eq!(read(&fx, "a.md").content, "y\n");
@@ -1031,12 +1125,10 @@ fn batch_per_op_cas_guard() {
 
     let resp = batch(
         &fx,
-        serde_json::json!([
-            subop(
-                "patch_file",
-                serde_json::json!({ "path": "a.md", "old": "v1", "new": "v2", "expected_version": v0 }),
-            ),
-        ]),
+        serde_json::json!([subop(
+            "patch_file",
+            serde_json::json!({ "path": "a.md", "old": "v1", "new": "v2", "expected_version": v0 }),
+        ),]),
         serde_json::json!({}),
     );
     assert_eq!(err_kind(resp.clone()), ErrorKind::Conflict);
@@ -1044,19 +1136,20 @@ fn batch_per_op_cas_guard() {
         Response::Err { error, .. } => error,
         _ => panic!("expected error"),
     };
-    assert!(msg.contains("op[0]") && msg.contains("stale"), "CAS names its op: {msg}");
+    assert!(
+        msg.contains("op[0]") && msg.contains("stale"),
+        "CAS names its op: {msg}"
+    );
     assert_eq!(read(&fx, "a.md").content, "v1\n", "nothing written");
 
     // Current pin: the same op applies cleanly.
     let v1 = versions(&fx, "a.md").version;
     let resp = batch(
         &fx,
-        serde_json::json!([
-            subop(
-                "patch_file",
-                serde_json::json!({ "path": "a.md", "old": "v1", "new": "v2", "expected_version": v1 }),
-            ),
-        ]),
+        serde_json::json!([subop(
+            "patch_file",
+            serde_json::json!({ "path": "a.md", "old": "v1", "new": "v2", "expected_version": v1 }),
+        ),]),
         serde_json::json!({}),
     );
     assert!(matches!(resp, Response::Ok { .. }), "current CAS: {resp:?}");
@@ -1068,7 +1161,10 @@ fn batch_per_op_cas_guard() {
 #[test]
 fn batch_vault_target_refuses_whole() {
     let fx = Fixture::start(true);
-    let resp = fx.call(op::VAULT_SEAL, serde_json::json!({ "pattern": "secrets/**" }));
+    let resp = fx.call(
+        op::VAULT_SEAL,
+        serde_json::json!({ "pattern": "secrets/**" }),
+    );
     assert!(matches!(resp, Response::Ok { .. }), "seal: {resp:?}");
     fx.write_file("secrets/key.txt", "TOPSECRET");
     fx.write_file("services/waydroid/keep.md", "concept dir anchor\n");
@@ -1095,7 +1191,10 @@ fn batch_vault_target_refuses_whole() {
     assert!(msg.contains("op[1]"), "names the failing op: {msg}");
     // The valid add_note (op 0) did NOT land either.
     assert_eq!(
-        err_kind(fx.call(op::READ_FILE, serde_json::json!({ "path": "services/waydroid/notes/001-early.md" }))),
+        err_kind(fx.call(
+            op::READ_FILE,
+            serde_json::json!({ "path": "services/waydroid/notes/001-early.md" })
+        )),
         ErrorKind::NotFound,
         "nothing staged"
     );
@@ -1111,9 +1210,18 @@ fn batch_add_and_revise_notes_compose() {
     let resp = batch(
         &fx,
         serde_json::json!([
-            subop("add_note", serde_json::json!({ "dir": "services/waydroid/notes", "slug": "first", "body": "one" })),
-            subop("add_note", serde_json::json!({ "dir": "services/waydroid/notes", "slug": "second", "body": "two" })),
-            subop("revise_note", serde_json::json!({ "dir": "services/waydroid/notes", "id": 1, "body": "one revised" })),
+            subop(
+                "add_note",
+                serde_json::json!({ "dir": "services/waydroid/notes", "slug": "first", "body": "one" })
+            ),
+            subop(
+                "add_note",
+                serde_json::json!({ "dir": "services/waydroid/notes", "slug": "second", "body": "two" })
+            ),
+            subop(
+                "revise_note",
+                serde_json::json!({ "dir": "services/waydroid/notes", "id": 1, "body": "one revised" })
+            ),
         ]),
         serde_json::json!({}),
     );
@@ -1123,7 +1231,10 @@ fn batch_add_and_revise_notes_compose() {
     // revise_note rewrites 001 in place — paths are deduped.
     assert_eq!(
         reply.paths,
-        vec!["services/waydroid/notes/001-first.md", "services/waydroid/notes/002-second.md"]
+        vec![
+            "services/waydroid/notes/001-first.md",
+            "services/waydroid/notes/002-second.md"
+        ]
     );
 
     let first = read(&fx, "services/waydroid/notes/001-first.md").content;
@@ -1131,7 +1242,10 @@ fn batch_add_and_revise_notes_compose() {
     assert!(first.contains("one revised"), "body swapped: {first}");
     assert!(!first.contains("\none\n"), "old body gone: {first}");
     let second = read(&fx, "services/waydroid/notes/002-second.md").content;
-    assert!(second.contains("# second") && second.contains("two"), "second note: {second}");
+    assert!(
+        second.contains("# second") && second.contains("two"),
+        "second note: {second}"
+    );
 }
 
 #[test]

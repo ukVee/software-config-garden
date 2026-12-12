@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::actions::{managed, WorkTree};
+use crate::actions::{WorkTree, managed};
 use crate::daemon::DaemonInner;
 
 /// Managed-region tag for the backlinks block.
@@ -66,9 +66,10 @@ pub fn refresh_all(wt: &WorkTree, inner: &DaemonInner) -> Vec<(String, String)> 
         }
         for token in refs::parse_refs(&content) {
             if let Some(target) = refs::resolve_ref(rel, &token, &exists)
-                && !is_excluded(&target) {
-                    graph.entry(target).or_default().insert(rel.clone());
-                }
+                && !is_excluded(&target)
+            {
+                graph.entry(target).or_default().insert(rel.clone());
+            }
         }
         contents.insert(rel.clone(), content);
     }
@@ -99,12 +100,7 @@ pub fn refresh_all(wt: &WorkTree, inner: &DaemonInner) -> Vec<(String, String)> 
 /// Rewrite every inbound `[[…]]` reference that resolved to `src_rel` so it
 /// points at `dst_rel` (the archived location), keeping links from dangling.
 /// Call before [`refresh_all`] on archive. Best-effort.
-pub fn rewrite_refs_to_archived(
-    wt: &WorkTree,
-    inner: &DaemonInner,
-    src_rel: &str,
-    dst_rel: &str,
-) {
+pub fn rewrite_refs_to_archived(wt: &WorkTree, inner: &DaemonInner, src_rel: &str, dst_rel: &str) {
     for rel in collect_md(wt) {
         let Some(content) = super::sections::read_if_unprotected(wt, inner, &rel) else {
             continue;
@@ -162,10 +158,7 @@ fn walk(wt: &WorkTree, dir_rel: &str, out: &mut Vec<String>) {
             format!("{dir_rel}/{}", entry.name)
         };
         if entry.is_dir {
-            if rel == "journal/archive"
-                || rel == "growlight/baton-log"
-                || rel == "growlight/chat"
-            {
+            if rel == "journal/archive" || rel == "growlight/baton-log" || rel == "growlight/chat" {
                 // graveyard + the growlight audit log + the coordination bus:
                 // never source nor target. The baton-log/chat are append-only,
                 // high-churn coordination, so their `[[…]]` mentions must not
@@ -213,17 +206,21 @@ pub mod refs {
         let mut out = Vec::new();
         let mut i = 0;
         while i + 1 < bytes.len() {
-            if bytes[i] == b'[' && bytes[i + 1] == b'[' && mask[i] && mask[i + 1]
-                && let Some(close) = find_close(bytes, &mask, i + 2) {
-                    if let Ok(inner) = std::str::from_utf8(&bytes[i + 2..close]) {
-                        let token = inner.trim();
-                        if valid_token(token) {
-                            out.push(token.to_string());
-                        }
+            if bytes[i] == b'['
+                && bytes[i + 1] == b'['
+                && mask[i]
+                && mask[i + 1]
+                && let Some(close) = find_close(bytes, &mask, i + 2)
+            {
+                if let Ok(inner) = std::str::from_utf8(&bytes[i + 2..close]) {
+                    let token = inner.trim();
+                    if valid_token(token) {
+                        out.push(token.to_string());
                     }
-                    i = close + 2;
-                    continue;
                 }
+                i = close + 2;
+                continue;
+            }
             i += 1;
         }
         out
@@ -318,24 +315,28 @@ pub mod refs {
         let mut i = 0usize;
         let mut changed = false;
         while i + 1 < bytes.len() {
-            if bytes[i] == b'[' && bytes[i + 1] == b'[' && mask[i] && mask[i + 1]
-                && let Some(close) = find_close(bytes, &mask, i + 2) {
-                    if let Ok(inner) = std::str::from_utf8(&bytes[i + 2..close]) {
-                        let token = inner.trim();
-                        if valid_token(token)
-                            && candidate(source_rel, token).as_deref() == Some(old_target)
-                        {
-                            out.push_str(&content[last..i]);
-                            out.push_str("[[");
-                            out.push_str(new_target);
-                            out.push_str("]]");
-                            last = close + 2;
-                            changed = true;
-                        }
+            if bytes[i] == b'['
+                && bytes[i + 1] == b'['
+                && mask[i]
+                && mask[i + 1]
+                && let Some(close) = find_close(bytes, &mask, i + 2)
+            {
+                if let Ok(inner) = std::str::from_utf8(&bytes[i + 2..close]) {
+                    let token = inner.trim();
+                    if valid_token(token)
+                        && candidate(source_rel, token).as_deref() == Some(old_target)
+                    {
+                        out.push_str(&content[last..i]);
+                        out.push_str("[[");
+                        out.push_str(new_target);
+                        out.push_str("]]");
+                        last = close + 2;
+                        changed = true;
                     }
-                    i = close + 2;
-                    continue;
                 }
+                i = close + 2;
+                continue;
+            }
             i += 1;
         }
         if !changed {
@@ -388,7 +389,8 @@ pub mod refs {
             );
             // Same, with an explicit .md suffix.
             assert_eq!(
-                resolve_ref("notes/001-a.md", "journal/decisions/decision-x.md", &exists).as_deref(),
+                resolve_ref("notes/001-a.md", "journal/decisions/decision-x.md", &exists)
+                    .as_deref(),
                 Some("journal/decisions/decision-x.md")
             );
             // Dangling path resolves to nothing.
@@ -398,7 +400,10 @@ pub mod refs {
         #[test]
         fn resolve_rejects_traversal() {
             let exists = |_: &str| true;
-            assert_eq!(resolve_ref("notes/001-a.md", "../../etc/passwd", &exists), None);
+            assert_eq!(
+                resolve_ref("notes/001-a.md", "../../etc/passwd", &exists),
+                None
+            );
         }
 
         #[test]
@@ -418,7 +423,8 @@ pub mod refs {
             // the same target; an unrelated sibling and a same-named note in a
             // *different* folder (`[[notes/002-gpu.md]]` → garden-root notes/)
             // do not.
-            let doc = "[[002-gpu]] [[003-keep]] [[services/x/notes/002-gpu.md]] [[notes/002-gpu.md]]\n";
+            let doc =
+                "[[002-gpu]] [[003-keep]] [[services/x/notes/002-gpu.md]] [[notes/002-gpu.md]]\n";
             let out = rewrite_to(
                 doc,
                 "services/x/notes/001-a.md",
@@ -437,7 +443,12 @@ pub mod refs {
         fn rewrite_returns_none_when_no_match() {
             let doc = "nothing [[003-other]] here\n";
             assert_eq!(
-                rewrite_to(doc, "notes/001-a.md", "notes/002-gpu.md", "journal/archive/x.md"),
+                rewrite_to(
+                    doc,
+                    "notes/001-a.md",
+                    "notes/002-gpu.md",
+                    "journal/archive/x.md"
+                ),
                 None
             );
         }

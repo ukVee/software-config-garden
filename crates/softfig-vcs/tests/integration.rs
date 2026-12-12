@@ -8,12 +8,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use softfig_vcs::{
-    fsck, log_collect, verify_commit, walk, CanonicalCommit, FsckReport, Intent, Repo, TreeNode,
-    WalkSnapshot,
-};
 use softfig_store::{Db, Hash, ObjectStore, StorePaths, TreeEntryKind};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
+use softfig_vcs::{
+    CanonicalCommit, FsckReport, Intent, Repo, TreeNode, WalkSnapshot, fsck, log_collect,
+    verify_commit, walk,
+};
 
 const PASS: &[u8] = b"correct horse battery staple";
 
@@ -134,7 +134,10 @@ fn jcs_canonicalization_is_deterministic() {
     let payload_b = serde_json::json!({ "a": [3, 2, 1], "m": { "x": 1, "y": 2 }, "z": 1 });
     let bytes_a = serde_jcs::to_vec(&payload_a).unwrap();
     let bytes_b = serde_jcs::to_vec(&payload_b).unwrap();
-    assert_eq!(bytes_a, bytes_b, "key order must not affect canonical bytes");
+    assert_eq!(
+        bytes_a, bytes_b,
+        "key order must not affect canonical bytes"
+    );
 
     let canon = CanonicalCommit {
         parent: None,
@@ -157,7 +160,11 @@ fn fsck_clean_repo_reports_ok() {
     let tmp = tempfile::tempdir().unwrap();
     write_files(
         tmp.path(),
-        &[("a.md", "alpha"), ("dir/b.md", "beta"), ("dir/sub/c.md", "gamma")],
+        &[
+            ("a.md", "alpha"),
+            ("dir/b.md", "beta"),
+            ("dir/sub/c.md", "gamma"),
+        ],
     );
     let session = init_vault_at(tmp.path());
     let (_repo, _genesis) = Repo::init(tmp.path(), &session).unwrap();
@@ -189,9 +196,10 @@ fn fsck_detects_corrupted_object() {
     for fanout in fs::read_dir(&objects).unwrap() {
         let fanout = fanout.unwrap();
         if fanout.file_type().unwrap().is_dir()
-            && let Some(inner) = fs::read_dir(fanout.path()).unwrap().next() {
-                victim = Some(inner.unwrap().path());
-            }
+            && let Some(inner) = fs::read_dir(fanout.path()).unwrap().next()
+        {
+            victim = Some(inner.unwrap().path());
+        }
         if victim.is_some() {
             break;
         }
@@ -225,7 +233,10 @@ fn empty_dir_with_keep_is_tracked() {
     let entries = repo.db().get_tree(&row.root_tree).unwrap();
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"kept"), "kept/ should appear: {names:?}");
-    assert!(!names.contains(&"dropped"), "dropped/ should be pruned: {names:?}");
+    assert!(
+        !names.contains(&"dropped"),
+        "dropped/ should be pruned: {names:?}"
+    );
 }
 
 #[test]
@@ -263,7 +274,10 @@ fn init_skips_claude_dir() {
     let row = repo.db().get_commit(&genesis).unwrap();
     let entries = repo.db().get_tree(&row.root_tree).unwrap();
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-    assert!(names.contains(&"README.md"), "real content tracked: {names:?}");
+    assert!(
+        names.contains(&"README.md"),
+        "real content tracked: {names:?}"
+    );
     assert!(
         !names.contains(&".claude"),
         "must not track agent scratch: {names:?}"
@@ -275,7 +289,10 @@ fn convergent_blob_dedup_in_object_store() {
     let tmp = tempfile::tempdir().unwrap();
     write_files(
         tmp.path(),
-        &[("twin-1/a.md", "duplicate body"), ("twin-2/a.md", "duplicate body")],
+        &[
+            ("twin-1/a.md", "duplicate body"),
+            ("twin-2/a.md", "duplicate body"),
+        ],
     );
     let session = init_vault_at(tmp.path());
     let (_repo, _genesis) = Repo::init(tmp.path(), &session).unwrap();
@@ -350,13 +367,22 @@ fn commit_snapshot_commits_the_given_tree_not_the_filesystem() {
     let mut root = BTreeMap::new();
     root.insert(
         "a.md".to_string(),
-        TreeNode::File { mode: 0o644, content: b"in-memory".to_vec() },
+        TreeNode::File {
+            mode: 0o644,
+            content: b"in-memory".to_vec(),
+        },
     );
     root.insert(
         "b.md".to_string(),
-        TreeNode::File { mode: 0o644, content: b"overlay-only".to_vec() },
+        TreeNode::File {
+            mode: 0o644,
+            content: b"overlay-only".to_vec(),
+        },
     );
-    let snapshot = WalkSnapshot { root: TreeNode::Dir(root), overlay_generation: None };
+    let snapshot = WalkSnapshot {
+        root: TreeNode::Dir(root),
+        overlay_generation: None,
+    };
 
     let intent = Intent::new(
         "memory_edit",
@@ -388,7 +414,10 @@ fn commit_snapshot_commits_the_given_tree_not_the_filesystem() {
     let walked = walk(tmp.path()).unwrap();
     match &walked.root {
         TreeNode::Dir(children) => {
-            assert!(!children.contains_key("b.md"), "b.md must not exist on disk")
+            assert!(
+                !children.contains_key("b.md"),
+                "b.md must not exist on disk"
+            )
         }
         TreeNode::File { .. } => panic!("walk root is always a Dir"),
     }

@@ -9,10 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_vcs::{
-    walk, walk_filtered, Chain, ChainRegistry, Intent, Repo, WalkSnapshot, TIP_REF,
-};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
+use softfig_vcs::{Chain, ChainRegistry, Intent, Repo, TIP_REF, WalkSnapshot, walk, walk_filtered};
 
 const PASS: &[u8] = b"correct horse battery staple";
 const B_REF: &str = "chain-b";
@@ -27,7 +25,8 @@ fn fast_params() -> VaultParams {
 }
 
 fn init_vault_at(garden: &Path) -> VaultSession {
-    let (_v, session, _r) = Vault::init_with_params(garden, PASS, fast_params()).expect("vault init");
+    let (_v, session, _r) =
+        Vault::init_with_params(garden, PASS, fast_params()).expect("vault init");
     session
 }
 
@@ -75,16 +74,19 @@ fn split_routes_device_and_shared_prefix_stripped() {
     assert_eq!(snap_for(&reg, &snaps, TIP_REF), vec!["device.md"]);
     // Shared chain gets its subtree with the `projects/` prefix stripped, so its
     // committed tree is self-contained + mount-relative.
-    assert_eq!(
-        snap_for(&reg, &snaps, B_REF),
-        vec!["app.md", "sub/deep.md"]
-    );
+    assert_eq!(snap_for(&reg, &snaps, B_REF), vec!["app.md", "sub/deep.md"]);
     // No shared path ever leaks into the device snapshot.
-    assert!(paths(
-        snaps.iter().find(|(r, _)| r == TIP_REF).map(|(_, s)| s).unwrap()
-    )
-    .iter()
-    .all(|p| !p.starts_with("projects")));
+    assert!(
+        paths(
+            snaps
+                .iter()
+                .find(|(r, _)| r == TIP_REF)
+                .map(|(_, s)| s)
+                .unwrap()
+        )
+        .iter()
+        .all(|p| !p.starts_with("projects"))
+    );
 }
 
 #[test]
@@ -149,16 +151,29 @@ fn write_under_subpath_advances_only_the_shared_ref() {
     let stage = tempfile::tempdir().unwrap();
     std::fs::write(stage.path().join("app.md"), "app v1").unwrap();
     let b1 = repo
-        .commit_snapshot_to(B_REF, &session, walk::walk(stage.path()).unwrap(), Intent::init("seed b"))
+        .commit_snapshot_to(
+            B_REF,
+            &session,
+            walk::walk(stage.path()).unwrap(),
+            Intent::init("seed b"),
+        )
         .unwrap();
-    assert_eq!(repo.tip().unwrap(), Some(genesis), "seeding b must not move device");
+    assert_eq!(
+        repo.tip().unwrap(),
+        Some(genesis),
+        "seeding b must not move device"
+    );
 
     // A write lands ONLY under `projects/` — the unified tree now has a new
     // shared file. Route it: the affected chain is chain-b; the device chain
     // owns no touched path, so it is not committed.
     let mut unified = WalkSnapshot::empty();
-    unified.insert_file(Path::new("device.md"), 0o100644, b"device v1".to_vec()).unwrap();
-    unified.insert_file(Path::new("projects/app.md"), 0o100644, b"app v2".to_vec()).unwrap();
+    unified
+        .insert_file(Path::new("device.md"), 0o100644, b"device v1".to_vec())
+        .unwrap();
+    unified
+        .insert_file(Path::new("projects/app.md"), 0o100644, b"app v2".to_vec())
+        .unwrap();
     let snaps = reg.split_snapshot(&unified);
 
     let touched = [PathBuf::from("projects/app.md")];
@@ -166,7 +181,11 @@ fn write_under_subpath_advances_only_the_shared_ref() {
         .iter()
         .map(|p| reg.owning_chain(p).ref_name.clone())
         .collect();
-    assert_eq!(affected, vec![B_REF.to_string()], "a projects/ write routes to chain-b");
+    assert_eq!(
+        affected,
+        vec![B_REF.to_string()],
+        "a projects/ write routes to chain-b"
+    );
 
     for (ref_name, snap) in snaps {
         if affected.contains(&ref_name) {
@@ -176,8 +195,16 @@ fn write_under_subpath_advances_only_the_shared_ref() {
     }
 
     // Device ref untouched; chain-b advanced past its seed.
-    assert_eq!(repo.tip().unwrap(), Some(genesis), "device ref must NOT move on a shared write");
+    assert_eq!(
+        repo.tip().unwrap(),
+        Some(genesis),
+        "device ref must NOT move on a shared write"
+    );
     let b2 = repo.tip_of(B_REF).unwrap().unwrap();
     assert_ne!(b2, b1, "chain-b ref advanced");
-    assert_eq!(repo.db().get_commit(&b2).unwrap().parent, Some(b1), "b2 → b1 linkage");
+    assert_eq!(
+        repo.db().get_commit(&b2).unwrap().parent,
+        Some(b1),
+        "b2 → b1 linkage"
+    );
 }

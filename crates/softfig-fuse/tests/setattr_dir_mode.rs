@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use softfig_fuse::{DirtyEventSink, FuseMount, MountHandle};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
 use softfig_vcs::{Chain, ChainRegistry, Repo};
 
 const PASS: &[u8] = b"correct horse battery staple";
@@ -73,14 +73,19 @@ fn fixture() -> Fixture {
 #[test]
 fn chmod_on_a_directory_keeps_the_directory_and_its_children() {
     let fx = fixture();
-    fx.handle.stage_write("services/sshd/CLAUDE.md", b"posture".to_vec());
-    fx.handle.stage_write("services/sshd/notes/001-port.md", b"42218".to_vec());
+    fx.handle
+        .stage_write("services/sshd/CLAUDE.md", b"posture".to_vec());
+    fx.handle
+        .stage_write("services/sshd/notes/001-port.md", b"42218".to_vec());
     assert!(fx.handle.path_is_dir("services/sshd"));
 
     // What `cp -r` does after copying a directory's contents.
     let staged = fx.handle.stage_mode("services/sshd", 0o755);
 
-    assert!(!staged, "a directory's mode is not versioned — nothing to stage");
+    assert!(
+        !staged,
+        "a directory's mode is not versioned — nothing to stage"
+    );
     assert!(
         fx.handle.path_is_dir("services/sshd"),
         "chmod turned the directory into a file"
@@ -91,15 +96,23 @@ fn chmod_on_a_directory_keeps_the_directory_and_its_children() {
         "child orphaned by a chmod on its parent"
     );
     assert_eq!(
-        fx.handle.read_workfile("services/sshd/notes/001-port.md").unwrap(),
+        fx.handle
+            .read_workfile("services/sshd/notes/001-port.md")
+            .unwrap(),
         Some(b"42218".to_vec()),
         "grandchild orphaned by a chmod on its grandparent"
     );
 
     // The whole subtree must still reach a commit intact.
     let snap = fx.handle.workdir_snapshot().unwrap();
-    assert!(snap.file_content(Path::new("services/sshd/CLAUDE.md")).is_some());
-    assert!(snap.file_content(Path::new("services/sshd/notes/001-port.md")).is_some());
+    assert!(
+        snap.file_content(Path::new("services/sshd/CLAUDE.md"))
+            .is_some()
+    );
+    assert!(
+        snap.file_content(Path::new("services/sshd/notes/001-port.md"))
+            .is_some()
+    );
 }
 
 /// The counterpart: a chmod on a *file* is the case `setattr` was written for
@@ -107,7 +120,8 @@ fn chmod_on_a_directory_keeps_the_directory_and_its_children() {
 #[test]
 fn chmod_on_a_file_still_stages_and_keeps_its_content() {
     let fx = fixture();
-    fx.handle.stage_write("snapshots/refresh.sh", b"#!/bin/sh\n".to_vec());
+    fx.handle
+        .stage_write("snapshots/refresh.sh", b"#!/bin/sh\n".to_vec());
 
     let staged = fx.handle.stage_mode("snapshots/refresh.sh", 0o100755);
 

@@ -176,9 +176,18 @@ mod tests {
         // Device commit landed: clear device-owned entries captured by the
         // snapshot. "proj/" belongs to a shared chain here.
         o.remove_absorbed(cutoff, |p| !p.starts_with("proj"));
-        assert!(o.get(Path::new("note.md")).is_none(), "absorbed device entry cleared");
-        assert!(o.get(Path::new("proj/x.md")).is_some(), "other chain's entry survives");
-        assert!(o.get(Path::new("late.md")).is_some(), "post-snapshot write survives");
+        assert!(
+            o.get(Path::new("note.md")).is_none(),
+            "absorbed device entry cleared"
+        );
+        assert!(
+            o.get(Path::new("proj/x.md")).is_some(),
+            "other chain's entry survives"
+        );
+        assert!(
+            o.get(Path::new("late.md")).is_some(),
+            "post-snapshot write survives"
+        );
     }
 
     #[test]

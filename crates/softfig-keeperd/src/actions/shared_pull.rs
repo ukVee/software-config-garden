@@ -160,10 +160,10 @@ mod tests {
     use std::sync::Arc;
 
     use softfig_store::Hash;
-    use softfig_vault::{params::VaultParams, Vault, VaultSession};
+    use softfig_vault::{Vault, VaultSession, params::VaultParams};
     use softfig_vcs::{Intent, Repo, WalkSnapshot};
 
-    use super::{apply_shared_pull, SharedPullInput, SharedPullOutcome};
+    use super::{SharedPullInput, SharedPullOutcome, apply_shared_pull};
     use crate::config::KeeperConfig;
     use crate::daemon::DaemonInner;
     use crate::state::State;
@@ -183,8 +183,13 @@ mod tests {
         let (_v, session, _recovery) = Vault::init_with_params(garden, PASS, p).unwrap();
         let session = Arc::new(session);
         let (mut repo, _genesis) = Repo::init(garden, &session).unwrap();
-        repo.commit_snapshot_to(SHARED_REF, &session, WalkSnapshot::empty(), Intent::init("genesis"))
-            .unwrap();
+        repo.commit_snapshot_to(
+            SHARED_REF,
+            &session,
+            WalkSnapshot::empty(),
+            Intent::init("genesis"),
+        )
+        .unwrap();
         let mut inner = DaemonInner::new(KeeperConfig::new(garden));
         inner.state = State::Unlocked;
         inner.session = Some(session.clone());
@@ -203,7 +208,12 @@ mod tests {
     /// Land a tree with `content` at `path` in the store via a throwaway ref,
     /// returning its root tree hash — stands in for a peer's tree arriving
     /// content-addressed through the transfer path (Part 2).
-    fn stage_tree(inner: &mut DaemonInner, throwaway_ref: &str, path: &str, content: &[u8]) -> Hash {
+    fn stage_tree(
+        inner: &mut DaemonInner,
+        throwaway_ref: &str,
+        path: &str,
+        content: &[u8],
+    ) -> Hash {
         let session = inner.session.clone().unwrap();
         let repo = inner.repo.as_mut().unwrap();
         let mut snap = WalkSnapshot::empty();
@@ -236,9 +246,11 @@ mod tests {
         let peer_tree = stage_tree(&mut inner, "chain/peer-src", "proj/a.md", b"peer content");
         let tip_before = inner.repo.as_ref().unwrap().tip_of(SHARED_REF).unwrap();
 
-        let outcome =
-            apply_shared_pull(&mut inner, input(SHARED_REF, peer_tree, base, &["proj/a.md"]))
-                .unwrap();
+        let outcome = apply_shared_pull(
+            &mut inner,
+            input(SHARED_REF, peer_tree, base, &["proj/a.md"]),
+        )
+        .unwrap();
         let new_hash = match outcome {
             SharedPullOutcome::Applied(h) => h,
             other => panic!("expected Applied, got {other:?}"),
@@ -252,7 +264,10 @@ mod tests {
         );
         let row = repo.db().get_commit(&new_hash).unwrap();
         assert_eq!(row.root_tree, peer_tree, "re-authored over the peer's tree");
-        assert_eq!(row.parent, tip_before, "linear/single-parent on the local tip");
+        assert_eq!(
+            row.parent, tip_before,
+            "linear/single-parent on the local tip"
+        );
         assert_eq!(row.intent, "shared_pull");
         // Re-authored LOCALLY: this device's author, not the peer's — history is
         // per-device, convergence by content.
@@ -275,8 +290,11 @@ mod tests {
         // Apply a peer edit so our tip tree == peer_tree.
         let base = tree_of(&inner, SHARED_REF).unwrap();
         let peer_tree = stage_tree(&mut inner, "chain/peer-src", "proj/a.md", b"peer content");
-        let applied = apply_shared_pull(&mut inner, input(SHARED_REF, peer_tree, base, &["proj/a.md"]))
-            .unwrap();
+        let applied = apply_shared_pull(
+            &mut inner,
+            input(SHARED_REF, peer_tree, base, &["proj/a.md"]),
+        )
+        .unwrap();
         let tip_after_apply = match applied {
             SharedPullOutcome::Applied(h) => h,
             other => panic!("expected Applied, got {other:?}"),
@@ -286,9 +304,11 @@ mod tests {
         // edit we already hold). It must be a no-op, or two members re-push
         // forever. base_hash is irrelevant here — dedup is on tree content.
         let stale_base = stage_tree(&mut inner, "chain/other", "proj/z.md", b"unrelated");
-        let outcome =
-            apply_shared_pull(&mut inner, input(SHARED_REF, peer_tree, stale_base, &["proj/a.md"]))
-                .unwrap();
+        let outcome = apply_shared_pull(
+            &mut inner,
+            input(SHARED_REF, peer_tree, stale_base, &["proj/a.md"]),
+        )
+        .unwrap();
         assert!(
             matches!(outcome, SharedPullOutcome::AlreadyPresent),
             "a tree we already hold must dedup, got {outcome:?}"

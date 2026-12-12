@@ -32,7 +32,7 @@ mod inodes;
 mod overlay;
 mod tree_view;
 
-pub use fs::{clear_stale_mount, force_release_mount, FuseMount};
+pub use fs::{FuseMount, clear_stale_mount, force_release_mount};
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -275,7 +275,11 @@ impl MountHandle {
     pub fn stage_mode(&self, rel: &str, mode: u32) -> bool {
         let path = std::path::Path::new(rel);
         self.state.stage_mode(path, mode, || {
-            self.state.read_workfile(path).ok().flatten().unwrap_or_default()
+            self.state
+                .read_workfile(path)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
         })
     }
 

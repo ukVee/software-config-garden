@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use semver::Version;
 
 /// What the gate found.
@@ -40,12 +40,19 @@ impl Gate {
     /// absent or failed) against the required minimum. Pure over the string.
     pub fn check(required: &Version, rustc_version_output: Option<&str>) -> Gate {
         let Some(output) = rustc_version_output else {
-            return Gate::Absent { required: required.clone() };
+            return Gate::Absent {
+                required: required.clone(),
+            };
         };
         match version_from_rustc_output(output) {
             Some(version) if version >= *required => Gate::Recent { version },
-            Some(version) => Gate::TooOld { version, required: required.clone() },
-            None => Gate::Absent { required: required.clone() },
+            Some(version) => Gate::TooOld {
+                version,
+                required: required.clone(),
+            },
+            None => Gate::Absent {
+                required: required.clone(),
+            },
         }
     }
 
@@ -67,12 +74,20 @@ impl Gate {
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-        Ok(Gate::check_pinned(&required, out.as_deref(), toolchain_pin(source)))
+        Ok(Gate::check_pinned(
+            &required,
+            out.as_deref(),
+            toolchain_pin(source),
+        ))
     }
 
     /// [`Gate::check`], knowing the source's toolchain pin: a failed probe
     /// under a pin means the pinned toolchain is missing, not that Rust is.
-    pub fn check_pinned(required: &Version, rustc_version_output: Option<&str>, pin: Option<String>) -> Gate {
+    pub fn check_pinned(
+        required: &Version,
+        rustc_version_output: Option<&str>,
+        pin: Option<String>,
+    ) -> Gate {
         match (Gate::check(required, rustc_version_output), pin) {
             (Gate::Absent { required }, Some(pin)) => Gate::PinMissing { pin, required },
             (gate, _) => gate,
@@ -93,8 +108,8 @@ pub fn required_rustc(source: &Path) -> Result<Version> {
     let manifest = source.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest)
         .with_context(|| format!("reading {}", manifest.display()))?;
-    let doc: toml::Value = toml::from_str(&text)
-        .with_context(|| format!("parsing {}", manifest.display()))?;
+    let doc: toml::Value =
+        toml::from_str(&text).with_context(|| format!("parsing {}", manifest.display()))?;
     let declared = doc
         .get("workspace")
         .and_then(|w| w.get("package"))
@@ -111,8 +126,12 @@ pub fn required_rustc(source: &Path) -> Result<Version> {
             manifest.display()
         );
     };
-    parse_required(declared)
-        .with_context(|| format!("invalid rust-version {declared:?} in {}", manifest.display()))
+    parse_required(declared).with_context(|| {
+        format!(
+            "invalid rust-version {declared:?} in {}",
+            manifest.display()
+        )
+    })
 }
 
 /// Parse a declared `rust-version`. Cargo allows a two-component form
@@ -140,7 +159,11 @@ fn version_from_rustc_output(output: &str) -> Option<Version> {
 pub fn toolchain_pin(source: &Path) -> Option<String> {
     if let Ok(text) = std::fs::read_to_string(source.join("rust-toolchain.toml")) {
         let doc: toml::Value = toml::from_str(&text).ok()?;
-        return doc.get("toolchain")?.get("channel")?.as_str().map(str::to_string);
+        return doc
+            .get("toolchain")?
+            .get("channel")?
+            .as_str()
+            .map(str::to_string);
     }
     let legacy = std::fs::read_to_string(source.join("rust-toolchain")).ok()?;
     let channel = legacy.trim();
@@ -219,7 +242,9 @@ mod tests {
     fn an_absent_rustc_is_absent() {
         assert_eq!(
             Gate::check(&required(), None),
-            Gate::Absent { required: required() }
+            Gate::Absent {
+                required: required()
+            }
         );
     }
 
@@ -227,7 +252,10 @@ mod tests {
     fn a_nightly_reads_as_its_core() {
         // A nightly of a recent version must pass — its core is >= 1.88.
         assert!(matches!(
-            Gate::check(&required(), Some("rustc 1.95.0-nightly (deadbeef 2026-01-01)")),
+            Gate::check(
+                &required(),
+                Some("rustc 1.95.0-nightly (deadbeef 2026-01-01)")
+            ),
             Gate::Recent { .. }
         ));
     }
@@ -236,13 +264,17 @@ mod tests {
     fn garbage_output_is_absent_not_a_crash() {
         assert_eq!(
             Gate::check(&required(), Some("not really rustc output")),
-            Gate::Absent { required: required() }
+            Gate::Absent {
+                required: required()
+            }
         );
     }
 
     #[test]
     fn the_failure_message_names_rustup_and_stops() {
-        let msg = failure_message(&Gate::Absent { required: required() });
+        let msg = failure_message(&Gate::Absent {
+            required: required(),
+        });
         assert!(msg.contains(RUSTUP_BOOTSTRAP), "{msg}");
         assert!(msg.contains("never installs a toolchain"), "{msg}");
         // A passing gate has no failure message.
@@ -268,9 +300,22 @@ mod tests {
 
         // The probe under a missing pin fails: no `rustc --version` output.
         let gate = Gate::check_pinned(&required(), None, pin);
-        assert_eq!(gate, Gate::PinMissing { pin: "0.0.1".into(), required: required() });
+        assert_eq!(
+            gate,
+            Gate::PinMissing {
+                pin: "0.0.1".into(),
+                required: required()
+            }
+        );
         // A probe that ran is judged on its version, pin or not.
-        assert!(Gate::check_pinned(&required(), Some("rustc 1.95.0 (x 2026-01-01)"), Some("1.95.0".into())).is_ok());
+        assert!(
+            Gate::check_pinned(
+                &required(),
+                Some("rustc 1.95.0 (x 2026-01-01)"),
+                Some("1.95.0".into())
+            )
+            .is_ok()
+        );
         let msg = failure_message(&gate);
         assert!(msg.contains("pins rustc 0.0.1"), "{msg}");
         assert!(msg.contains("rustup toolchain install 0.0.1"), "{msg}");

@@ -235,8 +235,7 @@ fn validate_source(name: &str, source: &str) -> Result<()> {
     let p = Path::new(source);
     let escapes = source.is_empty()
         || p.is_absolute()
-        || p.components()
-            .any(|c| !matches!(c, Component::Normal(_)));
+        || p.components().any(|c| !matches!(c, Component::Normal(_)));
     if escapes {
         Err(DeployError::InvalidSource {
             name: name.to_string(),
@@ -316,9 +315,7 @@ fn decide(
                     (Action::ReplaceManaged, None)
                 }
             }
-            TargetState::Symlink(_) => {
-                conflict("target is a symlink to a non-softfig location")
-            }
+            TargetState::Symlink(_) => conflict("target is a symlink to a non-softfig location"),
             TargetState::File => conflict("target is an existing file (not a softfig symlink)"),
             TargetState::Dir => conflict("target is an existing directory"),
         },

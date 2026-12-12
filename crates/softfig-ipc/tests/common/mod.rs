@@ -12,7 +12,12 @@ fn load(root: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
         if path.is_dir() {
             load(root, &path, into);
         } else {
-            let key = path.strip_prefix(root).unwrap().to_str().unwrap().to_string();
+            let key = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
             into.insert(key, fs::read_to_string(&path).unwrap());
         }
     }
@@ -23,8 +28,15 @@ fn load(root: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
 pub fn fixture_files() -> LegacyFiles {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate");
     let mut files = LegacyFiles::default();
-    load(&root.join("garden"), &root.join("garden"), &mut files.garden);
-    load(&root.join("batons"), &root.join("batons"), &mut files.batons);
+    load(
+        &root.join("garden"),
+        &root.join("garden"),
+        &mut files.garden,
+    );
+    load(
+        &root.join("batons"),
+        &root.join("batons"),
+        &mut files.batons,
+    );
     files
 }
-

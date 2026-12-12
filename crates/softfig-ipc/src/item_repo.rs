@@ -84,7 +84,8 @@ pub fn resolve_repo(
     home: Option<&Path>,
 ) -> Option<PathBuf> {
     fn present(v: Option<&str>) -> Option<&str> {
-        v.map(|v| v.trim().trim_matches('`').trim()).filter(|v| !v.is_empty())
+        v.map(|v| v.trim().trim_matches('`').trim())
+            .filter(|v| !v.is_empty())
     }
     let value = present(worktree).or_else(|| present(registry))?;
     expand_home(value, home, None)
@@ -104,7 +105,11 @@ pub fn expand_home(value: &str, home: Option<&Path>, user: Option<&str>) -> Opti
             if !name.is_empty() && Some(name) != user {
                 return None;
             }
-            if tail.is_empty() { home?.to_path_buf() } else { home?.join(tail) }
+            if tail.is_empty() {
+                home?.to_path_buf()
+            } else {
+                home?.join(tail)
+            }
         }
         None => PathBuf::from(value),
     };
@@ -187,14 +192,22 @@ pub enum Handoff {
 /// [`Handoff::At`]) dirt no newer than the handoff ([`dirty_newer_than`]).
 /// `label` names the item (and the member, for growlightd). Pure; the caller
 /// only ever surfaces it — never reverts, stages or commits.
-pub fn boot_signal(label: &str, repo: &Path, state: &RepoState, handoff: Handoff) -> Option<String> {
+pub fn boot_signal(
+    label: &str,
+    repo: &Path,
+    state: &RepoState,
+    handoff: Handoff,
+) -> Option<String> {
     let dirty = state.dirty;
     let recency = match handoff {
         Handoff::At(baton) => {
             if !dirty_newer_than(state, baton) {
                 return None;
             }
-            match state.newest_dirty_mtime.and_then(|m| m.duration_since(baton).ok()) {
+            match state
+                .newest_dirty_mtime
+                .and_then(|m| m.duration_since(baton).ok())
+            {
                 Some(by) => format!("newest ~{}s newer than the baton handoff", by.as_secs()),
                 None => "newest newer than the baton handoff".to_string(),
             }
@@ -217,7 +230,10 @@ pub fn boot_signal(label: &str, repo: &Path, state: &RepoState, handoff: Handoff
 pub fn probe(repo: &Path) -> Result<RepoState, String> {
     // Status first: it is the call that fails outright on a non-repo, which keeps
     // rev-parse's exit 1 unambiguous ("unborn HEAD", not "no repo").
-    let (status, out) = git(repo, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let (status, out) = git(
+        repo,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
     if !status.success() {
         return Err(format!("git status in {}: {status}", repo.display()));
     }
@@ -226,9 +242,19 @@ pub fn probe(repo: &Path) -> Result<RepoState, String> {
     let head = match status.code() {
         Some(0) => Some(String::from_utf8_lossy(&out).trim().to_string()),
         Some(1) => None,
-        _ => return Err(format!("git rev-parse HEAD in {}: {status}", repo.display())),
+        _ => {
+            return Err(format!(
+                "git rev-parse HEAD in {}: {status}",
+                repo.display()
+            ));
+        }
     };
-    Ok(RepoState { head, dirty, newest_dirty_mtime, fingerprint })
+    Ok(RepoState {
+        head,
+        dirty,
+        newest_dirty_mtime,
+        fingerprint,
+    })
 }
 
 /// Hash `git status -z` output into `(dirty, newest_dirty_mtime, fingerprint)`.
@@ -239,10 +265,7 @@ pub fn probe(repo: &Path) -> Result<RepoState, String> {
 /// fails — the drive-loop thread that calls [`probe`] is never stalled. A
 /// per-entry deadline check inside the worker ends the phase early (as an
 /// error) when a merely slow tree would otherwise burn the full budget.
-fn hash_dirty_entries(
-    repo: &Path,
-    out: &[u8],
-) -> Result<(usize, Option<SystemTime>, u64), String> {
+fn hash_dirty_entries(repo: &Path, out: &[u8]) -> Result<(usize, Option<SystemTime>, u64), String> {
     let out = out.to_vec();
     let repo = repo.to_path_buf();
     let label = repo.display().to_string();
@@ -260,7 +283,9 @@ fn hash_dirty_entries(
                 return;
             }
             if entry.len() < 4 || entry[2] != b' ' {
-                let _ = tx.send(Err(format!("git status in {inner_label}: unparsable entry")));
+                let _ = tx.send(Err(format!(
+                    "git status in {inner_label}: unparsable entry"
+                )));
                 return;
             }
             let (xy, path) = (&entry[..2], &entry[3..]);
@@ -288,7 +313,9 @@ fn hash_dirty_entries(
     match rx.recv_timeout(HASH_TIMEOUT) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("hash phase in {label}: timed out")),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!("hash phase in {label}: panicked")),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(format!("hash phase in {label}: panicked"))
+        }
     }
 }
 
@@ -399,11 +426,29 @@ mod tests {
     fn worktree_field_is_the_first_blockquote_line_outside_a_fence() {
         let doc = "# folder-grants\n\n> Last reviewed: 2026-10-17\n> Worktree: ~/projects/x\n";
         assert_eq!(worktree_field(doc), Some("~/projects/x"));
-        assert_eq!(worktree_field("> worktree:   /a  \n"), Some("/a"), "key is case-insensitive");
-        assert_eq!(worktree_field("> Worktree: /a\n> Worktree: /b\n"), Some("/a"), "first wins");
-        assert_eq!(worktree_field("```\n> Worktree: /a\n```\n"), None, "a fenced example");
-        assert_eq!(worktree_field("~~~\n> Worktree: /a\n~~~\n> Worktree: /b\n"), Some("/b"));
-        assert_eq!(worktree_field("Worktree: /a in prose\n`> Worktree: /b`\n"), None);
+        assert_eq!(
+            worktree_field("> worktree:   /a  \n"),
+            Some("/a"),
+            "key is case-insensitive"
+        );
+        assert_eq!(
+            worktree_field("> Worktree: /a\n> Worktree: /b\n"),
+            Some("/a"),
+            "first wins"
+        );
+        assert_eq!(
+            worktree_field("```\n> Worktree: /a\n```\n"),
+            None,
+            "a fenced example"
+        );
+        assert_eq!(
+            worktree_field("~~~\n> Worktree: /a\n~~~\n> Worktree: /b\n"),
+            Some("/b")
+        );
+        assert_eq!(
+            worktree_field("Worktree: /a in prose\n`> Worktree: /b`\n"),
+            None
+        );
         assert_eq!(worktree_field("> Worktree:\n"), None, "empty is absent");
     }
 
@@ -411,14 +456,30 @@ mod tests {
     fn resolve_repo_takes_the_first_present_source() {
         let home = Path::new("/home/u");
         let r = |w, g| resolve_repo(w, g, Some(home));
-        assert_eq!(r(Some("/w"), Some("/g")), Some(PathBuf::from("/w")), "worktree beats registry");
+        assert_eq!(
+            r(Some("/w"), Some("/g")),
+            Some(PathBuf::from("/w")),
+            "worktree beats registry"
+        );
         assert_eq!(r(None, Some("/g")), Some(PathBuf::from("/g")));
-        assert_eq!(r(Some("  "), Some("/g")), Some(PathBuf::from("/g")), "blank is absent");
+        assert_eq!(
+            r(Some("  "), Some("/g")),
+            Some(PathBuf::from("/g")),
+            "blank is absent"
+        );
         assert_eq!(r(None, None), None);
         assert_eq!(r(Some("~/p/x"), None), Some(PathBuf::from("/home/u/p/x")));
         assert_eq!(r(Some("~"), None), Some(PathBuf::from("/home/u")));
-        assert_eq!(r(Some("`/w`"), None), Some(PathBuf::from("/w")), "backticks unwrap");
-        assert_eq!(resolve_repo(Some("~/p"), None, None), None, "no home to expand against");
+        assert_eq!(
+            r(Some("`/w`"), None),
+            Some(PathBuf::from("/w")),
+            "backticks unwrap"
+        );
+        assert_eq!(
+            resolve_repo(Some("~/p"), None, None),
+            None,
+            "no home to expand against"
+        );
     }
 
     #[test]
@@ -430,11 +491,23 @@ mod tests {
         assert_eq!(e("~/p/x"), Some(PathBuf::from("/home/u/p/x")));
         assert_eq!(e("~u"), Some(PathBuf::from("/home/u")));
         assert_eq!(e("~u/p"), Some(PathBuf::from("/home/u/p")));
-        assert_eq!(e("~bob/p"), None, "another user's home is not ours to guess");
-        assert_eq!(expand_home("~u/p", home, None), None, "no user: ~user stays unexpanded");
+        assert_eq!(
+            e("~bob/p"),
+            None,
+            "another user's home is not ours to guess"
+        );
+        assert_eq!(
+            expand_home("~u/p", home, None),
+            None,
+            "no user: ~user stays unexpanded"
+        );
         assert_eq!(e("p/x"), None, "relative");
         assert_eq!(e("host:/x"), None, "remote");
-        assert_eq!(expand_home("~/p", None, Some("u")), None, "no home to expand against");
+        assert_eq!(
+            expand_home("~/p", None, Some("u")),
+            None,
+            "no home to expand against"
+        );
     }
 
     #[test]
@@ -442,8 +515,16 @@ mod tests {
         let home = Some(Path::new("/home/u"));
         let remote = "otg-travel:/home/sshukv/projects/roadeye (REMOTE — ssh otg-travel)";
         assert_eq!(resolve_repo(None, Some(remote), home), None);
-        assert_eq!(resolve_repo(Some("projects/x"), None, home), None, "relative");
-        assert_eq!(resolve_repo(Some("~bob/x"), None, home), None, "~user is not expanded");
+        assert_eq!(
+            resolve_repo(Some("projects/x"), None, home),
+            None,
+            "relative"
+        );
+        assert_eq!(
+            resolve_repo(Some("~bob/x"), None, home),
+            None,
+            "~user is not expanded"
+        );
         // A present-but-unusable worktree does not fall through to the registry.
         assert_eq!(resolve_repo(Some("host:/x"), Some("/g"), home), None);
     }
@@ -456,24 +537,37 @@ mod tests {
     fn an_inherited_git_dir_does_not_redirect_a_probe() {
         const REPO: &str = "SOFTFIG_TEST_PROBE_REPO";
         if let Some(repo) = std::env::var_os(REPO) {
-            assert_eq!(probe(Path::new(&repo)).unwrap().head, None, "probed the unborn repo");
+            assert_eq!(
+                probe(Path::new(&repo)).unwrap().head,
+                None,
+                "probed the unborn repo"
+            );
             return;
         }
         let here = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         sh_git(here.path(), &["init", "-q"]);
         sh_git(elsewhere.path(), &["init", "-q"]);
-        sh_git(elsewhere.path(), &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh_git(
+            elsewhere.path(),
+            &["commit", "-q", "--allow-empty", "-m", "base"],
+        );
 
         let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "item_repo::tests::an_inherited_git_dir_does_not_redirect_a_probe"])
+            .args([
+                "--exact",
+                "item_repo::tests::an_inherited_git_dir_does_not_redirect_a_probe",
+            ])
             .env(REPO, here.path())
             .env("GIT_DIR", elsewhere.path().join(".git"))
             .env("GIT_WORK_TREE", elsewhere.path())
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}");
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 
     #[test]
@@ -501,15 +595,26 @@ mod tests {
         assert_eq!(edited.dirty, 1);
         assert!(edited.newest_dirty_mtime.is_some());
         assert_eq!(edited.head, clean.head);
-        assert_ne!(edited.progress_key(), clean.progress_key(), "an edit moves the key");
+        assert_ne!(
+            edited.progress_key(),
+            clean.progress_key(),
+            "an edit moves the key"
+        );
 
         fs::write(repo.join("a.txt"), "two\n").unwrap();
-        assert_eq!(probe(repo).unwrap().progress_key(), edited.progress_key(), "same bytes");
+        assert_eq!(
+            probe(repo).unwrap().progress_key(),
+            edited.progress_key(),
+            "same bytes"
+        );
 
         fs::write(repo.join("a.txt"), "three\n").unwrap();
         let reedited = probe(repo).unwrap();
         assert_eq!(reedited.dirty, 1);
-        assert_ne!(reedited.fingerprint, edited.fingerprint, "same path, new content");
+        assert_ne!(
+            reedited.fingerprint, edited.fingerprint,
+            "same path, new content"
+        );
 
         fs::write(repo.join("new.txt"), "n\n").unwrap();
         assert_eq!(probe(repo).unwrap().dirty, 2, "untracked files count");
@@ -560,11 +665,19 @@ mod tests {
         assert!(!dirty_newer_than(&state(1, None), t(1)));
         // Dirt OLDER than the baton is a prior handoff's state — no flag.
         assert!(!dirty_newer_than(&state(1, Some(t(1))), t(2)));
-        assert!(!dirty_newer_than(&state(1, Some(t(1))), t(1)), "equal is not newer");
+        assert!(
+            !dirty_newer_than(&state(1, Some(t(1))), t(1)),
+            "equal is not newer"
+        );
         // Dirt NEWER than the baton write is the cut-off-session signature.
         assert!(dirty_newer_than(&state(1, Some(t(3))), t(2)));
         // An unborn HEAD still flags on dirty+newer (head is not the signal).
-        let unborn = RepoState { head: None, dirty: 2, newest_dirty_mtime: Some(t(5)), fingerprint: 0 };
+        let unborn = RepoState {
+            head: None,
+            dirty: 2,
+            newest_dirty_mtime: Some(t(5)),
+            fingerprint: 0,
+        };
         assert!(dirty_newer_than(&unborn, t(4)));
     }
 
@@ -580,12 +693,26 @@ mod tests {
             fingerprint: 0,
         };
         let repo = Path::new("/r");
-        assert_eq!(boot_signal("x", repo, &state(0, 9), Handoff::Fresh), None, "clean");
+        assert_eq!(
+            boot_signal("x", repo, &state(0, 9), Handoff::Fresh),
+            None,
+            "clean"
+        );
         let fresh = boot_signal("064", repo, &state(2, 1), Handoff::Fresh).unwrap();
-        assert!(fresh.contains("/r has 2 uncommitted path(s)") && fresh.contains("fresh"), "{fresh}");
-        assert_eq!(boot_signal("x", repo, &state(2, 1), Handoff::At(t(5))), None, "older dirt");
+        assert!(
+            fresh.contains("/r has 2 uncommitted path(s)") && fresh.contains("fresh"),
+            "{fresh}"
+        );
+        assert_eq!(
+            boot_signal("x", repo, &state(2, 1), Handoff::At(t(5))),
+            None,
+            "older dirt"
+        );
         let carried = boot_signal("064", repo, &state(1, 8), Handoff::At(t(5))).unwrap();
-        assert!(carried.ends_with("newest ~3s newer than the baton handoff"), "{carried}");
+        assert!(
+            carried.ends_with("newest ~3s newer than the baton handoff"),
+            "{carried}"
+        );
     }
 
     /// A tracked FIFO in the dirty tree must never be opened: open(2) on a FIFO
@@ -627,7 +754,10 @@ mod tests {
         // fifo's mtime moves the mtime and nothing else.
         touch(&fifo);
         let again = probe(repo).expect("a second probe is not an error");
-        assert_eq!(again.fingerprint, state.fingerprint, "a fifo contributes no hash");
+        assert_eq!(
+            again.fingerprint, state.fingerprint,
+            "a fifo contributes no hash"
+        );
     }
 
     /// The unit behind the probe test: `hash_content` contributes nothing for a
@@ -646,7 +776,12 @@ mod tests {
             let meta = fs::symlink_metadata(path).unwrap();
             let mut hasher = DefaultHasher::new();
             hash_content(path, &meta, &mut hasher);
-            assert_eq!(hasher.finish(), empty, "{} contributes no hash", path.display());
+            assert_eq!(
+                hasher.finish(),
+                empty,
+                "{} contributes no hash",
+                path.display()
+            );
         }
     }
 
@@ -673,5 +808,4 @@ mod tests {
             .success();
         assert!(ok, "touch {}", path.display());
     }
-
 }

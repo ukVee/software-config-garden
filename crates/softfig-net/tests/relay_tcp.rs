@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::{Signer, SigningKey};
 use softfig_net::proto::frame;
 use softfig_net::{
-    relay, relay_accept, relay_connect, static_attestation_message, Frame, LocalDevice, Ring,
-    RingEntry,
+    Frame, LocalDevice, Ring, RingEntry, relay, relay_accept, relay_connect,
+    static_attestation_message,
 };
 
 /// A device's transport material + the ring row a peer would store for it.
@@ -125,9 +125,11 @@ fn relay_forwards_end_to_end_ik_session_between_two_clients() {
 
     // --- Alice connects through the relay (inner IK initiator). ---
     let conn = softfig_net::testing::connect_within(&addr, "the relay (alice)");
-    let mut alice_sess =
-        relay_connect(conn, &relay_static, &alice.local, &bob_id, &bob_static).expect("alice session");
-    alice_sess.send_frame(&Frame::ping(0xABCD)).expect("alice ping");
+    let mut alice_sess = relay_connect(conn, &relay_static, &alice.local, &bob_id, &bob_static)
+        .expect("alice session");
+    alice_sess
+        .send_frame(&Frame::ping(0xABCD))
+        .expect("alice ping");
     let reply = alice_sess.recv_frame().expect("alice recv pong");
     assert!(
         matches!(reply.kind, Some(frame::Kind::Pong(p)) if p.nonce == 0xABCD),
@@ -193,7 +195,8 @@ fn relay_recovers_after_a_target_timeout_without_a_restart() {
             Some(frame::Kind::Ping(p)) => p.nonce,
             other => panic!("fresh bob expected ping, got {other:?}"),
         };
-        sess.send_frame(&Frame::pong(nonce)).expect("fresh bob send pong");
+        sess.send_frame(&Frame::pong(nonce))
+            .expect("fresh bob send pong");
     });
     // The corpse is already pruned (asserted above), so a `true` here can only be
     // the fresh registration completing — a clean barrier before alice connects.
@@ -203,7 +206,9 @@ fn relay_recovers_after_a_target_timeout_without_a_restart() {
     let conn = softfig_net::testing::connect_within(&addr, "the relay (alice)");
     let mut alice_sess = relay_connect(conn, &relay_static, &alice.local, &bob_id, &bob_static)
         .expect("alice session after bob re-registered");
-    alice_sess.send_frame(&Frame::ping(0x1234)).expect("alice ping");
+    alice_sess
+        .send_frame(&Frame::ping(0x1234))
+        .expect("alice ping");
     let reply = alice_sess.recv_frame().expect("alice recv pong");
     assert!(
         matches!(reply.kind, Some(frame::Kind::Pong(p)) if p.nonce == 0x1234),

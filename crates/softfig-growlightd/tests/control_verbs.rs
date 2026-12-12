@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use softfig_growlightd::{Daemon, GrowlightdConfig, ItemResumer, ResumeOutcome};
 use softfig_ipc::connect;
 use softfig_ipc::growlightd::{
-    op, FleetStatusReply, InjectReply, PausedReply, ResumeItemReply, StopLevel, StopReply,
+    FleetStatusReply, InjectReply, PausedReply, ResumeItemReply, StopLevel, StopReply, op,
 };
 use softfig_ipc::{ErrorKind, Request};
 
@@ -51,7 +51,10 @@ struct ScriptedResumer {
 impl ScriptedResumer {
     fn with(outcomes: Vec<(&str, ResumeOutcome)>) -> Arc<Self> {
         Arc::new(Self {
-            outcomes: outcomes.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            outcomes: outcomes
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
             calls: Mutex::new(Vec::new()),
         })
     }
@@ -80,20 +83,14 @@ fn call_ok<T: serde::de::DeserializeOwned>(
     args: serde_json::Value,
 ) -> T {
     let mut stream = connect(socket).expect("client connects");
-    let resp =
-        softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
+    let resp = softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
     let value = resp.into_result().expect("verb ok");
     serde_json::from_value(value).expect("reply decodes")
 }
 
-fn call_err(
-    socket: &std::path::Path,
-    op: &str,
-    args: serde_json::Value,
-) -> softfig_ipc::ErrorKind {
+fn call_err(socket: &std::path::Path, op: &str, args: serde_json::Value) -> softfig_ipc::ErrorKind {
     let mut stream = connect(socket).expect("client connects");
-    let resp =
-        softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
+    let resp = softfig_ipc::call(&mut stream, &Request::new(op, args)).expect("verb round-trip");
     match resp.into_result() {
         Err((kind, _)) => kind,
         Ok(_) => panic!("expected an error reply"),
@@ -135,15 +132,28 @@ fn stop_after_slice_records_a_boundary_intent_read_once_by_the_drive_loop() {
     let socket = dir.path().join("growlightd.sock");
     let handle = boot(socket.clone(), dir.path().join("garden"));
 
-    let reply: StopReply =
-        call_ok(&socket, op::STOP_AFTER_SLICE, serde_json::json!({ "agent": "loop-1" }));
+    let reply: StopReply = call_ok(
+        &socket,
+        op::STOP_AFTER_SLICE,
+        serde_json::json!({ "agent": "loop-1" }),
+    );
     assert_eq!(reply.agent, "loop-1");
     assert_eq!(reply.level, StopLevel::AfterSlice);
-    assert!(!reply.immediate, "a graceful stop is a boundary intent, not immediate");
+    assert!(
+        !reply.immediate,
+        "a graceful stop is a boundary intent, not immediate"
+    );
 
     // The drive loop reads the intent at the next handoff — exactly once.
-    assert_eq!(handle.daemon.take_pending_stop("loop-1"), Some(StopLevel::AfterSlice));
-    assert_eq!(handle.daemon.take_pending_stop("loop-1"), None, "honoured once");
+    assert_eq!(
+        handle.daemon.take_pending_stop("loop-1"),
+        Some(StopLevel::AfterSlice)
+    );
+    assert_eq!(
+        handle.daemon.take_pending_stop("loop-1"),
+        None,
+        "honoured once"
+    );
 
     handle.shutdown();
     handle.join().unwrap();
@@ -190,11 +200,17 @@ fn inject_message_is_boundary_async_delivered_only_on_the_next_baton() {
     let socket = dir.path().join("growlightd.sock");
     let handle = boot(socket.clone(), dir.path().join("garden"));
 
-    let r: InjectReply =
-        call_ok(&socket, op::INJECT_MESSAGE, serde_json::json!({ "agent": "loop-1", "message": "rebase first" }));
+    let r: InjectReply = call_ok(
+        &socket,
+        op::INJECT_MESSAGE,
+        serde_json::json!({ "agent": "loop-1", "message": "rebase first" }),
+    );
     assert_eq!(r.queued, 1, "lane depth after the first append");
-    let r: InjectReply =
-        call_ok(&socket, op::INJECT_MESSAGE, serde_json::json!({ "agent": "loop-1", "message": "then run tests" }));
+    let r: InjectReply = call_ok(
+        &socket,
+        op::INJECT_MESSAGE,
+        serde_json::json!({ "agent": "loop-1", "message": "then run tests" }),
+    );
     assert_eq!(r.queued, 2, "lane depth grows");
 
     // Boundary-async: the messages are invisible mid-iteration — the only way to
@@ -219,18 +235,37 @@ fn control_verbs_reject_an_empty_target_and_an_empty_message() {
     let handle = boot(socket.clone(), dir.path().join("garden"));
 
     use softfig_ipc::ErrorKind::BadArgs;
-    assert_eq!(call_err(&socket, op::STOP_AFTER_SLICE, serde_json::json!({ "agent": "" })), BadArgs);
     assert_eq!(
-        call_err(&socket, op::FORCE_STOP, serde_json::json!({ "agent": "", "level": "after_slice" })),
+        call_err(
+            &socket,
+            op::STOP_AFTER_SLICE,
+            serde_json::json!({ "agent": "" })
+        ),
+        BadArgs
+    );
+    assert_eq!(
+        call_err(
+            &socket,
+            op::FORCE_STOP,
+            serde_json::json!({ "agent": "", "level": "after_slice" })
+        ),
         BadArgs,
     );
     assert_eq!(
-        call_err(&socket, op::INJECT_MESSAGE, serde_json::json!({ "agent": "a1", "message": "" })),
+        call_err(
+            &socket,
+            op::INJECT_MESSAGE,
+            serde_json::json!({ "agent": "a1", "message": "" })
+        ),
         BadArgs,
     );
     // A malformed level is a decode error → BadArgs, not a crash.
     assert_eq!(
-        call_err(&socket, op::FORCE_STOP, serde_json::json!({ "agent": "a1", "level": "nope" })),
+        call_err(
+            &socket,
+            op::FORCE_STOP,
+            serde_json::json!({ "agent": "a1", "level": "nope" })
+        ),
         BadArgs,
     );
 
@@ -247,7 +282,9 @@ fn resume_item_unblocks_a_blocked_item_and_routes_the_queue_arg() {
     let socket = dir.path().join("growlightd.sock");
     let resumer = ScriptedResumer::with(vec![(
         "019",
-        ResumeOutcome::Resumed { queue: "default".into() },
+        ResumeOutcome::Resumed {
+            queue: "default".into(),
+        },
     )]);
     let handle = boot_with_resumer(
         socket.clone(),
@@ -283,7 +320,9 @@ fn resume_item_is_idempotent_on_an_already_queued_item() {
     let socket = dir.path().join("growlightd.sock");
     let resumer = ScriptedResumer::with(vec![(
         "t1",
-        ResumeOutcome::AlreadyQueued { queue: "default".into() },
+        ResumeOutcome::AlreadyQueued {
+            queue: "default".into(),
+        },
     )]);
     let handle = boot_with_resumer(
         socket.clone(),
@@ -292,9 +331,15 @@ fn resume_item_is_idempotent_on_an_already_queued_item() {
     );
 
     // Already queued → a no-op success (resumed: false), not an error.
-    let reply: ResumeItemReply =
-        call_ok(&socket, op::RESUME_ITEM, serde_json::json!({ "item": "t1" }));
-    assert!(!reply.resumed, "an already-queued item is an idempotent no-op");
+    let reply: ResumeItemReply = call_ok(
+        &socket,
+        op::RESUME_ITEM,
+        serde_json::json!({ "item": "t1" }),
+    );
+    assert!(
+        !reply.resumed,
+        "an already-queued item is an idempotent no-op"
+    );
     assert_eq!(reply.status, "queued");
 
     handle.shutdown();
@@ -307,7 +352,10 @@ fn resume_item_guards_a_non_blocked_item_and_an_empty_item() {
     let socket = dir.path().join("growlightd.sock");
     let resumer = ScriptedResumer::with(vec![(
         "t1",
-        ResumeOutcome::NotBlocked { queue: "default".into(), status: "active".into() },
+        ResumeOutcome::NotBlocked {
+            queue: "default".into(),
+            status: "active".into(),
+        },
     )]);
     let handle = boot_with_resumer(
         socket.clone(),
@@ -318,12 +366,20 @@ fn resume_item_guards_a_non_blocked_item_and_an_empty_item() {
     // The guard: only a blocked item un-blocks — a non-blocked one is a clear
     // refusal (un-blocking a done/active item would corrupt it).
     assert_eq!(
-        call_err(&socket, op::RESUME_ITEM, serde_json::json!({ "item": "t1" })),
+        call_err(
+            &socket,
+            op::RESUME_ITEM,
+            serde_json::json!({ "item": "t1" })
+        ),
         ErrorKind::BadArgs,
     );
     // An unknown item (the scripted default) is NotFound.
     assert_eq!(
-        call_err(&socket, op::RESUME_ITEM, serde_json::json!({ "item": "ghost" })),
+        call_err(
+            &socket,
+            op::RESUME_ITEM,
+            serde_json::json!({ "item": "ghost" })
+        ),
         ErrorKind::NotFound,
     );
     // An empty item is rejected server-side before the hook is consulted.
@@ -345,7 +401,11 @@ fn resume_item_with_no_hook_installed_is_unreachable() {
     let handle = boot(socket.clone(), dir.path().join("garden"));
 
     assert_eq!(
-        call_err(&socket, op::RESUME_ITEM, serde_json::json!({ "item": "019" })),
+        call_err(
+            &socket,
+            op::RESUME_ITEM,
+            serde_json::json!({ "item": "019" })
+        ),
         ErrorKind::Io,
     );
 

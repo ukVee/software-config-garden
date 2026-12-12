@@ -9,11 +9,10 @@ use std::time::Duration;
 
 use serde_json::json;
 use softfig_ipc::{
-    self,
+    self, ErrorKind, Request, Response,
     verbs::{
-        op, CommitArgs, RelockMintArgs, RelockMintReply, RelockRedeemArgs, StatusReply, UnlockArgs,
+        CommitArgs, RelockMintArgs, RelockMintReply, RelockRedeemArgs, StatusReply, UnlockArgs, op,
     },
-    ErrorKind, Request, Response,
 };
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
@@ -71,7 +70,10 @@ fn unlock(socket: &Path) {
     let _ = unwrap_ok(rpc(
         socket,
         op::UNLOCK,
-        serde_json::to_value(UnlockArgs { passphrase: PASS.into() }).unwrap(),
+        serde_json::to_value(UnlockArgs {
+            passphrase: PASS.into(),
+        })
+        .unwrap(),
     ));
 }
 
@@ -113,7 +115,10 @@ fn relock_cycle_round_trip() {
     // Restart: stop #1 (blob must survive), start #2 — it comes back Locked.
     h1.shutdown();
     h1.join().expect("clean exit");
-    assert!(Path::new(&mint.blob_path).exists(), "live blob survives shutdown");
+    assert!(
+        Path::new(&mint.blob_path).exists(),
+        "live blob survives shutdown"
+    );
 
     let h2 = boot(garden, &socket, true);
     let s = status(&socket);
@@ -134,14 +139,21 @@ fn relock_cycle_round_trip() {
     assert_eq!(s.state, "unlocked");
     assert!(s.tip.is_some());
     assert!(!s.relock_pending, "blob consumed on redeem");
-    assert!(!Path::new(&mint.blob_path).exists(), "blob deleted (single-use)");
+    assert!(
+        !Path::new(&mint.blob_path).exists(),
+        "blob deleted (single-use)"
+    );
 
     let commit = CommitArgs {
         intent: "memory_edit".into(),
         payload: json!({"summary": "post-relock", "files": ["a.md"]}),
     };
     fs::write(garden.join("a.md"), "hi\n").unwrap();
-    let _ = unwrap_ok(rpc(&socket, op::COMMIT, serde_json::to_value(commit).unwrap()));
+    let _ = unwrap_ok(rpc(
+        &socket,
+        op::COMMIT,
+        serde_json::to_value(commit).unwrap(),
+    ));
 
     h2.shutdown();
     h2.join().unwrap();
@@ -165,8 +177,14 @@ fn relock_arm_round_trip() {
     )))
     .unwrap();
     assert!(mint.persisted);
-    assert!(mint.token.is_none(), "persist mode keeps the token off the wire");
-    let token_path = mint.token_path.clone().expect("persist returns the token path");
+    assert!(
+        mint.token.is_none(),
+        "persist mode keeps the token off the wire"
+    );
+    let token_path = mint
+        .token_path
+        .clone()
+        .expect("persist returns the token path");
     assert!(Path::new(&token_path).exists());
 
     h1.shutdown();
@@ -180,8 +198,14 @@ fn relock_arm_round_trip() {
         serde_json::to_value(RelockRedeemArgs { token: None }).unwrap(),
     ));
     assert_eq!(data["state"], "unlocked");
-    assert!(!Path::new(&token_path).exists(), "persisted token deleted on redeem");
-    assert!(!Path::new(&mint.blob_path).exists(), "blob deleted on redeem");
+    assert!(
+        !Path::new(&token_path).exists(),
+        "persisted token deleted on redeem"
+    );
+    assert!(
+        !Path::new(&mint.blob_path).exists(),
+        "blob deleted on redeem"
+    );
 
     h2.shutdown();
     h2.join().unwrap();
@@ -259,8 +283,15 @@ fn relock_redeem_wrong_token_keeps_blob() {
         serde_json::to_value(RelockRedeemArgs { token: Some(bogus) }).unwrap(),
     );
     assert_eq!(err_kind(resp), ErrorKind::AuthFailed);
-    assert_eq!(status(&socket).state, "locked", "still locked after a bad token");
-    assert!(Path::new(&mint.blob_path).exists(), "blob survives a failed redeem");
+    assert_eq!(
+        status(&socket).state,
+        "locked",
+        "still locked after a bad token"
+    );
+    assert!(
+        Path::new(&mint.blob_path).exists(),
+        "blob survives a failed redeem"
+    );
 
     // The correct token still works.
     let data = unwrap_ok(rpc(

@@ -15,12 +15,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fuser::{
-    FileAttr, FileType, Filesystem, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow,
+    FileAttr, FileType, Filesystem, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty,
+    ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow,
 };
-use softfig_vcs::{ChainRegistry, Ignore, Repo, WalkSnapshot, IGNORE_FILE, TIP_REF};
 use softfig_store::{Db, Hash, ObjectStore, StorePaths};
 use softfig_vault::VaultSession;
+use softfig_vcs::{ChainRegistry, IGNORE_FILE, Ignore, Repo, TIP_REF, WalkSnapshot};
 
 use crate::inodes::{InodeMap, ROOT_INODE};
 use crate::overlay::{Overlay, OverlayEntry};
@@ -185,7 +185,12 @@ impl SharedState {
         inner.restamp(&old);
         // Re-intern every path so freshly-introduced tip entries have
         // inodes ready for kernel lookups.
-        for p in inner.view.paths().map(|p| p.to_path_buf()).collect::<Vec<_>>() {
+        for p in inner
+            .view
+            .paths()
+            .map(|p| p.to_path_buf())
+            .collect::<Vec<_>>()
+        {
             inner.inodes.intern(&p);
         }
         if let (Some(ref_name), Some(cutoff)) = (advanced, cutoff) {
@@ -594,7 +599,12 @@ impl SharedState {
     /// directories' worth of files this way. `setattr`'s pre-existing
     /// mount-root `EBUSY` guard covered only the shared-graft-point instance of
     /// this same hazard; this is the general case.
-    pub(crate) fn stage_mode(&self, rel: &Path, mode: u32, bytes: impl FnOnce() -> Vec<u8>) -> bool {
+    pub(crate) fn stage_mode(
+        &self,
+        rel: &Path,
+        mode: u32,
+        bytes: impl FnOnce() -> Vec<u8>,
+    ) -> bool {
         {
             let inner = self.inner.lock().unwrap();
             if entry_kind_of(&inner, rel) == Some(EntryKind::Dir) {
@@ -867,7 +877,11 @@ fn collect_files(
                     );
                     continue;
                 }
-                out.push((path.to_path_buf(), *mode, ContentSource::Overlay(content.clone())));
+                out.push((
+                    path.to_path_buf(),
+                    *mode,
+                    ContentSource::Overlay(content.clone()),
+                ));
             }
             OverlayEntry::Dir { .. } => collect_files(inner, ignore, mount_roots, path, out),
         }
@@ -886,7 +900,11 @@ fn collect_files(
         }
         match entry.kind {
             EntryKind::Blob => {
-                out.push((path.to_path_buf(), entry.mode, ContentSource::Blob(entry.target)));
+                out.push((
+                    path.to_path_buf(),
+                    entry.mode,
+                    ContentSource::Blob(entry.target),
+                ));
             }
             EntryKind::Dir => collect_files(inner, ignore, mount_roots, path, out),
         }
@@ -1448,8 +1466,7 @@ impl Filesystem for FuseFs {
         // insert a File overlay entry — content the unkeyed chain's commit
         // would have to seal — so they get the same refusal as `write`. A
         // timestamp-only setattr stages nothing and passes through.
-        if (mode.is_some() || size.is_some())
-            && self.refuses_unkeyed_shared_write(&path, "setattr")
+        if (mode.is_some() || size.is_some()) && self.refuses_unkeyed_shared_write(&path, "setattr")
         {
             return reply.error(libc::EROFS);
         }
@@ -1477,9 +1494,9 @@ impl Filesystem for FuseFs {
             // mode is not versioned, so the chmod is accepted and ignored
             // rather than refused — `cp -r` chmods every directory it creates,
             // and erroring there would fail an otherwise valid copy.
-            let staged = self
-                .state
-                .stage_mode(&path, new_mode, || self.read_bytes(&path).unwrap_or_default());
+            let staged = self.state.stage_mode(&path, new_mode, || {
+                self.read_bytes(&path).unwrap_or_default()
+            });
             if staged {
                 let rel = path_to_repo_rel(&path);
                 self.state.sink.modified(&rel);

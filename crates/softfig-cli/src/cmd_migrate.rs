@@ -22,17 +22,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use softfig_ipc::{
-    runtime_socket_path,
+    ClientError, runtime_socket_path,
     verbs::{
-        op, MigrateConfigArgs, MigrateConfigReply, MigrateFinalizeArgs, MigrateFinalizeReply,
-        MigrateReindexArgs, MigrateReindexReply, MigrateSplitArgs, MigrateSplitReply,
+        MigrateConfigArgs, MigrateConfigReply, MigrateFinalizeArgs, MigrateFinalizeReply,
+        MigrateReindexArgs, MigrateReindexReply, MigrateSplitArgs, MigrateSplitReply, op,
     },
-    ClientError,
 };
-use softfig_vault::{discover_garden, Vault};
+use softfig_vault::{Vault, discover_garden};
 use softfig_vcs::Repo;
 
 use crate::cmd_daemon::try_daemon_call;
@@ -312,10 +311,17 @@ fn reindex(args: ReindexArgs) -> Result<()> {
             if reply.regions.is_empty() {
                 println!("every index table matches its folder.");
             } else if let Some(hash) = reply.hash.as_deref() {
-                println!("reindexed {} region(s) [{}]", reply.regions.len(), short_hash(hash));
+                println!(
+                    "reindexed {} region(s) [{}]",
+                    reply.regions.len(),
+                    short_hash(hash)
+                );
             } else {
                 println!();
-                println!("{} region(s) drifted — re-run with --apply to commit.", reply.regions.len());
+                println!(
+                    "{} region(s) drifted — re-run with --apply to commit.",
+                    reply.regions.len()
+                );
             }
             Ok(())
         }
@@ -404,7 +410,10 @@ fn print_status(args: StatusArgs) -> Result<()> {
             }
             None => println!("phase             unmigrated (keeper.toml has no state_root)"),
         }
-    } else if is_fuse_mountpoint(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(), &garden) {
+    } else if is_fuse_mountpoint(
+        &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
+        &garden,
+    ) {
         // A running daemon's FUSE view hides the on-disk `.softfig/keeper.toml`
         // pointer, so "no keeper.toml" here would be false (report 079).
         println!("phase             mounted (the daemon serves this garden over FUSE)");
@@ -429,7 +438,8 @@ fn is_fuse_mountpoint(mountinfo: &str, path: &Path) -> bool {
             return false;
         };
         let fstype = post.split(' ').next().unwrap_or("");
-        fstype.starts_with("fuse") && pre.split(' ').nth(4).map(unescape_mountinfo).as_deref() == Some(&*path)
+        fstype.starts_with("fuse")
+            && pre.split(' ').nth(4).map(unescape_mountinfo).as_deref() == Some(&*path)
     })
 }
 

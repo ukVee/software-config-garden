@@ -80,7 +80,10 @@ pub fn build_caps_line(caps: &BuildCapsSummary) -> String {
     let jobs = caps
         .cargo_build_jobs
         .map_or_else(|| "unset".to_string(), |j| j.to_string());
-    let mem = caps.memory_high.clone().unwrap_or_else(|| "unset".to_string());
+    let mem = caps
+        .memory_high
+        .clone()
+        .unwrap_or_else(|| "unset".to_string());
     let cpu = caps
         .cpu_weight
         .map_or_else(|| "unset".to_string(), |c| c.to_string());

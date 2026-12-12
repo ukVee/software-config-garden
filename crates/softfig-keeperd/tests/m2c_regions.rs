@@ -14,19 +14,17 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use serde_json::json;
-use softfig_vcs::{BlobEncryptor, Repo};
 use softfig_fuse::SealedQuery;
 use softfig_ipc::{
-    self,
+    self, Request, Response,
     verbs::{
-        op, CommitArgs, LogReply, UnlockArgs, VaultRevealArgs, VaultRevealReply,
-        VaultSealArgs,
+        CommitArgs, LogReply, UnlockArgs, VaultRevealArgs, VaultRevealReply, VaultSealArgs, op,
     },
-    Request, Response,
 };
 use softfig_keeperd::layer_b::{LayerBHook, SealedPaths};
 use softfig_keeperd::{Daemon, KeeperConfig};
 use softfig_vault::Vault;
+use softfig_vcs::{BlobEncryptor, Repo};
 
 mod common;
 use common::{fast_params, wait_for_socket};
@@ -170,7 +168,9 @@ fn region_write_round_trip_blob_and_redact_view() {
     );
     let b64 = regex.unwrap();
     let raw = B64.decode(b64).expect("base64 decodes");
-    let pt = session.decrypt_layer_b_region("notes/secret.md", "foo", &raw).unwrap();
+    let pt = session
+        .decrypt_layer_b_region("notes/secret.md", "foo", &raw)
+        .unwrap();
     assert_eq!(pt, b"SECRET");
 
     // And the read-view (LayerBHook::redact_regions on the decrypted
@@ -244,8 +244,7 @@ fn placeholder_preservation_two_regions() {
     let read_committed_bytes = || -> Vec<u8> {
         let tip = db.try_get_ref(softfig_vcs::TIP_REF).unwrap().unwrap();
         let row = db.get_commit(&tip).unwrap();
-        let h =
-            resolve_path(&db, &row.root_tree, &["notes", "multi.md"]).expect("path present");
+        let h = resolve_path(&db, &row.root_tree, &["notes", "multi.md"]).expect("path present");
         let cipher = objects.get(&h).unwrap();
         session.decrypt_blob(&cipher).unwrap()
     };
@@ -336,13 +335,13 @@ fn classifier_promotes_to_vault_seal_on_new_id() {
     acc.push(DirtyEvent::Modified("notes/x.md".into()));
     acc.flush();
 
-    let log: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
-    assert_eq!(log.commits[0].intent, "vault_seal", "log = {:?}", log.commits);
+    let log: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
+    assert_eq!(
+        log.commits[0].intent, "vault_seal",
+        "log = {:?}",
+        log.commits
+    );
 
     // Now edit the SAME id's plaintext — the next commit should stay
     // `manual_edit` (existing-region edits are normal content churn,
@@ -355,12 +354,8 @@ fn classifier_promotes_to_vault_seal_on_new_id() {
     acc.push(DirtyEvent::Modified("notes/x.md".into()));
     acc.flush();
 
-    let log: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let log: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(
         log.commits[0].intent, "manual_edit",
         "second commit should NOT re-fire vault_seal; log = {:?}",
@@ -439,12 +434,8 @@ fn region_reveal_writes_temp_file() {
     assert!(fname.starts_with("softfig-reveal-foo-"), "name = {fname}");
 
     // The audit commit carries `id`.
-    let log: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let log: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(log.commits[0].intent, "vault_reveal");
 
     handle.shutdown();
@@ -486,8 +477,7 @@ fn malformed_tag_fails_closed_on_write() {
     match resp {
         Response::Err { error, .. } => {
             assert!(
-                error.contains("malformed vault tag")
-                    || error.contains("missing closing"),
+                error.contains("malformed vault tag") || error.contains("missing closing"),
                 "expected fail-closed; got {error:?}"
             );
         }
@@ -607,8 +597,8 @@ fn region_round_trip_toml_literal_multiline() {
     let db = softfig_store::Db::open(&store_paths).unwrap();
     let tip = db.try_get_ref(softfig_vcs::TIP_REF).unwrap().unwrap();
     let row = db.get_commit(&tip).unwrap();
-    let blob_hash = resolve_path(&db, &row.root_tree, &["config.toml"])
-        .expect("config.toml present");
+    let blob_hash =
+        resolve_path(&db, &row.root_tree, &["config.toml"]).expect("config.toml present");
     let objects = softfig_store::ObjectStore::new(store_paths.clone());
     let cipher = objects.get(&blob_hash).unwrap();
     let session = Vault::at(garden).unlock(PASS.as_bytes()).unwrap();
@@ -653,6 +643,8 @@ fn hook_routes_inline_regions_without_seal() {
     assert!(v.contains("<vault id=\"k\">[encrypted]</vault>"));
 
     // Unrelated path with no tags → straight Layer A passthrough.
-    let pass = hook.encrypt("notes/y.md", b"just text", &session_arc).unwrap();
+    let pass = hook
+        .encrypt("notes/y.md", b"just text", &session_arc)
+        .unwrap();
     assert_eq!(session_arc.decrypt_blob(&pass).unwrap(), b"just text");
 }

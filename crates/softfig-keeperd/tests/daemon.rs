@@ -8,17 +8,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
-use softfig_vcs::Repo;
 use softfig_ipc::{
-    self,
+    self, ErrorKind, Request, Response,
     verbs::{
-        op, CommitArgs, CommitReply, FsckReply, LogReply,
-        ReplaceFileArgs, ReplaceFileReply, StatusReply, UnlockArgs,
+        CommitArgs, CommitReply, FsckReply, LogReply, ReplaceFileArgs, ReplaceFileReply,
+        StatusReply, UnlockArgs, op,
     },
-    ErrorKind, Request, Response,
 };
 use softfig_keeperd::{Daemon, KeeperConfig};
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::fast_params;
@@ -83,12 +82,8 @@ fn full_lifecycle() {
     assert!(socket.exists(), "socket never appeared");
 
     // status before unlock
-    let s: StatusReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::STATUS,
-        json!({}),
-    )))
-    .unwrap();
+    let s: StatusReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::STATUS, json!({})))).unwrap();
     assert_eq!(s.state, "locked");
     assert!(s.tip.is_none(), "tip visible while locked? {:?}", s.tip);
 
@@ -116,42 +111,32 @@ fn full_lifecycle() {
     let _ = unwrap_ok(r);
 
     // status after unlock now sees the tip
-    let s: StatusReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::STATUS,
-        json!({}),
-    )))
-    .unwrap();
+    let s: StatusReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::STATUS, json!({})))).unwrap();
     assert_eq!(s.state, "unlocked");
     assert!(s.tip.is_some(), "tip should be set after init");
 
     // edit the working tree, then commit through the daemon
     write(garden, "a.md", "hello edited\n");
-    let reply: CommitReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket, op::COMMIT, args,
-    )))
-    .unwrap();
+    let reply: CommitReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::COMMIT, args))).unwrap();
     let new_tip = reply.hash;
 
     // log returns 2 commits
-    let r: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let r: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(r.commits.len(), 2);
     assert_eq!(r.commits[0].hash, new_tip);
     assert_eq!(r.commits[1].intent, "init");
 
     // fsck is happy
-    let f: FsckReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::FSCK,
-        json!({}),
-    )))
-    .unwrap();
-    assert!(f.problems.is_empty(), "fsck reported problems: {:?}", f.problems);
+    let f: FsckReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::FSCK, json!({})))).unwrap();
+    assert!(
+        f.problems.is_empty(),
+        "fsck reported problems: {:?}",
+        f.problems
+    );
     assert_eq!(f.commits_checked, 2);
 
     // replace_file writes the file and creates a memory_edit commit
@@ -169,15 +154,14 @@ fn full_lifecycle() {
     assert_eq!(reply.path, "notes/added.md");
     let written = garden.join("notes/added.md");
     assert!(written.exists());
-    assert_eq!(fs::read_to_string(&written).unwrap(), "new note from claude\n");
+    assert_eq!(
+        fs::read_to_string(&written).unwrap(),
+        "new note from claude\n"
+    );
 
     // log now has 3 commits
-    let r: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let r: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(r.commits.len(), 3);
     assert_eq!(r.commits[0].hash, reply.hash);
     assert_eq!(r.commits[0].intent, "memory_edit");
@@ -302,12 +286,8 @@ fn accumulator_classifies_synthetic_events() {
 
     // No polling — flush is synchronous, so the commit is already in
     // the log when this returns.
-    let r: LogReply = serde_json::from_value(unwrap_ok(rpc(
-        &socket,
-        op::LOG,
-        json!({"limit": 0}),
-    )))
-    .unwrap();
+    let r: LogReply =
+        serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
     assert_eq!(r.commits.len(), 2, "expected init + decision commits");
     assert_eq!(r.commits[0].intent, "decision_logged");
     assert_eq!(r.commits[0].summary, "foo");
@@ -371,12 +351,8 @@ fn watcher_classifies_new_decision_file() {
     let mut got_decision = false;
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(50));
-        let r: LogReply = serde_json::from_value(unwrap_ok(rpc(
-            &socket,
-            op::LOG,
-            json!({"limit": 0}),
-        )))
-        .unwrap();
+        let r: LogReply =
+            serde_json::from_value(unwrap_ok(rpc(&socket, op::LOG, json!({"limit": 0})))).unwrap();
         if r.commits.len() >= 2 {
             assert_eq!(r.commits[0].intent, "decision_logged");
             assert_eq!(r.commits[0].summary, "foo");
@@ -454,7 +430,10 @@ fn sigterm_triggers_graceful_shutdown() {
             panic!("daemon did not exit within ~3s of SIGTERM");
         }
     };
-    assert!(status.success(), "daemon exited non-zero on SIGTERM: {status:?}");
+    assert!(
+        status.success(),
+        "daemon exited non-zero on SIGTERM: {status:?}"
+    );
 
     // A clean exit removes the socket (accept loop + DaemonHandle::drop);
     // an abrupt signal kill would leave it behind.
@@ -532,8 +511,14 @@ fn ipc_shutdown_acks_before_process_exit() {
             panic!("daemon did not exit within ~3s of an IPC shutdown");
         }
     };
-    assert!(status.success(), "daemon exited non-zero after IPC shutdown: {status:?}");
-    assert!(!socket.exists(), "socket left behind after IPC shutdown teardown");
+    assert!(
+        status.success(),
+        "daemon exited non-zero after IPC shutdown: {status:?}"
+    );
+    assert!(
+        !socket.exists(),
+        "socket left behind after IPC shutdown teardown"
+    );
 }
 
 /// release-pipeline slice 002: the built `softfig-keeperd` carries the build stamp,

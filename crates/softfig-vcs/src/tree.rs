@@ -81,12 +81,14 @@ pub struct Blueprint {
 /// Build a blueprint from a walk snapshot using the default Layer A
 /// encryptor. Backwards-compat alias for callers that don't need
 /// Layer B routing.
-pub fn build(
-    objects: &ObjectStore,
-    session: &VaultSession,
-    root: &TreeNode,
-) -> Result<Blueprint> {
-    build_with(objects, session, root, &LayerAEncryptor, crate::repo::TIP_REF)
+pub fn build(objects: &ObjectStore, session: &VaultSession, root: &TreeNode) -> Result<Blueprint> {
+    build_with(
+        objects,
+        session,
+        root,
+        &LayerAEncryptor,
+        crate::repo::TIP_REF,
+    )
 }
 
 /// Build a blueprint from a walk snapshot. Each file is encrypted via
@@ -145,7 +147,15 @@ fn build_node(
                 });
             }
             TreeNode::Dir(_) => {
-                let sub = build_node(bp, objects, session, encryptor, ref_name, child, &child_path)?;
+                let sub = build_node(
+                    bp,
+                    objects,
+                    session,
+                    encryptor,
+                    ref_name,
+                    child,
+                    &child_path,
+                )?;
                 entries.push(TreeEntryRow {
                     name: name.clone(),
                     kind: TreeEntryKind::Tree,

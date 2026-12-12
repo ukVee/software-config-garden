@@ -26,8 +26,8 @@
 //! full observe/control/chat panels over the selectors are slice 002.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::{button, column, row, scrollable, text, text_input};
@@ -36,11 +36,11 @@ use iced::{Element, Length, Subscription, Task};
 use softfig_protocol_growlightd::{SetResourcesReply, StopLevel};
 
 use crate::command::{Command, Daemon, WireRequest};
-use crate::dispatch::{load_status, send, socket_for, ReconnectingTransport};
+use crate::dispatch::{ReconnectingTransport, load_status, send, socket_for};
 use crate::selectors::{agent_thoughts, agents_with_thoughts, fleet_status_rows, who_holds_what};
 use crate::state::App;
-use crate::update::{update as reduce, Message};
-use crate::{drive_messages, ReconnectPolicy, ThreadSleeper, UnixConnector};
+use crate::update::{Message, update as reduce};
+use crate::{ReconnectPolicy, ThreadSleeper, UnixConnector, drive_messages};
 
 /// Backpressure buffer between the subscribe worker thread and the iced runtime.
 /// The driver also bridges through an *unbounded* channel first, so this only
@@ -144,7 +144,10 @@ where
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
-    async move { rx.await.expect("growlight-gui: blocking worker dropped its result") }
+    async move {
+        rx.await
+            .expect("growlight-gui: blocking worker dropped its result")
+    }
 }
 
 /// Boot: the empty model plus a one-shot `status` fetch that seeds the roster /
@@ -155,7 +158,9 @@ fn boot() -> (GuiState, Task<GuiMessage>) {
         |result| match result {
             Ok(msg) => GuiMessage::Reduce(msg),
             Err(e) => {
-                eprintln!("growlight-gui: initial status load failed ({e}); the stream will seed the model");
+                eprintln!(
+                    "growlight-gui: initial status load failed ({e}); the stream will seed the model"
+                );
                 GuiMessage::Done
             }
         },
@@ -177,7 +182,12 @@ fn update(state: &mut GuiState, message: GuiMessage) -> Task<GuiMessage> {
             // 007) BEFORE dispatching, so a rapid second ∓ click reads the
             // just-applied value instead of the stale round-tripped model — no lost
             // increment. The reply reconciles authoritatively via apply_resources.
-            if let Command::SetResources { build_jobs, memory_high, cpu_weight } = &cmd {
+            if let Command::SetResources {
+                build_jobs,
+                memory_high,
+                cpu_weight,
+            } = &cmd
+            {
                 state
                     .app
                     .apply_optimistic_resources(*build_jobs, memory_high.clone(), *cpu_weight);
@@ -393,10 +403,7 @@ fn subscription(_state: &GuiState) -> Subscription<GuiMessage> {
 fn view(state: &GuiState) -> Element<'_, GuiMessage> {
     let header = text(crate::render::status_summary(&state.app));
     let surfaces = row![observe_column(state), control_column(state)].spacing(16);
-    column![header, surfaces]
-        .spacing(12)
-        .padding(16)
-        .into()
+    column![header, surfaces].spacing(12).padding(16).into()
 }
 
 /// The **observe** surface: the per-agent thoughts feed, the roster⋈leases join,
@@ -572,11 +579,13 @@ fn compose_box(state: &GuiState) -> Element<'_, GuiMessage> {
 /// `max_concurrent_agents` (the tweak-knobs panel — only shown once a policy has
 /// loaded, since the nudge replaces the current one).
 fn controls(state: &GuiState) -> Element<'_, GuiMessage> {
-    let mut col = column![row![
-        button(text("Pause")).on_press(GuiMessage::Control(Command::Pause)),
-        button(text("Resume")).on_press(GuiMessage::Control(Command::Resume)),
+    let mut col = column![
+        row![
+            button(text("Pause")).on_press(GuiMessage::Control(Command::Pause)),
+            button(text("Resume")).on_press(GuiMessage::Control(Command::Resume)),
+        ]
+        .spacing(8)
     ]
-    .spacing(8)]
     .spacing(8);
 
     if let Some(policy) = state.app.policy {
@@ -587,7 +596,8 @@ fn controls(state: &GuiState) -> Element<'_, GuiMessage> {
         col = col.push(
             row![
                 text(format!("max agents: {}", policy.max_concurrent_agents)),
-                button(text("-")).on_press(GuiMessage::Control(Command::SetPolicy { policy: down })),
+                button(text("-"))
+                    .on_press(GuiMessage::Control(Command::SetPolicy { policy: down })),
                 button(text("+")).on_press(GuiMessage::Control(Command::SetPolicy { policy: up })),
             ]
             .spacing(6),

@@ -85,7 +85,11 @@ impl Zone {
     /// The system's local zone: `$TZ` if set, else `/etc/localtime`.
     pub fn load() -> Result<Zone, String> {
         let tz = std::env::var("TZ").ok();
-        Self::load_with(tz.as_deref(), Path::new(ZONEINFO_DIR), Path::new(LOCALTIME_PATH))
+        Self::load_with(
+            tz.as_deref(),
+            Path::new(ZONEINFO_DIR),
+            Path::new(LOCALTIME_PATH),
+        )
     }
 
     /// [`load`](Self::load) with the environment and paths injected (tests).
@@ -133,7 +137,10 @@ impl Zone {
             name: "UTC".to_string(),
             transitions: Vec::new(),
             trans_types: Vec::new(),
-            types: vec![LocalType { offset: 0, dst: false }],
+            types: vec![LocalType {
+                offset: 0,
+                dst: false,
+            }],
             footer: None,
         }
     }
@@ -145,7 +152,10 @@ impl Zone {
             name: s.to_string(),
             transitions: Vec::new(),
             trans_types: Vec::new(),
-            types: vec![LocalType { offset: rule.std_offset, dst: false }],
+            types: vec![LocalType {
+                offset: rule.std_offset,
+                dst: false,
+            }],
             footer: Some(rule),
         })
     }
@@ -211,7 +221,13 @@ impl Zone {
         } else {
             None
         };
-        Ok(Zone { name: name.to_string(), transitions, trans_types, types, footer })
+        Ok(Zone {
+            name: name.to_string(),
+            transitions,
+            trans_types,
+            types,
+            footer,
+        })
     }
 
     /// The zone's name (`America/New_York`, the POSIX string, `UTC`, ...).
@@ -362,15 +378,21 @@ impl<'a> Reader<'a> {
     }
 
     fn u32(&mut self) -> Result<u32, String> {
-        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
+        Ok(u32::from_be_bytes(
+            self.take(4)?.try_into().expect("4 bytes"),
+        ))
     }
 
     fn i32(&mut self) -> Result<i32, String> {
-        Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
+        Ok(i32::from_be_bytes(
+            self.take(4)?.try_into().expect("4 bytes"),
+        ))
     }
 
     fn i64(&mut self) -> Result<i64, String> {
-        Ok(i64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
+        Ok(i64::from_be_bytes(
+            self.take(8)?.try_into().expect("8 bytes"),
+        ))
     }
 }
 
@@ -479,7 +501,10 @@ impl RuleDate {
 impl PosixTz {
     fn parse(s: &str) -> Result<PosixTz, String> {
         let bad = |why: &str| format!("POSIX TZ {s:?}: {why}");
-        let mut p = Cursor { s: s.as_bytes(), at: 0 };
+        let mut p = Cursor {
+            s: s.as_bytes(),
+            at: 0,
+        };
         p.name().map_err(|e| bad(&e))?;
         let std_offset = -p.hms(24).map_err(|e| bad(&e))?;
         let dst = if p.done() {
@@ -499,15 +524,25 @@ impl PosixTz {
                 (start, p.rule().map_err(|e| bad(&e))?)
             } else {
                 // No rule: the US rule, as glibc assumes.
-                let us = |m, w| Rule { date: RuleDate::Mwd(m, w, 0), time: 7200 };
+                let us = |m, w| Rule {
+                    date: RuleDate::Mwd(m, w, 0),
+                    time: 7200,
+                };
                 (us(3, 2), us(11, 1))
             };
-            Some(Dst { offset: offset as i32, start, end })
+            Some(Dst {
+                offset: offset as i32,
+                start,
+                end,
+            })
         };
         if !p.done() {
             return Err(bad("trailing characters"));
         }
-        Ok(PosixTz { std_offset: std_offset as i32, dst })
+        Ok(PosixTz {
+            std_offset: std_offset as i32,
+            dst,
+        })
     }
 
     /// Both of `year`'s transitions as `(instant, offset after)`, sorted.
@@ -679,7 +714,17 @@ mod tests {
         out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]); // one UTC type + one NUL char
         let chars = b"LMT\0";
         let n = |v: usize| v as u32;
-        header(&mut out, [0, 0, 0, n(transitions.len()), n(types.len()), n(chars.len())]);
+        header(
+            &mut out,
+            [
+                0,
+                0,
+                0,
+                n(transitions.len()),
+                n(types.len()),
+                n(chars.len()),
+            ],
+        );
         for &(t, _) in transitions {
             out.extend_from_slice(&t.to_be_bytes());
         }
@@ -724,17 +769,30 @@ mod tests {
     fn the_table_answers_inside_its_range() {
         let z = new_york();
         assert_eq!(z.name(), "America/New_York");
-        assert_eq!(z.offset_at(utc(2024, 7, 1, 0, 0)), EST, "type 0 before the first transition");
+        assert_eq!(
+            z.offset_at(utc(2024, 7, 1, 0, 0)),
+            EST,
+            "type 0 before the first transition"
+        );
         assert_eq!(z.offset_at(utc(2025, 3, 9, 6, 59)), EST);
         assert_eq!(z.offset_at(utc(2025, 3, 9, 7, 0)), EDT);
         assert_eq!(z.offset_at(utc(2025, 7, 1, 0, 0)), EDT);
-        assert_eq!(z.next_change_after(utc(2025, 1, 1, 0, 0)), Some(utc(2025, 3, 9, 7, 0)));
-        assert_eq!(z.next_change_after(utc(2025, 3, 9, 7, 0)), Some(utc(2025, 11, 2, 6, 0)));
+        assert_eq!(
+            z.next_change_after(utc(2025, 1, 1, 0, 0)),
+            Some(utc(2025, 3, 9, 7, 0))
+        );
+        assert_eq!(
+            z.next_change_after(utc(2025, 3, 9, 7, 0)),
+            Some(utc(2025, 11, 2, 6, 0))
+        );
     }
 
     #[test]
     fn the_footer_carries_2026_spring_forward_and_fall_back() {
-        for z in [new_york(), Zone::from_posix("EST5EDT,M3.2.0,M11.1.0").unwrap()] {
+        for z in [
+            new_york(),
+            Zone::from_posix("EST5EDT,M3.2.0,M11.1.0").unwrap(),
+        ] {
             let spring = utc(2026, 3, 8, 7, 0); // 02:00 EST
             let fall = utc(2026, 11, 1, 6, 0); // 02:00 EDT
             assert_eq!(z.offset_at(spring - 1), EST, "{}", z.name());
@@ -765,7 +823,10 @@ mod tests {
         let z = new_york();
         let local = |y, mo, d, h: i64, mi: i64| days_of_civil(y, mo, d) * DAY + h * 3600 + mi * 60;
         // A plain reading.
-        assert_eq!(z.resolve_local(local(2026, 10, 28, 23, 0)), utc(2026, 10, 29, 3, 0));
+        assert_eq!(
+            z.resolve_local(local(2026, 10, 28, 23, 0)),
+            utc(2026, 10, 29, 3, 0)
+        );
         // Spring-forward gap 02:00..03:00: every reading in it resolves to 03:00 EDT.
         let jump = utc(2026, 3, 8, 7, 0);
         assert_eq!(z.resolve_local(local(2026, 3, 8, 2, 0)), jump);
@@ -773,8 +834,14 @@ mod tests {
         assert_eq!(z.resolve_local(local(2026, 3, 8, 3, 0)), jump);
         assert_eq!(z.resolve_local(local(2026, 3, 8, 1, 59)), jump - 60);
         // Fall-back repeat 01:00..02:00: the first (EDT) occurrence.
-        assert_eq!(z.resolve_local(local(2026, 11, 1, 1, 30)), utc(2026, 11, 1, 5, 30));
-        assert_eq!(z.resolve_local(local(2026, 11, 1, 2, 0)), utc(2026, 11, 1, 7, 0));
+        assert_eq!(
+            z.resolve_local(local(2026, 11, 1, 1, 30)),
+            utc(2026, 11, 1, 5, 30)
+        );
+        assert_eq!(
+            z.resolve_local(local(2026, 11, 1, 2, 0)),
+            utc(2026, 11, 1, 7, 0)
+        );
     }
 
     #[test]
@@ -791,19 +858,39 @@ mod tests {
     #[test]
     fn posix_rules_cover_julian_dates_southern_dst_and_defaults() {
         // Jn: J60 is March 1 even in a leap year; n counts Feb 29.
-        assert_eq!(RuleDate::Julian1(60).day_in(2028), days_of_civil(2028, 3, 1));
-        assert_eq!(RuleDate::Julian0(59).day_in(2028), days_of_civil(2028, 2, 29));
+        assert_eq!(
+            RuleDate::Julian1(60).day_in(2028),
+            days_of_civil(2028, 3, 1)
+        );
+        assert_eq!(
+            RuleDate::Julian0(59).day_in(2028),
+            days_of_civil(2028, 2, 29)
+        );
         // M10.5.0 = last Sunday of October.
-        assert_eq!(RuleDate::Mwd(10, 5, 0).day_in(2026), days_of_civil(2026, 10, 25));
+        assert_eq!(
+            RuleDate::Mwd(10, 5, 0).day_in(2026),
+            days_of_civil(2026, 10, 25)
+        );
         // Southern hemisphere: DST spans the new year (Australia/Sydney).
         let syd = Zone::from_posix("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap();
         assert_eq!(syd.offset_at(utc(2026, 1, 15, 0, 0)), 39_600);
         assert_eq!(syd.offset_at(utc(2026, 7, 15, 0, 0)), 36_000);
-        assert_eq!(syd.next_change_after(utc(2026, 7, 15, 0, 0)), Some(utc(2026, 10, 3, 16, 0)));
+        assert_eq!(
+            syd.next_change_after(utc(2026, 7, 15, 0, 0)),
+            Some(utc(2026, 10, 3, 16, 0))
+        );
         // A DST name with no rule takes the US rule and std + 1 h.
         let us = Zone::from_posix("EST5EDT").unwrap();
         assert_eq!(us.offset_at(utc(2026, 3, 8, 7, 0)), EDT);
-        for bad in ["", "E5", "EST", "EST5EDT,M3.2.0", "EST5EDT,M13.1.0,M11.1.0", "EST5x", "<EST5"] {
+        for bad in [
+            "",
+            "E5",
+            "EST",
+            "EST5EDT,M3.2.0",
+            "EST5EDT,M13.1.0,M11.1.0",
+            "EST5x",
+            "<EST5",
+        ] {
             assert!(Zone::from_posix(bad).is_err(), "{bad:?} must not parse");
         }
     }
@@ -833,7 +920,10 @@ mod tests {
             b
         };
         let all_zero = header([0; 6]);
-        assert!(Zone::from_tzif_bytes("x", &all_zero).is_err(), "no local time types");
+        assert!(
+            Zone::from_tzif_bytes("x", &all_zero).is_err(),
+            "no local time types"
+        );
         let huge_times = header([0, 0, 0, u32::MAX, 1, 0]);
         assert!(Zone::from_tzif_bytes("x", &huge_times).is_err());
         let huge_types = header([0, 0, 0, 0, u32::MAX, 0]);
@@ -850,15 +940,32 @@ mod tests {
         let missing = dir.join("no-localtime");
         let ny = Zone::load_with(Some("America/New_York"), &zoneinfo, &missing).unwrap();
         assert_eq!(ny.name(), "America/New_York");
-        assert_eq!(ny.offset_at(utc(2026, 7, 1, 0, 0)), EDT, "an empty table defers to the footer");
+        assert_eq!(
+            ny.offset_at(utc(2026, 7, 1, 0, 0)),
+            EDT,
+            "an empty table defers to the footer"
+        );
         let path = zoneinfo.join("America/New_York");
         let explicit = format!(":{}", path.display());
         assert!(Zone::load_with(Some(&explicit), &zoneinfo, &missing).is_ok());
-        assert_eq!(Zone::load_with(Some("UTC0"), &zoneinfo, &missing).unwrap().offset_at(0), 0);
-        assert_eq!(Zone::load_with(Some(""), &zoneinfo, &missing).unwrap().name(), "UTC");
+        assert_eq!(
+            Zone::load_with(Some("UTC0"), &zoneinfo, &missing)
+                .unwrap()
+                .offset_at(0),
+            0
+        );
+        assert_eq!(
+            Zone::load_with(Some(""), &zoneinfo, &missing)
+                .unwrap()
+                .name(),
+            "UTC"
+        );
         assert!(Zone::load_with(Some(":Nowhere/City"), &zoneinfo, &missing).is_err());
         assert!(Zone::load_with(Some("../etc"), &zoneinfo, &missing).is_err());
-        assert!(Zone::load_with(None, &zoneinfo, &missing).is_err(), "no localtime: Err, never UTC");
+        assert!(
+            Zone::load_with(None, &zoneinfo, &missing).is_err(),
+            "no localtime: Err, never UTC"
+        );
         std::os::unix::fs::symlink(&path, dir.join("localtime")).unwrap();
         let local = Zone::load_with(None, &zoneinfo, &dir.join("localtime")).unwrap();
         assert_eq!(local.name(), "America/New_York");
@@ -877,7 +984,13 @@ mod tests {
         assert_eq!(z.offset_at(utc(2006, 4, 2, 7, 0)), EDT);
         assert_eq!(z.offset_at(utc(2026, 3, 8, 7, 0)), EDT);
         assert_eq!(z.offset_at(utc(2026, 11, 1, 6, 0)), EST);
-        assert_eq!(z.next_change_after(utc(2026, 3, 8, 7, 0)), Some(utc(2026, 11, 1, 6, 0)));
-        assert_eq!(z.next_change_after(utc(2060, 1, 1, 0, 0)), Some(utc(2060, 3, 14, 7, 0)));
+        assert_eq!(
+            z.next_change_after(utc(2026, 3, 8, 7, 0)),
+            Some(utc(2026, 11, 1, 6, 0))
+        );
+        assert_eq!(
+            z.next_change_after(utc(2060, 1, 1, 0, 0)),
+            Some(utc(2060, 3, 14, 7, 0))
+        );
     }
 }

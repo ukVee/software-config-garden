@@ -20,26 +20,26 @@ use std::io::{self, BufRead, Write};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use softfig_ipc::MemberIdentity;
 use softfig_protocol_growlightd::{
-    AddFollowUpSessionArgs, AddSubMilestoneArgs, BlockArgs, CompleteEntryArgs,
-    CompleteSliceArgs, MemberCall, MemberVerbReply, RefusalCode, ReleaseLeaseArgs,
-    RequestLeaseArgs, MEMBER_VERB_OK, MEMBER_VERB_REFUSED, NOT_A_MEMBER_MESSAGE,
+    AddFollowUpSessionArgs, AddSubMilestoneArgs, BlockArgs, CompleteEntryArgs, CompleteSliceArgs,
+    MEMBER_VERB_OK, MEMBER_VERB_REFUSED, MemberCall, MemberVerbReply, NOT_A_MEMBER_MESSAGE,
+    RefusalCode, ReleaseLeaseArgs, RequestLeaseArgs,
 };
 use softfig_protocol_keeperd::{
-    verbs::{
-        op, AddBacklogItemArgs, AddCodeReviewArgs, AddNoteArgs, AddProjectArgs, AddQueueArgs,
-        AddSectionArgs, AddSliceArgs,
-        AppendToSectionArgs, ArchiveArgs, BatchArgs, EditSectionArgs, FileProvenanceArgs,
-        FileReportArgs, ListReportsArgs, LogBatonArgs, LogDecisionArgs, LogIncidentArgs,
-        PatchFileArgs, PostMessageArgs, QueueAddEntryArgs, QueueAddProjectArgs, QueueDropArgs, QueueSetProjectRepoArgs,
-        QueueUpdateEntryArgs, ReadInboxArgs, ReadVersionsArgs, RemoveSectionArgs,
-        RefreshSnapshotArgs, ReorderBacklogItemArgs, ReplaceFileArgs, ReviseNoteArgs,
-        SetItemStatusArgs, SetReviewedArgs, SliceInsertArgs, SliceUpdateArgs, UnlinkArgs,
-        UpdateReportArgs,
-    },
     Request, Response,
+    verbs::{
+        AddBacklogItemArgs, AddCodeReviewArgs, AddCommandArgs, AddNoteArgs, AddProjectArgs,
+        AddQueueArgs, AddSectionArgs, AddSliceArgs, AppendToSectionArgs, ArchiveArgs, BatchArgs,
+        EditSectionArgs, FileProvenanceArgs, FileReportArgs, ListReportsArgs, LogBatonArgs,
+        LogDecisionArgs, LogIncidentArgs, PatchFileArgs, PostMessageArgs, QueueAddEntryArgs,
+        QueueAddProjectArgs, QueueDropArgs, QueueSetProjectRepoArgs, QueueUpdateEntryArgs,
+        ReadInboxArgs, ReadVersionsArgs, RefreshSnapshotArgs, RemoveSectionArgs,
+        ReorderBacklogItemArgs, ReplaceFileArgs, ReviseNoteArgs, SetItemStatusArgs,
+        SetReviewedArgs, SliceInsertArgs, SliceUpdateArgs, UnlinkArgs, UpdateCommandArgs,
+        UpdateReportArgs, op,
+    },
 };
 
 const PROTOCOL: &str = "2024-11-05";
@@ -101,6 +101,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let caller = MemberIdentity::from_process_env();
+    let agent = softfig_ipc::member::agent_from_env();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -110,7 +111,7 @@ fn main() -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_line(&caller, &line);
+        let resp = handle_line(&caller, agent, &line);
         let mut bytes = serde_json::to_vec(&resp)?;
         bytes.push(b'\n');
         out.write_all(&bytes)?;
@@ -119,7 +120,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn handle_line(caller: &MemberIdentity, line: &str) -> Value {
+fn handle_line(caller: &MemberIdentity, agent: bool, line: &str) -> Value {
     let rpc: Rpc = match serde_json::from_str(line) {
         Ok(r) => r,
         Err(e) => return err(Value::Null, -32700, format!("parse: {e}")),
@@ -137,7 +138,7 @@ fn handle_line(caller: &MemberIdentity, line: &str) -> Value {
         ),
         "notifications/initialized" => Value::Null, // notification; no reply
         "tools/list" => ok(id, json!({ "tools": tool_defs() })),
-        "tools/call" => match call_tool(caller, &rpc.params) {
+        "tools/call" => match call_tool(caller, agent, &rpc.params) {
             Ok(v) => ok(id, v),
             Err(e) => err(id, -32000, e.to_string()),
         },
@@ -181,8 +182,12 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "add_note",
-            "description": "Append a numbered note to an accretive folder (a notes/ or \
-                            troubleshooting/ dir). The daemon assigns the next number from the \
+            "description": "Append a numbered note to an accretive folder (a notes/, \
+                            troubleshooting/ or rules/ dir). In rules/, a note is ONE rule that \
+                            agents are shown when they enter the folder: the title is the rule \
+                            as one imperative line, the body names the verb or command to use \
+                            (an optional first line `> Verbs: a, b`) and points at the reason; \
+                            under 600 bytes, 1 KB at most. The daemon assigns the next number from the \
                             folder's hidden .seq counter, writes dir/NNN-slug.md, and stamps the \
                             '# <title>' header + '> Last reviewed:' line — you supply only dir, \
                             slug, and body (title defaults to slug). Prefer this over \
@@ -237,6 +242,47 @@ fn tool_defs() -> Vec<Value> {
                     "slug": { "type": "string", "description": "[a-z0-9-]+, 1-64; the terse filename address (immutable). Don't repeat a 'code-review-' prefix — the folder carries that semantic" },
                     "title": { "type": "string", "description": "header title; defaults to slug" },
                     "body": { "type": "string", "description": "markdown review body below the header, following the review template" },
+                },
+            },
+        }),
+        json!({
+            "name": "add_command",
+            "description": "Append a numbered command doc to a commands/ accretive folder \
+                            (primary home os/commands/, the hub is os/instructions.md). A \
+                            command doc is a short, copy-pasteable how-to, parallel to a note. \
+                            The daemon assigns the next number from the folder's hidden .seq \
+                            counter, writes dir/NNN-slug.md, and stamps the '# <title>' header + \
+                            '> Last reviewed:' line — you supply only dir, slug, and body (title \
+                            defaults to slug). Prefer this over replace_file for adding a command \
+                            doc.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dir", "slug", "body"],
+                "properties": {
+                    "dir": { "type": "string", "description": "garden-relative commands/ folder, e.g. os/commands" },
+                    "slug": { "type": "string", "description": "[a-z0-9-]+, 1-64; the terse filename address (immutable)" },
+                    "title": { "type": "string", "description": "header title; defaults to slug" },
+                    "body": { "type": "string", "description": "markdown body below the header" },
+                },
+            },
+        }),
+        json!({
+            "name": "update_command",
+            "description": "Replace the body of an existing numbered command doc in place, \
+                            re-stamping its '> Last reviewed:' date. The command-doc sibling of \
+                            revise_note: title, slug, and number are immutable — to 'rename' a \
+                            command doc, archive it and add_command a new one. Identify it by its \
+                            folder + number. Refused on a doc carrying inline <vault> regions \
+                            (you only ever read them as [encrypted], so a wholesale swap would \
+                            destroy them) — edit around them with patch_file / edit_section \
+                            instead.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dir", "id", "body"],
+                "properties": {
+                    "dir": { "type": "string", "description": "the command doc's commands/ folder" },
+                    "id": { "type": "integer", "description": "the command doc's number (the NNN in its filename)" },
+                    "body": { "type": "string", "description": "the replacement markdown body" },
                 },
             },
         }),
@@ -1070,7 +1116,8 @@ fn tool_defs() -> Vec<Value> {
                             written; any failure aborts the whole batch with nothing changed and the \
                             error names the failing op index + kind. WHITELIST (v1): patch_file, \
                             edit_section, append_to_section, add_section, remove_section, set_reviewed, \
-                            add_note, revise_note. Refused sub-ops: batch itself (no nesting), unlink, \
+                            add_note, revise_note, add_command, update_command. Refused sub-ops: batch \
+                            itself (no nesting), unlink, \
                             archive, add_project, log_decision, log_incident, and every growlight verb. \
                             Each sub-op may carry its own expected_version (whole-file or section, per \
                             that verb's contract). One batch_applied commit; the reply is the commit \
@@ -1086,7 +1133,7 @@ fn tool_defs() -> Vec<Value> {
                             "type": "object",
                             "required": ["op", "args"],
                             "properties": {
-                                "op": { "type": "string", "description": "patch_file | edit_section | append_to_section | add_section | remove_section | set_reviewed | add_note | revise_note" },
+                                "op": { "type": "string", "description": "patch_file | edit_section | append_to_section | add_section | remove_section | set_reviewed | add_note | revise_note | add_command | update_command" },
                                 "args": { "type": "object", "description": "that verb's own args shape (see its tool description)" },
                             },
                         },
@@ -1168,7 +1215,9 @@ fn gate_member_human_verb(caller: &MemberIdentity, name: &str, args: &Value) -> 
     let refused = |verb: &str, why: &str| {
         format!(
             "{} — {why} (spec-growlight-queue §6.7). This session keeps running.",
-            softfig_ipc::queue_v2::QueueRefusal::MemberNotAllowed { verb: verb.to_string() }
+            softfig_ipc::queue_v2::QueueRefusal::MemberNotAllowed {
+                verb: verb.to_string()
+            }
         )
     };
     match name {
@@ -1294,6 +1343,14 @@ fn resolve_tool(name: &str, args: Value) -> Result<(&'static str, Value)> {
         "add_code_review" => {
             let a: AddCodeReviewArgs = serde_json::from_value(args)?;
             (op::ADD_CODE_REVIEW, serde_json::to_value(a)?)
+        }
+        "add_command" => {
+            let a: AddCommandArgs = serde_json::from_value(args)?;
+            (op::ADD_COMMAND, serde_json::to_value(a)?)
+        }
+        "update_command" => {
+            let a: UpdateCommandArgs = serde_json::from_value(args)?;
+            (op::UPDATE_COMMAND, serde_json::to_value(a)?)
         }
         "edit_section" => {
             let a: EditSectionArgs = serde_json::from_value(args)?;
@@ -1496,7 +1553,11 @@ fn summarize(name: &str, data: &Value) -> String {
             g("path"),
             tags.join(" "),
             g("hash"),
-            if alerted { "; @human alerted on the bus" } else { "" }
+            if alerted {
+                "; @human alerted on the bus"
+            } else {
+                ""
+            }
         );
     }
     if name == "file_provenance" {
@@ -1514,7 +1575,11 @@ fn summarize(name: &str, data: &Value) -> String {
                         format!("{short} [{}] {} @ {ts}", g("intent"), g("author_device"))
                     })
                     .collect();
-                format!("file_provenance {path}: {} edit(s)\n{}", es.len(), lines.join("\n"))
+                format!(
+                    "file_provenance {path}: {} edit(s)\n{}",
+                    es.len(),
+                    lines.join("\n")
+                )
             }
             _ => format!("file_provenance {path}: no recorded edits"),
         };
@@ -1524,7 +1589,10 @@ fn summarize(name: &str, data: &Value) -> String {
         // not content. Callers feed these straight into `expected_version` guards.
         let path = data.get("path").and_then(|v| v.as_str()).unwrap_or("?");
         let version = data.get("version").and_then(|v| v.as_str()).unwrap_or("?");
-        let sealed = data.get("sealed").and_then(|v| v.as_bool()).unwrap_or(false);
+        let sealed = data
+            .get("sealed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let flag = if sealed { " (sealed)" } else { "" };
         let sections = data.get("sections").and_then(|v| v.as_array());
         let sec_lines: Vec<String> = sections
@@ -1540,7 +1608,10 @@ fn summarize(name: &str, data: &Value) -> String {
         if sec_lines.is_empty() {
             return format!("read_versions {path}: {version}{flag}");
         }
-        return format!("read_versions {path}: {version}{flag}\n{}", sec_lines.join("\n"));
+        return format!(
+            "read_versions {path}: {version}{flag}\n{}",
+            sec_lines.join("\n")
+        );
     }
     if softfig_protocol_growlightd::op::MEMBER_VERBS.contains(&name) {
         return summarize_member_verb(data);
@@ -1612,7 +1683,11 @@ fn summarize(name: &str, data: &Value) -> String {
         let g = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("");
         let hash = g("hash");
         let path = g("path");
-        let id = if g("id").is_empty() { g("name") } else { g("id") };
+        let id = if g("id").is_empty() {
+            g("name")
+        } else {
+            g("id")
+        };
         let mut head = name.to_string();
         if !id.is_empty() {
             head.push_str(&format!(" {id}"));
@@ -1620,7 +1695,10 @@ fn summarize(name: &str, data: &Value) -> String {
         if !path.is_empty() {
             head.push_str(&format!(" -> {path}"));
         }
-        head.push_str(&format!("; commit {}", if hash.is_empty() { "?" } else { hash }));
+        head.push_str(&format!(
+            "; commit {}",
+            if hash.is_empty() { "?" } else { hash }
+        ));
         // What the edit kept but does not do (F2), after the list as the CLI
         // prints it.
         let notes: String = data
@@ -1670,7 +1748,7 @@ fn summarize(name: &str, data: &Value) -> String {
     format!("{name}: commit {hash}")
 }
 
-fn call_tool(caller: &MemberIdentity, params: &Value) -> Result<Value> {
+fn call_tool(caller: &MemberIdentity, agent: bool, params: &Value) -> Result<Value> {
     // Fail closed on a garbled identity: a member whose `SOFTFIG_MEMBER` can't
     // be read must not be served with a human's reach. growlightd never writes
     // one (it validates the id with the same rule before generating), so this
@@ -1687,7 +1765,7 @@ fn call_tool(caller: &MemberIdentity, params: &Value) -> Result<Value> {
         Some(MemberRoute::Refused(reply)) => {
             return Ok(json!({
                 "content": [{ "type": "text", "text": summarize_member_verb(&serde_json::to_value(reply)?) }],
-            }))
+            }));
         }
         Some(MemberRoute::Forward(op_name, envelope)) => (op_name, envelope),
         None => {
@@ -1709,8 +1787,11 @@ fn call_tool(caller: &MemberIdentity, params: &Value) -> Result<Value> {
     // its writes to §6.7 (the `> Model:` guard) and relays its slice verbs to
     // growlightd; a human's carries none and is served as before.
     let socket = softfig_client::runtime_socket_path()?;
-    let req = Request::new(op_name, ipc_args).with_member(caller.member());
-    let resp = softfig_client::call_reconnecting(&socket, &req, softfig_client::RetryPolicy::default())?;
+    let req = Request::new(op_name, ipc_args)
+        .with_member(caller.member())
+        .with_agent(agent);
+    let resp =
+        softfig_client::call_reconnecting(&socket, &req, softfig_client::RetryPolicy::default())?;
     match resp {
         Response::Ok { data, .. } => Ok(json!({
             "content": [{ "type": "text", "text": summarize(name, &data) }],
@@ -1726,9 +1807,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tools_list_has_forty_four() {
+    fn tools_list_has_forty_six() {
         let defs = tool_defs();
-        assert_eq!(defs.len(), 44);
+        assert_eq!(defs.len(), 46);
         let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
         for n in [
             "replace_file",
@@ -1737,6 +1818,8 @@ mod tests {
             "add_note",
             "revise_note",
             "add_code_review",
+            "add_command",
+            "update_command",
             "edit_section",
             "append_to_section",
             "add_section",
@@ -1784,10 +1867,11 @@ mod tests {
     fn tools_list_via_handle_line() {
         let resp = handle_line(
             &MemberIdentity::NotAMember,
+            false,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         );
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 44);
+        assert_eq!(tools.len(), 46);
     }
 
     /// A `tools/call` for a tool that doesn't exist: dispatch refuses it before
@@ -1795,6 +1879,7 @@ mod tests {
     fn call_unknown_tool(caller: &MemberIdentity) -> String {
         let resp = handle_line(
             caller,
+            false,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"#,
         );
         assert_eq!(resp["error"]["code"], -32000, "{resp}");
@@ -1812,8 +1897,10 @@ mod tests {
                 "params": { "name": verb, "arguments": {} },
             })
             .to_string();
-            let resp = handle_line(&MemberIdentity::NotAMember, &line);
-            let text = resp["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{resp}"));
+            let resp = handle_line(&MemberIdentity::NotAMember, false, &line);
+            let text = resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{resp}"));
             assert!(
                 text.starts_with(&format!("{verb}: REFUSED (not_a_member)")),
                 "{verb}: {text}"
@@ -1849,9 +1936,16 @@ mod tests {
             "growlight_complete_slice",
             json!({ "summary": "s", "baton": "b", "member": "someone-else" }),
         );
-        assert!(forged.is_err(), "a `member` argument must be refused: {forged:?}");
+        assert!(
+            forged.is_err(),
+            "a `member` argument must be refused: {forged:?}"
+        );
         // Not a member verb: no route, the garden verbs' dispatch handles it.
-        assert!(route_member_verb(&caller, "log_decision", json!({})).unwrap().is_none());
+        assert!(
+            route_member_verb(&caller, "log_decision", json!({}))
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// §6.7's reach over the six §6.8 human verbs: a member may add found work
@@ -1875,45 +1969,87 @@ mod tests {
         };
         let allowed = [
             ("queue_add_entry", entry(json!({}))),
-            ("queue_add_entry", entry(json!({ "lane": "normal", "position": "back", "after": ["x"] }))),
-            ("queue_add_entry", json!({ "kind": "task", "slug": "t", "title": "T", "mission": "m", "finish_criteria": "f", "project": "softfig" })),
-            ("slice_insert", json!({ "milestone": "m", "slug": "s", "body": "b", "position": "front" })),
-            ("slice_update", json!({ "milestone": "m", "id": "002", "move": { "to": "front" } })),
-            ("patch_file", json!({ "path": "growlight/backlog/x.md", "old": "a", "new": "b" })),
+            (
+                "queue_add_entry",
+                entry(json!({ "lane": "normal", "position": "back", "after": ["x"] })),
+            ),
+            (
+                "queue_add_entry",
+                json!({ "kind": "task", "slug": "t", "title": "T", "mission": "m", "finish_criteria": "f", "project": "softfig" }),
+            ),
+            (
+                "slice_insert",
+                json!({ "milestone": "m", "slug": "s", "body": "b", "position": "front" }),
+            ),
+            (
+                "slice_update",
+                json!({ "milestone": "m", "id": "002", "move": { "to": "front" } }),
+            ),
+            (
+                "patch_file",
+                json!({ "path": "growlight/backlog/x.md", "old": "a", "new": "b" }),
+            ),
         ];
         for (verb, args) in &allowed {
-            assert_eq!(gate_member_human_verb(&member, verb, args), None, "{verb} {args}");
+            assert_eq!(
+                gate_member_human_verb(&member, verb, args),
+                None,
+                "{verb} {args}"
+            );
         }
         let refused = [
             ("queue_add_project", json!({ "name": "p", "repo": "~/p" })),
-            ("queue_set_project_repo", json!({ "name": "p", "repo": "~/p" })),
+            (
+                "queue_set_project_repo",
+                json!({ "name": "p", "repo": "~/p" }),
+            ),
             ("queue_update_entry", json!({ "id": "m", "lane": "urgent" })),
-            ("queue_update_entry", json!({ "id": "m", "branch": "feat/x", "base": "abc", "project": "p" })),
+            (
+                "queue_update_entry",
+                json!({ "id": "m", "branch": "feat/x", "base": "abc", "project": "p" }),
+            ),
             ("queue_drop", json!({ "id": "m", "reason": "r" })),
             ("queue_add_entry", entry(json!({ "lane": "urgent" }))),
             ("queue_add_entry", entry(json!({ "position": "front" }))),
-            ("queue_add_entry", entry(json!({ "position": "after", "ref": "x" }))),
-            ("queue_add_entry", json!({ "kind": "restack", "project": "softfig" })),
+            (
+                "queue_add_entry",
+                entry(json!({ "position": "after", "ref": "x" })),
+            ),
+            (
+                "queue_add_entry",
+                json!({ "kind": "restack", "project": "softfig" }),
+            ),
             ("queue_add_entry", entry(json!({ "fleet": false }))),
             ("queue_add_entry", entry(json!({ "fleet": true }))),
             ("queue_update_entry", json!({ "id": "m", "fleet": true })),
-            ("queue_add_entry", entry(json!({ "not_before": "2026-11-01 02:00 -04:00" }))),
+            (
+                "queue_add_entry",
+                entry(json!({ "not_before": "2026-11-01 02:00 -04:00" })),
+            ),
             ("queue_add_entry", entry(json!({ "not_before": "" }))),
             ("queue_update_entry", json!({ "id": "m", "not_before": "" })),
-            ("slice_update", json!({ "milestone": "m", "id": "002", "status": "done" })),
+            (
+                "slice_update",
+                json!({ "milestone": "m", "id": "002", "status": "done" }),
+            ),
         ];
         for (verb, args) in &refused {
             let refusal = gate_member_human_verb(&member, verb, args)
                 .unwrap_or_else(|| panic!("{verb} {args} should be refused"));
             assert!(refusal.starts_with("member_not_allowed:"), "{refusal}");
             assert!(refusal.contains("keeps running"), "{refusal}");
-            assert_eq!(gate_member_human_verb(&human, verb, args), None, "a human may: {verb}");
+            assert_eq!(
+                gate_member_human_verb(&human, verb, args),
+                None,
+                "a human may: {verb}"
+            );
             resolve_tool(verb, args.clone()).expect("the refused call is well-formed");
         }
 
         // Through tools/call, the refusal lands before any socket is opened.
         let resp = handle_line(
             &member,
+            false,
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"queue_drop","arguments":{"id":"m","reason":"r"}}}"#,
         );
         assert_eq!(resp["error"]["code"], -32000, "{resp}");
@@ -1935,12 +2071,19 @@ mod tests {
             "{text}"
         );
         // A state this build doesn't know is reported, never guessed at.
-        let mut unknown = MemberVerbReply::refused("growlight_complete_slice", RefusalCode::BadBaton, "x");
+        let mut unknown =
+            MemberVerbReply::refused("growlight_complete_slice", RefusalCode::BadBaton, "x");
         unknown.state = "later".into();
         unknown.entry = Some("m".into());
         unknown.unit = Some("003".into());
-        let text = summarize("growlight_complete_slice", &serde_json::to_value(unknown).unwrap());
-        assert!(text.starts_with("growlight_complete_slice: growlightd replied `later` for m / 003"), "{text}");
+        let text = summarize(
+            "growlight_complete_slice",
+            &serde_json::to_value(unknown).unwrap(),
+        );
+        assert!(
+            text.starts_with("growlight_complete_slice: growlightd replied `later` for m / 003"),
+            "{text}"
+        );
         // The handoff (slice 009): committed, what runs next, stop now.
         let ok = serde_json::to_value(MemberVerbReply::ok(
             "growlight_complete_slice",
@@ -1954,19 +2097,31 @@ mod tests {
         ))
         .unwrap();
         let text = summarize("growlight_complete_slice", &ok);
-        assert!(text.starts_with("growlight_complete_slice: handed off m / 003"), "{text}");
+        assert!(
+            text.starts_with("growlight_complete_slice: handed off m / 003"),
+            "{text}"
+        );
         assert!(text.contains("next for this entry: m / 004"), "{text}");
         assert!(text.contains("end your turn now"), "{text}");
-        assert!(text.ends_with("warning: queue_v2_follow_ups failed"), "{text}");
+        assert!(
+            text.ends_with("warning: queue_v2_follow_ups failed"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_member_or_a_human_reaches_dispatch_unchanged() {
         // Outside the member verbs, the identity changes nothing: both reach the
         // same dispatch as before.
-        for caller in [MemberIdentity::NotAMember, MemberIdentity::Member("a".into())] {
+        for caller in [
+            MemberIdentity::NotAMember,
+            MemberIdentity::Member("a".into()),
+        ] {
             let msg = call_unknown_tool(&caller);
-            assert!(msg.contains("unknown tool \"no_such_tool\""), "{caller:?}: {msg}");
+            assert!(
+                msg.contains("unknown tool \"no_such_tool\""),
+                "{caller:?}: {msg}"
+            );
         }
     }
 
@@ -1974,10 +2129,17 @@ mod tests {
     fn a_garbled_identity_refuses_every_verb_before_dispatch() {
         let caller = MemberIdentity::from_env_value(Some(std::ffi::OsStr::new("../x")));
         let msg = call_unknown_tool(&caller);
-        assert!(msg.starts_with("softfig-mcp refuses every verb: SOFTFIG_MEMBER="), "{msg}");
+        assert!(
+            msg.starts_with("softfig-mcp refuses every verb: SOFTFIG_MEMBER="),
+            "{msg}"
+        );
         // Listing the tools stays harmless.
-        let resp = handle_line(&caller, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 44);
+        let resp = handle_line(
+            &caller,
+            false,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        );
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 46);
     }
 
     #[test]
@@ -2009,6 +2171,16 @@ mod tests {
                 op::ADD_CODE_REVIEW,
             ),
             (
+                "add_command",
+                json!({ "dir": "os/commands", "slug": "rebuild-activations", "body": "b" }),
+                op::ADD_COMMAND,
+            ),
+            (
+                "update_command",
+                json!({ "dir": "os/commands", "id": 2, "body": "b" }),
+                op::UPDATE_COMMAND,
+            ),
+            (
                 "edit_section",
                 json!({ "path": "services/x/notes/001-a.md", "heading": "Foo", "body": "b" }),
                 op::EDIT_SECTION,
@@ -2023,7 +2195,11 @@ mod tests {
                 json!({ "path": "CLAUDE.md", "heading": "## New", "body": "b" }),
                 op::ADD_SECTION,
             ),
-            ("set_reviewed", json!({ "path": "notes.md" }), op::SET_REVIEWED),
+            (
+                "set_reviewed",
+                json!({ "path": "notes.md" }),
+                op::SET_REVIEWED,
+            ),
             ("archive", json!({ "src": "a/b" }), op::ARCHIVE),
             ("add_project", json!({ "name": "x" }), op::ADD_PROJECT),
             (
@@ -2101,11 +2277,7 @@ mod tests {
                 json!({ "from": "roudy", "to": "@all", "kind": "info", "body": "hi" }),
                 op::POST_MESSAGE,
             ),
-            (
-                "read_inbox",
-                json!({ "agent": "roudy" }),
-                op::READ_INBOX,
-            ),
+            ("read_inbox", json!({ "agent": "roudy" }), op::READ_INBOX),
             (
                 "file_report",
                 json!({ "title": "t", "body": "b", "tags": ["type:bug"], "from": "a" }),
@@ -2116,7 +2288,11 @@ mod tests {
                 json!({ "number": 3, "status": "resolved", "note": "fixed in abc" }),
                 op::UPDATE_REPORT,
             ),
-            ("list_reports", json!({ "tags": ["type:bug"] }), op::LIST_REPORTS),
+            (
+                "list_reports",
+                json!({ "tags": ["type:bug"] }),
+                op::LIST_REPORTS,
+            ),
             (
                 "file_provenance",
                 json!({ "path": "meta/conventions.md" }),
@@ -2183,13 +2359,22 @@ mod tests {
             "list_reports",
             &json!({ "reports": [{ "number": 7, "title": "T", "path": "growlight/reports/007-t.md", "tags": ["type:bug", "status:open"] }] }),
         );
-        assert!(s.contains("1 report(s)") && s.contains("#007 T [type:bug status:open]"), "{s}");
-        assert_eq!(summarize("list_reports", &json!({ "reports": [] })), "list_reports: no matching reports");
+        assert!(
+            s.contains("1 report(s)") && s.contains("#007 T [type:bug status:open]"),
+            "{s}"
+        );
+        assert_eq!(
+            summarize("list_reports", &json!({ "reports": [] })),
+            "list_reports: no matching reports"
+        );
         let s = summarize(
             "file_report",
             &json!({ "path": "p", "number": 1, "hash": "h", "tags": ["type:blocker"], "alerted": true }),
         );
-        assert!(s.contains("[type:blocker]") && s.contains("@human alerted"), "{s}");
+        assert!(
+            s.contains("[type:blocker]") && s.contains("@human alerted"),
+            "{s}"
+        );
     }
 
     #[test]
@@ -2200,17 +2385,25 @@ mod tests {
         );
         assert!(s.contains("version v"), "{s}");
         assert!(s.contains("re-derived region(s) index notes"), "{s}");
-        let s = summarize("patch_file", &json!({ "path": "p", "hash": "h", "version": "v" }));
+        let s = summarize(
+            "patch_file",
+            &json!({ "path": "p", "hash": "h", "version": "v" }),
+        );
         assert!(!s.contains("re-derived"), "{s}");
     }
 
     #[test]
     fn summarize_shapes() {
-        assert!(summarize("log_decision", &json!({ "path": "p", "hash": "h" }))
-            .contains("wrote p"));
-        assert!(summarize("archive", &json!({ "from": "a", "to": "b", "hash": "h" }))
-            .contains("a -> b"));
-        assert!(summarize("replace_file", &json!({ "path": "p", "hash": "h" })).contains("wrote p"));
+        assert!(
+            summarize("log_decision", &json!({ "path": "p", "hash": "h" })).contains("wrote p")
+        );
+        assert!(
+            summarize("archive", &json!({ "from": "a", "to": "b", "hash": "h" }))
+                .contains("a -> b")
+        );
+        assert!(
+            summarize("replace_file", &json!({ "path": "p", "hash": "h" })).contains("wrote p")
+        );
         // post_message reports the written message doc.
         assert!(summarize(
             "post_message",
@@ -2228,13 +2421,30 @@ mod tests {
         assert!(inbox.contains("#2 [info] roudy -> @all: rebased"));
         assert!(summarize("read_inbox", &json!({ "messages": [] })).contains("inbox empty"));
         // CAS verbs surface the post-edit version alongside the commit.
-        assert!(summarize("edit_section", &json!({ "path": "p", "hash": "h", "version": "deadbeef" }))
-            .contains("version deadbeef"));
-        assert!(summarize("patch_file", &json!({ "path": "p", "hash": "h", "version": "cafe" }))
-            .contains("wrote p") && summarize("patch_file", &json!({ "path": "p", "hash": "h", "version": "cafe" }))
-            .contains("version cafe"));
+        assert!(
+            summarize(
+                "edit_section",
+                &json!({ "path": "p", "hash": "h", "version": "deadbeef" })
+            )
+            .contains("version deadbeef")
+        );
+        assert!(
+            summarize(
+                "patch_file",
+                &json!({ "path": "p", "hash": "h", "version": "cafe" })
+            )
+            .contains("wrote p")
+                && summarize(
+                    "patch_file",
+                    &json!({ "path": "p", "hash": "h", "version": "cafe" })
+                )
+                .contains("version cafe")
+        );
         // remove_section renders a deletion, not a "wrote".
-        let rm = summarize("remove_section", &json!({ "path": "p", "hash": "h", "version": "cafe" }));
+        let rm = summarize(
+            "remove_section",
+            &json!({ "path": "p", "hash": "h", "version": "cafe" }),
+        );
         assert!(rm.contains("removed the section from p") && rm.contains("version cafe"));
         // unlink renders a deletion, not a "wrote"; no version to chain.
         assert_eq!(
@@ -2258,7 +2468,10 @@ mod tests {
         );
         assert!(prov.contains("1 edit(s)"));
         assert!(prov.contains("abcdef12 [section_edited] tablet"));
-        assert!(summarize("file_provenance", &json!({ "path": "p", "edits": [] })).contains("no recorded edits"));
+        assert!(
+            summarize("file_provenance", &json!({ "path": "p", "edits": [] }))
+                .contains("no recorded edits")
+        );
         // read_versions renders the version tokens (the whole point) — and must
         // NOT fall through to the generic "wrote …; commit ?" shape.
         let rv = summarize(
@@ -2271,18 +2484,30 @@ mod tests {
         assert!(rv.contains("read_versions meta/x.md: abc123"));
         assert!(rv.contains("  Child: def456"));
         assert!(rv.contains("  Cross-refs: 789aaa"));
-        assert!(!rv.contains("wrote"), "read_versions must not use the write summary: {rv}");
+        assert!(
+            !rv.contains("wrote"),
+            "read_versions must not use the write summary: {rv}"
+        );
         assert_eq!(
-            summarize("read_versions", &json!({ "path": "s", "version": "v", "sections": [], "sealed": true })),
+            summarize(
+                "read_versions",
+                &json!({ "path": "s", "version": "v", "sections": [], "sealed": true })
+            ),
             "read_versions s: v (sealed)"
         );
         // lease replies render key + state + holder/position/reason (no commit hash).
         assert_eq!(
-            summarize("request_lease", &json!({ "key": "dock.rs §Layout", "state": "granted", "holder": "a" })),
+            summarize(
+                "request_lease",
+                &json!({ "key": "dock.rs §Layout", "state": "granted", "holder": "a" })
+            ),
             "request_lease dock.rs §Layout: granted (holder a)"
         );
         assert_eq!(
-            summarize("request_lease", &json!({ "key": "k", "state": "waiting", "holder": "a", "position": 2 })),
+            summarize(
+                "request_lease",
+                &json!({ "key": "k", "state": "waiting", "holder": "a", "position": 2 })
+            ),
             "request_lease k: waiting (holder a) [position 2]"
         );
         assert_eq!(
@@ -2290,11 +2515,17 @@ mod tests {
             "release_lease k: released (free)"
         );
         assert_eq!(
-            summarize("release_lease", &json!({ "key": "k", "state": "released", "holder": "b" })),
+            summarize(
+                "release_lease",
+                &json!({ "key": "k", "state": "released", "holder": "b" })
+            ),
             "release_lease k: released (holder b)"
         );
         assert_eq!(
-            summarize("release_lease", &json!({ "key": "k", "state": "denied", "reason": "only the lease holder may release it" })),
+            summarize(
+                "release_lease",
+                &json!({ "key": "k", "state": "denied", "reason": "only the lease holder may release it" })
+            ),
             "release_lease k: denied — only the lease holder may release it"
         );
     }

@@ -8,10 +8,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::error::{Result, StoreError};
-use crate::hash::{Hash, HASH_LEN};
+use crate::hash::{HASH_LEN, Hash};
 use crate::paths::StorePaths;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -198,11 +198,9 @@ impl Db {
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         let v = self
             .conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                params![key],
-                |r| r.get::<_, String>(0),
-            )
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get::<_, String>(0)
+            })
             .optional()?;
         Ok(v)
     }
@@ -362,11 +360,7 @@ impl Db {
 
 // ---- helpers usable inside or outside a transaction ----
 
-pub fn put_tree(
-    conn: &Connection,
-    hash: &Hash,
-    entries: &[TreeEntryRow],
-) -> Result<()> {
+pub fn put_tree(conn: &Connection, hash: &Hash, entries: &[TreeEntryRow]) -> Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO trees(hash) VALUES(?1)",
         params![hash.as_bytes().as_slice()],
@@ -520,11 +514,9 @@ pub fn peek_repo_id(paths: &StorePaths) -> Option<String> {
 }
 
 fn read_repo_id(conn: &Connection) -> Option<String> {
-    conn.query_row(
-        "SELECT value FROM meta WHERE key = 'repo_id'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
+    conn.query_row("SELECT value FROM meta WHERE key = 'repo_id'", [], |r| {
+        r.get::<_, String>(0)
+    })
     .optional()
     .ok()
     .flatten()
@@ -703,7 +695,8 @@ mod tests {
         let c1 = h(b"c1");
 
         // expected == None inserts the first tip.
-        db.with_tx(|conn| set_ref_cas(conn, REF, None, &c1)).unwrap();
+        db.with_tx(|conn| set_ref_cas(conn, REF, None, &c1))
+            .unwrap();
         assert_eq!(db.try_get_ref(REF).unwrap(), Some(c1));
 
         // A second create against a now-present ref is a lost race, not a clobber.
@@ -712,7 +705,11 @@ mod tests {
             .with_tx(|conn| set_ref_cas(conn, REF, None, &c2))
             .unwrap_err();
         match err {
-            StoreError::RefCasMismatch { name, expected, actual } => {
+            StoreError::RefCasMismatch {
+                name,
+                expected,
+                actual,
+            } => {
                 assert_eq!(name, REF);
                 assert_eq!(expected, None);
                 assert_eq!(actual, Some(c1));
@@ -729,7 +726,8 @@ mod tests {
         let mut db = scratch_db(dir.path());
         let (c1, c2, c3) = (h(b"c1"), h(b"c2"), h(b"c3"));
 
-        db.with_tx(|conn| set_ref_cas(conn, REF, None, &c1)).unwrap();
+        db.with_tx(|conn| set_ref_cas(conn, REF, None, &c1))
+            .unwrap();
         // Expected tip matches -> advance lands.
         db.with_tx(|conn| set_ref_cas(conn, REF, Some(&c1), &c2))
             .unwrap();
@@ -740,7 +738,9 @@ mod tests {
             .with_tx(|conn| set_ref_cas(conn, REF, Some(&c1), &c3))
             .unwrap_err();
         match err {
-            StoreError::RefCasMismatch { expected, actual, .. } => {
+            StoreError::RefCasMismatch {
+                expected, actual, ..
+            } => {
                 assert_eq!(expected, Some(c1));
                 assert_eq!(actual, Some(c2));
             }
@@ -760,7 +760,9 @@ mod tests {
             .with_tx(|conn| set_ref_cas(conn, REF, Some(&c1), &h(b"c2")))
             .unwrap_err();
         match err {
-            StoreError::RefCasMismatch { expected, actual, .. } => {
+            StoreError::RefCasMismatch {
+                expected, actual, ..
+            } => {
                 assert_eq!(expected, Some(c1));
                 assert_eq!(actual, None);
             }
@@ -779,13 +781,17 @@ mod tests {
         let mut plain = scratch_db(dir_b.path());
         let (c1, c2) = (h(b"tip1"), h(b"tip2"));
 
-        cas.with_tx(|conn| set_ref_cas(conn, REF, None, &c1)).unwrap();
+        cas.with_tx(|conn| set_ref_cas(conn, REF, None, &c1))
+            .unwrap();
         cas.with_tx(|conn| set_ref_cas(conn, REF, Some(&c1), &c2))
             .unwrap();
         plain.with_tx(|conn| set_ref(conn, REF, &c1)).unwrap();
         plain.with_tx(|conn| set_ref(conn, REF, &c2)).unwrap();
 
-        assert_eq!(cas.try_get_ref(REF).unwrap(), plain.try_get_ref(REF).unwrap());
+        assert_eq!(
+            cas.try_get_ref(REF).unwrap(),
+            plain.try_get_ref(REF).unwrap()
+        );
         assert_eq!(cas.try_get_ref(REF).unwrap(), Some(c2));
     }
 }

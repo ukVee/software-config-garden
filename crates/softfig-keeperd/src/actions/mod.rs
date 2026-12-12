@@ -22,8 +22,10 @@
 pub mod conventions;
 
 mod add_code_review;
+mod add_command;
 mod add_note;
 mod add_project;
+mod agents_scaffold;
 mod archive;
 mod backlinks;
 mod batch;
@@ -46,29 +48,29 @@ mod unlink;
 pub(crate) mod worktree;
 
 pub use add_code_review::add_code_review;
+pub use add_command::{add_command, update_command};
 pub use add_note::{add_note, revise_note};
 pub use add_project::add_project;
+pub use agents_scaffold::{agents_scaffold, scaffold_on_unlock};
 pub use archive::archive;
 pub use batch::batch;
 pub use growlight::{
-    add_backlog_item, add_queue, add_slice, file_report, growlight_add_follow_up_session,
-    growlight_add_sub_milestone, growlight_block, growlight_complete_entry,
-    growlight_complete_slice, growlight_init, growlight_set_resources,
+    HolderStore, add_backlog_item, add_queue, add_slice, file_report,
+    growlight_add_follow_up_session, growlight_add_sub_milestone, growlight_block,
+    growlight_complete_entry, growlight_complete_slice, growlight_init, growlight_set_resources,
     list_reports, log_baton, member_slice_insert, member_slice_update, post_message,
-    queue_add_entry, queue_add_project, queue_drop, queue_set_project_repo,
-    queue_update_entry, queue_v2_add_sub, queue_v2_claim, queue_v2_deferred,
-    queue_v2_enqueue_restack, queue_v2_follow_ups, queue_v2_migrate_apply, queue_v2_re_record_bases,
-    queue_v2_session_log, queue_v2_set_status,
-    read_inbox, release_lease, reorder_backlog_item,
-    request_lease, set_item_status, slice_insert, slice_update, tail_bus, update_report,
-    HolderStore,
+    queue_add_entry, queue_add_project, queue_drop, queue_set_project_repo, queue_update_entry,
+    queue_v2_add_sub, queue_v2_claim, queue_v2_deferred, queue_v2_enqueue_restack,
+    queue_v2_follow_ups, queue_v2_migrate_apply, queue_v2_re_record_bases, queue_v2_session_log,
+    queue_v2_set_status, read_inbox, release_lease, reorder_backlog_item, request_lease,
+    set_item_status, slice_insert, slice_update, tail_bus, update_report,
 };
 // Crate-internal helpers behind the `growlight_queue` read verb (020 slice 002):
 // the queue-grammar parser + the backlog-doc path. `pub(crate)`, so they can't
 // ride the `pub use` above.
-pub(crate) use growlight::{default_queue_rows, growlight_backlog_claude};
 #[cfg(test)]
 pub(crate) use growlight::unlocked as growlight_test_daemon;
+pub(crate) use growlight::{default_queue_rows, growlight_backlog_claude};
 pub use log_decision::log_decision;
 pub use log_incident::log_incident;
 pub use migrate_config::migrate_config;
@@ -76,18 +78,18 @@ pub use patch_file::patch_file;
 pub use refresh_snapshot::refresh_snapshot;
 pub use reindex::migrate_reindex;
 pub use sections::{add_section, append_to_section, edit_section, set_reviewed};
-pub(crate) use shared_pull::{apply_shared_pull, SharedPullInput, SharedPullOutcome};
+pub(crate) use shared_pull::{SharedPullInput, SharedPullOutcome, apply_shared_pull};
 pub use split::migrate_split;
-pub(crate) use sync_conflict::{resolve_sync_conflict, ConflictResolution, ConflictSides};
+pub(crate) use sync_conflict::{ConflictResolution, ConflictSides, resolve_sync_conflict};
 pub use thrash::ThrashDetector;
 pub use unlink::unlink;
 pub(crate) use worktree::{Tree, WorkTree};
 
 use std::path::Path;
 
-use softfig_vcs::Intent;
 use softfig_ipc::ErrorKind;
 use softfig_store::Hash;
+use softfig_vcs::Intent;
 use softfig_vcs::{CommitOutcome, SameTreePolicy};
 
 use crate::daemon::DaemonInner;
@@ -194,7 +196,10 @@ pub(crate) fn commit_now_with(
             }
             let device_pending =
                 pending.is_empty() || pending.iter().any(|r| r == softfig_vcs::TIP_REF);
-            Some((device.filter(|_| device_pending || shared.is_empty()), shared))
+            Some((
+                device.filter(|_| device_pending || shared.is_empty()),
+                shared,
+            ))
         }
         None => None,
     };
@@ -262,7 +267,10 @@ pub(crate) fn commit_now_with(
                     // else the last shared chain's — but `committed` is the OR over
                     // every chain, so a device no-op alongside a real shared-chain
                     // commit still reports an advance (task 028).
-                    Some(o) => CommitOutcome { hash: o.hash, committed: advanced },
+                    Some(o) => CommitOutcome {
+                        hash: o.hash,
+                        committed: advanced,
+                    },
                     // Every advancing chain was deferred on its write turn: nothing
                     // committed this call — return the device tip unchanged (the
                     // staged writes land on a later boundary once granted).
@@ -289,9 +297,10 @@ pub(crate) fn commit_now_with(
     // Task 028: a same-tree no-op advanced nothing and has nothing for a peer to
     // pull, so it must not wake the loop either.
     if outcome.committed
-        && let Some(net) = inner.net.as_ref() {
-            net.signal_commit();
-        }
+        && let Some(net) = inner.net.as_ref()
+    {
+        net.signal_commit();
+    }
     Ok(outcome)
 }
 
@@ -320,9 +329,10 @@ pub(crate) fn commit_snapshot_to_now(
     // replica push loop no-ops; wake it anyway for parity with `commit_now` —
     // but only when the ref actually moved (task 028).
     if outcome.committed
-        && let Some(net) = inner.net.as_ref() {
-            net.signal_commit();
-        }
+        && let Some(net) = inner.net.as_ref()
+    {
+        net.signal_commit();
+    }
     Ok(outcome.hash)
 }
 
@@ -337,8 +347,8 @@ mod commit_now_tests {
     use std::sync::Arc;
 
     use softfig_fuse::{DirtyEventSink, FuseMount};
-    use softfig_vault::{params::VaultParams, Vault, VaultSession};
-    use softfig_vcs::{Chain, ChainRegistry, Repo, WalkSnapshot, TIP_REF};
+    use softfig_vault::{Vault, VaultSession, params::VaultParams};
+    use softfig_vcs::{Chain, ChainRegistry, Repo, TIP_REF, WalkSnapshot};
 
     use super::commit_now;
     use crate::config::KeeperConfig;
@@ -424,7 +434,10 @@ mod commit_now_tests {
             "the owning chain's ref advanced"
         );
         let mount = inner.fuse.as_ref().unwrap();
-        assert!(mount.pending_chain_refs().is_empty(), "staged write absorbed");
+        assert!(
+            mount.pending_chain_refs().is_empty(),
+            "staged write absorbed"
+        );
         assert_eq!(
             mount.read_workfile("proj/note.md").unwrap().unwrap(),
             b"hello",
@@ -453,6 +466,9 @@ mod commit_now_tests {
         let mount = inner.fuse.as_ref().unwrap();
         assert!(mount.pending_chain_refs().is_empty());
         assert_eq!(mount.read_workfile("note.md").unwrap().unwrap(), b"device");
-        assert_eq!(mount.read_workfile("proj/x.md").unwrap().unwrap(), b"shared");
+        assert_eq!(
+            mount.read_workfile("proj/x.md").unwrap().unwrap(),
+            b"shared"
+        );
     }
 }

@@ -22,16 +22,16 @@
 //! so any policy still in the pointer is inert. `state_root` and `[growlight]
 //! allow_relock` stay in the pointer by design.
 
-use softfig_ipc::verbs::{MigrateConfigArgs, MigrateConfigReply};
 use softfig_ipc::ErrorKind;
-use softfig_net::endpoint_cache::{endpoint_cache_path, EndpointCache};
-use softfig_net::ring::{ring_path, Ring, RING_FILE};
+use softfig_ipc::verbs::{MigrateConfigArgs, MigrateConfigReply};
+use softfig_net::endpoint_cache::{EndpointCache, endpoint_cache_path};
+use softfig_net::ring::{RING_FILE, Ring, ring_path};
 use softfig_vcs::Intent;
 
-use super::{commit_now, WorkTree};
+use super::{WorkTree, commit_now};
 use crate::daemon::Daemon;
-use crate::handlers::{require_unlocked, HandlerResult};
-use crate::keeper_toml::{GardenConfig, KeeperToml, CONFIG_DIR, KEEPER_TOML};
+use crate::handlers::{HandlerResult, require_unlocked};
+use crate::keeper_toml::{CONFIG_DIR, GardenConfig, KEEPER_TOML, KeeperToml};
 
 pub fn migrate_config(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: MigrateConfigArgs = serde_json::from_value(args)
@@ -122,9 +122,10 @@ pub fn migrate_config(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
     // committed) so a migrated, already-paired garden keeps its peers reachable
     // across the next restart without waiting on a fresh mDNS sighting.
     if let Some(ring) = peers_legacy_ring
-        && let Err(e) = EndpointCache::capture(&ring).save(&endpoint_cache_path(&state_dir)) {
-            eprintln!("keeperd: migrate config: endpoint sidecar seed: {e}");
-        }
+        && let Err(e) = EndpointCache::capture(&ring).save(&endpoint_cache_path(&state_dir))
+    {
+        eprintln!("keeperd: migrate config: endpoint sidecar seed: {e}");
+    }
 
     reply(migrated, skipped, true, Some(hash.to_string()))
 }

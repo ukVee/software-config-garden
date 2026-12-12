@@ -33,20 +33,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use softfig_net::error::{NetError, Result as NetResult};
-use softfig_net::proto::{CommitData, ObjectData, ReplicaGrant, TipAnnounce, TreeData, TreeEntryMsg};
+use softfig_net::proto::{
+    CommitData, ObjectData, ReplicaGrant, TipAnnounce, TreeData, TreeEntryMsg,
+};
 use softfig_net::{
-    grant_signing_bytes, tipannounce_signing_bytes, verify_tipannounce, ReplicaSink, ReplicaSource,
+    ReplicaSink, ReplicaSource, grant_signing_bytes, tipannounce_signing_bytes, verify_tipannounce,
 };
 use softfig_store::{
-    put_commit, put_tree, set_ref, CommitRow, Db, Hash, ObjectStore, ReadCounts, StorePaths,
-    TreeEntryKind, TreeEntryRow,
-};
-use softfig_vcs::{
-    canonical_tree_bytes, reachable_extend, reachable_from, reachable_from_tree,
-    verify_commit,
-    CanonicalCommit, Reachable, Repo, TIP_REF,
+    CommitRow, Db, Hash, ObjectStore, ReadCounts, StorePaths, TreeEntryKind, TreeEntryRow,
+    put_commit, put_tree, set_ref,
 };
 use softfig_vault::VaultSession;
+use softfig_vcs::{
+    CanonicalCommit, Reachable, Repo, TIP_REF, canonical_tree_bytes, reachable_extend,
+    reachable_from, reachable_from_tree, verify_commit,
+};
 
 /// Filename of the owner-side replication grant ledger within `.softfig/`.
 pub const REPLICA_FILE: &str = "replica.toml";
@@ -286,8 +287,7 @@ impl ClosureCache {
                 // Sessions run one at a time on the replica loop, so the previous
                 // serve has dropped its handle; a clone is only the fallback.
                 let base = Arc::try_unwrap(closure).unwrap_or_else(|a| clone_reachable(&a));
-                let (next, walked) =
-                    reachable_extend(db, base, cached_tip, tip).map_err(neterr)?;
+                let (next, walked) = reachable_extend(db, base, cached_tip, tip).map_err(neterr)?;
                 (Arc::new(next), walked)
             }
             None => {
@@ -391,7 +391,8 @@ impl RepoSource {
     /// a tree. The announce is empty: `pull_subtree` never requests a tip or a
     /// commit, so `tip_announce`/`get_commit` are unreachable on this path.
     pub fn for_subtree(repo: Repo, root_tree: [u8; 32]) -> NetResult<Self> {
-        let closure = reachable_from_tree(repo.db(), Hash::from_bytes(root_tree)).map_err(neterr)?;
+        let closure =
+            reachable_from_tree(repo.db(), Hash::from_bytes(root_tree)).map_err(neterr)?;
         let served = OnceLock::new();
         let _ = served.set(Arc::new(closure));
         Ok(Self {
@@ -542,12 +543,13 @@ impl MirrorStore {
         } else {
             fs::create_dir_all(paths.softfig_dir()).map_err(neterr)?;
             objects.ensure_root().map_err(neterr)?;
-            let repo_id = String::from_utf8(chain_id.to_vec())
-                .unwrap_or_else(|_| hex::encode(chain_id));
+            let repo_id =
+                String::from_utf8(chain_id.to_vec()).unwrap_or_else(|_| hex::encode(chain_id));
             let mut db = Db::create(&paths, &repo_id, now_unix()).map_err(neterr)?;
             db.meta_put("mirror_owner_device_id", &hex::encode(owner_device_id))
                 .map_err(neterr)?;
-            db.meta_put("mirror_owner_name", owner_name).map_err(neterr)?;
+            db.meta_put("mirror_owner_name", owner_name)
+                .map_err(neterr)?;
             db
         };
         Ok(Self {
@@ -584,8 +586,7 @@ impl ReplicaSink for MirrorStore {
             return Err(NetError::Protocol("commit not authored by the chain owner"));
         }
         let author_pubkey = h32(&c.author_pubkey)?;
-        let payload_value: serde_json::Value =
-            serde_json::from_str(&c.payload).map_err(neterr)?;
+        let payload_value: serde_json::Value = serde_json::from_str(&c.payload).map_err(neterr)?;
         let parent = match c.parent.is_empty() {
             true => None,
             false => Some(Hash::from_bytes(h32(&c.parent)?)),
@@ -623,7 +624,9 @@ impl ReplicaSink for MirrorStore {
     }
 
     fn has_tree(&self, hash: &[u8; 32]) -> bool {
-        self.db.tree_exists(&Hash::from_bytes(*hash)).unwrap_or(false)
+        self.db
+            .tree_exists(&Hash::from_bytes(*hash))
+            .unwrap_or(false)
     }
 
     fn store_tree(&mut self, t: &TreeData) -> NetResult<()> {
@@ -667,7 +670,9 @@ fn verify_and_put_tree(db: &mut Db, t: &TreeData) -> NetResult<()> {
         .collect::<NetResult<_>>()?;
     let want = Hash::of(&canonical_tree_bytes(&entries).map_err(neterr)?);
     if want != Hash::from_bytes(h32(&t.hash)?) {
-        return Err(NetError::Protocol("tree hash does not match its canonical form"));
+        return Err(NetError::Protocol(
+            "tree hash does not match its canonical form",
+        ));
     }
     db.with_tx(|conn| put_tree(conn, &want, &entries))
         .map_err(neterr)?;
@@ -761,7 +766,9 @@ impl ReplicaSink for SharedChainSink {
 
     // --- tree/object half: the transfer target -------------------------------
     fn has_tree(&self, hash: &[u8; 32]) -> bool {
-        self.db.tree_exists(&Hash::from_bytes(*hash)).unwrap_or(false)
+        self.db
+            .tree_exists(&Hash::from_bytes(*hash))
+            .unwrap_or(false)
     }
 
     fn store_tree(&mut self, t: &TreeData) -> NetResult<()> {
@@ -839,7 +846,11 @@ fn read_mirror(dir: &Path, fingerprint: &str) -> Option<HostedMirror> {
         .ok()
         .flatten()
         .and_then(|s| s.parse().ok());
-    let name = db.meta_get("mirror_owner_name").ok().flatten().filter(|s| !s.is_empty());
+    let name = db
+        .meta_get("mirror_owner_name")
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty());
     let (objects_count, bytes) = object_stats(&objects);
     Some(HostedMirror {
         fingerprint: fingerprint.to_string(),
@@ -870,7 +881,10 @@ fn commit_row_to_data(row: &CommitRow) -> CommitData {
     CommitData {
         found: true,
         hash: row.hash.as_bytes().to_vec(),
-        parent: row.parent.map(|p| p.as_bytes().to_vec()).unwrap_or_default(),
+        parent: row
+            .parent
+            .map(|p| p.as_bytes().to_vec())
+            .unwrap_or_default(),
         root_tree: row.root_tree.as_bytes().to_vec(),
         author_device: row.author_device.clone(),
         author_pubkey: row.author_pubkey.to_vec(),
@@ -911,8 +925,8 @@ fn entry_to_msg(e: &TreeEntryRow) -> TreeEntryMsg {
 }
 
 fn msg_to_entry(m: &TreeEntryMsg) -> NetResult<TreeEntryRow> {
-    let kind = TreeEntryKind::parse(&m.kind)
-        .ok_or(NetError::Protocol("tree entry has unknown kind"))?;
+    let kind =
+        TreeEntryKind::parse(&m.kind).ok_or(NetError::Protocol("tree entry has unknown kind"))?;
     Ok(TreeEntryRow {
         name: m.name.clone(),
         kind,

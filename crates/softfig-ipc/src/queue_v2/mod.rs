@@ -40,20 +40,20 @@ mod sub_doc;
 mod validate;
 
 pub use sub_doc::{
-    reserved_field, reserved_lines, sub_doc_violation, FieldViolation, SubSliceText,
-    SLICE_BODY_RESERVED, SUB_DOC_RESERVED,
+    FieldViolation, SLICE_BODY_RESERVED, SUB_DOC_RESERVED, SubSliceText, reserved_field,
+    reserved_lines, sub_doc_violation,
 };
-pub use validate::{safe_ref_name, sub_depth, valid_branch_name, QueueRefusal};
+pub use validate::{QueueRefusal, safe_ref_name, sub_depth, valid_branch_name};
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use softfig_protocol_keeperd::queue_v2::{fleet_default, is_fleet_default};
 pub use softfig_protocol_keeperd::queue_v2::migrate::{Answers, BatonMove, CallClass};
 pub use softfig_protocol_keeperd::queue_v2::{
-    hold_annotation, EntryKind, Lane, RestackBranch, SliceStatus,
+    EntryKind, Lane, RestackBranch, SliceStatus, hold_annotation,
 };
+use softfig_protocol_keeperd::queue_v2::{fleet_default, is_fleet_default};
 
 pub use softfig_protocol_keeperd::queue_v2::SCHEMA_VERSION;
 
@@ -737,8 +737,14 @@ follow_ups = 0
         assert!(q.entries[0].fleet);
         assert_eq!(q.entries[0].not_before, None);
         let text = q.to_toml().expect("serialize");
-        assert!(!text.contains("\nfleet ="), "default fleet is omitted:\n{text}");
-        assert!(!text.contains("\nnot_before ="), "no start time is omitted:\n{text}");
+        assert!(
+            !text.contains("\nfleet ="),
+            "default fleet is omitted:\n{text}"
+        );
+        assert!(
+            !text.contains("\nnot_before ="),
+            "no start time is omitted:\n{text}"
+        );
         let again = QueueToml::parse(&text).expect("re-parse");
         assert_eq!(again.to_toml().expect("re-serialize"), text);
 
@@ -762,7 +768,10 @@ follow_ups = 0
         let text = q.to_toml().expect("serialize held");
         assert!(text.contains("fleet = false"), "{text}");
         assert!(text.contains("not_before = \"2026-11-01 09:00\""), "{text}");
-        assert_eq!(QueueToml::parse(&text).expect("re-parse held").entries, vec![held]);
+        assert_eq!(
+            QueueToml::parse(&text).expect("re-parse held").entries,
+            vec![held]
+        );
     }
 
     /// `auto_restack` (§8, review 061 F1) defaults to `true` when absent and is
@@ -773,13 +782,21 @@ follow_ups = 0
         let q = QueueToml::parse(SPEC_QUEUE).expect("the §3.1 example must parse");
         assert!(q.entries[0].auto_restack);
         let text = q.to_toml().expect("serialize");
-        assert!(!text.contains("auto_restack"), "default is omitted:\n{text}");
+        assert!(
+            !text.contains("auto_restack"),
+            "default is omitted:\n{text}"
+        );
 
         let mut held = entry("held");
         held.auto_restack = false;
-        let text = QueueToml::new(vec![], vec![held.clone()]).to_toml().expect("serialize held");
+        let text = QueueToml::new(vec![], vec![held.clone()])
+            .to_toml()
+            .expect("serialize held");
         assert!(text.contains("auto_restack = false"), "{text}");
-        assert_eq!(QueueToml::parse(&text).expect("re-parse held").entries, vec![held]);
+        assert_eq!(
+            QueueToml::parse(&text).expect("re-parse held").entries,
+            vec![held]
+        );
     }
 
     #[test]
@@ -838,9 +855,9 @@ follow_ups = 0
     #[test]
     fn malformed_toml_fails() {
         for raw in [
-            "schema = ",                       // truncated
-            "not toml {{{",                    // garbage
-            "schema = 1\n[[entry]\nid = 1\n",  // wrong type for id
+            "schema = ",                      // truncated
+            "not toml {{{",                   // garbage
+            "schema = 1\n[[entry]\nid = 1\n", // wrong type for id
         ] {
             assert!(
                 matches!(QueueToml::parse(raw), Err(QueueV2Error::InvalidToml(_))),
@@ -857,7 +874,10 @@ follow_ups = 0
             Err(QueueV2Error::InvalidToml(_))
         ));
         // An entry missing `title` (and nothing else).
-        let no_title = SPEC_QUEUE.replace("title      = \"Folder grants — per-item allowed folders for fleet members\"\n", "");
+        let no_title = SPEC_QUEUE.replace(
+            "title      = \"Folder grants — per-item allowed folders for fleet members\"\n",
+            "",
+        );
         assert!(matches!(
             QueueToml::parse(&no_title),
             Err(QueueV2Error::InvalidToml(_))
@@ -873,7 +893,10 @@ follow_ups = 0
     #[test]
     fn unknown_vocabulary_values_fail() {
         for bad_kind in ["mileston", "Milestone", "task-force"] {
-            let raw = SPEC_QUEUE.replace("kind       = \"milestone\"", &format!("kind       = \"{bad_kind}\""));
+            let raw = SPEC_QUEUE.replace(
+                "kind       = \"milestone\"",
+                &format!("kind       = \"{bad_kind}\""),
+            );
             assert!(
                 matches!(QueueToml::parse(&raw), Err(QueueV2Error::InvalidToml(_))),
                 "kind {bad_kind:?} must be refused"
@@ -889,7 +912,10 @@ follow_ups = 0
     #[test]
     fn unknown_fields_are_refused() {
         // A misspelled hand-edited field must fail closed, not be carried.
-        let stray_entry_key = SPEC_QUEUE.replace("follow_ups = 0\n", "follow_ups = 0\nstatusz    = \"queued\"\n");
+        let stray_entry_key = SPEC_QUEUE.replace(
+            "follow_ups = 0\n",
+            "follow_ups = 0\nstatusz    = \"queued\"\n",
+        );
         assert!(matches!(
             QueueToml::parse(&stray_entry_key),
             Err(QueueV2Error::InvalidToml(_))
@@ -899,7 +925,10 @@ follow_ups = 0
             QueueToml::parse(&stray_top_key),
             Err(QueueV2Error::InvalidToml(_))
         ));
-        let stray_item_key = SPEC_SLICES.replace("follow_ups = 0\n", "follow_ups = 0\nkindx      = \"slice\"\n");
+        let stray_item_key = SPEC_SLICES.replace(
+            "follow_ups = 0\n",
+            "follow_ups = 0\nkindx      = \"slice\"\n",
+        );
         assert!(matches!(
             SlicesToml::parse(&stray_item_key),
             Err(QueueV2Error::InvalidToml(_))
@@ -921,10 +950,7 @@ follow_ups = 0
     fn constructors_stamp_the_current_schema() {
         assert_eq!(QueueToml::new(vec![], vec![]).schema, SCHEMA_VERSION);
         assert_eq!(QueueArchiveToml::new(vec![]).schema, SCHEMA_VERSION);
-        assert_eq!(
-            SlicesToml::new("m".into(), vec![]).schema,
-            SCHEMA_VERSION
-        );
+        assert_eq!(SlicesToml::new("m".into(), vec![]).schema, SCHEMA_VERSION);
     }
 
     #[test]
@@ -1044,10 +1070,17 @@ follow_ups = 0
     #[test]
     fn home_tilde_forms_are_local() {
         // §3.1's own example spelling, which report 062 found misread.
-        assert_eq!(loc("~/projects/software-config_garden/codebase/main"), RepoLocality::Local);
+        assert_eq!(
+            loc("~/projects/software-config_garden/codebase/main"),
+            RepoLocality::Local
+        );
         assert_eq!(loc("~"), RepoLocality::Local);
         assert_eq!(loc("~/"), RepoLocality::Local);
-        assert_eq!(loc(" ~/p "), RepoLocality::Local, "trimmed like the add verb's check");
+        assert_eq!(
+            loc(" ~/p "),
+            RepoLocality::Local,
+            "trimmed like the add verb's check"
+        );
     }
 
     #[test]
@@ -1076,7 +1109,10 @@ follow_ups = 0
     #[test]
     fn host_path_is_remote() {
         assert_eq!(loc("phone:roadeye"), RepoLocality::Remote);
-        assert_eq!(loc("otg-travel:/home/sshukv/projects/roadeye"), RepoLocality::Remote);
+        assert_eq!(
+            loc("otg-travel:/home/sshukv/projects/roadeye"),
+            RepoLocality::Remote
+        );
         assert_eq!(loc("user@host:~/p"), RepoLocality::Remote);
     }
 
@@ -1085,7 +1121,11 @@ follow_ups = 0
         assert_eq!(loc("projects/x"), RepoLocality::Ambiguous);
         assert_eq!(loc("./x"), RepoLocality::Ambiguous);
         assert_eq!(loc(":/p"), RepoLocality::Ambiguous, "no host");
-        assert_eq!(loc("a/b:c"), RepoLocality::Ambiguous, "a `/` before the `:` is a path");
+        assert_eq!(
+            loc("a/b:c"),
+            RepoLocality::Ambiguous,
+            "a `/` before the `:` is a path"
+        );
         assert_eq!(loc(""), RepoLocality::Ambiguous);
     }
 }

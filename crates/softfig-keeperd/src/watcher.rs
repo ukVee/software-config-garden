@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecursiveMode, Watcher};
-use notify_debouncer_full::{new_debouncer, DebounceEventResult};
-use softfig_vcs::ignore::{Ignore, IGNORE_FILE};
+use notify_debouncer_full::{DebounceEventResult, new_debouncer};
 use softfig_vcs::Intent;
+use softfig_vcs::ignore::{IGNORE_FILE, Ignore};
 
 use crate::classify::{self, DirtySet};
 use crate::daemon::{Daemon, DaemonInner, SUPPRESS_WINDOW_MS};
@@ -335,7 +335,10 @@ impl DirtySetAccumulator {
                 let registry = mount.registry();
                 let mut affected: Vec<String> = Vec::new();
                 for p in &touched_paths {
-                    let r = registry.owning_chain(std::path::Path::new(p)).ref_name.clone();
+                    let r = registry
+                        .owning_chain(std::path::Path::new(p))
+                        .ref_name
+                        .clone();
                     if !affected.contains(&r) {
                         affected.push(r);
                     }
@@ -483,9 +486,7 @@ impl DirtySetAccumulator {
             #[cfg(not(test))]
             let inject_fail = false;
             if inject_fail {
-                eprintln!(
-                    "keeperd: watcher: [test] injected commit failure for {ref_name}"
-                );
+                eprintln!("keeperd: watcher: [test] injected commit failure for {ref_name}");
                 failed_refs.push(ref_name);
                 continue;
             }
@@ -520,10 +521,9 @@ impl DirtySetAccumulator {
         // Slice 1 (M5b-hardening): an auto-commit advanced a tip — wake the
         // replica push loop so backups fire event-driven, not on the ~20s
         // reconcile poll. No-op when net is down / nothing granted.
-        if committed
-            && let Some(net) = inner.net.as_ref() {
-                net.signal_commit();
-            }
+        if committed && let Some(net) = inner.net.as_ref() {
+            net.signal_commit();
+        }
     }
 
     /// Re-file `events` into the dirty buffer after a failed commit **and** arm
@@ -1191,24 +1191,34 @@ mod tests {
         // A removal survives AS a removal — not silently re-filed `modified`
         // (record 018 NIT: else a retried flush mints a manual_edit naming a
         // file the commit deletes).
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, DirtyEvent::Removed(p) if p == "proj/gone.md")));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, DirtyEvent::Created(p) if p == "proj/new.md")));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, DirtyEvent::Modified(p) if p == "proj/edit.md")));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DirtyEvent::Removed(p) if p == "proj/gone.md"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DirtyEvent::Created(p) if p == "proj/new.md"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DirtyEvent::Modified(p) if p == "proj/edit.md"))
+        );
         // The unselected chain's path is filtered out.
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, DirtyEvent::Modified(p) if p == "other/keep.md")));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, DirtyEvent::Modified(p) if p == "other/keep.md"))
+        );
         // A rename is re-queued when its `from` side is selected even though the
         // archive destination is not.
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, DirtyEvent::Renamed { from, .. } if from == "proj/old.md")));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DirtyEvent::Renamed { from, .. } if from == "proj/old.md"))
+        );
     }
 
     #[test]
@@ -1223,7 +1233,10 @@ mod tests {
         // Simulated time passing → due exactly once (the poll consumes it).
         acc.expire_retry_deadline();
         assert!(acc.retry_due());
-        assert!(!acc.retry_due(), "the deadline is consumed on the first true");
+        assert!(
+            !acc.retry_due(),
+            "the deadline is consumed on the first true"
+        );
         // clear_retry stands a fresh arming down (and resets the backoff).
         acc.requeue([DirtyEvent::Modified("a.md".into())]);
         acc.clear_retry();
@@ -1248,7 +1261,7 @@ mod tests {
     /// per-chain commit routing headlessly.
     fn fuse_accumulator(garden: &Path) -> (Arc<Mutex<DaemonInner>>, Arc<DirtySetAccumulator>) {
         use softfig_fuse::FuseMount;
-        use softfig_vault::{params::VaultParams, Vault};
+        use softfig_vault::{Vault, params::VaultParams};
         use softfig_vcs::{Chain, ChainRegistry, Repo, WalkSnapshot};
 
         let mut p = VaultParams::default();
@@ -1269,9 +1282,15 @@ mod tests {
             Chain::device(),
             vec![Chain::shared("proj", SHARED_REF, "proj", true)],
         );
-        let handle =
-            FuseMount::attach_unmounted(garden, garden, session.clone(), Arc::new(NullSink), None, registry)
-                .unwrap();
+        let handle = FuseMount::attach_unmounted(
+            garden,
+            garden,
+            session.clone(),
+            Arc::new(NullSink),
+            None,
+            registry,
+        )
+        .unwrap();
         FuseMount::install_tip_callback(&mut repo, &handle);
 
         let mut di = DaemonInner::new(KeeperConfig::new(garden));
@@ -1321,8 +1340,15 @@ mod tests {
 
         // The ref did NOT advance — but the bytes are safe in the overlay and a
         // retry is armed (pending, not yet due: the backoff hasn't elapsed).
-        assert_eq!(shared_tip(&inner), before, "the failed commit left the ref put");
-        assert!(!acc.retry_due(), "the retry deadline is pending, not immediate");
+        assert_eq!(
+            shared_tip(&inner),
+            before,
+            "the failed commit left the ref put"
+        );
+        assert!(
+            !acc.retry_due(),
+            "the retry deadline is pending, not immediate"
+        );
 
         // Idle garden: NO new filesystem event. The driver tick expires the
         // backoff and drives the retry flush — the load-bearing pin.
@@ -1344,6 +1370,9 @@ mod tests {
             mount.pending_chain_refs().is_empty(),
             "the overlay write was absorbed by the landed commit"
         );
-        assert_eq!(mount.read_workfile("proj/note.md").unwrap().unwrap(), b"hello");
+        assert_eq!(
+            mount.read_workfile("proj/note.md").unwrap().unwrap(),
+            b"hello"
+        );
     }
 }

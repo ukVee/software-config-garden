@@ -57,40 +57,40 @@ pub mod turn;
 
 pub use attest::{static_attestation_message, verify_static_attestation};
 pub use ceremony::{
+    Ceremony, Contribution, MemberContribution, Phase, SharedKey, Transcript, TranscriptEntry,
     commit_signing_bytes, commitment, derive_shared_key, key_id, member_set_digest,
-    reveal_signing_bytes, verify_commit_sig, verify_reveal_sig, Ceremony, Contribution,
-    MemberContribution, Phase, SharedKey, Transcript, TranscriptEntry,
+    reveal_signing_bytes, verify_commit_sig, verify_reveal_sig,
 };
-pub use connect::{connect_first, plan_routes, Route};
+pub use connect::{Route, connect_first, plan_routes};
 pub use discovery::{Advertisement, DiscoveredPeer, PeerTxt};
-pub use endpoint_cache::{endpoint_cache_path, EndpointCache};
+pub use endpoint_cache::{EndpointCache, endpoint_cache_path};
 pub use error::{NetError, Result};
 pub use offer::{share_offer_signing_bytes, verify_share_offer_sig};
-pub use pairing::{pair_initiator, pair_responder, LocalDevice, PendingPair};
+pub use pairing::{LocalDevice, PendingPair, pair_initiator, pair_responder};
 pub use proto::{
     ChainRejected, CommitData, DeviceStateAnnounce, Frame, GetCommit, GetObject, GetTip, GetTree,
     HelloPayload, ObjectData, Ping, Pong, RelayConnect, RelayData, ReplicaDone, ReplicaGrant,
     ShareOffer, SharedChainPush, StateAnnounce, TipAnnounce, TreeData, TreeEntryMsg, TurnRequest,
     TurnRevoke, TurnYield,
 };
+pub use relay::{Relay, RelayStream, relay_accept, relay_connect};
+pub use replica::{
+    PullSummary, ReplicaSink, ReplicaSource, ServeSummary, SubtreeSummary, grant_signing_bytes,
+    pull_replication, pull_replication_pipelined, pull_subtree, serve_replication,
+    tipannounce_signing_bytes, verify_grant, verify_tipannounce,
+};
+pub use ring::{Ring, RingEntry, ring_path};
+pub use sas::Sas;
+pub use transport::{
+    NoiseReader, NoiseSession, NoiseWriter, SplitIo, SplitSession, ik_initiator, ik_responder,
+    xx_initiator, xx_responder,
+};
 pub use turn::{
+    ChainRejectReason, ChainRejection, DeviceState, LeaseConfig, LeaseEvent, LeaseScope, WriteTurn,
     chain_rejected_signing_bytes, device_state_signing_bytes, shared_chain_push_signing_bytes,
     turn_request_signing_bytes, turn_revoke_signing_bytes, turn_yield_signing_bytes,
     verify_chain_rejected_sig, verify_device_state_sig, verify_shared_chain_push_sig,
-    verify_turn_request_sig, verify_turn_revoke_sig, verify_turn_yield_sig, ChainRejectReason,
-    ChainRejection, DeviceState, LeaseConfig, LeaseEvent, LeaseScope, WriteTurn,
-};
-pub use relay::{relay_accept, relay_connect, Relay, RelayStream};
-pub use replica::{
-    grant_signing_bytes, pull_replication, pull_replication_pipelined, pull_subtree,
-    serve_replication, tipannounce_signing_bytes, verify_grant, verify_tipannounce, PullSummary,
-    ReplicaSink, ReplicaSource, ServeSummary, SubtreeSummary,
-};
-pub use ring::{ring_path, Ring, RingEntry};
-pub use sas::Sas;
-pub use transport::{
-    ik_initiator, ik_responder, xx_initiator, xx_responder, NoiseReader, NoiseSession, NoiseWriter,
-    SplitIo, SplitSession,
+    verify_turn_request_sig, verify_turn_revoke_sig, verify_turn_yield_sig,
 };
 
 /// Control-plane protocol version, carried in the handshake [`HelloPayload`].

@@ -17,8 +17,8 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 use ed25519_dalek::{Signer, SigningKey};
-use softfig_net::{pair_initiator, static_attestation_message, LocalDevice};
 use softfig_net::transport::ik_initiator;
+use softfig_net::{LocalDevice, pair_initiator, static_attestation_message};
 
 fn device(name: &str, id_seed: u8, transport_seed: u8) -> LocalDevice {
     let id = SigningKey::from_bytes(&[id_seed; 32]);

@@ -48,18 +48,18 @@
 
 use std::path::Path;
 
-use softfig_vcs::Intent;
+use softfig_ipc::ErrorKind;
 use softfig_ipc::verbs::{
     AddSectionArgs, AppendToSectionArgs, DocEditReply, EditSectionArgs, RemoveSectionArgs,
     SetReviewedArgs,
 };
-use softfig_ipc::ErrorKind;
+use softfig_vcs::Intent;
 
 use super::growlight::chat;
-use super::{commit_now, conventions, WorkTree};
+use super::{WorkTree, commit_now, conventions};
 use crate::daemon::{Daemon, DaemonInner};
 use crate::handlers::{
-    path_to_repo_rel_string, require_unlocked, validate_repo_path, HandlerResult,
+    HandlerResult, path_to_repo_rel_string, require_unlocked, validate_repo_path,
 };
 
 // ---- handlers ----------------------------------------------------------
@@ -83,7 +83,15 @@ pub fn add_section(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     };
     let heading = args.heading.clone();
     let version_of = move |c: &str| edit::section_version(c, &heading).unwrap_or_default();
-    write_and_commit(daemon, &mut inner, &rel, new, "section_added", &args.heading, &version_of)
+    write_and_commit(
+        daemon,
+        &mut inner,
+        &rel,
+        new,
+        "section_added",
+        &args.heading,
+        &version_of,
+    )
 }
 
 pub fn edit_section(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
@@ -115,7 +123,13 @@ pub fn edit_section(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         &args.heading,
         &version_of,
     )?;
-    note_section_edit_for_thrash(daemon, &mut inner, &rel, &args.heading, args.editor.as_deref());
+    note_section_edit_for_thrash(
+        daemon,
+        &mut inner,
+        &rel,
+        &args.heading,
+        args.editor.as_deref(),
+    );
     Ok(reply)
 }
 
@@ -148,7 +162,13 @@ pub fn append_to_section(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
         &args.heading,
         &version_of,
     )?;
-    note_section_edit_for_thrash(daemon, &mut inner, &rel, &args.heading, args.editor.as_deref());
+    note_section_edit_for_thrash(
+        daemon,
+        &mut inner,
+        &rel,
+        &args.heading,
+        args.editor.as_deref(),
+    );
     Ok(reply)
 }
 
@@ -192,7 +212,13 @@ pub fn remove_section(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
         &args.heading,
         &edit::content_version,
     )?;
-    note_section_edit_for_thrash(daemon, &mut inner, &rel, &args.heading, args.editor.as_deref());
+    note_section_edit_for_thrash(
+        daemon,
+        &mut inner,
+        &rel,
+        &args.heading,
+        args.editor.as_deref(),
+    );
     Ok(reply)
 }
 
@@ -220,7 +246,10 @@ pub fn set_reviewed(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         // whole-file version (informational here — date bumps rarely contend),
         // hashed over what is on disk after the upkeep (review 031 D1).
         let on_disk = on_disk_after_upkeep(&wt, &rel, &new);
-        (edit::content_version(&on_disk), super::managed::changed_regions(&new, &on_disk))
+        (
+            edit::content_version(&on_disk),
+            super::managed::changed_regions(&new, &on_disk),
+        )
     };
 
     let payload = serde_json::json!({ "path": rel });
@@ -250,14 +279,13 @@ pub(crate) fn cas_check_section(
     expected: &Option<String>,
 ) -> Result<(), (ErrorKind, String)> {
     if let (Some(want), Some(cur)) = (expected, edit::section_version(content, heading))
-        && &cur != want {
-            return Err((
-                ErrorKind::Conflict,
-                format!(
-                    "stale: section {heading:?} changed since version {want} — re-read and retry"
-                ),
-            ));
-        }
+        && &cur != want
+    {
+        return Err((
+            ErrorKind::Conflict,
+            format!("stale: section {heading:?} changed since version {want} — re-read and retry"),
+        ));
+    }
     Ok(())
 }
 
@@ -349,7 +377,7 @@ pub(crate) fn load_unprotected(
             return Err((
                 ErrorKind::VaultProtected,
                 format!("{rel}: contains an inline <vault> region — edit via the vault path"),
-            ))
+            ));
         }
         Err(e) => return Err((ErrorKind::MalformedVaultTag, format!("{rel}: {e}"))),
     }
@@ -364,7 +392,8 @@ pub(crate) fn load_unprotected(
 /// D1). Falls back to `written` only if the read-back fails, which a write
 /// that just succeeded through the same worktree does not do.
 pub(crate) fn on_disk_after_upkeep(wt: &WorkTree, rel: &str, written: &str) -> String {
-    wt.read_to_string(rel).unwrap_or_else(|| written.to_string())
+    wt.read_to_string(rel)
+        .unwrap_or_else(|| written.to_string())
 }
 
 /// Common tail for the section verbs (add/edit/append/remove): write the
@@ -394,12 +423,15 @@ fn write_and_commit(
         // recompute the backlink graph before committing (best-effort).
         super::backlinks::refresh_all(&wt, inner);
         let on_disk = on_disk_after_upkeep(&wt, rel, &new_content);
-        (version_of(&on_disk), super::managed::changed_regions(&new_content, &on_disk))
+        (
+            version_of(&on_disk),
+            super::managed::changed_regions(&new_content, &on_disk),
+        )
     };
     let (_level, heading_text) = edit::parse_heading_arg(heading_arg);
     let payload = serde_json::json!({ "path": rel, "heading": heading_text });
-    let intent = Intent::new(intent_name, payload)
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        Intent::new(intent_name, payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let inner = &mut **inner;
     let hash = commit_now(inner, intent)?;
     Ok(serde_json::to_value(DocEditReply {
@@ -601,7 +633,11 @@ pub mod edit {
                 continue;
             }
             if let Some((level, text)) = parse_heading_line(line) {
-                out.push(Heading { line: i, level, text });
+                out.push(Heading {
+                    line: i,
+                    level,
+                    text,
+                });
             }
         }
         out
@@ -654,7 +690,9 @@ pub mod edit {
     fn is_thematic_break(line: &str) -> bool {
         let t: String = line.chars().filter(|c| !c.is_whitespace()).collect();
         t.len() >= 3
-            && (t.chars().all(|c| c == '-') || t.chars().all(|c| c == '*') || t.chars().all(|c| c == '_'))
+            && (t.chars().all(|c| c == '-')
+                || t.chars().all(|c| c == '*')
+                || t.chars().all(|c| c == '_'))
     }
 
     /// The index of the last non-blank line in `lines[start..end]` that is a
@@ -690,7 +728,11 @@ pub mod edit {
         }
     }
 
-    pub fn edit_section(content: &str, heading_arg: &str, body: &str) -> Result<String, SectionError> {
+    pub fn edit_section(
+        content: &str,
+        heading_arg: &str,
+        body: &str,
+    ) -> Result<String, SectionError> {
         let (_level, want) = parse_heading_arg(heading_arg);
         if want.is_empty() {
             return Err(SectionError::EmptyHeading);
@@ -769,7 +811,8 @@ pub mod edit {
         let last_content = (bstart..bend)
             .rev()
             .find(|&i| !lines[i].trim().is_empty() && !in_region(i) && Some(i) != rule);
-        let has_boundary = rule.is_some() || spans.iter().any(|s| s.open >= bstart && s.open < bend);
+        let has_boundary =
+            rule.is_some() || spans.iter().any(|s| s.open >= bstart && s.open < bend);
 
         let out: Vec<String> = match last_content {
             // Insert right after the last content line, before any trailing
@@ -800,7 +843,11 @@ pub mod edit {
         keep_regions(content, out.join("\n"))
     }
 
-    pub fn add_section(content: &str, heading_arg: &str, body: &str) -> Result<String, SectionError> {
+    pub fn add_section(
+        content: &str,
+        heading_arg: &str,
+        body: &str,
+    ) -> Result<String, SectionError> {
         let (level_opt, want) = parse_heading_arg(heading_arg);
         if want.is_empty() {
             return Err(SectionError::EmptyHeading);
@@ -857,7 +904,10 @@ pub mod edit {
         let (start, end) = section_range(content, heading_arg)?;
         let lines: Vec<&str> = content.split('\n').collect();
         let hs = headings(&lines);
-        let doomed = hs.iter().filter(|h| h.line >= start && h.line < end).count();
+        let doomed = hs
+            .iter()
+            .filter(|h| h.line >= start && h.line < end)
+            .count();
         if doomed == hs.len() {
             return Err(SectionError::LastSection);
         }
@@ -948,7 +998,12 @@ pub mod edit {
         let lines: Vec<&str> = content.split('\n').collect();
         let hs = headings(&lines);
         hs.iter()
-            .map(|h| (h.text.clone(), content_version(&section_slice(&lines, &hs, h))))
+            .map(|h| {
+                (
+                    h.text.clone(),
+                    content_version(&section_slice(&lines, &hs, h)),
+                )
+            })
             .collect()
     }
 
@@ -959,8 +1014,14 @@ pub mod edit {
         #[test]
         fn parse_heading_arg_levels() {
             assert_eq!(parse_heading_arg("Cross-refs"), (None, "Cross-refs".into()));
-            assert_eq!(parse_heading_arg("## Decisions"), (Some(2), "Decisions".into()));
-            assert_eq!(parse_heading_arg("###  Spaced  "), (Some(3), "Spaced".into()));
+            assert_eq!(
+                parse_heading_arg("## Decisions"),
+                (Some(2), "Decisions".into())
+            );
+            assert_eq!(
+                parse_heading_arg("###  Spaced  "),
+                (Some(3), "Spaced".into())
+            );
             assert_eq!(parse_heading_arg("#######over"), (Some(6), "over".into()));
             assert_eq!(parse_heading_arg("##"), (Some(2), "".into()));
         }
@@ -979,10 +1040,7 @@ pub mod edit {
         fn edit_replaces_inner_section_body() {
             let doc = "# Title\n\n## A\n\nold a body\n\n## B\n\nb body\n";
             let out = edit_section(doc, "A", "new a body").unwrap();
-            assert_eq!(
-                out,
-                "# Title\n\n## A\n\nnew a body\n\n## B\n\nb body\n"
-            );
+            assert_eq!(out, "# Title\n\n## A\n\nnew a body\n\n## B\n\nb body\n");
         }
 
         #[test]
@@ -1007,14 +1065,20 @@ pub mod edit {
         fn editing_the_h1_intro_keeps_every_section() {
             let doc = "# Title\n\nold intro\n\n## Symptom\n\ns\n\n## Fix\n\nf\n";
             let out = edit_section(doc, "Title", "new intro").unwrap();
-            assert_eq!(out, "# Title\n\nnew intro\n\n## Symptom\n\ns\n\n## Fix\n\nf\n");
+            assert_eq!(
+                out,
+                "# Title\n\nnew intro\n\n## Symptom\n\ns\n\n## Fix\n\nf\n"
+            );
         }
 
         #[test]
         fn body_with_headings_restructures_the_whole_span() {
             let doc = "## A\n\nintro\n\n### sub\n\ndetail\n\n## B\n\nb\n";
             let out = edit_section(doc, "A", "lead\n\n### renamed\n\nnew detail").unwrap();
-            assert_eq!(out, "## A\n\nlead\n\n### renamed\n\nnew detail\n\n## B\n\nb\n");
+            assert_eq!(
+                out,
+                "## A\n\nlead\n\n### renamed\n\nnew detail\n\n## B\n\nb\n"
+            );
         }
 
         /// The 2026-07-09 incident: editing a doc's last section ate the
@@ -1033,11 +1097,16 @@ pub mod edit {
 
         #[test]
         fn edit_accepts_a_verbatim_region_and_refuses_a_changed_one() {
-            let region = "<!-- softfig:index notes -->\n\n| 001 | x |\n\n<!-- /softfig:index notes -->";
+            let region =
+                "<!-- softfig:index notes -->\n\n| 001 | x |\n\n<!-- /softfig:index notes -->";
             let doc = format!("## A\n\nold\n\n{region}\n\n## B\n\nb\n");
             // Re-emitted verbatim (moved above the prose): accepted, not doubled.
             let out = edit_section(&doc, "A", &format!("{region}\n\nnew")).unwrap();
-            assert_eq!(out.matches("<!-- softfig:index notes -->").count(), 1, "{out}");
+            assert_eq!(
+                out.matches("<!-- softfig:index notes -->").count(),
+                1,
+                "{out}"
+            );
             assert!(out.contains("new"));
             // A hand-edited cell is refused, not silently reverted later.
             let tampered = region.replace("| 001 | x |", "| 001 | y |");
@@ -1047,7 +1116,11 @@ pub mod edit {
             );
             // So is introducing a region by hand.
             assert_eq!(
-                edit_section(&doc, "B", "<!-- softfig:queue -->\n\n| q |\n\n<!-- /softfig:queue -->"),
+                edit_section(
+                    &doc,
+                    "B",
+                    "<!-- softfig:queue -->\n\n| q |\n\n<!-- /softfig:queue -->"
+                ),
                 Err(SectionError::ManagedRegion)
             );
         }
@@ -1081,20 +1154,31 @@ pub mod edit {
         fn append_lands_above_a_trailing_region_and_separator() {
             let doc = "## Refs\n\n- a\n\n<!-- softfig:backlinks -->\n\n_x_\n\n<!-- /softfig:backlinks -->\n";
             let out = append_to_section(doc, "Refs", "- b").unwrap();
-            assert!(out.starts_with("## Refs\n\n- a\n- b\n\n<!-- softfig:backlinks -->"), "{out}");
+            assert!(
+                out.starts_with("## Refs\n\n- a\n- b\n\n<!-- softfig:backlinks -->"),
+                "{out}"
+            );
             let doc = "## A\n\n- a\n\n---\n\n## B\n";
             let out = append_to_section(doc, "A", "- b").unwrap();
             assert_eq!(out, "## A\n\n- a\n- b\n\n---\n\n## B\n");
             // A section holding only a region opens its body above it.
-            let doc = "## Idx\n\n<!-- softfig:index notes -->\n\nT\n\n<!-- /softfig:index notes -->\n";
+            let doc =
+                "## Idx\n\n<!-- softfig:index notes -->\n\nT\n\n<!-- /softfig:index notes -->\n";
             let out = append_to_section(doc, "Idx", "lead").unwrap();
-            assert!(out.starts_with("## Idx\n\nlead\n\n<!-- softfig:index notes -->"), "{out}");
+            assert!(
+                out.starts_with("## Idx\n\nlead\n\n<!-- softfig:index notes -->"),
+                "{out}"
+            );
         }
 
         #[test]
         fn add_section_refuses_to_introduce_a_region() {
             assert_eq!(
-                add_section("# T\n", "X", "<!-- softfig:queue -->\n\nq\n\n<!-- /softfig:queue -->"),
+                add_section(
+                    "# T\n",
+                    "X",
+                    "<!-- softfig:queue -->\n\nq\n\n<!-- /softfig:queue -->"
+                ),
                 Err(SectionError::ManagedRegion)
             );
         }
@@ -1104,7 +1188,10 @@ pub mod edit {
             let doc = "## A\n\nx\n\n## A\n\ny\n";
             assert_eq!(edit_section(doc, "Nope", "z"), Err(SectionError::NotFound));
             assert_eq!(edit_section(doc, "A", "z"), Err(SectionError::Ambiguous));
-            assert_eq!(edit_section(doc, "##", "z"), Err(SectionError::EmptyHeading));
+            assert_eq!(
+                edit_section(doc, "##", "z"),
+                Err(SectionError::EmptyHeading)
+            );
         }
 
         #[test]
@@ -1132,7 +1219,10 @@ pub mod edit {
         fn add_appends_section_at_end() {
             let doc = "# refs\n\n## Cross-refs\n\n- foo\n";
             let out = add_section(doc, "Notes", "first note").unwrap();
-            assert_eq!(out, "# refs\n\n## Cross-refs\n\n- foo\n\n## Notes\n\nfirst note\n");
+            assert_eq!(
+                out,
+                "# refs\n\n## Cross-refs\n\n- foo\n\n## Notes\n\nfirst note\n"
+            );
         }
 
         #[test]
@@ -1142,7 +1232,10 @@ pub mod edit {
             assert_eq!(out, "# T\n\n## A\n\nx\n\n### Deep\n\nbody\n");
             assert_eq!(add_section(doc, "A", "y"), Err(SectionError::AlreadyExists));
             // level-agnostic dup detection: `### A` collides with `## A`.
-            assert_eq!(add_section(doc, "### A", "y"), Err(SectionError::AlreadyExists));
+            assert_eq!(
+                add_section(doc, "### A", "y"),
+                Err(SectionError::AlreadyExists)
+            );
         }
 
         #[test]

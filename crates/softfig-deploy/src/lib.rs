@@ -58,9 +58,9 @@ mod stamp;
 #[cfg(test)]
 mod tests;
 
-pub use apply::{apply, ApplyOptions, Report};
+pub use apply::{ApplyOptions, Report, apply};
 pub use config::{DeployConfig, Dot, Method};
-pub use plan::{plan, Action, Plan, PlannedEntry};
+pub use plan::{Action, Plan, PlannedEntry, plan};
 pub use source::{FsSource, MemSource, SourceEntry, SourceReader};
 
 /// Everything that can go wrong before/while computing or applying a deploy.

@@ -19,6 +19,16 @@ pub struct Request {
     /// send and accept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<String>,
+    /// Whether this request came from a softfig-mcp serving an **agent
+    /// session** — its launch env carries `SOFTFIG_AGENT` alongside
+    /// [`member`](Self::member) — as opposed to the human's CLI/TUI, which
+    /// connects to keeperd directly and sends none. keeperd refuses an
+    /// agent-stamped request that would change the guard's own admission
+    /// control (the `[depth]` table; review 064 D1). Absent means a human or
+    /// daemon request, served as before. Optional and skipped when false, so
+    /// the wire stays what older peers send and accept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent: bool,
     /// The sender's build (`softfig_client::compat::binary_version`). A
     /// daemon refuses a request from another build before running the verb
     /// (`softfig_client::compat::check_request`). Absent means a client that
@@ -37,6 +47,7 @@ impl Request {
             op: op.into(),
             args,
             member: None,
+            agent: false,
             binary_version: None,
         }
     }
@@ -46,6 +57,18 @@ impl Request {
         self.member = member.map(str::to_string);
         self
     }
+
+    /// Stamp whether this request came from an agent session (review 064 D1).
+    pub fn with_agent(mut self, agent: bool) -> Self {
+        self.agent = agent;
+        self
+    }
+}
+
+/// `serde` skip helper: omit the `agent` key when it is `false`, so a request
+/// without one reads as a human/daemon request on both ends.
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Wire response: union of success-with-data and machine-readable error.
@@ -72,10 +95,7 @@ pub enum Response {
 
 impl Response {
     pub fn ok(data: Value) -> Self {
-        Response::Ok {
-            ok: OkTrue,
-            data,
-        }
+        Response::Ok { ok: OkTrue, data }
     }
 
     pub fn err(kind: ErrorKind, error: impl Into<String>) -> Self {
@@ -291,8 +311,37 @@ mod tests {
         assert_eq!(back.member, None);
 
         let stamped = Request::new("patch_file", serde_json::json!({})).with_member(Some("c"));
-        let back: Request = serde_json::from_str(&serde_json::to_string(&stamped).unwrap()).unwrap();
+        let back: Request =
+            serde_json::from_str(&serde_json::to_string(&stamped).unwrap()).unwrap();
         assert_eq!(back.member.as_deref(), Some("c"));
-        assert_eq!(Request::new("x", serde_json::json!({})).with_member(None).member, None);
+        assert_eq!(
+            Request::new("x", serde_json::json!({}))
+                .with_member(None)
+                .member,
+            None
+        );
+    }
+
+    /// The `agent` stamp rides the wire like `member`: absent for a human (the
+    /// wire it always was), present for a softfig-mcp serving an agent session,
+    /// and decoded as `false` when an older client sends no key.
+    #[test]
+    fn the_agent_field_is_optional_on_the_wire() {
+        let plain = Request::new("status", serde_json::json!({}));
+        let s = serde_json::to_string(&plain).unwrap();
+        assert!(!s.contains("agent"), "{s}");
+        let back: Request = serde_json::from_str(r#"{"v":1,"op":"status","args":{}}"#).unwrap();
+        assert!(!back.agent);
+
+        let stamped = Request::new("patch_file", serde_json::json!({})).with_agent(true);
+        let s = serde_json::to_string(&stamped).unwrap();
+        assert!(s.contains("\"agent\":true"), "{s}");
+        let back: Request = serde_json::from_str(&s).unwrap();
+        assert!(back.agent);
+        assert!(
+            !Request::new("x", serde_json::json!({}))
+                .with_agent(false)
+                .agent
+        );
     }
 }

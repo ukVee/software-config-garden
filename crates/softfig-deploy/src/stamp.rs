@@ -20,9 +20,9 @@ fn comment_leader(target: &Path) -> Option<&'static str> {
         .to_ascii_lowercase();
     let leader = match ext.as_str() {
         "rs" | "c" | "h" | "cpp" | "cc" | "js" | "ts" | "go" | "java" => "//",
-        "sh" | "bash" | "zsh" | "fish" | "py" | "rb" | "pl" | "toml" | "yaml" | "yml"
-        | "conf" | "cfg" | "ini" | "txt" | "env" | "service" | "target" | "timer"
-        | "socket" | "rules" | "gitignore" | "" => "#",
+        "sh" | "bash" | "zsh" | "fish" | "py" | "rb" | "pl" | "toml" | "yaml" | "yml" | "conf"
+        | "cfg" | "ini" | "txt" | "env" | "service" | "target" | "timer" | "socket" | "rules"
+        | "gitignore" | "" => "#",
         "lua" | "sql" | "hs" => "--",
         _ => return None,
     };
@@ -52,13 +52,14 @@ pub fn compose_copy(target: &Path, source: &[u8], source_rel: &str) -> (Vec<u8>,
 
     // Keep a shebang on line 1: insert the stamp after the first newline.
     if source.starts_with(b"#!")
-        && let Some(nl) = source.iter().position(|&b| b == b'\n') {
-            let mut out = Vec::with_capacity(source.len() + stamp.len());
-            out.extend_from_slice(&source[..=nl]);
-            out.extend_from_slice(stamp.as_bytes());
-            out.extend_from_slice(&source[nl + 1..]);
-            return (out, true);
-        }
+        && let Some(nl) = source.iter().position(|&b| b == b'\n')
+    {
+        let mut out = Vec::with_capacity(source.len() + stamp.len());
+        out.extend_from_slice(&source[..=nl]);
+        out.extend_from_slice(stamp.as_bytes());
+        out.extend_from_slice(&source[nl + 1..]);
+        return (out, true);
+    }
 
     let mut out = Vec::with_capacity(source.len() + stamp.len());
     out.extend_from_slice(stamp.as_bytes());

@@ -159,9 +159,17 @@ pub fn parse_baton(baton: &str) -> BatonView {
             }
             if let Some(v) = line.strip_prefix("status:").and_then(scalar) {
                 status = Some(v.to_string());
-            } else if let Some(v) = line.strip_prefix("item:").and_then(scalar).filter(|v| *v != "null") {
+            } else if let Some(v) = line
+                .strip_prefix("item:")
+                .and_then(scalar)
+                .filter(|v| *v != "null")
+            {
                 item = Some(v.to_string());
-            } else if let Some(v) = line.strip_prefix("slice:").and_then(scalar).filter(|v| *v != "null") {
+            } else if let Some(v) = line
+                .strip_prefix("slice:")
+                .and_then(scalar)
+                .filter(|v| *v != "null")
+            {
                 slice = Some(v.to_string());
             } else if let Some(v) = line.strip_prefix("iteration:") {
                 iteration = scalar(v).and_then(|v| v.parse::<u64>().ok());
@@ -263,13 +271,19 @@ mod tests {
         assert_eq!(v.item.as_deref(), Some("m1"));
 
         let expect = &["IN_PROGRESS"];
-        assert_eq!(validate_head("status: IN_PROGRESS\nitem: m\n", expect), Err(BatonHeadError::NoHead));
+        assert_eq!(
+            validate_head("status: IN_PROGRESS\nitem: m\n", expect),
+            Err(BatonHeadError::NoHead)
+        );
         assert_eq!(
             validate_head("---\nstatus: IN_PROGRESS\nitem: m\n", expect),
             Err(BatonHeadError::NoHead),
             "an unclosed head is no head",
         );
-        assert_eq!(validate_head("---\nitem: m\n---\n", expect), Err(BatonHeadError::MissingStatus));
+        assert_eq!(
+            validate_head("---\nitem: m\n---\n", expect),
+            Err(BatonHeadError::MissingStatus)
+        );
         assert_eq!(
             validate_head("---\nstatus: DONE\nitem: m\n---\n", expect),
             Err(BatonHeadError::UnknownStatus("DONE".into())),
@@ -320,11 +334,18 @@ mod tests {
         let v = parse_baton("---\nstatus: IN_PROGRESS\nitem: astro-view\nslice: 006\n---\n");
         assert_eq!(v.item.as_deref(), Some("astro-view"));
         assert_eq!(v.slice.as_deref(), Some("006"));
-        assert_eq!(parse_baton("---\nslice: 6\n---\n").slice.as_deref(), Some("6"));
+        assert_eq!(
+            parse_baton("---\nslice: 6\n---\n").slice.as_deref(),
+            Some("6")
+        );
 
         // A task baton (or a milestone that hasn't named one) carries no slice —
         // `null` and absent both read as None, never the literal string.
-        assert!(parse_baton("---\nitem: 047\nslice: null\n---\n").slice.is_none());
+        assert!(
+            parse_baton("---\nitem: 047\nslice: null\n---\n")
+                .slice
+                .is_none()
+        );
         assert!(parse_baton("---\nitem: 047\n---\n").slice.is_none());
     }
 
@@ -333,31 +354,64 @@ mod tests {
     /// review 059: a quoted `item:` named no item to the migration).
     #[test]
     fn parse_baton_unquotes_each_scalar_once() {
-        let v = parse_baton("---\nstatus: 'IN_PROGRESS'\nitem: \"028\"\nslice: \"004\"\niteration: \"4\"\n---\n");
+        let v = parse_baton(
+            "---\nstatus: 'IN_PROGRESS'\nitem: \"028\"\nslice: \"004\"\niteration: \"4\"\n---\n",
+        );
         assert_eq!(v.status.as_deref(), Some("IN_PROGRESS"));
         assert_eq!(v.item.as_deref(), Some("028"));
         assert_eq!(v.slice.as_deref(), Some("004"));
         assert_eq!(v.iteration, Some(4));
-        assert_eq!(parse_baton("---\nitem: \"\"\n---\n").item, None, "quoted empty is absent");
-        assert_eq!(parse_baton("---\nitem: '\"x\"'\n---\n").item.as_deref(), Some("\"x\""), "once, not twice");
-        assert_eq!(parse_baton("---\nitem: \"x\n---\n").item.as_deref(), Some("\"x"), "unbalanced stays");
+        assert_eq!(
+            parse_baton("---\nitem: \"\"\n---\n").item,
+            None,
+            "quoted empty is absent"
+        );
+        assert_eq!(
+            parse_baton("---\nitem: '\"x\"'\n---\n").item.as_deref(),
+            Some("\"x\""),
+            "once, not twice"
+        );
+        assert_eq!(
+            parse_baton("---\nitem: \"x\n---\n").item.as_deref(),
+            Some("\"x"),
+            "unbalanced stays"
+        );
     }
 
     #[test]
     fn classify_maps_each_status_to_its_disposition() {
         // IN_PROGRESS is the only within-item continue (re-roll the SAME part).
-        assert_eq!(classify_status(Some("IN_PROGRESS")), BatonDisposition::Continue);
+        assert_eq!(
+            classify_status(Some("IN_PROGRESS")),
+            BatonDisposition::Continue
+        );
         assert!(is_continue_status("IN_PROGRESS"));
         // ITEM_COMPLETE / ITEM_DEFERRED are item BOUNDARIES, not within-item
         // continues — the fleet releases the slot, it does not re-roll the part.
         for s in ["ITEM_COMPLETE", "ITEM_DEFERRED"] {
-            assert_eq!(classify_status(Some(s)), BatonDisposition::ItemBoundary, "{s}");
-            assert!(!is_continue_status(s), "{s} is a boundary, not a within-item continue");
+            assert_eq!(
+                classify_status(Some(s)),
+                BatonDisposition::ItemBoundary,
+                "{s}"
+            );
+            assert!(
+                !is_continue_status(s),
+                "{s} is a boundary, not a within-item continue"
+            );
         }
         // The distinct terminal/park statuses the fleet must tell apart.
-        assert_eq!(classify_status(Some("QUEUE_EMPTY")), BatonDisposition::QueueEmpty);
-        assert_eq!(classify_status(Some("HALTED_RATE_LIMIT")), BatonDisposition::RateLimited);
-        assert_eq!(classify_status(Some("BLOCKED_ON_HUMAN")), BatonDisposition::BlockedOnHuman);
+        assert_eq!(
+            classify_status(Some("QUEUE_EMPTY")),
+            BatonDisposition::QueueEmpty
+        );
+        assert_eq!(
+            classify_status(Some("HALTED_RATE_LIMIT")),
+            BatonDisposition::RateLimited
+        );
+        assert_eq!(
+            classify_status(Some("BLOCKED_ON_HUMAN")),
+            BatonDisposition::BlockedOnHuman
+        );
         // An agent-written STUCK carries its raw status.
         assert_eq!(
             classify_status(Some("STUCK")),
@@ -390,7 +444,11 @@ mod tests {
             if s == "STUCK" {
                 assert_eq!(d, BatonDisposition::Stuck("STUCK".to_string()));
             } else {
-                assert_ne!(d, BatonDisposition::Stuck(s.to_string()), "{s} must be recognized");
+                assert_ne!(
+                    d,
+                    BatonDisposition::Stuck(s.to_string()),
+                    "{s} must be recognized"
+                );
             }
         }
 
@@ -413,7 +471,12 @@ mod tests {
             }
         }
         assert!(
-            seen_continue && seen_boundary && seen_queue_empty && seen_rate_limited && seen_blocked && seen_stuck,
+            seen_continue
+                && seen_boundary
+                && seen_queue_empty
+                && seen_rate_limited
+                && seen_blocked
+                && seen_stuck,
             "the vocabulary must cover every disposition variant",
         );
     }

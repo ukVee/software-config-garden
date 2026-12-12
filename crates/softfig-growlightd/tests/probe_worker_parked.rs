@@ -56,12 +56,24 @@ fn a_git_that_never_dies_leaves_a_bounded_set_of_threads() {
     for _ in 0..12 {
         now += WINDOW_SECS;
         cache.begin_tick(now);
-        assert!(cache.spawn(dir.path(), |g| g.rev_parse("main")).wait().is_err());
+        assert!(
+            cache
+                .spawn(dir.path(), |g| g.rev_parse("main"))
+                .wait()
+                .is_err()
+        );
     }
     // Two parked workers, each with its stdout reader and its one git.
-    assert_eq!(calls(&log), 2, "a repo with parked workers stops getting new gits");
+    assert_eq!(
+        calls(&log),
+        2,
+        "a repo with parked workers stops getting new gits"
+    );
     let grown = threads().saturating_sub(before);
-    assert!(grown <= 4, "12 backoff windows grew the process by {grown} threads");
+    assert!(
+        grown <= 4,
+        "12 backoff windows grew the process by {grown} threads"
+    );
 
     // The repo recovers on its own once the stuck gits go away.
     fs::remove_file(&gate).unwrap();
@@ -77,7 +89,11 @@ fn a_git_that_never_dies_leaves_a_bounded_set_of_threads() {
     };
     assert_eq!(tip, "deadbeef");
     while threads() > before {
-        assert!(Instant::now() < give_up, "{} threads, was {before}", threads());
+        assert!(
+            Instant::now() < give_up,
+            "{} threads, was {before}",
+            threads()
+        );
         thread::sleep(Duration::from_millis(50));
     }
 }

@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::Args;
-use softfig_onboard::{onboard, OnboardOptions, CONCEPT_DIRS};
+use softfig_onboard::{CONCEPT_DIRS, OnboardOptions, onboard};
 
 #[derive(Args, Debug)]
 pub struct OnboardArgs {

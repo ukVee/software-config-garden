@@ -14,15 +14,15 @@
 //! Either ordering would be cryptographically sound here but conventional
 //! HKDF usage prefers this one.
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::error::{Result, VaultError};
 use crate::master::{MasterKey, MasterKeyStore};
-use crate::params::{aad, AEAD_NONCE_LEN, KEY_LEN};
+use crate::params::{AEAD_NONCE_LEN, KEY_LEN, aad};
 
 /// Encrypt a plaintext blob under the active master key. Output is the full
 /// content-addressable blob_file.

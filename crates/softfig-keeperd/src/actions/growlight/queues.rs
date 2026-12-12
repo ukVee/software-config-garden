@@ -149,9 +149,8 @@ mod tests {
 
     #[test]
     fn parse_ignores_prose_and_malformed_lines() {
-        let body = format!(
-            "{HEADER}\n{SEPARATOR}\n| softfig | ~/p/s |\nstray prose\n| only-one-cell |"
-        );
+        let body =
+            format!("{HEADER}\n{SEPARATOR}\n| softfig | ~/p/s |\nstray prose\n| only-one-cell |");
         let defs = parse(&body);
         assert_eq!(defs, vec![def("softfig", "~/p/s")]);
     }

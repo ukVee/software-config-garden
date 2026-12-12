@@ -61,10 +61,12 @@ impl Fixture {
 
         // Real growlightd on its own tempdir socket.
         let gl_sock = tmp.path().join("growlightd.sock");
-        let growlightd =
-            GlDaemon::new(GrowlightdConfig::new(gl_sock.clone(), tmp.path().join("gl-garden")))
-                .start()
-                .expect("growlightd boots");
+        let growlightd = GlDaemon::new(GrowlightdConfig::new(
+            gl_sock.clone(),
+            tmp.path().join("gl-garden"),
+        ))
+        .start()
+        .expect("growlightd boots");
 
         // keeperd forwards to the real growlightd (reachable) or to a dead path.
         let target = if reachable {
@@ -180,5 +182,8 @@ fn growlightd_down_surfaces_a_clean_transport_error() {
         serde_json::json!({ "agent": "a", "key": "k" }),
     );
     assert_eq!(kind, ErrorKind::Io);
-    assert!(msg.contains("growlightd unreachable"), "unexpected message: {msg}");
+    assert!(
+        msg.contains("growlightd unreachable"),
+        "unexpected message: {msg}"
+    );
 }

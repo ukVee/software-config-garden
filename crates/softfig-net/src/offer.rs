@@ -83,7 +83,12 @@ mod tests {
         let sk = key(7);
         let id = sk.verifying_key().to_bytes();
         let sig = sk
-            .sign(&share_offer_signing_bytes(b"chain/wiki", "wiki", "shared/wiki", &id))
+            .sign(&share_offer_signing_bytes(
+                b"chain/wiki",
+                "wiki",
+                "shared/wiki",
+                &id,
+            ))
             .to_bytes();
         assert!(verify_share_offer_sig(
             b"chain/wiki",
@@ -109,13 +114,36 @@ mod tests {
         let sk = key(11);
         let id = sk.verifying_key().to_bytes();
         let sig = sk
-            .sign(&share_offer_signing_bytes(b"chain/wiki", "wiki", "shared/wiki", &id))
+            .sign(&share_offer_signing_bytes(
+                b"chain/wiki",
+                "wiki",
+                "shared/wiki",
+                &id,
+            ))
             .to_bytes();
         // Wrong recommended_path, wrong id, wrong subtree — each must reject.
-        assert!(!verify_share_offer_sig(b"chain/wiki", "wiki", "elsewhere", &id, &sig));
-        assert!(!verify_share_offer_sig(b"chain/wiki", "other", "shared/wiki", &id, &sig));
+        assert!(!verify_share_offer_sig(
+            b"chain/wiki",
+            "wiki",
+            "elsewhere",
+            &id,
+            &sig
+        ));
+        assert!(!verify_share_offer_sig(
+            b"chain/wiki",
+            "other",
+            "shared/wiki",
+            &id,
+            &sig
+        ));
         let other = key(12).verifying_key().to_bytes();
-        assert!(!verify_share_offer_sig(b"chain/wiki", "wiki", "shared/wiki", &other, &sig));
+        assert!(!verify_share_offer_sig(
+            b"chain/wiki",
+            "wiki",
+            "shared/wiki",
+            &other,
+            &sig
+        ));
     }
 
     #[test]

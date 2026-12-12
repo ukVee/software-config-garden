@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::row::RequestRow;
 use crate::schema::{
     CREATE_DAILY_ROLLUP, CREATE_INDEXES, CREATE_REQUESTS, CREATE_ROLLUP_WATERMARK,
-    CREATE_TRANSCRIPT_MARKS, DB_FILE,
-    RAW_RETENTION_DAYS, REQUESTS_ADD_VENDOR_COST, ROLLUP_ADD_UNPRICED, SCHEMA_VERSION,
+    CREATE_TRANSCRIPT_MARKS, DB_FILE, RAW_RETENTION_DAYS, REQUESTS_ADD_VENDOR_COST,
+    ROLLUP_ADD_UNPRICED, SCHEMA_VERSION,
 };
 use crate::ts::iso8601_utc;
 
@@ -214,7 +214,12 @@ impl Store {
 /// left alone (sqlite opens an empty file as a new db).
 fn create_private(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
         _ => Ok(()),
     }
@@ -387,7 +392,10 @@ pub(crate) mod tests {
             PathBuf::from(f)
         };
         // A db an older build left world-readable is tightened on open.
-        Connection::open(&path).unwrap().execute_batch("CREATE TABLE x (a)").unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE x (a)")
+            .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let mut store = Store::open(&path).unwrap();
         store.insert_batch(&[row("s", "r1", NOW)]).unwrap();
@@ -715,7 +723,10 @@ pub(crate) mod tests {
             .conn()
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, SCHEMA_VERSION, "v2 steps through v3 to the current schema");
+        assert_eq!(
+            v, SCHEMA_VERSION,
+            "v2 steps through v3 to the current schema"
+        );
         let (requests, cost, unpriced): (i64, f64, i64) = store
             .conn()
             .query_row(
@@ -724,11 +735,20 @@ pub(crate) mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!((requests, cost, unpriced), (3, 1.5, 0), "history kept, none marked unpriced");
+        assert_eq!(
+            (requests, cost, unpriced),
+            (3, 1.5, 0),
+            "history kept, none marked unpriced"
+        );
         // The column is not re-added on the next open.
         drop(store);
         Store::open(&path).unwrap();
-        assert!(Connection::open(&path).unwrap().execute_batch(ROLLUP_ADD_UNPRICED).is_err());
+        assert!(
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(ROLLUP_ADD_UNPRICED)
+                .is_err()
+        );
     }
 
     #[test]
@@ -761,7 +781,11 @@ pub(crate) mod tests {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .unwrap();
-        assert_eq!((cost, vendor), (0.25, None), "history kept; no vendor figure to invent");
+        assert_eq!(
+            (cost, vendor),
+            (0.25, None),
+            "history kept; no vendor figure to invent"
+        );
         // A new row stores its vendor figure beside the table's.
         let mut r = row("s2", "r1", NOW);
         r.vendor_cost_usd = Some(0.125);
@@ -778,10 +802,12 @@ pub(crate) mod tests {
         // The column is not re-added on the next open.
         drop(store);
         Store::open(&path).unwrap();
-        assert!(Connection::open(&path)
-            .unwrap()
-            .execute_batch(REQUESTS_ADD_VENDOR_COST)
-            .is_err());
+        assert!(
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(REQUESTS_ADD_VENDOR_COST)
+                .is_err()
+        );
     }
 
     #[test]
@@ -807,8 +833,15 @@ pub(crate) mod tests {
         assert_eq!(store.transcript_mark(t).unwrap(), None);
         store.set_transcript_mark(t, 120).unwrap();
         store.set_transcript_mark(t, 480).unwrap();
-        assert_eq!(store.transcript_mark(t).unwrap(), Some(480), "a later mark replaces");
-        assert_eq!(store.transcript_mark(Path::new("/x/other.jsonl")).unwrap(), None);
+        assert_eq!(
+            store.transcript_mark(t).unwrap(),
+            Some(480),
+            "a later mark replaces"
+        );
+        assert_eq!(
+            store.transcript_mark(Path::new("/x/other.jsonl")).unwrap(),
+            None
+        );
         assert_eq!(count(&store, "requests"), 1, "history kept");
     }
 }

@@ -212,9 +212,10 @@ impl Snapshot {
     /// A no-op when the queue or part is absent.
     pub fn mark_claimed(&mut self, queue: &str, part: &str) {
         if let Some(q) = self.queues.iter_mut().find(|q| q.name == queue)
-            && let Some(p) = q.parts.iter_mut().find(|p| p.id == part) {
-                p.status = PartStatus::Active;
-            }
+            && let Some(p) = q.parts.iter_mut().find(|p| p.id == part)
+        {
+            p.status = PartStatus::Active;
+        }
     }
 
     /// Stamp `part` in `queue` as [`PartStatus::Blocked`] — the intra-tick
@@ -231,9 +232,10 @@ impl Snapshot {
     /// or part is absent.
     pub fn mark_blocked(&mut self, queue: &str, part: &str) {
         if let Some(q) = self.queues.iter_mut().find(|q| q.name == queue)
-            && let Some(p) = q.parts.iter_mut().find(|p| p.id == part) {
-                p.status = PartStatus::Blocked;
-            }
+            && let Some(p) = q.parts.iter_mut().find(|p| p.id == part)
+        {
+            p.status = PartStatus::Blocked;
+        }
     }
 
     /// Put a [`ClaimHold`] on a `queued` `part` in `queue` — the intra-tick mark
@@ -243,9 +245,10 @@ impl Snapshot {
     pub fn mark_held(&mut self, queue: &str, part: &str, hold: ClaimHold) {
         if let Some(q) = self.queues.iter_mut().find(|q| q.name == queue)
             && let Some(p) = q.parts.iter_mut().find(|p| p.id == part)
-                && p.status == PartStatus::Queued {
-                    p.hold = Some(hold);
-                }
+            && p.status == PartStatus::Queued
+        {
+            p.hold = Some(hold);
+        }
     }
 }
 
@@ -324,18 +327,19 @@ pub fn pick_for(
 ) -> Option<(String, String)> {
     // 1. Pinned queue first — prefer the agent's own work-stream.
     if let Some(pin) = pin
-        && let Some(q) = snapshot.queue(pin) {
-            match classify_queue(q) {
-                // Resume own in-progress part, or start own next part.
-                QueueState::Active(id) | QueueState::Ready(id) => {
-                    return Some((pin.to_string(), id));
-                }
-                // Parked or empty → pivot (fall through to fallback). The §9
-                // park alert for a Blocked head is fired by the drive loop via
-                // `parked`; it is out of scope for the selection itself.
-                QueueState::Blocked(_) | QueueState::Empty => {}
+        && let Some(q) = snapshot.queue(pin)
+    {
+        match classify_queue(q) {
+            // Resume own in-progress part, or start own next part.
+            QueueState::Active(id) | QueueState::Ready(id) => {
+                return Some((pin.to_string(), id));
             }
+            // Parked or empty → pivot (fall through to fallback). The §9
+            // park alert for a Blocked head is fired by the drive loop via
+            // `parked`; it is out of scope for the selection itself.
+            QueueState::Blocked(_) | QueueState::Empty => {}
         }
+    }
 
     // 2. Fallback — first OTHER queue with an unclaimed (`queued`) head that no
     //    other member has reserved.
@@ -379,12 +383,14 @@ pub fn held(snapshot: &Snapshot) -> Vec<(String, String, ClaimHold)> {
         .queues
         .iter()
         .flat_map(|q| {
-            q.parts.iter().filter_map(move |p| match (&p.status, &p.hold) {
-                (PartStatus::Queued, Some(hold)) => {
-                    Some((q.name.clone(), p.id.clone(), hold.clone()))
-                }
-                _ => None,
-            })
+            q.parts
+                .iter()
+                .filter_map(move |p| match (&p.status, &p.hold) {
+                    (PartStatus::Queued, Some(hold)) => {
+                        Some((q.name.clone(), p.id.clone(), hold.clone()))
+                    }
+                    _ => None,
+                })
         })
         .collect()
 }
@@ -419,7 +425,15 @@ mod tests {
     #[test]
     fn classify_returns_the_first_workable_row_in_order() {
         // done/deferred are rolled past; the first queued is the head.
-        let queue = q("a", &[("1", "done"), ("2", "deferred"), ("3", "queued"), ("4", "queued")]);
+        let queue = q(
+            "a",
+            &[
+                ("1", "done"),
+                ("2", "deferred"),
+                ("3", "queued"),
+                ("4", "queued"),
+            ],
+        );
         assert_eq!(classify_queue(&queue), QueueState::Ready("3".into()));
     }
 
@@ -449,22 +463,31 @@ mod tests {
     #[test]
     fn pinned_pick_resumes_an_active_part() {
         let snap = Snapshot::new(vec![q("mine", &[("p1", "active"), ("p2", "queued")])]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("mine".into(), "p1".into())));
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("mine".into(), "p1".into()))
+        );
     }
 
     #[test]
     fn pinned_pick_starts_the_next_queued_part() {
         let snap = Snapshot::new(vec![q("mine", &[("p1", "done"), ("p2", "queued")])]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("mine".into(), "p2".into())));
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("mine".into(), "p2".into()))
+        );
     }
 
     #[test]
     fn falls_back_to_another_queue_when_pinned_is_empty() {
         let snap = Snapshot::new(vec![
-            q("mine", &[("p1", "done")]),        // empty (all terminal)
-            q("other", &[("o1", "queued")]),     // has unclaimed work
+            q("mine", &[("p1", "done")]),    // empty (all terminal)
+            q("other", &[("o1", "queued")]), // has unclaimed work
         ]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("other".into(), "o1".into())));
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("other".into(), "o1".into()))
+        );
     }
 
     #[test]
@@ -498,7 +521,10 @@ mod tests {
             q("drained", &[("d1", "done")]),
             q("free", &[("f1", "queued")]),
         ]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("free".into(), "f1".into())));
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("free".into(), "f1".into()))
+        );
     }
 
     #[test]
@@ -511,7 +537,10 @@ mod tests {
             q("qa", &[("a1", "queued")]),
             q("qb", &[("b1", "queued")]),
         ]);
-        assert_eq!(pick_pinned(&before, "mine"), Some(("qa".into(), "a1".into())));
+        assert_eq!(
+            pick_pinned(&before, "mine"),
+            Some(("qa".into(), "a1".into()))
+        );
 
         // Simulate A having claimed qa/a1 (single-active per queue).
         let after = Snapshot::new(vec![
@@ -538,7 +567,10 @@ mod tests {
     #[test]
     fn pin_to_an_unknown_queue_falls_back() {
         let snap = Snapshot::new(vec![q("qb", &[("b1", "queued")])]);
-        assert_eq!(pick_pinned(&snap, "ghost"), Some(("qb".into(), "b1".into())));
+        assert_eq!(
+            pick_pinned(&snap, "ghost"),
+            Some(("qb".into(), "b1".into()))
+        );
     }
 
     #[test]
@@ -548,7 +580,11 @@ mod tests {
             q("claimed", &[("c1", "active")]), // claimed by its own agent
             q("parked", &[("b1", "blocked")]),
         ]);
-        assert_eq!(pick_pinned(&snap, "mine"), None, "no unclaimed work to pivot to");
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            None,
+            "no unclaimed work to pivot to"
+        );
         // …but the parked queue is still surfaced for the alert.
         assert_eq!(parked(&snap), vec![("parked".into(), "b1".into())]);
     }
@@ -561,7 +597,10 @@ mod tests {
             q("mine", &[("p1", "queued")]),
             q("other", &[("o1", "queued")]),
         ]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("mine".into(), "p1".into())));
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("mine".into(), "p1".into()))
+        );
     }
 
     #[test]
@@ -576,7 +615,10 @@ mod tests {
         // Stamp qa/p1 claimed (the intra-tick mark) — fallback now flows past qa
         // to the next unclaimed queue, never re-resolving to the claimed part.
         snap.mark_claimed("qa", "p1");
-        assert_eq!(classify_queue(snap.queue("qa").unwrap()), QueueState::Active("p1".into()));
+        assert_eq!(
+            classify_queue(snap.queue("qa").unwrap()),
+            QueueState::Active("p1".into())
+        );
         assert_eq!(
             pick(&snap, None),
             Some(("qb".into(), "p2".into())),
@@ -593,10 +635,16 @@ mod tests {
             q("mine", &[("p1", "active")]),
             q("other", &[("o1", "queued")]),
         ]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("mine".into(), "p1".into())));
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("mine".into(), "p1".into()))
+        );
 
         snap.mark_blocked("mine", "p1");
-        assert_eq!(classify_queue(snap.queue("mine").unwrap()), QueueState::Blocked("p1".into()));
+        assert_eq!(
+            classify_queue(snap.queue("mine").unwrap()),
+            QueueState::Blocked("p1".into())
+        );
         assert_eq!(
             pick_pinned(&snap, "mine"),
             Some(("other".into(), "o1".into())),
@@ -635,7 +683,10 @@ mod tests {
 
     /// A `queued` part whose item doc declares `> Fleet: no`.
     fn human_only(id: &str) -> PartView {
-        PartView { hold: Some(ClaimHold::HumanOnly("no".into())), ..PartView::new(id, "queued") }
+        PartView {
+            hold: Some(ClaimHold::HumanOnly("no".into())),
+            ..PartView::new(id, "queued")
+        }
     }
 
     #[test]
@@ -646,8 +697,14 @@ mod tests {
             "mine",
             vec![human_only("h1"), PartView::new("p2", "queued")],
         )]);
-        assert_eq!(pick_pinned(&snap, "mine"), Some(("mine".into(), "p2".into())));
-        assert!(parked(&snap).is_empty(), "a human-only item never parks its queue");
+        assert_eq!(
+            pick_pinned(&snap, "mine"),
+            Some(("mine".into(), "p2".into()))
+        );
+        assert!(
+            parked(&snap).is_empty(),
+            "a human-only item never parks its queue"
+        );
     }
 
     #[test]
@@ -661,7 +718,11 @@ mod tests {
             QueueView::new("hoverview", vec![human_only("hover-view-sticky")]),
         ]);
         assert_eq!(pick_pinned(&snap, "mine"), None);
-        assert_eq!(pick(&snap, None), None, "an unpinned member is held off it too");
+        assert_eq!(
+            pick(&snap, None),
+            None,
+            "an unpinned member is held off it too"
+        );
         assert!(parked(&snap).is_empty());
     }
 
@@ -689,7 +750,10 @@ mod tests {
         assert_eq!(listed.len(), 2);
         assert_eq!((listed[0].0.as_str(), listed[0].1.as_str()), ("a", "a2"));
         assert_eq!(listed[0].2.reason(), "human-only (> Fleet: no)");
-        assert_eq!(listed[1].2.reason(), "fleet marker unreadable: keeperd down");
+        assert_eq!(
+            listed[1].2.reason(),
+            "fleet marker unreadable: keeperd down"
+        );
     }
 
     #[test]
@@ -702,7 +766,10 @@ mod tests {
         assert_eq!(classify_queue(snap.queue("qa").unwrap()), QueueState::Empty);
         // A member is already on p2: the marker never parks work in flight.
         snap.mark_held("qb", "p2", ClaimHold::HumanOnly("no".into()));
-        assert_eq!(classify_queue(snap.queue("qb").unwrap()), QueueState::Active("p2".into()));
+        assert_eq!(
+            classify_queue(snap.queue("qb").unwrap()),
+            QueueState::Active("p2".into())
+        );
         assert!(held(&snap).iter().all(|(_, part, _)| part != "p2"));
     }
 
@@ -713,7 +780,10 @@ mod tests {
         // exiting. The drained `fid` member's fallback must not take it.
         let snap = Snapshot::new(vec![
             q("fid", &[("f1", "done")]),
-            q("psy", &[("psy-events", "deferred"), ("psy-booking", "queued")]),
+            q(
+                "psy",
+                &[("psy-events", "deferred"), ("psy-booking", "queued")],
+            ),
         ]);
         let reserved: BTreeSet<String> = ["psy".to_string()].into();
         assert_eq!(pick_for(&snap, Some("fid"), &reserved), None);
@@ -737,7 +807,10 @@ mod tests {
             q("free", &[("f1", "queued")]),
         ]);
         let reserved: BTreeSet<String> = ["taken".to_string()].into();
-        assert_eq!(pick_for(&snap, Some("mine"), &reserved), Some(("free".into(), "f1".into())));
+        assert_eq!(
+            pick_for(&snap, Some("mine"), &reserved),
+            Some(("free".into(), "f1".into()))
+        );
     }
 
     #[test]

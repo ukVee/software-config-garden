@@ -23,9 +23,9 @@
 use serde_json::Value;
 
 use softfig_protocol_growlightd::{
-    op as gop, ForceStopArgs, PolicySummary, SetPolicyArgs, SetResourcesArgs, StopLevel,
+    ForceStopArgs, PolicySummary, SetPolicyArgs, SetResourcesArgs, StopLevel, op as gop,
 };
-use softfig_protocol_keeperd::verbs::{op as kop, PostMessageArgs};
+use softfig_protocol_keeperd::verbs::{PostMessageArgs, op as kop};
 
 /// The sender every human bus post carries — the human is a first-class member,
 /// never an agent slug (mirrors the CLI `say` path's `human_say_args`). Its
@@ -253,7 +253,10 @@ mod tests {
         assert_eq!(req.op, "set_resources");
         // The untouched knob is omitted on the wire (partial update); the touched
         // ones carry their values.
-        assert!(req.args.get("build_jobs").is_none(), "untouched knob omitted");
+        assert!(
+            req.args.get("build_jobs").is_none(),
+            "untouched knob omitted"
+        );
         assert_eq!(req.args["memory_high"], "3G");
         assert_eq!(req.args["cpu_weight"], 50);
     }

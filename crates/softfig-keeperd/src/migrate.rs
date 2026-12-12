@@ -42,11 +42,7 @@ pub struct MigrateFinalizeReply {
 /// Recursively delete everything under `dir` except entries whose
 /// top-level name matches `skip_top`. Collect failures into the
 /// `skipped` list rather than aborting.
-pub fn delete_tree_except(
-    dir: &Path,
-    skip_top: &[&str],
-    skipped: &mut Vec<String>,
-) -> usize {
+pub fn delete_tree_except(dir: &Path, skip_top: &[&str], skipped: &mut Vec<String>) -> usize {
     let mut deleted = 0;
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
@@ -206,8 +202,7 @@ fn single_note(lines: &[&str]) -> Vec<SplitNote> {
         i += 1;
     }
     while i < lines.len()
-        && (lines[i].trim().is_empty()
-            || lines[i].trim_start().starts_with("> Last reviewed"))
+        && (lines[i].trim().is_empty() || lines[i].trim_start().starts_with("> Last reviewed"))
     {
         i += 1;
     }
@@ -320,9 +315,10 @@ fn walk_tree(root: &Path, dir: &Path, visit: &mut impl FnMut(&str)) {
             }
             walk_tree(root, &path, visit);
         } else if ft.is_file()
-            && let Some(rel) = rel_of(root, &path) {
-                visit(&rel);
-            }
+            && let Some(rel) = rel_of(root, &path)
+        {
+            visit(&rel);
+        }
     }
 }
 
@@ -384,7 +380,11 @@ Nested content stays in the section.
         assert!(notes[1].body.contains("### sub-detail"));
         assert!(notes[1].body.contains("Nested content"));
         // The preamble (title, reviewed stamp, intro) is dropped.
-        assert!(!notes.iter().any(|n| n.body.contains("Running decision log")));
+        assert!(
+            !notes
+                .iter()
+                .any(|n| n.body.contains("Running decision log"))
+        );
     }
 
     #[test]
@@ -409,7 +409,8 @@ Nested content stays in the section.
 
     #[test]
     fn no_headings_collapses_to_single_note() {
-        let src = "# notes\n\n> Last reviewed: 2026-05-30\n\nJust a blob of prose.\nNo sections here.\n";
+        let src =
+            "# notes\n\n> Last reviewed: 2026-05-30\n\nJust a blob of prose.\nNo sections here.\n";
         let notes = split_monolith(src);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].title, "notes");
@@ -430,10 +431,7 @@ mod discover_tests {
 
     #[test]
     fn monolith_target_addresses_both_kinds() {
-        assert_eq!(
-            monolith_target("notes.md"),
-            Some(("notes".into(), "notes"))
-        );
+        assert_eq!(monolith_target("notes.md"), Some(("notes".into(), "notes")));
         assert_eq!(
             monolith_target("projects/foo/notes.md"),
             Some(("projects/foo/notes".into(), "notes"))

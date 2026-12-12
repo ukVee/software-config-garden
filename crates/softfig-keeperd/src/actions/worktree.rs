@@ -93,7 +93,9 @@ impl<'a> WorkTree<'a> {
         canonical_rel(rel).ok_or_else(|| {
             (
                 ErrorKind::BadArgs,
-                format!("{rel:?}: not a garden-relative path (no `..`, root, or prefix components)"),
+                format!(
+                    "{rel:?}: not a garden-relative path (no `..`, root, or prefix components)"
+                ),
             )
         })
     }
@@ -104,6 +106,7 @@ impl<'a> WorkTree<'a> {
     /// before the first write, so a refusal can't land half their writes.
     pub fn check_write(&self, rel: &str) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
+        agent_config_refusal(rel, "write reaches")?;
         self.refuse_unkeyed_shared(rel)
     }
 
@@ -118,9 +121,8 @@ impl<'a> WorkTree<'a> {
     pub fn check_write_bytes(&self, rel: &str, bytes: &[u8]) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
-        if is_budgeted_claude_md(rel) {
-            claude_md_budget(rel, self.read(rel).as_deref(), bytes)?;
-        }
+        prose_budget(rel, self.read(rel).as_deref(), bytes)?;
+        self.guard_agent_depth_change(rel, self.read(rel).as_deref(), Some(bytes))?;
         self.guard_member_write(rel, Some(bytes), Bytes::Caller)
     }
 
@@ -144,12 +146,16 @@ impl<'a> WorkTree<'a> {
     /// content `old` (`None` = absent) instead of the working tree's — for
     /// `batch`, whose op N must be guarded against op N−1's simulated result,
     /// not the live tree it has not staged into yet (review 042 G74-8).
-    pub fn check_write_bytes_over(&self, rel: &str, old: Option<&[u8]>, bytes: &[u8]) -> ActionResult {
+    pub fn check_write_bytes_over(
+        &self,
+        rel: &str,
+        old: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
-        if is_budgeted_claude_md(rel) {
-            claude_md_budget(rel, old, bytes)?;
-        }
+        prose_budget(rel, old, bytes)?;
+        self.guard_agent_depth_change(rel, old, Some(bytes))?;
         self.guard_member_change(rel, old, Some(bytes), Bytes::Caller)
     }
 
@@ -163,7 +169,16 @@ impl<'a> WorkTree<'a> {
             return Ok(());
         };
         if spans_config(rel) {
-            return Err((ErrorKind::BadArgs, member_config_refusal(&member, rel, "removes")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_config_refusal(&member, rel, "removes"),
+            ));
+        }
+        if let Some(rule) = self.first_rule_file(rel) {
+            return Err((
+                ErrorKind::BadArgs,
+                member_rule_refusal(&member, &rule, "removes"),
+            ));
         }
         let scope = if spans_backlog(rel) {
             super::growlight::paths::backlog_dir()
@@ -180,13 +195,18 @@ impl<'a> WorkTree<'a> {
         {
             return Err(fleet_refusal(&member, &doc, Some(&text), None));
         }
-        if let Some((doc, text)) = self.first_doc_with(&scope, |t| !super::managed::regions(t).is_empty()) {
+        if let Some((doc, text)) =
+            self.first_doc_with(&scope, |t| !super::managed::regions(t).is_empty())
+        {
             let why = member_region_refusal(&member, &doc, Some(&text), None)
                 .expect("a doc carrying a managed region");
             return Err((ErrorKind::BadArgs, why));
         }
         if let Some(file) = self.first_queue_state_file(&scope) {
-            return Err((ErrorKind::BadArgs, member_queue_file_refusal(&member, &file, "removes")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_queue_file_refusal(&member, &file, "removes"),
+            ));
         }
         Ok(())
     }
@@ -204,24 +224,59 @@ impl<'a> WorkTree<'a> {
         };
         self.guard_member_removal(from)?;
         if (is_backlog_rel(to) || spans_backlog(to))
-            && let Some((doc, text)) = self.first_reserved_doc(from) {
-                let landing = match doc.strip_prefix(from) {
-                    Some(rest) => format!("{to}{rest}"),
-                    None => to.to_string(),
-                };
-                return Err(reserved_refusal(&member, &landing, None, Some(&text)));
-            }
-        if let Some(landing) = self.landings(from, to).into_iter().find(|l| is_item_doc_path(l)) {
-            return Err((ErrorKind::BadArgs, member_item_doc_refusal(&member, &landing, "rename lands on")));
+            && let Some((doc, text)) = self.first_reserved_doc(from)
+        {
+            let landing = match doc.strip_prefix(from) {
+                Some(rest) => format!("{to}{rest}"),
+                None => to.to_string(),
+            };
+            return Err(reserved_refusal(&member, &landing, None, Some(&text)));
         }
-        if let Some(landing) = self.landings(from, to).into_iter().find(|l| is_queue_state_path(l)) {
-            return Err((ErrorKind::BadArgs, member_queue_file_refusal(&member, &landing, "rename lands on")));
+        if let Some(landing) = self
+            .landings(from, to)
+            .into_iter()
+            .find(|l| is_item_doc_path(l))
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                member_item_doc_refusal(&member, &landing, "rename lands on"),
+            ));
         }
-        if self.landings(from, to).iter().any(|l| *l == growlight_config_rel()) {
-            return Err((ErrorKind::BadArgs, member_growlight_config_refusal(&member, "rename lands on")));
+        if let Some(landing) = self
+            .landings(from, to)
+            .into_iter()
+            .find(|l| is_queue_state_path(l))
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                member_queue_file_refusal(&member, &landing, "rename lands on"),
+            ));
+        }
+        if self
+            .landings(from, to)
+            .iter()
+            .any(|l| *l == growlight_config_rel())
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                member_growlight_config_refusal(&member, "rename lands on"),
+            ));
         }
         if is_config_rel(to) {
-            return Err((ErrorKind::BadArgs, member_config_refusal(&member, to, "renames onto")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_config_refusal(&member, to, "renames onto"),
+            ));
+        }
+        if let Some(landing) = self
+            .landings(from, to)
+            .into_iter()
+            .find(|l| is_rule_file(l))
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                member_rule_refusal(&member, &landing, "rename lands on"),
+            ));
         }
         self.guard_member_removal(to)
     }
@@ -229,18 +284,41 @@ impl<'a> WorkTree<'a> {
     /// The member guards for replacing canonical `rel` from `old` to `new` (`None`
     /// = absent / removed) — see [`guard_member_write`](Self::guard_member_write).
     /// A no-op for a request that runs for no fleet member.
-    fn guard_member_change(&self, rel: &str, old: Option<&[u8]>, new: Option<&[u8]>, bytes: Bytes) -> ActionResult {
+    fn guard_member_change(
+        &self,
+        rel: &str,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+        bytes: Bytes,
+    ) -> ActionResult {
         let Some(member) = crate::caller::member() else {
             return Ok(());
         };
         if old != new && is_queue_state_path(rel) {
-            return Err((ErrorKind::BadArgs, member_queue_file_refusal(&member, rel, "write changes")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_queue_file_refusal(&member, rel, "write changes"),
+            ));
         }
         if old != new && rel == growlight_config_rel() {
-            return Err((ErrorKind::BadArgs, member_growlight_config_refusal(&member, "write changes")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_growlight_config_refusal(&member, "write changes"),
+            ));
         }
         if is_config_rel(rel) {
-            return Err((ErrorKind::BadArgs, member_config_refusal(&member, rel, "writes")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_config_refusal(&member, rel, "writes"),
+            ));
+        }
+        // keeperd's own upkeep of a rule file (its backlinks region) is
+        // `Bytes::Derived` and stays open; the member's own bytes are refused.
+        if old != new && bytes == Bytes::Caller && is_rule_file(rel) {
+            return Err((
+                ErrorKind::BadArgs,
+                member_rule_refusal(&member, rel, "write changes"),
+            ));
         }
         let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned());
         let (old, new) = (text(old), text(new));
@@ -264,7 +342,80 @@ impl<'a> WorkTree<'a> {
             return Err((ErrorKind::BadArgs, why));
         }
         if old.is_none() && new.is_some() && is_item_doc_path(rel) {
-            return Err((ErrorKind::BadArgs, member_item_doc_refusal(&member, rel, "write creates")));
+            return Err((
+                ErrorKind::BadArgs,
+                member_item_doc_refusal(&member, rel, "write creates"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse an agent-stamped caller's write that changes `config/growlight.toml`'s
+    /// `[depth]` table ([`depth_config_refusal`]). `old` is the file as it stands
+    /// (`None` = absent), `new` what the write leaves. The table changed iff
+    /// parsing it differs — a missing table parses as the compiled defaults, so
+    /// an absent file and a file without a `[depth]` table are the same — and a
+    /// side that won't parse is a change, fail-closed: an agent may not hand a
+    /// malformed table either. A no-op for a non-agent caller or any other path.
+    fn guard_agent_depth_change(
+        &self,
+        rel: &str,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> ActionResult {
+        if !crate::caller::agent() || rel != growlight_config_rel() {
+            return Ok(());
+        }
+        let depth = |b: Option<&[u8]>| {
+            let text = b
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
+            softfig_ipc::depth::DepthConfig::parse(&text).ok()
+        };
+        if depth(old) == depth(new) {
+            return Ok(());
+        }
+        Err((
+            ErrorKind::BadArgs,
+            depth_config_refusal(rel, "write changes"),
+        ))
+    }
+
+    /// Refuse an agent-stamped caller's removal that takes `config/growlight.toml`
+    /// (a file, a directory holding it, or the garden root) — the `[depth]` table
+    /// goes with it. A no-op for a non-agent caller or any other path.
+    fn guard_agent_depth_remove(&self, rel: &str) -> ActionResult {
+        if crate::caller::agent() && spans_growlight_config(rel) {
+            return Err((
+                ErrorKind::BadArgs,
+                depth_config_refusal(rel, "removal takes"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse an agent-stamped caller's rename that moves `config/growlight.toml`
+    /// away or lands anything on it. A no-op for a non-agent caller or a rename
+    /// that leaves it alone.
+    fn guard_agent_depth_rename(&self, from: &str, to: &str) -> ActionResult {
+        if !crate::caller::agent() {
+            return Ok(());
+        }
+        if spans_growlight_config(from) {
+            return Err((
+                ErrorKind::BadArgs,
+                depth_config_refusal(from, "rename moves"),
+            ));
+        }
+        if self
+            .landings(from, to)
+            .iter()
+            .any(|l| *l == growlight_config_rel())
+        {
+            return Err((
+                ErrorKind::BadArgs,
+                depth_config_refusal(to, "rename lands on"),
+            ));
         }
         Ok(())
     }
@@ -282,7 +433,9 @@ impl<'a> WorkTree<'a> {
     /// Removing the file would read as legacy, which keeps the guard; the
     /// `config/` guard ([`member_config_refusal`]) refuses that too.
     fn fleet_lines_hold(&self) -> bool {
-        !self.read_to_string(&growlight_config_rel()).is_some_and(|raw| crate::growlight_unit::queue_v2(&raw))
+        !self
+            .read_to_string(&growlight_config_rel())
+            .is_some_and(|raw| crate::growlight_unit::queue_v2(&raw))
     }
 
     /// Where each file at or under `from` lands when `from` is renamed to
@@ -306,6 +459,71 @@ impl<'a> WorkTree<'a> {
         out
     }
 
+    /// Every path at or under `rel`: `rel` itself, then each descendant,
+    /// folders included. [`landings`](Self::landings) lists only files, which
+    /// is what a landing needs; this walk is what a guard that must see a whole
+    /// subtree needs — an empty `inbox/.claude/` is agent config exactly as
+    /// `inbox/.claude/settings.json` is.
+    fn subtree(&self, rel: &str) -> Vec<(String, bool)> {
+        let is_dir = self.is_dir(rel);
+        let mut out = vec![(rel.to_string(), is_dir)];
+        if !is_dir {
+            return out;
+        }
+        let mut stack = vec![rel.to_string()];
+        while let Some(dir) = stack.pop() {
+            for entry in self.read_dir(&dir) {
+                let child = format!("{dir}/{}", entry.name);
+                out.push((child.clone(), entry.is_dir));
+                if entry.is_dir {
+                    stack.push(child);
+                }
+            }
+        }
+        out
+    }
+
+    /// spec-depth §8a for a path that takes its descendants with it: refuse
+    /// when `rel` itself, or anything at or under it, is agent config. The
+    /// named-path check alone ([`agent_config_refusal`]) misses what a
+    /// directory removal or rename actually reaches — `remove("inbox")` would
+    /// otherwise `remove_dir_all` `inbox/.claude/settings.json`, and a folder
+    /// move would carry a nested `.opencode/` to a new home (review 064 D20).
+    fn agent_config_under(&self, rel: &str, what: &str) -> ActionResult {
+        for (path, _) in self.subtree(rel) {
+            agent_config_refusal(&path, what)?;
+        }
+        Ok(())
+    }
+
+    /// Every landing a rename of `from` → `to` writes, held to the guards a
+    /// write there would meet: agent config is refused (spec-depth §8a), and
+    /// each file is measured against the prose budget of the path it *lands*
+    /// on, on the source's own bytes. The landing's budget is not the
+    /// source's — `journal/archive/rules/x.md` is a rule file the depth engine
+    /// injects, so archiving a 4 KB doc into a `rules`-named chapter would land
+    /// an oversized rule past the 1 KB budget that a write there refuses
+    /// (review 064 D20). A landing that already exists is compared against its
+    /// bytes, exactly as [`check_write_bytes`](Self::check_write_bytes) does.
+    fn guard_rename_landings(&self, from: &str, to: &str) -> ActionResult {
+        for (path, is_dir) in self.subtree(from) {
+            let Some(rest) = path.strip_prefix(from) else {
+                continue;
+            };
+            let landing = format!("{to}{rest}");
+            agent_config_refusal(&landing, "rename lands on")?;
+            if is_dir {
+                continue;
+            }
+            let Some(bytes) = self.read(&path) else {
+                continue;
+            };
+            let old = self.read(&landing);
+            prose_budget(&landing, old.as_deref(), &bytes)?;
+        }
+        Ok(())
+    }
+
     /// The first file at or under `rel` (a file or a directory) whose text
     /// satisfies `pred`, with its text.
     fn first_doc_with(
@@ -314,9 +532,10 @@ impl<'a> WorkTree<'a> {
         pred: impl Fn(&str) -> bool + Copy,
     ) -> Option<(String, String)> {
         if self.is_dir(rel) {
-            return self.read_dir(rel).into_iter().find_map(|entry| {
-                self.first_doc_with(&format!("{rel}/{}", entry.name), pred)
-            });
+            return self
+                .read_dir(rel)
+                .into_iter()
+                .find_map(|entry| self.first_doc_with(&format!("{rel}/{}", entry.name), pred));
         }
         let text = String::from_utf8_lossy(&self.read(rel)?).into_owned();
         pred(&text).then(|| (rel.to_string(), text))
@@ -325,7 +544,7 @@ impl<'a> WorkTree<'a> {
     /// The first file at or under `rel` carrying a reserved `> Model:` /
     /// `> Grants:` / `> Worktree:` / `> Not before:` line, with its text.
     fn first_reserved_doc(&self, rel: &str) -> Option<(String, String)> {
-        use softfig_ipc::queue_v2::{reserved_field, SUB_DOC_RESERVED};
+        use softfig_ipc::queue_v2::{SUB_DOC_RESERVED, reserved_field};
         self.first_doc_with(rel, |t| reserved_field(t, &SUB_DOC_RESERVED).is_some())
     }
 
@@ -333,6 +552,14 @@ impl<'a> WorkTree<'a> {
     /// its text.
     fn first_fleet_doc(&self, rel: &str) -> Option<(String, String)> {
         self.first_doc_with(rel, softfig_ipc::fleet::held)
+    }
+
+    /// The first rule file ([`is_rule_file`]) at or under `rel`: `rel` itself
+    /// when it names one, else one inside the directory `rel` names.
+    fn first_rule_file(&self, rel: &str) -> Option<String> {
+        self.landings(rel, rel)
+            .into_iter()
+            .find(|f| is_rule_file(f))
     }
 
     /// The first queue v2 state file ([`is_queue_state_path`]) present at or
@@ -425,16 +652,17 @@ impl<'a> WorkTree<'a> {
     /// mode), so only the FUSE arm can trip.
     fn refuse_unkeyed_shared(&self, rel: &str) -> ActionResult {
         if let WorkTree::Fuse { mount } = self
-            && let Some(share) = mount.unkeyed_shared_owner(rel) {
-                return Err((
-                    ErrorKind::SharedChainUnkeyed,
-                    format!(
-                        "{rel} is inside shared subtree {share:?}, which has no established \
+            && let Some(share) = mount.unkeyed_shared_owner(rel)
+        {
+            return Err((
+                ErrorKind::SharedChainUnkeyed,
+                format!(
+                    "{rel} is inside shared subtree {share:?}, which has no established \
                          key yet (key-before-content): content is accepted only after the \
                          share's key ceremony — run/accept the ceremony first"
-                    ),
-                ));
-            }
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -482,7 +710,10 @@ impl<'a> WorkTree<'a> {
             && crate::caller::state_vouch().is_none()
         {
             let what = "typed write, which no verb vouched for, reaches";
-            return Err((ErrorKind::BadArgs, member_queue_file_refusal(&member, rel, what)));
+            return Err((
+                ErrorKind::BadArgs,
+                member_queue_file_refusal(&member, rel, what),
+            ));
         }
         Ok(())
     }
@@ -501,10 +732,30 @@ impl<'a> WorkTree<'a> {
         self.stage(rel, bytes)
     }
 
+    /// The scaffold's write of a file [`agent_config_refusal`] refuses to every
+    /// verb (spec-depth §8a): only `agents_scaffold` calls it, with bytes it
+    /// rendered itself, never a caller's. Every other check `write` makes still
+    /// applies.
+    pub fn write_agent_config(&self, rel: &str, bytes: &[u8]) -> ActionResult {
+        let rel = &Self::canonical_or_refuse(rel)?;
+        if !softfig_ipc::agents::is_agent_config_rel(rel) {
+            return Err((
+                ErrorKind::Internal,
+                format!("write_agent_config called for {rel}, which is not agent config"),
+            ));
+        }
+        self.refuse_unkeyed_shared(rel)?;
+        self.guard_member_write(rel, Some(bytes), Bytes::Derived)?;
+        self.stage(rel, bytes)
+    }
+
     /// The backend half of a write, every check already made.
     fn stage(&self, rel: &str, bytes: &[u8]) -> ActionResult {
         match self {
-            WorkTree::Disk { daemon, garden_root } => {
+            WorkTree::Disk {
+                daemon,
+                garden_root,
+            } => {
                 let abs = garden_root.join(rel);
                 daemon.mark_self_write(abs.clone());
                 super::write_file(&abs, bytes)
@@ -522,11 +773,20 @@ impl<'a> WorkTree<'a> {
     /// key-before-content refusal (m5f slice 001); the source side stays
     /// unguarded — moving *out* of an unkeyed share adds no blob to it.
     pub fn rename(&self, from: &str, to: &str) -> ActionResult {
-        let (from, to) = (&Self::canonical_or_refuse(from)?, &Self::canonical_or_refuse(to)?);
+        let (from, to) = (
+            &Self::canonical_or_refuse(from)?,
+            &Self::canonical_or_refuse(to)?,
+        );
         self.check_write(to)?;
+        self.agent_config_under(from, "rename moves")?;
+        self.guard_rename_landings(from, to)?;
+        self.guard_agent_depth_rename(from, to)?;
         self.guard_member_rename(from, to)?;
         match self {
-            WorkTree::Disk { daemon, garden_root } => {
+            WorkTree::Disk {
+                daemon,
+                garden_root,
+            } => {
                 let from_abs = garden_root.join(from);
                 let to_abs = garden_root.join(to);
                 daemon.mark_self_write(from_abs.clone());
@@ -553,9 +813,14 @@ impl<'a> WorkTree<'a> {
     /// a blob, never adds one), so no `refuse_unkeyed_shared` guard is needed.
     pub fn remove(&self, rel: &str) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
+        self.agent_config_under(rel, "removal takes")?;
+        self.guard_agent_depth_remove(rel)?;
         self.guard_member_removal(rel)?;
         match self {
-            WorkTree::Disk { daemon, garden_root } => {
+            WorkTree::Disk {
+                daemon,
+                garden_root,
+            } => {
                 let abs = garden_root.join(rel);
                 daemon.mark_self_write(abs.clone());
                 if abs.is_dir() {
@@ -587,7 +852,10 @@ impl<'a> WorkTree<'a> {
             return self.stage(rel, bytes);
         }
         match self {
-            WorkTree::Disk { daemon, garden_root } => {
+            WorkTree::Disk {
+                daemon,
+                garden_root,
+            } => {
                 let abs = garden_root.join(rel);
                 daemon.mark_self_write(abs.clone());
                 match std::fs::remove_file(&abs) {
@@ -603,6 +871,56 @@ impl<'a> WorkTree<'a> {
             }
         }
     }
+}
+
+/// The size budgets a caller's write must respect: a routing `CLAUDE.md`
+/// ([`claude_md_budget`]) and a rule file ([`rule_file_budget`]). Every other
+/// path is unbudgeted. Daemon upkeep (`write_derived`, `write_structured`)
+/// never reaches this.
+fn prose_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
+    if is_budgeted_claude_md(rel) {
+        claude_md_budget(rel, old, new)
+    } else if is_rule_file(rel) {
+        rule_file_budget(rel, old, new)
+    } else {
+        Ok(())
+    }
+}
+
+/// The limit on one rule file, `<dir>/rules/NNN-slug.md` (garden
+/// `meta/spec-depth.md` §3). Agents are given a folder's rules as they enter
+/// it, so each file is one short rule: aim for 600 bytes.
+const RULE_FILE_LIMIT: usize = 1024;
+
+/// Whether `rel` is a markdown file directly inside a `rules/` folder.
+fn is_rule_file(rel: &str) -> bool {
+    let path = Path::new(rel);
+    path.extension().is_some_and(|e| e == "md")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|d| d == "rules")
+}
+
+/// Refuse a caller's write that leaves a rule file over [`RULE_FILE_LIMIT`]
+/// and larger than it was. Managed regions (its backlinks) don't count, and a
+/// file already over may always shrink — the same shape as
+/// [`claude_md_budget`].
+fn rule_file_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
+    let prose = |b: &[u8]| super::managed::prose_len(&String::from_utf8_lossy(b));
+    let after = prose(new);
+    if after <= RULE_FILE_LIMIT || after <= old.map_or(0, prose) {
+        return Ok(());
+    }
+    Err((
+        ErrorKind::BadArgs,
+        format!(
+            "{rel} would hold {after} bytes, over the {RULE_FILE_LIMIT}-byte limit for a rule \
+             file, and this write grows it. A rule file holds one rule: the rule as its title, \
+             the verb to use, and a pointer to the reason. Put the reasoning in a note and point \
+             at it (meta/spec-depth.md §3)."
+        ),
+    ))
 }
 
 /// The limit on hand-written text in a routing `CLAUDE.md`. These docs auto-load
@@ -634,6 +952,31 @@ fn claude_md_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
              {CLAUDE_MD_PROSE_LIMIT}-byte limit for a CLAUDE.md, and this write grows it. \
              A CLAUDE.md routes: put the content in notes/ or state.md and leave a pointer \
              (meta/conventions.md)."
+        ),
+    ))
+}
+
+/// spec-depth §8a: no verb writes, moves or removes a file a coding harness
+/// reads as configuration that can start code or grant permissions
+/// (`opencode.json(c)`, `.opencode/`, `.claude/`, `.mcp.json`, at any depth;
+/// [`softfig_ipc::agents::is_agent_config_rel`]), for any caller, human or
+/// member. The garden syncs, so such a write would become code execution on
+/// every device. `softfig agents scaffold` writes the garden's own
+/// `opencode.json` through [`WorkTree::write_agent_config`]. The refusal text
+/// leads with the wire code, `agent_config_protected`.
+fn agent_config_refusal(rel: &str, what: &str) -> ActionResult {
+    if !softfig_ipc::agents::is_agent_config_rel(rel) {
+        return Ok(());
+    }
+    Err((
+        ErrorKind::BadArgs,
+        format!(
+            "agent_config_protected: this {what} {rel}, which a coding harness reads as \
+             configuration that can start code or grant permissions (garden \
+             meta/spec-depth.md §8a). No softfig verb writes, moves or removes it, for any \
+             caller. The garden's own opencode.json comes from `softfig agents scaffold`; to \
+             change what it says, change the [depth] switches in config/growlight.toml and \
+             rerun the scaffold."
         ),
     ))
 }
@@ -675,6 +1018,23 @@ fn member_config_refusal(member: &str, rel: &str, what: &str) -> String {
          under config/ — growlightd and keeperd read their settings from there, so a member's \
          edit would be its own admission control. The human edits config/; if a setting is \
          wrong, file_report it or post_message @human. (spec-growlight-queue §6.7)"
+    )
+}
+
+/// Review 064 D17: a fleet member may not write, remove or rename a rule file
+/// (`<dir>/rules/NNN-slug.md`, [`is_rule_file`]). Rules are injected into every
+/// later session on every synced device as guardrails it is told to follow, so
+/// a member that could edit one could loosen the guard for the sessions after
+/// it (garden `meta/spec-depth.md` §3, §8a). The human writes rules
+/// (`add_note`, `revise_note`, `archive`); keeperd's own upkeep of a rule
+/// file's managed regions stays open. The refusal text leads with the wire
+/// code, `member_not_allowed`.
+fn member_rule_refusal(member: &str, rel: &str, what: &str) -> String {
+    format!(
+        "member_not_allowed: this {what} {rel}, a rule file, and fleet member {member} may not \
+         change a rules/ folder — every later session is given its rules as guardrails, so a \
+         member's edit would set the rules for the sessions after it. The human writes rules; if \
+         a rule is wrong, file_report it or post_message @human. (meta/spec-depth.md §3)"
     )
 }
 
@@ -884,7 +1244,11 @@ fn is_queue_state_path(rel: &str) -> bool {
 /// from, and the §11 `queue` switch the `> Fleet:` guard reads
 /// ([`WorkTree::fleet_lines_hold`]).
 fn growlight_config_rel() -> String {
-    format!("{}/{}", softfig_ipc::GARDEN_CONFIG_DIR, softfig_ipc::GROWLIGHT_CONFIG_FILE)
+    format!(
+        "{}/{}",
+        softfig_ipc::GARDEN_CONFIG_DIR,
+        softfig_ipc::GROWLIGHT_CONFIG_FILE
+    )
 }
 
 /// queue-v2-parity-fixes slice 003: a member may not write or rename onto
@@ -900,6 +1264,36 @@ fn member_growlight_config_refusal(member: &str, what: &str) -> String {
          config — growlightd runs from it, and its `queue` switch decides which holds the \
          member guards keep. If it needs a change, post_message @human.",
         growlight_config_rel()
+    )
+}
+
+/// Whether removing `rel` removes `config/growlight.toml` — the file itself, a
+/// directory holding it, or the garden root. [`spans_config`] has the same
+/// shape for the whole `config/` tree.
+fn spans_growlight_config(rel: &str) -> bool {
+    let cfg = growlight_config_rel();
+    rel.is_empty()
+        || rel == cfg
+        || cfg
+            .strip_prefix(rel)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// review 064 D1: the `[depth]` table of `config/growlight.toml` is the
+/// guard's own admission control — `enabled`, `write_guard`, `secret_guard`,
+/// the stop — and it syncs, so one agent session that edits it disarms the
+/// guard on every device. An agent session's softfig-mcp stamps every request
+/// with `SOFTFIG_AGENT` ([`crate::caller::agent`]); a write, rename or remove
+/// of the file (or an ancestor that removes it) is refused here. The human
+/// edits the switches in the TUI, whose requests carry no agent stamp. The
+/// refusal text leads with the wire code, `depth_config_protected`.
+fn depth_config_refusal(rel: &str, what: &str) -> String {
+    format!(
+        "depth_config_protected: this {what} {rel}, and the `[depth]` table of \
+         config/growlight.toml is the guard's own admission control (enabled, \
+         write_guard, secret_guard, the stop). An agent session may not change it \
+         — the depth switches are the guard's own admission control; the human \
+         edits them in the TUI (meta/spec-depth.md §8b)."
     )
 }
 
@@ -924,7 +1318,12 @@ fn member_queue_file_refusal(member: &str, rel: &str, what: &str) -> String {
 
 /// [`member_fleet_refusal`] as the worktree's error, for a change the caller
 /// already knows loosens or removes a held `> Fleet:` line.
-fn fleet_refusal(member: &str, rel: &str, old: Option<&str>, new: Option<&str>) -> (ErrorKind, String) {
+fn fleet_refusal(
+    member: &str,
+    rel: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+) -> (ErrorKind, String) {
     let why = member_fleet_refusal(member, rel, old, new)
         .expect("the caller found a held `> Fleet:` line this change loosens");
     (ErrorKind::BadArgs, why)
@@ -1040,7 +1439,9 @@ mod tests {
     #[test]
     fn the_guard_covers_growlight_backlog_only() {
         assert!(is_backlog_rel("growlight/backlog"));
-        assert!(is_backlog_rel("growlight/backlog/milestones/m/slices/001-a.md"));
+        assert!(is_backlog_rel(
+            "growlight/backlog/milestones/m/slices/001-a.md"
+        ));
         assert!(!is_backlog_rel("growlight/backlog-old/x.md"));
         assert!(!is_backlog_rel("growlight/reports/001-x.md"));
         assert!(!is_backlog_rel("projects/p/CLAUDE.md"));
@@ -1050,9 +1451,21 @@ mod tests {
     fn adding_removing_or_changing_a_reserved_line_is_refused() {
         let rel = "growlight/backlog/milestones/m/slices/001-a.md";
         let cases = [
-            ("Model", "# slice\n\n> Model: flash\n\nbody\n", "# slice\n\n> Model: claude\n\nbody\n"),
-            ("Grants", "# slice\n\n> Grants: ~/x\n\nbody\n", "# slice\n\n> Grants: ~/y\n\nbody\n"),
-            ("Worktree", "# slice\n\n> Worktree: /tmp/x\n\nbody\n", "# slice\n\n> Worktree: /tmp/y\n\nbody\n"),
+            (
+                "Model",
+                "# slice\n\n> Model: flash\n\nbody\n",
+                "# slice\n\n> Model: claude\n\nbody\n",
+            ),
+            (
+                "Grants",
+                "# slice\n\n> Grants: ~/x\n\nbody\n",
+                "# slice\n\n> Grants: ~/y\n\nbody\n",
+            ),
+            (
+                "Worktree",
+                "# slice\n\n> Worktree: /tmp/x\n\nbody\n",
+                "# slice\n\n> Worktree: /tmp/y\n\nbody\n",
+            ),
             (
                 "Not before",
                 "# t\n\n> Not before: 2026-11-01 02:00Z\n\nbody\n",
@@ -1060,8 +1473,12 @@ mod tests {
             ),
         ];
         for (key, doc, changed) in cases {
-            let add = member_reserved_refusal("c", rel, Some("# slice\n\nbody\n"), Some(doc)).unwrap();
-            assert!(add.starts_with("field_not_allowed: this write adds"), "{add}");
+            let add =
+                member_reserved_refusal("c", rel, Some("# slice\n\nbody\n"), Some(doc)).unwrap();
+            assert!(
+                add.starts_with("field_not_allowed: this write adds"),
+                "{add}"
+            );
             assert!(add.contains(&format!("`> {key}:`")), "{add}");
             let new_file = member_reserved_refusal("c", rel, None, Some(doc)).unwrap();
             assert!(new_file.contains("adds"), "{new_file}");
@@ -1069,7 +1486,11 @@ mod tests {
             assert!(change.contains("changes"), "{change}");
             let remove = member_reserved_refusal("c", rel, Some(doc), Some("# slice\n")).unwrap();
             assert!(remove.contains("removes"), "{remove}");
-            assert!(member_reserved_refusal("c", rel, Some(doc), None).unwrap().contains("removes"));
+            assert!(
+                member_reserved_refusal("c", rel, Some(doc), None)
+                    .unwrap()
+                    .contains("removes")
+            );
         }
     }
 
@@ -1092,33 +1513,71 @@ mod tests {
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, b"# a\n\nbody\n").unwrap();
         {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             let err = wt.write(SLICE, DOC.as_bytes()).unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs);
             assert!(err.1.starts_with("field_not_allowed:"), "{err:?}");
-            assert_eq!(wt.read_to_string(SLICE).as_deref(), Some("# a\n\nbody\n"), "nothing written");
-            wt.write(SLICE, b"# a\n\nmore body\n").expect("no model line touched");
-            wt.write("projects/p/notes/001-x.md", DOC.as_bytes()).expect("outside the backlog");
+            assert_eq!(
+                wt.read_to_string(SLICE).as_deref(),
+                Some("# a\n\nbody\n"),
+                "nothing written"
+            );
+            wt.write(SLICE, b"# a\n\nmore body\n")
+                .expect("no model line touched");
+            wt.write("projects/p/notes/001-x.md", DOC.as_bytes())
+                .expect("outside the backlog");
         }
-        wt.write(SLICE, DOC.as_bytes()).expect("a human may set a model");
+        wt.write(SLICE, DOC.as_bytes())
+            .expect("a human may set a model");
         {
-            let _member = caller::enter(Some("c".into()));
-            assert!(wt.write(SLICE, DOC.replace("flash", "claude").as_bytes()).is_err(), "change");
+            let _member = caller::enter(Some("c".into()), false);
+            assert!(
+                wt.write(SLICE, DOC.replace("flash", "claude").as_bytes())
+                    .is_err(),
+                "change"
+            );
             assert!(wt.write(SLICE, b"# a\n").is_err(), "remove");
-            assert!(wt.check_write_bytes(SLICE, b"# a\n").is_err(), "the pre-check agrees");
-            assert!(wt.remove(SLICE).is_err(), "deleting the doc removes its line");
-            assert!(wt.rename(SLICE, "archive/001-a.md").is_err(), "so does moving it out");
-            assert!(wt.remove("growlight/backlog/milestones/m").is_err(), "a directory holding one");
-            assert!(wt.remove("growlight").is_err(), "an ancestor of the backlog");
-            assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(DOC), "all refused untouched");
-            wt.write("projects/p/notes/002-y.md", DOC.as_bytes()).expect("outside the backlog");
+            assert!(
+                wt.check_write_bytes(SLICE, b"# a\n").is_err(),
+                "the pre-check agrees"
+            );
+            assert!(
+                wt.remove(SLICE).is_err(),
+                "deleting the doc removes its line"
+            );
+            assert!(
+                wt.rename(SLICE, "archive/001-a.md").is_err(),
+                "so does moving it out"
+            );
+            assert!(
+                wt.remove("growlight/backlog/milestones/m").is_err(),
+                "a directory holding one"
+            );
+            assert!(
+                wt.remove("growlight").is_err(),
+                "an ancestor of the backlog"
+            );
+            assert_eq!(
+                wt.read_to_string(SLICE).as_deref(),
+                Some(DOC),
+                "all refused untouched"
+            );
+            wt.write("projects/p/notes/002-y.md", DOC.as_bytes())
+                .expect("outside the backlog");
             let moved_in = wt
-                .rename("projects/p/notes/002-y.md", "growlight/backlog/milestones/m/slices/002-y.md")
+                .rename(
+                    "projects/p/notes/002-y.md",
+                    "growlight/backlog/milestones/m/slices/002-y.md",
+                )
                 .unwrap_err();
-            assert!(moved_in.1.contains("adds a `> Model:` line"), "moving one in adds it: {moved_in:?}");
+            assert!(
+                moved_in.1.contains("adds a `> Model:` line"),
+                "moving one in adds it: {moved_in:?}"
+            );
             wt.rename("projects/p/notes/001-x.md", "projects/p/notes/003-x.md")
                 .expect("a rename outside the backlog is not the guard's");
-            wt.write_structured(SLICE, b"# a\n").expect("keeperd's own structured write");
+            wt.write_structured(SLICE, b"# a\n")
+                .expect("keeperd's own structured write");
         }
     }
 
@@ -1135,8 +1594,10 @@ mod tests {
 
         let err = wt.write("a/CLAUDE.md", over.as_bytes()).unwrap_err();
         assert!(err.1.contains("A CLAUDE.md routes"), "{}", err.1);
-        wt.check_write_bytes_over("a/CLAUDE.md", None, over.as_bytes()).unwrap_err();
-        wt.write("a/CLAUDE.md", b"short\n").expect("under the limit");
+        wt.check_write_bytes_over("a/CLAUDE.md", None, over.as_bytes())
+            .unwrap_err();
+        wt.write("a/CLAUDE.md", b"short\n")
+            .expect("under the limit");
 
         let region = format!(
             "<!-- softfig:index notes -->\n{}\n<!-- /softfig:index notes -->\n",
@@ -1145,14 +1606,172 @@ mod tests {
         wt.write("b/CLAUDE.md", format!("short\n\n{region}").as_bytes())
             .expect("a managed region doesn't count");
 
-        wt.write_derived("c/CLAUDE.md", over.as_bytes()).expect("daemon upkeep is exempt");
+        wt.write_derived("c/CLAUDE.md", over.as_bytes())
+            .expect("daemon upkeep is exempt");
         let longer = format!("{over}y");
         wt.write("c/CLAUDE.md", longer.as_bytes()).unwrap_err();
-        wt.write("c/CLAUDE.md", &over.as_bytes()[1..]).expect("an over-limit doc may shrink");
+        wt.write("c/CLAUDE.md", &over.as_bytes()[1..])
+            .expect("an over-limit doc may shrink");
 
-        wt.write("c/notes.md", over.as_bytes()).expect("only CLAUDE.md is budgeted");
+        wt.write("c/notes.md", over.as_bytes())
+            .expect("only CLAUDE.md is budgeted");
         wt.write("growlight/backlog/milestones/m/CLAUDE.md", over.as_bytes())
             .expect("the backlog is out for now");
+    }
+
+    /// The rule-file budget (spec-depth §3): a caller's write may not grow a
+    /// `rules/*.md` file past the limit. Managed regions don't count, an
+    /// over-limit file may shrink, daemon upkeep is exempt, and only files
+    /// directly in a `rules/` folder are covered.
+    #[test]
+    fn a_write_may_not_grow_a_rule_file_past_the_budget() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        let over = format!("# rule\n\n{}", "x".repeat(RULE_FILE_LIMIT));
+
+        let err = wt.write("g/rules/001-a.md", over.as_bytes()).unwrap_err();
+        assert!(err.1.contains("A rule file holds one rule"), "{}", err.1);
+        wt.check_write_bytes_over("g/rules/001-a.md", None, over.as_bytes())
+            .unwrap_err();
+        wt.write("g/rules/001-a.md", b"# Never hand-edit queue.toml\n")
+            .expect("under the limit");
+
+        let region = format!(
+            "<!-- softfig:backlinks -->\n{}\n<!-- /softfig:backlinks -->\n",
+            "r".repeat(RULE_FILE_LIMIT * 2)
+        );
+        wt.write("g/rules/002-b.md", format!("# b\n\n{region}").as_bytes())
+            .expect("a managed region doesn't count");
+
+        wt.write_derived("g/rules/003-c.md", over.as_bytes())
+            .expect("daemon upkeep is exempt");
+        let longer = format!("{over}y");
+        wt.write("g/rules/003-c.md", longer.as_bytes()).unwrap_err();
+        wt.write("g/rules/003-c.md", &over.as_bytes()[1..])
+            .expect("an over-limit file may shrink");
+
+        wt.write("g/notes/001-a.md", over.as_bytes())
+            .expect("notes are not budgeted");
+        wt.write("g/rules/sub/001-a.md", over.as_bytes())
+            .expect("only files directly in rules/");
+        wt.write("g/rules.md", over.as_bytes())
+            .expect("a rules.md monolith is not a rule file");
+    }
+
+    /// A rename is held to the budget of the path it *lands* on, measured on
+    /// the source's bytes (review 064 D20). `journal/archive/rules/x.md` is a
+    /// rule file the depth engine injects, so archiving a 4 KB doc into a
+    /// `rules`-named chapter would otherwise land an oversized rule past the
+    /// limit a write there refuses; a landing under a budgeted `CLAUDE.md` is
+    /// refused the same way, and a directory move is measured per descendant.
+    #[test]
+    fn a_rename_landing_is_held_to_the_prose_budget_of_where_it_lands() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        let big_rule = format!("# rule\n\n{}", "x".repeat(RULE_FILE_LIMIT));
+        let big_claude = "x".repeat(CLAUDE_MD_PROSE_LIMIT + 1);
+
+        // Unbudgeted where it is, a budgeted rule where it would land.
+        wt.write("notes/001-big.md", big_rule.as_bytes())
+            .expect("notes are not budgeted");
+        let err = wt
+            .rename("notes/001-big.md", "journal/archive/rules/001-big.md")
+            .unwrap_err();
+        assert_eq!(err.0, ErrorKind::BadArgs);
+        assert!(err.1.contains("A rule file holds one rule"), "{}", err.1);
+        assert!(wt.exists("notes/001-big.md"), "nothing moved");
+
+        // A directory move is measured per descendant: the same doc archived
+        // as a chapter lands in a rules folder.
+        std::fs::create_dir_all(garden.path().join("inbox")).unwrap();
+        std::fs::write(garden.path().join("inbox/002-big.md"), &big_rule).unwrap();
+        let err = wt.rename("inbox", "journal/archive/rules").unwrap_err();
+        assert!(
+            err.1.contains("journal/archive/rules/002-big.md"),
+            "{}",
+            err.1
+        );
+        assert!(wt.exists("inbox/002-big.md"), "nothing moved");
+
+        // A budgeted `CLAUDE.md` landing is held to its limit too.
+        wt.write("notes/big.md", big_claude.as_bytes())
+            .expect("not a CLAUDE.md here");
+        let err = wt
+            .rename("notes/big.md", "journal/archive/CLAUDE.md")
+            .unwrap_err();
+        assert!(err.1.contains("A CLAUDE.md routes"), "{}", err.1);
+        assert!(wt.exists("notes/big.md"), "nothing moved");
+
+        // Under both budgets, the same moves land.
+        wt.write("notes/002-small.md", b"# small\n").unwrap();
+        wt.rename("notes/002-small.md", "journal/archive/rules/002-small.md")
+            .expect("a short rule lands");
+        std::fs::create_dir_all(garden.path().join("box")).unwrap();
+        std::fs::write(garden.path().join("box/003-a.md"), b"# a\n").unwrap();
+        wt.rename("box", "journal/archive/box")
+            .expect("an ordinary folder moves");
+        assert!(wt.exists("journal/archive/rules/002-small.md"));
+        assert!(wt.exists("journal/archive/box/003-a.md"));
+        assert!(!wt.exists("box"));
+    }
+
+    /// A path that takes its descendants with it may not take agent config
+    /// (spec-depth §8a, review 064 D20): `remove("inbox")` used to
+    /// `remove_dir_all` an `inbox/.claude/settings.json`, and a folder move
+    /// carried a nested `.opencode/` — or an empty `.claude/` — to a new home.
+    /// The named path alone never names either. An ordinary folder still
+    /// removes and moves.
+    #[test]
+    fn a_removal_or_rename_may_not_take_agent_config_with_it() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+
+        for (nested, label) in [
+            ("inbox/.claude/settings.json", ".claude"),
+            ("inbox/.opencode/plugins/p.ts", ".opencode"),
+            ("inbox/.mcp.json", ".mcp.json"),
+        ] {
+            let path = garden.path().join(nested);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{}").unwrap();
+
+            let err = wt.remove("inbox").unwrap_err();
+            assert!(
+                err.1.starts_with("agent_config_protected:"),
+                "{nested}: {err:?}"
+            );
+            assert!(err.1.contains(label), "{nested}: {err:?}");
+            assert!(path.exists(), "{nested}: nothing deleted");
+
+            let err = wt.rename("inbox", "journal/archive/inbox").unwrap_err();
+            assert!(
+                err.1.starts_with("agent_config_protected:"),
+                "{nested}: {err:?}"
+            );
+            assert!(path.exists(), "{nested}: nothing moved");
+            assert!(!wt.exists("journal/archive/inbox"));
+
+            std::fs::remove_dir_all(garden.path().join("inbox")).unwrap();
+        }
+
+        // An empty agent-config folder is agent config too: the walk is over
+        // paths, not only over files.
+        std::fs::create_dir_all(garden.path().join("inbox/.claude")).unwrap();
+        let err = wt.remove("inbox").unwrap_err();
+        assert!(err.1.contains("inbox/.claude"), "{err:?}");
+        assert!(garden.path().join("inbox/.claude").exists());
+
+        // An ordinary folder still removes and moves.
+        wt.write("notes/001-a.md", b"# a\n").unwrap();
+        wt.rename("notes", "archive/notes")
+            .expect("no agent config inside");
+        wt.remove("archive/notes").expect("no agent config inside");
     }
 
     /// The same worktree-level guard refuses a member's add, change and remove
@@ -1166,28 +1785,52 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let cases = [
-            ("# slice\n\n> Grants: ~/x\n\nbody\n", "# slice\n\n> Grants: ~/y\n\nbody\n"),
-            ("# slice\n\n> Worktree: /tmp/x\n\nbody\n", "# slice\n\n> Worktree: /tmp/y\n\nbody\n"),
-            ("# a\n\n> Not before: 2026-11-01 02:00Z\n\nbody\n", "# a\n\n> Not before: 2026-11-02 02:00Z\n\nbody\n"),
+            (
+                "# slice\n\n> Grants: ~/x\n\nbody\n",
+                "# slice\n\n> Grants: ~/y\n\nbody\n",
+            ),
+            (
+                "# slice\n\n> Worktree: /tmp/x\n\nbody\n",
+                "# slice\n\n> Worktree: /tmp/y\n\nbody\n",
+            ),
+            (
+                "# a\n\n> Not before: 2026-11-01 02:00Z\n\nbody\n",
+                "# a\n\n> Not before: 2026-11-02 02:00Z\n\nbody\n",
+            ),
         ];
         for (doc, changed) in cases {
             wt.write(SLICE, b"# a\n\nbody\n").expect("reset");
             {
-                let _member = caller::enter(Some("c".into()));
+                let _member = caller::enter(Some("c".into()), false);
                 let err = wt.write(SLICE, doc.as_bytes()).unwrap_err();
                 assert_eq!(err.0, ErrorKind::BadArgs);
                 assert!(err.1.starts_with("field_not_allowed:"), "{err:?}");
-                assert_eq!(wt.read_to_string(SLICE).as_deref(), Some("# a\n\nbody\n"), "add refused");
-                wt.write(SLICE, b"# a\n\nmore\n").expect("a write touching no reserved line");
+                assert_eq!(
+                    wt.read_to_string(SLICE).as_deref(),
+                    Some("# a\n\nbody\n"),
+                    "add refused"
+                );
+                wt.write(SLICE, b"# a\n\nmore\n")
+                    .expect("a write touching no reserved line");
             }
-            wt.write(SLICE, doc.as_bytes()).expect("a human may set the line");
+            wt.write(SLICE, doc.as_bytes())
+                .expect("a human may set the line");
             {
-                let _member = caller::enter(Some("c".into()));
-                assert!(wt.write(SLICE, changed.as_bytes()).is_err(), "change refused");
+                let _member = caller::enter(Some("c".into()), false);
+                assert!(
+                    wt.write(SLICE, changed.as_bytes()).is_err(),
+                    "change refused"
+                );
                 assert!(wt.write(SLICE, b"# a\n").is_err(), "remove refused");
-                assert!(wt.check_write_bytes(SLICE, b"# a\n").is_err(), "pre-check agrees");
+                assert!(
+                    wt.check_write_bytes(SLICE, b"# a\n").is_err(),
+                    "pre-check agrees"
+                );
                 assert!(wt.remove(SLICE).is_err(), "unlink removes the line");
-                assert!(wt.rename(SLICE, "archive/001-a.md").is_err(), "rename-out removes it");
+                assert!(
+                    wt.rename(SLICE, "archive/001-a.md").is_err(),
+                    "rename-out removes it"
+                );
                 assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(doc), "untouched");
             }
         }
@@ -1201,7 +1844,7 @@ mod tests {
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         let dir = "growlight/backlog/milestones/m/slices";
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = super::super::numbering::write_numbered(&wt, dir, 1, SLICE, DOC).unwrap_err();
         assert!(err.1.starts_with("field_not_allowed:"), "{err:?}");
         let seq = format!("{dir}/{}", super::super::conventions::SEQ_FILE);
@@ -1221,21 +1864,26 @@ mod tests {
             wt.write(note, b"# x\n\nold\n").unwrap();
             wt.write(SLICE, b"# a\n\nbody\n").unwrap();
         }
-        let patch = |path: &str, old: &str, new: &str| {
-            serde_json::json!({ "op": "patch_file", "args": { "path": path, "old": old, "new": new } })
-        };
+        let patch = |path: &str, old: &str, new: &str| serde_json::json!({ "op": "patch_file", "args": { "path": path, "old": old, "new": new } });
         let args = serde_json::json!({ "ops": [
             patch(note, "old", "new"),
             patch(SLICE, "body", "> Model: flash\n\nbody"),
         ] });
         let err = {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             super::super::batch(&daemon, args.clone()).unwrap_err()
         };
-        assert!(err.1.contains("op[1]") && err.1.contains("field_not_allowed:"), "{err:?}");
+        assert!(
+            err.1.contains("op[1]") && err.1.contains("field_not_allowed:"),
+            "{err:?}"
+        );
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        assert_eq!(wt.read_to_string(note).as_deref(), Some("# x\n\nold\n"), "op 0 unstaged");
+        assert_eq!(
+            wt.read_to_string(note).as_deref(),
+            Some("# x\n\nold\n"),
+            "op 0 unstaged"
+        );
         drop(inner);
         super::super::batch(&daemon, args).expect("a human's batch lands");
     }
@@ -1250,34 +1898,56 @@ mod tests {
         let daemon = unlocked(garden.path());
         {
             let inner = daemon.inner.lock().unwrap();
-            WorkTree::new(&daemon, &inner).write(SLICE, b"# a\n\nbody\n").unwrap();
+            WorkTree::new(&daemon, &inner)
+                .write(SLICE, b"# a\n\nbody\n")
+                .unwrap();
         }
-        let patch = |old: &str, new: &str| {
-            serde_json::json!({ "op": "patch_file", "args": { "path": SLICE, "old": old, "new": new } })
-        };
+        let patch = |old: &str, new: &str| serde_json::json!({ "op": "patch_file", "args": { "path": SLICE, "old": old, "new": new } });
         let args = serde_json::json!({ "ops": [
             patch("body", "> Fleet: no\n\nbody"),
             patch("> Fleet: no\n\n", ""),
         ] });
         let err = {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             super::super::batch(&daemon, args).unwrap_err()
         };
-        assert!(err.1.contains("op[1]") && err.1.contains("loosens or removes"), "{err:?}");
+        assert!(
+            err.1.contains("op[1]") && err.1.contains("loosens or removes"),
+            "{err:?}"
+        );
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        assert_eq!(wt.read_to_string(SLICE).as_deref(), Some("# a\n\nbody\n"), "op 0 never staged");
+        assert_eq!(
+            wt.read_to_string(SLICE).as_deref(),
+            Some("# a\n\nbody\n"),
+            "op 0 never staged"
+        );
     }
 
     #[test]
     fn a_write_that_leaves_the_reserved_lines_alone_passes() {
         let rel = "growlight/backlog/milestones/m/CLAUDE.md";
-        assert_eq!(member_reserved_refusal("c", rel, Some(DOC), Some(&format!("{DOC}more\n"))), None);
-        assert_eq!(member_reserved_refusal("c", rel, None, Some("# new doc, no reserved line\n")), None);
-        assert_eq!(member_reserved_refusal("c", rel, Some("prose\n"), None), None);
+        assert_eq!(
+            member_reserved_refusal("c", rel, Some(DOC), Some(&format!("{DOC}more\n"))),
+            None
+        );
+        assert_eq!(
+            member_reserved_refusal("c", rel, None, Some("# new doc, no reserved line\n")),
+            None
+        );
+        assert_eq!(
+            member_reserved_refusal("c", rel, Some("prose\n"), None),
+            None
+        );
         // Prose and inline-code mentions are not metadata lines: no refusal.
-        assert_eq!(member_reserved_refusal("c", rel, Some("Grants: ~/x in prose\n"), Some("ok\n")), None);
-        assert_eq!(member_reserved_refusal("c", rel, Some("`> Worktree: /tmp/x`\n"), None), None);
+        assert_eq!(
+            member_reserved_refusal("c", rel, Some("Grants: ~/x in prose\n"), Some("ok\n")),
+            None
+        );
+        assert_eq!(
+            member_reserved_refusal("c", rel, Some("`> Worktree: /tmp/x`\n"), None),
+            None
+        );
     }
 
     /// A reserved line inside a fenced code block still matches: the guard
@@ -1408,10 +2078,23 @@ Example:
         assert!(why.starts_with("member_not_allowed:"), "{why}");
         let sealed = "# s\n<vault id=\"k\">c2VjcmV0</vault>\nbody\n";
         let edited = "# s\n<vault id=\"k\">[encrypted]</vault>\nmore body\n";
-        assert_eq!(member_vault_refusal("c", rel, Some(sealed), Some(edited)), None, "edit around it");
-        assert!(member_vault_refusal("c", rel, Some(sealed), Some("# s\nbody\n")).is_some(), "dropping it");
+        assert_eq!(
+            member_vault_refusal("c", rel, Some(sealed), Some(edited)),
+            None,
+            "edit around it"
+        );
         assert!(
-            member_vault_refusal("c", rel, Some(sealed), Some(&sealed.replace("c2VjcmV0", "new"))).is_some(),
+            member_vault_refusal("c", rel, Some(sealed), Some("# s\nbody\n")).is_some(),
+            "dropping it"
+        );
+        assert!(
+            member_vault_refusal(
+                "c",
+                rel,
+                Some(sealed),
+                Some(&sealed.replace("c2VjcmV0", "new"))
+            )
+            .is_some(),
             "re-sealing new text"
         );
 
@@ -1420,10 +2103,18 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, FLEET_HELD.as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
-        assert!(wt.write(SLICE, wrapped.as_bytes()).is_err(), "the wrap is refused");
-        assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD), "nothing written");
-        wt.write("projects/p/notes/001-x.md", wrapped.as_bytes()).expect("outside the backlog");
+        let _member = caller::enter(Some("c".into()), false);
+        assert!(
+            wt.write(SLICE, wrapped.as_bytes()).is_err(),
+            "the wrap is refused"
+        );
+        assert_eq!(
+            wt.read_to_string(SLICE).as_deref(),
+            Some(FLEET_HELD),
+            "nothing written"
+        );
+        wt.write("projects/p/notes/001-x.md", wrapped.as_bytes())
+            .expect("outside the backlog");
     }
 
     /// Review 042 G74-2: a member may not create an item doc — a task doc, a
@@ -1434,10 +2125,19 @@ Example:
     fn a_member_may_not_create_or_rename_onto_an_item_doc() {
         assert!(is_item_doc_path("growlight/backlog/tasks/066-0.md"));
         assert!(is_item_doc_path("growlight/backlog/milestones/m/CLAUDE.md"));
-        assert!(is_item_doc_path("growlight/backlog/milestones/m/subs/s/CLAUDE.md"));
-        assert!(is_item_doc_path("growlight/backlog/milestones/m/slices/002-x.md"));
-        assert!(!is_item_doc_path("growlight/backlog/milestones/m/notes/001-x.md"));
-        assert!(!is_item_doc_path("projects/p/tasks/001-x.md"), "outside the backlog");
+        assert!(is_item_doc_path(
+            "growlight/backlog/milestones/m/subs/s/CLAUDE.md"
+        ));
+        assert!(is_item_doc_path(
+            "growlight/backlog/milestones/m/slices/002-x.md"
+        ));
+        assert!(!is_item_doc_path(
+            "growlight/backlog/milestones/m/notes/001-x.md"
+        ));
+        assert!(
+            !is_item_doc_path("projects/p/tasks/001-x.md"),
+            "outside the backlog"
+        );
 
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
@@ -1445,26 +2145,36 @@ Example:
         let task = "growlight/backlog/tasks/066-loop-self-extend.md";
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(task, FLEET_HELD.as_bytes()).unwrap();
-        wt.write("projects/p/drafts/tasks/066-0.md", b"# shadow\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        wt.write("projects/p/drafts/tasks/066-0.md", b"# shadow\n")
+            .unwrap();
+        let _member = caller::enter(Some("c".into()), false);
         for shadow in [
             "growlight/backlog/tasks/066-0.md",
             "growlight/backlog/milestones/n/CLAUDE.md",
             "growlight/backlog/milestones/m/slices/001-shadow.md",
         ] {
             let err = wt.write(shadow, b"# x\n").unwrap_err();
-            assert!(err.1.starts_with("member_not_allowed:") && err.1.contains("write creates"), "{err:?}");
+            assert!(
+                err.1.starts_with("member_not_allowed:") && err.1.contains("write creates"),
+                "{err:?}"
+            );
             assert!(!wt.exists(shadow), "{shadow}: nothing written");
         }
         assert!(
-            wt.rename("projects/p/drafts/tasks/066-0.md", "growlight/backlog/tasks/066-0.md").is_err(),
+            wt.rename(
+                "projects/p/drafts/tasks/066-0.md",
+                "growlight/backlog/tasks/066-0.md"
+            )
+            .is_err(),
             "a file renamed onto an item-doc path"
         );
         assert!(
-            wt.rename("projects/p/drafts", "growlight/backlog/milestones/m/drafts").is_err(),
+            wt.rename("projects/p/drafts", "growlight/backlog/milestones/m/drafts")
+                .is_err(),
             "a directory whose files land on item-doc paths"
         );
-        wt.write(task, format!("{FLEET_HELD}more\n").as_bytes()).expect("editing the real doc");
+        wt.write(task, format!("{FLEET_HELD}more\n").as_bytes())
+            .expect("editing the real doc");
         wt.write("growlight/backlog/milestones/m/notes/001-x.md", b"# n\n")
             .expect("a backlog file that is not an item doc");
     }
@@ -1488,21 +2198,42 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(host, table("queued").as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.write(host, table("done").as_bytes()).unwrap_err();
-        assert!(err.1.starts_with("member_not_allowed:") && err.1.contains("`queue` region"), "{err:?}");
-        assert!(wt.write(host, b"# backlog\n\nthe table is gone\n").is_err(), "dropping it");
-        assert!(wt.check_write_bytes(host, table("done").as_bytes()).is_err(), "the pre-check agrees");
         assert!(
-            wt.write("projects/p/notes/001-x.md", table("queued").as_bytes()).is_err(),
+            err.1.starts_with("member_not_allowed:") && err.1.contains("`queue` region"),
+            "{err:?}"
+        );
+        assert!(
+            wt.write(host, b"# backlog\n\nthe table is gone\n").is_err(),
+            "dropping it"
+        );
+        assert!(
+            wt.check_write_bytes(host, table("done").as_bytes())
+                .is_err(),
+            "the pre-check agrees"
+        );
+        assert!(
+            wt.write("projects/p/notes/001-x.md", table("queued").as_bytes())
+                .is_err(),
             "a new doc carrying a region marker, outside the backlog too"
         );
         assert!(wt.remove(host).is_err(), "deleting the queue doc");
-        assert_eq!(wt.read_to_string(host), Some(table("queued")), "all refused untouched");
-        wt.write(host, table("queued").replace("prose", "edited prose").as_bytes())
-            .expect("the prose around the region is the member's");
-        wt.write_derived(host, table("done").replace("prose", "edited prose").as_bytes())
-            .expect("the daemon's re-derivation of the region");
+        assert_eq!(
+            wt.read_to_string(host),
+            Some(table("queued")),
+            "all refused untouched"
+        );
+        wt.write(
+            host,
+            table("queued").replace("prose", "edited prose").as_bytes(),
+        )
+        .expect("the prose around the region is the member's");
+        wt.write_derived(
+            host,
+            table("done").replace("prose", "edited prose").as_bytes(),
+        )
+        .expect("the daemon's re-derivation of the region");
     }
 
     const QUEUE: &str = "growlight/backlog/queue.toml";
@@ -1514,10 +2245,18 @@ Example:
         assert!(is_queue_state_path(QUEUE));
         assert!(is_queue_state_path(ARCHIVE));
         assert!(is_queue_state_path(SLICES));
-        assert!(is_queue_state_path("growlight/backlog/milestones/m/subs/s/slices.toml"));
-        assert!(!is_queue_state_path("growlight/backlog/milestones/m/slices/001-a.md"));
-        assert!(!is_queue_state_path("growlight/backlog/milestones-old/m/slices.toml"));
-        assert!(!is_queue_state_path("growlight/backlog/milestones/m/slices.toml.bak"));
+        assert!(is_queue_state_path(
+            "growlight/backlog/milestones/m/subs/s/slices.toml"
+        ));
+        assert!(!is_queue_state_path(
+            "growlight/backlog/milestones/m/slices/001-a.md"
+        ));
+        assert!(!is_queue_state_path(
+            "growlight/backlog/milestones-old/m/slices.toml"
+        ));
+        assert!(!is_queue_state_path(
+            "growlight/backlog/milestones/m/slices.toml.bak"
+        ));
         assert!(!is_queue_state_path("projects/p/queue.toml"));
     }
 
@@ -1532,34 +2271,58 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(QUEUE, b"schema = 1\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         for path in [QUEUE, "growlight/./backlog//queue.toml"] {
             let err = wt.write(path, b"schema = 1\n# moved\n").unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs);
             assert!(
-                err.1.starts_with("member_not_allowed: this write changes growlight/backlog/queue.toml"),
+                err.1.starts_with(
+                    "member_not_allowed: this write changes growlight/backlog/queue.toml"
+                ),
                 "{err:?}"
             );
         }
-        assert!(wt.check_write_bytes(QUEUE, b"x").is_err(), "the pre-check agrees");
-        assert!(wt.check_write_bytes_over(QUEUE, Some(b"schema = 1\n"), b"x").is_err(), "a batch op");
+        assert!(
+            wt.check_write_bytes(QUEUE, b"x").is_err(),
+            "the pre-check agrees"
+        );
+        assert!(
+            wt.check_write_bytes_over(QUEUE, Some(b"schema = 1\n"), b"x")
+                .is_err(),
+            "a batch op"
+        );
         assert!(wt.write_derived(QUEUE, b"x").is_err(), "no derived bypass");
-        assert!(wt.write(SLICES, b"schema = 1\n").is_err(), "creating a slices.toml");
-        assert_eq!(wt.read(QUEUE).as_deref(), Some(&b"schema = 1\n"[..]), "untouched");
+        assert!(
+            wt.write(SLICES, b"schema = 1\n").is_err(),
+            "creating a slices.toml"
+        );
+        assert_eq!(
+            wt.read(QUEUE).as_deref(),
+            Some(&b"schema = 1\n"[..]),
+            "untouched"
+        );
         assert!(!wt.exists(SLICES));
-        wt.write(QUEUE, b"schema = 1\n").expect("the same bytes change nothing");
+        wt.write(QUEUE, b"schema = 1\n")
+            .expect("the same bytes change nothing");
         // F8: the typed writer refuses a member too, unless the verb vouched.
         for path in [QUEUE, ARCHIVE, SLICES] {
-            let err = wt.write_structured(path, b"schema = 1\n# keeperd\n").unwrap_err();
+            let err = wt
+                .write_structured(path, b"schema = 1\n# keeperd\n")
+                .unwrap_err();
             assert!(
                 err.1.starts_with(&format!("member_not_allowed: this typed write, which no verb vouched for, reaches {path}")),
                 "{err:?}"
             );
             assert!(wt.check_structured(path).is_err(), "the pre-check agrees");
         }
-        assert_eq!(wt.read(QUEUE).as_deref(), Some(&b"schema = 1\n"[..]), "untouched");
+        assert_eq!(
+            wt.read(QUEUE).as_deref(),
+            Some(&b"schema = 1\n"[..]),
+            "untouched"
+        );
         let _vouch = caller::vouch_for_state("queue_add_entry");
-        wt.write_structured(QUEUE, b"schema = 1\n# keeperd\n").expect("a vouched typed write");
+        wt.write_structured(QUEUE, b"schema = 1\n# keeperd\n")
+            .expect("a vouched typed write");
     }
 
     /// queue-v2-parity row 5: a member may not replace the archive, unlink it,
@@ -1572,16 +2335,31 @@ Example:
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(ARCHIVE, b"schema = 1\n").unwrap();
         wt.write(SLICES, b"schema = 1\n").unwrap();
-        wt.write("growlight/backlog/milestones/m/notes/001-x.md", b"# n\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        wt.write("growlight/backlog/milestones/m/notes/001-x.md", b"# n\n")
+            .unwrap();
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.write(ARCHIVE, b"schema = 1\n[[entry]]\n").unwrap_err();
-        assert!(err.1.starts_with("member_not_allowed: this write changes"), "{err:?}");
+        assert!(
+            err.1.starts_with("member_not_allowed: this write changes"),
+            "{err:?}"
+        );
         let err = wt.remove(ARCHIVE).unwrap_err();
-        assert!(err.1.starts_with(&format!("member_not_allowed: this removes {ARCHIVE}")), "{err:?}");
-        assert!(wt.rename(ARCHIVE, "projects/p/archive.toml").is_err(), "renaming it away");
+        assert!(
+            err.1
+                .starts_with(&format!("member_not_allowed: this removes {ARCHIVE}")),
+            "{err:?}"
+        );
+        assert!(
+            wt.rename(ARCHIVE, "projects/p/archive.toml").is_err(),
+            "renaming it away"
+        );
         let err = wt.remove("growlight/backlog/milestones/m").unwrap_err();
         assert!(err.1.contains(&format!("removes {SLICES}")), "{err:?}");
-        assert_eq!(wt.read(ARCHIVE).as_deref(), Some(&b"schema = 1\n"[..]), "untouched");
+        assert_eq!(
+            wt.read(ARCHIVE).as_deref(),
+            Some(&b"schema = 1\n"[..]),
+            "untouched"
+        );
         assert!(wt.exists(SLICES) && !wt.exists("projects/p/archive.toml"));
         wt.remove("growlight/backlog/milestones/m/notes/001-x.md")
             .expect("a backlog file that is not queue state");
@@ -1596,22 +2374,40 @@ Example:
         let daemon = unlocked(garden.path());
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        wt.write("projects/p/drafts/slices.toml", b"schema = 1\n").unwrap();
-        wt.write("projects/p/drafts/n/slices.toml", b"schema = 1\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
-        let err = wt.rename("projects/p/drafts/slices.toml", SLICES).unwrap_err();
+        wt.write("projects/p/drafts/slices.toml", b"schema = 1\n")
+            .unwrap();
+        wt.write("projects/p/drafts/n/slices.toml", b"schema = 1\n")
+            .unwrap();
+        let _member = caller::enter(Some("c".into()), false);
+        let err = wt
+            .rename("projects/p/drafts/slices.toml", SLICES)
+            .unwrap_err();
         assert!(
-            err.1.starts_with(&format!("member_not_allowed: this rename lands on {SLICES}")),
+            err.1.starts_with(&format!(
+                "member_not_allowed: this rename lands on {SLICES}"
+            )),
             "{err:?}"
         );
         let sub = "growlight/backlog/milestones/m/subs/s/slices.toml";
-        assert!(wt.rename("projects/p/drafts/slices.toml", sub).is_err(), "a sub-milestone's");
-        let err = wt.rename("projects/p/drafts/n", "growlight/backlog/milestones/n").unwrap_err();
-        assert!(err.1.contains("lands on growlight/backlog/milestones/n/slices.toml"), "{err:?}");
+        assert!(
+            wt.rename("projects/p/drafts/slices.toml", sub).is_err(),
+            "a sub-milestone's"
+        );
+        let err = wt
+            .rename("projects/p/drafts/n", "growlight/backlog/milestones/n")
+            .unwrap_err();
+        assert!(
+            err.1
+                .contains("lands on growlight/backlog/milestones/n/slices.toml"),
+            "{err:?}"
+        );
         assert!(!wt.exists(SLICES) && !wt.exists(sub));
         assert!(!wt.exists("growlight/backlog/milestones/n/slices.toml"));
-        wt.rename("projects/p/drafts/slices.toml", "projects/p/drafts/old.toml")
-            .expect("a rename outside the queue");
+        wt.rename(
+            "projects/p/drafts/slices.toml",
+            "projects/p/drafts/old.toml",
+        )
+        .expect("a rename outside the queue");
     }
 
     /// Review 056 F6 (report 121): a member may not write, remove, or rename
@@ -1622,8 +2418,14 @@ Example:
         assert!(is_config_rel("config/growlight.toml"));
         assert!(is_config_rel("config/source/dots/x"));
         assert!(is_config_rel("config"));
-        assert!(!is_config_rel("configs/x"), "a sibling that merely shares the prefix");
-        assert!(!is_config_rel("projects/p/config/x"), "only the garden's own config/");
+        assert!(
+            !is_config_rel("configs/x"),
+            "a sibling that merely shares the prefix"
+        );
+        assert!(
+            !is_config_rel("projects/p/config/x"),
+            "only the garden's own config/"
+        );
         assert!(spans_config("") && spans_config("config") && !spans_config("projects"));
 
         let garden = tempfile::tempdir().unwrap();
@@ -1633,27 +2435,60 @@ Example:
         let toml = "config/growlight.toml";
         wt.write(toml, b"[schedule]\nenabled = true\n").unwrap();
         wt.write("projects/p/notes/001-x.md", b"# n\n").unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
 
-        let err = wt.write(toml, b"[schedule]\nenabled = false\n").unwrap_err();
-        assert!(err.1.starts_with("member_not_allowed:") && err.1.contains(toml), "{err:?}");
-        assert!(wt.write("config/pricing.toml", b"x = 1\n").is_err(), "creating one too");
-        assert!(wt.write("./config//growlight.toml", b"x\n").is_err(), "an alias of it");
-        assert!(wt.check_write_bytes(toml, b"x\n").is_err(), "the pre-check agrees");
-        assert!(wt.check_write_bytes_over(toml, None, b"x\n").is_err(), "so does the batch's");
-        assert!(wt.write_derived(toml, b"x\n").is_err(), "a derived write for a member too");
+        let err = wt
+            .write(toml, b"[schedule]\nenabled = false\n")
+            .unwrap_err();
+        assert!(
+            err.1.starts_with("member_not_allowed:") && err.1.contains(toml),
+            "{err:?}"
+        );
+        assert!(
+            wt.write("config/pricing.toml", b"x = 1\n").is_err(),
+            "creating one too"
+        );
+        assert!(
+            wt.write("./config//growlight.toml", b"x\n").is_err(),
+            "an alias of it"
+        );
+        assert!(
+            wt.check_write_bytes(toml, b"x\n").is_err(),
+            "the pre-check agrees"
+        );
+        assert!(
+            wt.check_write_bytes_over(toml, None, b"x\n").is_err(),
+            "so does the batch's"
+        );
+        assert!(
+            wt.write_derived(toml, b"x\n").is_err(),
+            "a derived write for a member too"
+        );
         assert!(wt.remove(toml).is_err(), "removing the file");
         assert!(wt.remove("config").is_err(), "removing the tree");
         assert!(wt.remove("").is_err(), "removing the garden root");
-        assert!(wt.rename(toml, "projects/p/notes/002-y.md").is_err(), "renaming it away");
-        assert!(wt.rename("projects/p/notes/001-x.md", "config/deploy.toml").is_err(), "renaming onto config/");
-        assert_eq!(wt.read_to_string(toml).as_deref(), Some("[schedule]\nenabled = true\n"));
+        assert!(
+            wt.rename(toml, "projects/p/notes/002-y.md").is_err(),
+            "renaming it away"
+        );
+        assert!(
+            wt.rename("projects/p/notes/001-x.md", "config/deploy.toml")
+                .is_err(),
+            "renaming onto config/"
+        );
+        assert_eq!(
+            wt.read_to_string(toml).as_deref(),
+            Some("[schedule]\nenabled = true\n")
+        );
         assert!(!wt.exists("config/deploy.toml") && wt.exists("projects/p/notes/001-x.md"));
-        wt.write("projects/p/notes/001-x.md", b"# edited\n").expect("a notes/ write still works");
+        wt.write("projects/p/notes/001-x.md", b"# edited\n")
+            .expect("a notes/ write still works");
 
         drop(_member);
-        wt.write(toml, b"[schedule]\nenabled = false\n").expect("a human's write");
-        wt.rename("projects/p/notes/001-x.md", "config/deploy.toml").expect("a human's rename");
+        wt.write(toml, b"[schedule]\nenabled = false\n")
+            .expect("a human's write");
+        wt.rename("projects/p/notes/001-x.md", "config/deploy.toml")
+            .expect("a human's rename");
         wt.remove("config/deploy.toml").expect("a human's removal");
     }
 
@@ -1676,7 +2511,7 @@ Example:
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, FLEET_HELD.as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         for alias in [
             "growlight/./backlog/milestones/m/slices/001-a.md",
             "growlight//backlog/milestones/m/slices/001-a.md",
@@ -1684,10 +2519,20 @@ Example:
         ] {
             assert!(wt.write(alias, b"# a\n").is_err(), "write {alias}");
             assert!(wt.remove(alias).is_err(), "remove {alias}");
-            assert!(wt.rename(alias, "archive/001-a.md").is_err(), "rename {alias}");
+            assert!(
+                wt.rename(alias, "archive/001-a.md").is_err(),
+                "rename {alias}"
+            );
         }
-        assert!(wt.remove("growlight/./backlog").is_err(), "an aliased backlog dir");
-        assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD), "all refused untouched");
+        assert!(
+            wt.remove("growlight/./backlog").is_err(),
+            "an aliased backlog dir"
+        );
+        assert_eq!(
+            wt.read_to_string(SLICE).as_deref(),
+            Some(FLEET_HELD),
+            "all refused untouched"
+        );
     }
 
     /// Review 042 G74-6: a fence line inserted above a `> Worktree:` declaration
@@ -1700,21 +2545,34 @@ Example:
         let hidden = "# t\n\n```\n> Worktree: /tmp/x\n";
         let why = member_reserved_refusal("c", rel, Some(declared), Some(hidden)).unwrap();
         assert!(why.contains("changes which `> Worktree:` line"), "{why}");
-        assert!(member_reserved_refusal("c", rel, Some(hidden), Some(declared)).is_some(), "un-hiding");
+        assert!(
+            member_reserved_refusal("c", rel, Some(hidden), Some(declared)).is_some(),
+            "un-hiding"
+        );
         let scheduled = "# t\n\n> Not before: 2026-11-01 02:00Z\n";
         let unscheduled = "# t\n\n~~~\n> Not before: 2026-11-01 02:00Z\n";
         let why = member_reserved_refusal("c", rel, Some(scheduled), Some(unscheduled)).unwrap();
         assert!(why.contains("changes which `> Not before:` line"), "{why}");
-        assert!(member_reserved_refusal("c", rel, Some(unscheduled), Some(scheduled)).is_some(), "re-scheduling");
+        assert!(
+            member_reserved_refusal("c", rel, Some(unscheduled), Some(scheduled)).is_some(),
+            "re-scheduling"
+        );
 
         let garden = tempfile::tempdir().unwrap();
         let daemon = unlocked(garden.path());
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(rel, declared.as_bytes()).unwrap();
-        let _member = caller::enter(Some("c".into()));
-        assert!(wt.write(rel, hidden.as_bytes()).is_err(), "the fence trick is refused");
-        assert_eq!(wt.read_to_string(rel).as_deref(), Some(declared), "nothing written");
+        let _member = caller::enter(Some("c".into()), false);
+        assert!(
+            wt.write(rel, hidden.as_bytes()).is_err(),
+            "the fence trick is refused"
+        );
+        assert_eq!(
+            wt.read_to_string(rel).as_deref(),
+            Some(declared),
+            "nothing written"
+        );
     }
 
     /// The `> Fleet:` guard is tighten-only in the pure sense: a member's write
@@ -1725,10 +2583,18 @@ Example:
     fn the_fleet_guard_is_tighten_only() {
         let rel = "growlight/backlog/milestones/m/CLAUDE.md";
         // Tighten: claimable → held is allowed (fails closed).
-        assert_eq!(member_fleet_refusal("c", rel, Some("# t\n"), Some("> Fleet: no\n")), None);
-        assert_eq!(member_fleet_refusal("c", rel, Some("> Fleet: yes\n"), Some("> Fleet: no\n")), None);
+        assert_eq!(
+            member_fleet_refusal("c", rel, Some("# t\n"), Some("> Fleet: no\n")),
+            None
+        );
+        assert_eq!(
+            member_fleet_refusal("c", rel, Some("> Fleet: yes\n"), Some("> Fleet: no\n")),
+            None
+        );
         // Loosen / remove: held → claimable is refused.
-        assert!(member_fleet_refusal("c", rel, Some("> Fleet: no\n"), Some("> Fleet: yes\n")).is_some());
+        assert!(
+            member_fleet_refusal("c", rel, Some("> Fleet: no\n"), Some("> Fleet: yes\n")).is_some()
+        );
         assert!(member_fleet_refusal("c", rel, Some("> Fleet: no\n"), Some("# t\n")).is_some());
         assert!(member_fleet_refusal("c", rel, Some("> Fleet: no\n"), None).is_some());
         // Inserting a `yes` before the first `no` line flips the resolved marker.
@@ -1742,10 +2608,19 @@ Example:
             .is_some()
         );
         // A held value changed to another non-`yes` value stays held: allowed.
-        assert_eq!(member_fleet_refusal("c", rel, Some("> Fleet: no\n"), Some("> Fleet: nope\n")), None);
+        assert_eq!(
+            member_fleet_refusal("c", rel, Some("> Fleet: no\n"), Some("> Fleet: nope\n")),
+            None
+        );
         // A non-holding line is not protected.
-        assert_eq!(member_fleet_refusal("c", rel, Some("# t\n"), Some("> Fleet: yes\n")), None);
-        assert_eq!(member_fleet_refusal("c", rel, Some("> Fleet: yes\n"), Some("# t\n")), None);
+        assert_eq!(
+            member_fleet_refusal("c", rel, Some("# t\n"), Some("> Fleet: yes\n")),
+            None
+        );
+        assert_eq!(
+            member_fleet_refusal("c", rel, Some("> Fleet: yes\n"), Some("# t\n")),
+            None
+        );
         // A fenced example is not a marker, so removing it is allowed …
         assert_eq!(
             member_fleet_refusal("c", rel, Some("```\n> Fleet: no\n```\n"), Some("# t\n")),
@@ -1776,40 +2651,80 @@ Example:
         let wt = WorkTree::new(&daemon, &inner);
         wt.write(SLICE, b"# a\n\nbody\n").unwrap();
         {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             // Add a hold: allowed (fails closed).
-            wt.write(SLICE, FLEET_HELD.as_bytes()).expect("adding a hold");
+            wt.write(SLICE, FLEET_HELD.as_bytes())
+                .expect("adding a hold");
             assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD));
             // Loosen: refused.
             let loosened = FLEET_HELD.replace("> Fleet: no", "> Fleet: yes");
             let err = wt.write(SLICE, loosened.as_bytes()).unwrap_err();
             assert_eq!(err.0, ErrorKind::BadArgs);
-            assert!(err.1.contains("loosens or removes") && err.1.contains("member c"), "{err:?}");
-            assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD), "nothing written");
+            assert!(
+                err.1.contains("loosens or removes") && err.1.contains("member c"),
+                "{err:?}"
+            );
+            assert_eq!(
+                wt.read_to_string(SLICE).as_deref(),
+                Some(FLEET_HELD),
+                "nothing written"
+            );
             // Remove: refused (and the pre-check agrees).
-            assert!(wt.write(SLICE, b"# slice\n\nbody\n").is_err(), "remove the line");
-            assert!(wt.check_write_bytes(SLICE, b"# slice\n\nbody\n").is_err(), "pre-check");
+            assert!(
+                wt.write(SLICE, b"# slice\n\nbody\n").is_err(),
+                "remove the line"
+            );
+            assert!(
+                wt.check_write_bytes(SLICE, b"# slice\n\nbody\n").is_err(),
+                "pre-check"
+            );
             // unlink / archive / directory / ancestor removal all refused.
             assert!(wt.remove(SLICE).is_err(), "unlink removes the hold");
-            assert!(wt.rename(SLICE, "archive/001-a.md").is_err(), "archive moves it out");
-            assert!(wt.remove("growlight/backlog/milestones/m").is_err(), "a dir holding one");
-            assert!(wt.remove("growlight").is_err(), "an ancestor of the backlog");
-            assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD), "all refused untouched");
+            assert!(
+                wt.rename(SLICE, "archive/001-a.md").is_err(),
+                "archive moves it out"
+            );
+            assert!(
+                wt.remove("growlight/backlog/milestones/m").is_err(),
+                "a dir holding one"
+            );
+            assert!(
+                wt.remove("growlight").is_err(),
+                "an ancestor of the backlog"
+            );
+            assert_eq!(
+                wt.read_to_string(SLICE).as_deref(),
+                Some(FLEET_HELD),
+                "all refused untouched"
+            );
             // Moving a held doc INTO the backlog tightens: allowed — onto any
             // path but an item doc's (G74-2: a new slice doc could shadow one).
-            wt.write("projects/p/notes/020-z.md", FLEET_HELD.as_bytes()).expect("seed outside");
+            wt.write("projects/p/notes/020-z.md", FLEET_HELD.as_bytes())
+                .expect("seed outside");
             let shadow = wt
-                .rename("projects/p/notes/020-z.md", "growlight/backlog/milestones/m/slices/020-z.md")
+                .rename(
+                    "projects/p/notes/020-z.md",
+                    "growlight/backlog/milestones/m/slices/020-z.md",
+                )
                 .unwrap_err();
-            assert!(shadow.1.contains("rename lands on the item doc"), "{shadow:?}");
-            wt.rename("projects/p/notes/020-z.md", "growlight/backlog/milestones/m/notes/020-z.md")
-                .expect("moving a held doc in is a tighten");
+            assert!(
+                shadow.1.contains("rename lands on the item doc"),
+                "{shadow:?}"
+            );
+            wt.rename(
+                "projects/p/notes/020-z.md",
+                "growlight/backlog/milestones/m/notes/020-z.md",
+            )
+            .expect("moving a held doc in is a tighten");
             // Outside the backlog is not the guard's.
-            wt.write("projects/p/notes/021-x.md", FLEET_HELD.as_bytes()).expect("outside add");
-            wt.write("projects/p/notes/021-x.md", b"# a\n").expect("outside loosen is fine");
+            wt.write("projects/p/notes/021-x.md", FLEET_HELD.as_bytes())
+                .expect("outside add");
+            wt.write("projects/p/notes/021-x.md", b"# a\n")
+                .expect("outside loosen is fine");
         }
         // A human may remove the line (this frees the item).
-        wt.write(SLICE, b"# slice\n\nbody\n").expect("the human removes it");
+        wt.write(SLICE, b"# slice\n\nbody\n")
+            .expect("the human removes it");
     }
 
     /// `batch` validates every op before the first write: a member's op that
@@ -1825,22 +2740,31 @@ Example:
             wt.write(note, b"# x\n\nold\n").unwrap();
             wt.write(SLICE, FLEET_HELD.as_bytes()).unwrap();
         }
-        let patch = |path: &str, old: &str, new: &str| {
-            serde_json::json!({ "op": "patch_file", "args": { "path": path, "old": old, "new": new } })
-        };
+        let patch = |path: &str, old: &str, new: &str| serde_json::json!({ "op": "patch_file", "args": { "path": path, "old": old, "new": new } });
         let args = serde_json::json!({ "ops": [
             patch(note, "old", "new"),
             patch(SLICE, "> Fleet: no", "> Fleet: yes"),
         ] });
         let err = {
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             super::super::batch(&daemon, args.clone()).unwrap_err()
         };
-        assert!(err.1.contains("op[1]") && err.1.contains("loosens or removes"), "{err:?}");
+        assert!(
+            err.1.contains("op[1]") && err.1.contains("loosens or removes"),
+            "{err:?}"
+        );
         let inner = daemon.inner.lock().unwrap();
         let wt = WorkTree::new(&daemon, &inner);
-        assert_eq!(wt.read_to_string(note).as_deref(), Some("# x\n\nold\n"), "op 0 unstaged");
-        assert_eq!(wt.read_to_string(SLICE).as_deref(), Some(FLEET_HELD), "op 1 unstaged");
+        assert_eq!(
+            wt.read_to_string(note).as_deref(),
+            Some("# x\n\nold\n"),
+            "op 0 unstaged"
+        );
+        assert_eq!(
+            wt.read_to_string(SLICE).as_deref(),
+            Some(FLEET_HELD),
+            "op 1 unstaged"
+        );
         drop(inner);
         super::super::batch(&daemon, args).expect("a human's batch lands");
     }
@@ -1867,13 +2791,15 @@ Example:
         ];
         for (switch, guarded) in switches {
             if let Some(raw) = switch {
-                wt.write(&config, raw.as_bytes()).expect("a human sets the switch");
+                wt.write(&config, raw.as_bytes())
+                    .expect("a human sets the switch");
             }
             wt.write(SLICE, FLEET_HELD.as_bytes()).expect("reset");
-            let _member = caller::enter(Some("c".into()));
+            let _member = caller::enter(Some("c".into()), false);
             let refused = [
                 wt.check_write_bytes(SLICE, b"# slice\n\nbody\n").is_err(),
-                wt.check_write_bytes_over(SLICE, Some(FLEET_HELD.as_bytes()), loosened.as_bytes()).is_err(),
+                wt.check_write_bytes_over(SLICE, Some(FLEET_HELD.as_bytes()), loosened.as_bytes())
+                    .is_err(),
                 wt.write(SLICE, loosened.as_bytes()).is_err(),
             ];
             assert_eq!(refused, [guarded; 3], "{switch:?}");
@@ -1881,20 +2807,106 @@ Example:
                 let err = wt.remove(SLICE).unwrap_err();
                 assert!(err.1.contains("loosens or removes"), "{switch:?}: {err:?}");
             } else {
-                wt.write(SLICE, b"# slice\n\nbody\n").expect("v2: the line is the member's");
-                wt.remove(SLICE).expect("v2: unlinking a doc that still says `> Fleet: no`");
+                wt.write(SLICE, b"# slice\n\nbody\n")
+                    .expect("v2: the line is the member's");
+                wt.remove(SLICE)
+                    .expect("v2: unlinking a doc that still says `> Fleet: no`");
             }
         }
 
-        let _member = caller::enter(Some("c".into()));
+        let _member = caller::enter(Some("c".into()), false);
         let err = wt.write(&config, b"queue = \"legacy\"\n").unwrap_err();
         assert_eq!(err.0, ErrorKind::BadArgs);
-        assert!(err.1.starts_with("member_not_allowed:") && err.1.contains("config/growlight.toml"), "{err:?}");
-        wt.write("projects/p/notes/001-g.md", b"queue = \"legacy\"\n").expect("seed outside");
+        assert!(
+            err.1.starts_with("member_not_allowed:") && err.1.contains("config/growlight.toml"),
+            "{err:?}"
+        );
+        wt.write("projects/p/notes/001-g.md", b"queue = \"legacy\"\n")
+            .expect("seed outside");
         let err = wt.rename("projects/p/notes/001-g.md", &config).unwrap_err();
-        assert!(err.1.starts_with("member_not_allowed:"), "rename onto the config: {err:?}");
-        assert!(wt.read_to_string(&config).is_some_and(|raw| raw.contains("\"v2\"")), "switch untouched");
+        assert!(
+            err.1.starts_with("member_not_allowed:"),
+            "rename onto the config: {err:?}"
+        );
+        assert!(
+            wt.read_to_string(&config)
+                .is_some_and(|raw| raw.contains("\"v2\"")),
+            "switch untouched"
+        );
         drop(_member);
-        wt.write(&config, b"queue = \"legacy\"\n").expect("the human's write lands");
+        wt.write(&config, b"queue = \"legacy\"\n")
+            .expect("the human's write lands");
+    }
+
+    /// Review 064 D1: an agent-stamped caller may not change `config/growlight.toml`'s
+    /// `[depth]` table — by write, batch pre-check, rename or remove — while a
+    /// write that leaves the table alone and a non-agent caller's edits land.
+    #[test]
+    fn an_agent_may_not_change_the_depth_switchboard() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        let inner = daemon.inner.lock().unwrap();
+        let wt = WorkTree::new(&daemon, &inner);
+        let config = growlight_config_rel();
+        wt.write(
+            &config,
+            b"[depth]\nenabled = true\n[schedule]\nwindows = [\"23:00-07:00\"]\n",
+        )
+        .expect("the human seeds the config");
+        let _agent = caller::enter(None, true);
+
+        // The [depth] table changed → refused, file untouched.
+        let err = wt
+            .write(
+                &config,
+                b"[depth]\nenabled = false\n[schedule]\nwindows = [\"23:00-07:00\"]\n",
+            )
+            .unwrap_err();
+        assert_eq!(err.0, ErrorKind::BadArgs);
+        assert!(
+            err.1
+                .starts_with("depth_config_protected: this write changes"),
+            "{err:?}"
+        );
+        assert!(err.1.contains("config/growlight.toml"), "{err:?}");
+        assert!(
+            wt.check_write_bytes(&config, b"[depth]\nenabled = false\n")
+                .is_err(),
+            "pre-check agrees"
+        );
+        assert!(
+            wt.check_write_bytes_over(
+                &config,
+                wt.read(&config).as_deref(),
+                b"[depth]\nenabled = false\n"
+            )
+            .is_err(),
+            "a batch op agrees"
+        );
+
+        // A write that leaves [depth] alone (the schedule) still lands.
+        wt.write(
+            &config,
+            b"[depth]\nenabled = true\n[schedule]\nwindows = [\"00:00-00:00\"]\n",
+        )
+        .expect("the [depth] table is unchanged");
+
+        // Removing the file (or a directory holding it) takes the table too.
+        assert!(wt.remove(&config).is_err(), "removing the file");
+        assert!(wt.remove("config").is_err(), "removing the config tree");
+        assert!(
+            wt.rename(&config, "config/old.toml").is_err(),
+            "renaming it away"
+        );
+        assert!(
+            wt.rename("projects/p/notes/001-g.md", &config).is_err(),
+            "renaming onto it"
+        );
+        drop(_agent);
+
+        // The human (no agent stamp) can still write, and the agent guard never
+        // fires for them.
+        wt.write(&config, b"[depth]\nenabled = false\n")
+            .expect("the human disarms if they must");
     }
 }

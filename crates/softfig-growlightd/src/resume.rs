@@ -51,7 +51,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::claim::write_item_status;
-use crate::queue_source::{parse_snapshot, BacklogReader, KeeperdBacklogReader};
+use crate::queue_source::{BacklogReader, KeeperdBacklogReader, parse_snapshot};
 use crate::scheduler::{PartStatus, Snapshot};
 
 /// The status an un-block writes: a blocked item goes back to the ready pool.
@@ -196,7 +196,15 @@ impl StatusWriter for KeeperdStatusWriter {
     fn write_status(&self, queue: &str, item: &str, status: &str) -> Result<(), String> {
         // Resume writes `queued` (un-park); it carries no holder (the CAS guards
         // writes TO `active` only).
-        write_item_status(&self.keeperd_socket, "resume", queue, item, status, None, None)
+        write_item_status(
+            &self.keeperd_socket,
+            "resume",
+            queue,
+            item,
+            status,
+            None,
+            None,
+        )
     }
 }
 
@@ -288,7 +296,9 @@ mod tests {
         let s = snap(vec![("default", vec![("t1", "active"), ("t2", "blocked")])]);
         assert_eq!(
             classify_resume(&s, "t2", None),
-            ResumeDecision::Unblock { queue: "default".into() },
+            ResumeDecision::Unblock {
+                queue: "default".into()
+            },
         );
     }
 
@@ -297,7 +307,9 @@ mod tests {
         let s = snap(vec![("default", vec![("t1", "queued")])]);
         assert_eq!(
             classify_resume(&s, "t1", None),
-            ResumeDecision::AlreadyQueued { queue: "default".into() },
+            ResumeDecision::AlreadyQueued {
+                queue: "default".into()
+            },
         );
     }
 
@@ -314,7 +326,10 @@ mod tests {
             let s = snap(vec![("default", vec![("x", status)])]);
             assert_eq!(
                 classify_resume(&s, "x", None),
-                ResumeDecision::NotBlocked { queue: "default".into(), status: want },
+                ResumeDecision::NotBlocked {
+                    queue: "default".into(),
+                    status: want
+                },
                 "status {status:?} must refuse",
             );
         }
@@ -330,7 +345,10 @@ mod tests {
             ("default", vec![("a", "blocked")]),
             ("build", vec![("b", "blocked")]),
         ]);
-        assert_eq!(classify_resume(&s, "a", Some("build")), ResumeDecision::NotFound);
+        assert_eq!(
+            classify_resume(&s, "a", Some("build")),
+            ResumeDecision::NotFound
+        );
     }
 
     #[test]
@@ -342,12 +360,16 @@ mod tests {
         ]);
         assert_eq!(
             classify_resume(&s, "dup", None),
-            ResumeDecision::Ambiguous { queues: vec!["default".into(), "build".into()] },
+            ResumeDecision::Ambiguous {
+                queues: vec!["default".into(), "build".into()]
+            },
         );
         // Naming the queue resolves it.
         assert_eq!(
             classify_resume(&s, "dup", Some("build")),
-            ResumeDecision::Unblock { queue: "build".into() },
+            ResumeDecision::Unblock {
+                queue: "build".into()
+            },
         );
     }
 
@@ -387,10 +409,11 @@ mod tests {
             if let Some(reason) = &self.fail {
                 return Err(reason.clone());
             }
-            self.writes
-                .lock()
-                .unwrap()
-                .push((queue.to_string(), item.to_string(), status.to_string()));
+            self.writes.lock().unwrap().push((
+                queue.to_string(),
+                item.to_string(),
+                status.to_string(),
+            ));
             Ok(())
         }
     }
@@ -419,12 +442,18 @@ mod tests {
         let r = resumer(Ok(backlog_doc(&[("t1", "blocked")])), &writer);
         assert_eq!(
             r.resume_item("t1", None),
-            ResumeOutcome::Resumed { queue: "default".into() },
+            ResumeOutcome::Resumed {
+                queue: "default".into()
+            },
         );
         // The guard read the `blocked` status, then the write flipped it queued.
         assert_eq!(
             writer.writes(),
-            vec![("default".to_string(), "t1".to_string(), "queued".to_string())],
+            vec![(
+                "default".to_string(),
+                "t1".to_string(),
+                "queued".to_string()
+            )],
         );
     }
 
@@ -434,9 +463,14 @@ mod tests {
         let r = resumer(Ok(backlog_doc(&[("t1", "queued")])), &writer);
         assert_eq!(
             r.resume_item("t1", None),
-            ResumeOutcome::AlreadyQueued { queue: "default".into() },
+            ResumeOutcome::AlreadyQueued {
+                queue: "default".into()
+            },
         );
-        assert!(writer.writes().is_empty(), "an already-queued item is a no-op — no write");
+        assert!(
+            writer.writes().is_empty(),
+            "an already-queued item is a no-op — no write"
+        );
     }
 
     #[test]
@@ -445,7 +479,10 @@ mod tests {
         let r = resumer(Ok(backlog_doc(&[("t1", "active")])), &writer);
         assert_eq!(
             r.resume_item("t1", None),
-            ResumeOutcome::NotBlocked { queue: "default".into(), status: "active".into() },
+            ResumeOutcome::NotBlocked {
+                queue: "default".into(),
+                status: "active".into()
+            },
         );
         assert!(writer.writes().is_empty(), "the guard refused — no write");
     }
@@ -464,9 +501,14 @@ mod tests {
         let r = resumer(Err("keeperd down".into()), &writer);
         assert_eq!(
             r.resume_item("t1", None),
-            ResumeOutcome::Unreachable { reason: "keeperd down".into() },
+            ResumeOutcome::Unreachable {
+                reason: "keeperd down".into()
+            },
         );
-        assert!(writer.writes().is_empty(), "no write attempted on a read failure");
+        assert!(
+            writer.writes().is_empty(),
+            "no write attempted on a read failure"
+        );
     }
 
     #[test]
@@ -477,7 +519,9 @@ mod tests {
         let r = resumer(Ok(backlog_doc(&[("t1", "blocked")])), &writer);
         assert_eq!(
             r.resume_item("t1", None),
-            ResumeOutcome::Unreachable { reason: "keeperd refused resume (Locked)".into() },
+            ResumeOutcome::Unreachable {
+                reason: "keeperd refused resume (Locked)".into()
+            },
         );
     }
 }

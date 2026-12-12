@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use softfig_ipc::item_repo::expand_home;
 use softfig_ipc::queue_v2::RepoLocality;
 
-use crate::scheduler_v2::{project_of, ProjectView, V2Snapshot};
+use crate::scheduler_v2::{ProjectView, V2Snapshot, project_of};
 
 /// The project `entry` belongs to in `snapshot`. `entry` is a pick's milestone
 /// identity, so a sub-milestone's `"<parent>/<sub>"` joins on its top-level
@@ -29,7 +29,11 @@ pub fn entry_project<'a>(snapshot: &'a V2Snapshot, entry: &str) -> Option<&'a Pr
 /// `project`'s repo as a local path, or `None` unless it is
 /// [`RepoLocality::Local`]. `home` / `user` are what `~` and `~<user>` expand
 /// against (`$HOME` / `$USER`).
-pub fn local_repo(project: &ProjectView, home: Option<&Path>, user: Option<&str>) -> Option<PathBuf> {
+pub fn local_repo(
+    project: &ProjectView,
+    home: Option<&Path>,
+    user: Option<&str>,
+) -> Option<PathBuf> {
     if project.locality != RepoLocality::Local {
         return None;
     }
@@ -58,7 +62,11 @@ mod tests {
     #[test]
     fn an_absolute_repo_resolves_as_written() {
         assert_eq!(resolve("/srv/r"), Some(PathBuf::from("/srv/r")));
-        assert_eq!(resolve("/srv/a:b"), Some(PathBuf::from("/srv/a:b")), "a `:` in a local path");
+        assert_eq!(
+            resolve("/srv/a:b"),
+            Some(PathBuf::from("/srv/a:b")),
+            "a `:` in a local path"
+        );
     }
 
     #[test]
@@ -68,12 +76,18 @@ mod tests {
 
     #[test]
     fn a_tilde_slash_repo_resolves_under_home() {
-        assert_eq!(resolve("~/projects/r"), Some(PathBuf::from("/home/u/projects/r")));
+        assert_eq!(
+            resolve("~/projects/r"),
+            Some(PathBuf::from("/home/u/projects/r"))
+        );
     }
 
     #[test]
     fn the_current_users_tilde_resolves_under_home() {
-        assert_eq!(resolve("~u/projects/r"), Some(PathBuf::from("/home/u/projects/r")));
+        assert_eq!(
+            resolve("~u/projects/r"),
+            Some(PathBuf::from("/home/u/projects/r"))
+        );
     }
 
     #[test]
@@ -113,8 +127,14 @@ mod tests {
             holder: None,
             models: None,
         });
-        assert_eq!(entry_project(&snapshot, "m1").map(|p| p.repo.as_str()), Some("/srv/r"));
-        assert_eq!(entry_project(&snapshot, "m1/sub").map(|p| p.repo.as_str()), Some("/srv/r"));
+        assert_eq!(
+            entry_project(&snapshot, "m1").map(|p| p.repo.as_str()),
+            Some("/srv/r")
+        );
+        assert_eq!(
+            entry_project(&snapshot, "m1/sub").map(|p| p.repo.as_str()),
+            Some("/srv/r")
+        );
         assert_eq!(entry_project(&snapshot, "m2"), None);
     }
 }

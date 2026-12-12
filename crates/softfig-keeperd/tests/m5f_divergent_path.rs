@@ -34,24 +34,24 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use softfig_ipc::verbs::{
-    op, MigrateIntoShareArgs, MigrateIntoShareReply, SharedSubtreeAcceptArgs,
-    SharedSubtreeAcceptReply, SharedSubtreeAddArgs, SharedSubtreeListReply, SharedSubtreeToggleArgs,
-    SharedSubtreeToggleReply,
+    MigrateIntoShareArgs, MigrateIntoShareReply, SharedSubtreeAcceptArgs, SharedSubtreeAcceptReply,
+    SharedSubtreeAddArgs, SharedSubtreeListReply, SharedSubtreeToggleArgs,
+    SharedSubtreeToggleReply, op,
 };
 use softfig_ipc::{Request, Response};
 use softfig_keeperd::net::{
     build_local_device, build_shared_chain_push_frame, serve_established, serve_shared_subtree,
 };
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
+use softfig_net::LocalDevice;
 use softfig_net::ring::{Ring, RingEntry};
 use softfig_net::transport::{ik_initiator, ik_responder};
-use softfig_net::LocalDevice;
 use std::sync::Arc as StdArc;
 
 use softfig_store::{Hash, TreeEntryKind};
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
-use softfig_vcs::tree::BlobEncryptor;
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
 use softfig_vcs::Repo;
+use softfig_vcs::tree::BlobEncryptor;
 
 const PASS: &[u8] = b"pw-test-12345";
 const PASS_STR: &str = "pw-test-12345";
@@ -78,10 +78,11 @@ fn wait_for_socket(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if path.exists()
-            && let Ok(stream) = UnixStream::connect(path) {
-                drop(stream);
-                return;
-            }
+            && let Ok(stream) = UnixStream::connect(path)
+        {
+            drop(stream);
+            return;
+        }
         thread::sleep(Duration::from_millis(20));
     }
     panic!("socket {} did not appear", path.display());
@@ -308,32 +309,38 @@ impl Node {
     }
 
     fn accept(&self, id: &str, mount_path: Option<&str>) -> SharedSubtreeAcceptReply {
-        serde_json::from_value(ok_data(self.call(
-            op::SHARED_SUBTREE_ACCEPT,
-            serde_json::to_value(SharedSubtreeAcceptArgs {
-                id: id.into(),
-                mount_path: mount_path.map(str::to_string),
-            })
-            .unwrap(),
-        )))
+        serde_json::from_value(ok_data(
+            self.call(
+                op::SHARED_SUBTREE_ACCEPT,
+                serde_json::to_value(SharedSubtreeAcceptArgs {
+                    id: id.into(),
+                    mount_path: mount_path.map(str::to_string),
+                })
+                .unwrap(),
+            ),
+        ))
         .unwrap()
     }
 
     fn migrate(&self, id: &str, from: &str) -> MigrateIntoShareReply {
-        serde_json::from_value(ok_data(self.call(
-            op::MIGRATE_INTO_SHARE,
-            serde_json::to_value(MigrateIntoShareArgs {
-                id: id.into(),
-                from: from.into(),
-            })
-            .unwrap(),
-        )))
+        serde_json::from_value(ok_data(
+            self.call(
+                op::MIGRATE_INTO_SHARE,
+                serde_json::to_value(MigrateIntoShareArgs {
+                    id: id.into(),
+                    from: from.into(),
+                })
+                .unwrap(),
+            ),
+        ))
         .unwrap()
     }
 
     fn list(&self) -> SharedSubtreeListReply {
-        serde_json::from_value(ok_data(self.call(op::SHARED_SUBTREE_LIST, serde_json::Value::Null)))
-            .unwrap()
+        serde_json::from_value(ok_data(
+            self.call(op::SHARED_SUBTREE_LIST, serde_json::Value::Null),
+        ))
+        .unwrap()
     }
 
     /// The committed `mount_path` this member serves the chain at (its own
@@ -374,7 +381,10 @@ impl Node {
             op::REPLACE_FILE,
             serde_json::json!({ "path": path, "content": content }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "replace_file {path}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "replace_file {path}: {resp:?}"
+        );
     }
 
     /// Headless key ceremony stand-in (copy of m5c's `key_chain`): store the
@@ -385,9 +395,14 @@ impl Node {
     fn key_chain(&self, id: &str, ref_name: &str, s_id: &str) {
         let session = Vault::at(&self.garden).unlock(PASS).unwrap();
         session.store_shared_key(s_id, &[0x51u8; 32]).unwrap();
-        let text = self.config_text().expect("membership exists after add/accept");
+        let text = self
+            .config_text()
+            .expect("membership exists after add/accept");
         let needle = format!("ref_name = \"{ref_name}\"");
-        assert!(text.contains(&needle), "no membership row for {ref_name} in: {text}");
+        assert!(
+            text.contains(&needle),
+            "no membership row for {ref_name} in: {text}"
+        );
         let keyed = text.replace(&needle, &format!("{needle}\nkey_id = \"{s_id}\""));
         self.write_committed("config/shared-subtrees.toml", &keyed);
         let r = self.toggle(op::SHARED_SUBTREE_DISABLE, id);
@@ -519,8 +534,12 @@ fn push_edit_tagged(
 
     let owner = sender.ring_entry();
     let conn = softfig_net::testing::accept_within(&listener, "divergent-path push");
-    let session = ik_responder(conn, &receiver.local.transport_secret, &receiver.local.hello())
-        .expect("receiver IK handshake");
+    let session = ik_responder(
+        conn,
+        &receiver.local.transport_secret,
+        &receiver.local.hello(),
+    )
+    .expect("receiver IK handshake");
     serve_established(
         &receiver.handle.as_ref().unwrap().daemon,
         &receiver.local,
@@ -561,13 +580,20 @@ fn divergent_paths_converge_and_each_serves_at_its_own_path() {
     ok_data(a.add(MOUNT_A, Some(CHAIN_ID)));
     b.seed_offer(CHAIN_ID, Some(MOUNT_A));
     let reply = b.accept(CHAIN_ID, Some(MOUNT_B));
-    assert_eq!(reply.mount_path, MOUNT_B, "recipient's chosen placement wins");
+    assert_eq!(
+        reply.mount_path, MOUNT_B,
+        "recipient's chosen placement wins"
+    );
     assert_eq!(
         b.membership_mount_path(CHAIN_ID),
         b.mount(),
         "B's committed membership row records its own divergent placement"
     );
-    assert_eq!(a.membership_mount_path(CHAIN_ID), a.mount(), "A keeps its own placement");
+    assert_eq!(
+        a.membership_mount_path(CHAIN_ID),
+        a.mount(),
+        "A keeps its own placement"
+    );
 
     // (2) Key BOTH nodes with the identical S under the same id (chain empty).
     a.key_chain(CHAIN_ID, CHAIN_REF, KEY_ID);
@@ -587,7 +613,10 @@ fn divergent_paths_converge_and_each_serves_at_its_own_path() {
     // (4) Push A→B: A's `chain/journal` tip tree over B's genesis, files
     // CHAIN-RELATIVE (the production m5f-slice-002 convention).
     let new_tree = a.chain_root_tree();
-    assert_ne!(new_tree, base_tree, "A's migrate actually advanced the chain");
+    assert_ne!(
+        new_tree, base_tree,
+        "A's migrate actually advanced the chain"
+    );
     let ring_b = ring_trusting(&a);
     push_edit_tagged(
         &a,
@@ -638,7 +667,10 @@ fn divergent_paths_converge_and_each_serves_at_its_own_path() {
     b.recompose(CHAIN_ID);
 
     // A serves the content at `projects/shared/...`, and NOT at B's placement.
-    assert!(a.mount_path_exists("projects/shared/a.md"), "A serves a.md at its own path");
+    assert!(
+        a.mount_path_exists("projects/shared/a.md"),
+        "A serves a.md at its own path"
+    );
     assert!(
         a.mount_path_exists("projects/shared/sub/b.md"),
         "A serves sub/b.md at its own path"
@@ -705,7 +737,11 @@ fn divergent_paths_conflict_sidecar_converges_and_lands_at_each_own_path() {
         &["a.md".to_string()],
     );
     let t = a.chain_root_tree();
-    assert_eq!(t, b.chain_root_tree(), "both members converged at the base tree T");
+    assert_eq!(
+        t,
+        b.chain_root_tree(),
+        "both members converged at the base tree T"
+    );
 
     // (1) A authors a chain edit `a.md=A-edit` over `T` (CHAIN-RELATIVE path),
     // then captures A's OWN committed `(author_device, timestamp)` + new tree.
@@ -775,7 +811,11 @@ fn divergent_paths_conflict_sidecar_converges_and_lands_at_each_own_path() {
     // actual `a_author_device` we read (it is a hostname → already a single safe
     // component, so it sanitizes to itself; we assert existence by walking the
     // tip tree, since the sanitizer is `pub(crate)` and unreachable here).
-    let sidecar = format!("a.md.conflict-{}-{}.md", sanitize_component(&a_author_device), a_ts);
+    let sidecar = format!(
+        "a.md.conflict-{}-{}.md",
+        sanitize_component(&a_author_device),
+        a_ts
+    );
     for garden in [&a.garden, &b.garden] {
         assert!(
             tip_tree_has_path(garden, CHAIN_REF, &sidecar),

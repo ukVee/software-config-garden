@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// The workspace repository baked into this crate at build time. Empty only
 /// when a crate is built without `[package] repository` — never the case in
@@ -49,7 +49,10 @@ pub fn baked_source() -> Option<(&'static str, String)> {
 /// temp dir, so the source stays on disk for the whole build.
 pub enum Source {
     Checkout(PathBuf),
-    Clone { path: PathBuf, keep: tempfile::TempDir },
+    Clone {
+        path: PathBuf,
+        keep: tempfile::TempDir,
+    },
 }
 
 impl Source {
@@ -79,8 +82,9 @@ pub fn resolve(
         return Ok(Source::Checkout(path.to_path_buf()));
     }
     if let Some(repo) = repo {
-        let tag = r#ref
-            .ok_or_else(|| anyhow::anyhow!("--repo requires --ref <tag> (the tagged source to build)"))?;
+        let tag = r#ref.ok_or_else(|| {
+            anyhow::anyhow!("--repo requires --ref <tag> (the tagged source to build)")
+        })?;
         return clone(repo, tag);
     }
     if let Some(path) = recorded {
@@ -99,12 +103,20 @@ pub fn resolve(
 
 /// Which source [`resolve`] would pick, in words, without fetching anything
 /// — what a `--dry-run` prints (report 081 item 6).
-pub fn describe(explicit_source: Option<&Path>, repo: Option<&str>, r#ref: Option<&str>, recorded: Option<&Path>) -> String {
+pub fn describe(
+    explicit_source: Option<&Path>,
+    repo: Option<&str>,
+    r#ref: Option<&str>,
+    recorded: Option<&Path>,
+) -> String {
     if let Some(path) = explicit_source {
         return format!("the checkout {}", path.display());
     }
     if let Some(repo) = repo {
-        return format!("a clone of {repo} at {}", r#ref.unwrap_or("(missing --ref)"));
+        return format!(
+            "a clone of {repo} at {}",
+            r#ref.unwrap_or("(missing --ref)")
+        );
     }
     if let Some(path) = recorded {
         return format!("the checkout recorded at install, {}", path.display());
@@ -263,8 +275,14 @@ mod tests {
     /// Report 081 item 6: a dry run names the source without fetching it.
     #[test]
     fn describe_names_the_source_without_fetching() {
-        assert_eq!(describe(Some(Path::new("/src")), None, None, None), "the checkout /src");
-        assert_eq!(describe(None, Some("https://r"), Some("v1.2.0"), None), "a clone of https://r at v1.2.0");
+        assert_eq!(
+            describe(Some(Path::new("/src")), None, None, None),
+            "the checkout /src"
+        );
+        assert_eq!(
+            describe(None, Some("https://r"), Some("v1.2.0"), None),
+            "a clone of https://r at v1.2.0"
+        );
         assert!(describe(None, None, None, Some(Path::new("/rec"))).contains("/rec"));
     }
 
@@ -279,17 +297,33 @@ mod tests {
 
     #[test]
     fn newest_release_takes_the_maximum_and_ignores_non_release_tags() {
-        let all = tags(&["v1.0.1", "v1.2.0", "v1.10.0", "nightly", "v1.3", "release-2.0.0"]);
-        assert_eq!(newest_release(&all, &v("1.0.0")).as_deref(), Some("v1.10.0"));
+        let all = tags(&[
+            "v1.0.1",
+            "v1.2.0",
+            "v1.10.0",
+            "nightly",
+            "v1.3",
+            "release-2.0.0",
+        ]);
+        assert_eq!(
+            newest_release(&all, &v("1.0.0")).as_deref(),
+            Some("v1.10.0")
+        );
     }
 
     #[test]
     fn a_stable_install_skips_pre_releases_and_a_pre_release_takes_them() {
         let all = tags(&["v1.0.0-alpha.1", "v1.0.0-alpha.2", "v1.1.0-beta.1"]);
         assert_eq!(newest_release(&all, &v("1.0.0")), None);
-        assert_eq!(newest_release(&all, &v("1.0.0-alpha.1")).as_deref(), Some("v1.1.0-beta.1"));
+        assert_eq!(
+            newest_release(&all, &v("1.0.0-alpha.1")).as_deref(),
+            Some("v1.1.0-beta.1")
+        );
         let with_final = tags(&["v1.0.0-alpha.2", "v1.0.0"]);
-        assert_eq!(newest_release(&with_final, &v("1.0.0-alpha.1")).as_deref(), Some("v1.0.0"));
+        assert_eq!(
+            newest_release(&with_final, &v("1.0.0-alpha.1")).as_deref(),
+            Some("v1.0.0")
+        );
     }
 
     /// `remote_tags` reads a real remote: a local repo with two tags.
@@ -298,7 +332,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .args(["-c", "tag.gpgsign=false"])
                 .args(args)
                 .current_dir(dir.path())
@@ -350,7 +391,10 @@ mod tests {
     fn source_records_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         record_source(dir.path(), Path::new("/some/checkout")).unwrap();
-        assert_eq!(recorded_source(dir.path()).as_deref(), Some(Path::new("/some/checkout")));
+        assert_eq!(
+            recorded_source(dir.path()).as_deref(),
+            Some(Path::new("/some/checkout"))
+        );
         remove_source_record(dir.path()).unwrap();
         assert_eq!(recorded_source(dir.path()), None);
         // Removing an absent record is not an error.

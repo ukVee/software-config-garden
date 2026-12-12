@@ -43,13 +43,19 @@ impl From<NoRuntimeDir> for io::Error {
 /// `$XDG_RUNTIME_DIR/softfig-keeperd.sock`, or [`NoRuntimeDir`] when the
 /// variable is unset, empty or relative.
 pub fn runtime_socket_path() -> Result<PathBuf, NoRuntimeDir> {
-    socket_in(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), SOCKET_BASENAME)
+    socket_in(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        SOCKET_BASENAME,
+    )
 }
 
 /// Like [`runtime_socket_path`] but for growlightd's socket: the same
 /// `$XDG_RUNTIME_DIR` rule, distinct basename.
 pub fn growlightd_runtime_socket_path() -> Result<PathBuf, NoRuntimeDir> {
-    socket_in(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), GROWLIGHTD_SOCKET_BASENAME)
+    socket_in(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        GROWLIGHTD_SOCKET_BASENAME,
+    )
 }
 
 /// `$XDG_RUNTIME_DIR` itself: the per-user tmpfs for anything that must not
@@ -89,13 +95,22 @@ mod tests {
     fn no_usable_runtime_dir_is_refused_not_guessed() {
         for dir in [None, Some(""), Some("run/user/1000"), Some("./x")] {
             let got = socket_in(dir.map(OsStr::new), GROWLIGHTD_SOCKET_BASENAME);
-            assert_eq!(got, Err(NoRuntimeDir { purpose: GROWLIGHTD_SOCKET_BASENAME }), "{dir:?}");
+            assert_eq!(
+                got,
+                Err(NoRuntimeDir {
+                    purpose: GROWLIGHTD_SOCKET_BASENAME
+                }),
+                "{dir:?}"
+            );
         }
     }
 
     #[test]
     fn the_refusal_names_the_socket_and_the_remedy_and_never_tmp_as_a_path() {
-        let msg = NoRuntimeDir { purpose: SOCKET_BASENAME }.to_string();
+        let msg = NoRuntimeDir {
+            purpose: SOCKET_BASENAME,
+        }
+        .to_string();
         assert!(msg.contains("softfig-keeperd.sock"), "{msg}");
         assert!(msg.contains("XDG_RUNTIME_DIR=/run/user/$(id -u)"), "{msg}");
         assert!(!msg.contains("/tmp/"), "{msg}");

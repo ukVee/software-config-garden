@@ -1,6 +1,7 @@
 //! `softfig uninstall` — clean removal (release-pipeline slice 007,
 //! `meta/spec-install.md` workstream D). Removes the installed-set binaries,
-//! the systemd units, and the MCP registration — and **refuses** to touch the
+//! the systemd units, the MCP registration and the coding-harness pieces
+//! `softfig agents scaffold` installed — and **refuses** to touch the
 //! encrypted store or the garden content without a separate, explicit
 //! confirmation that names exactly what would be removed.
 //!
@@ -13,12 +14,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use softfig_install::detect::{package_owned, package_owned_message, Distro};
+use softfig_install::detect::{Distro, package_owned, package_owned_message};
 use softfig_install::prompt::{Answer, Consent, Fixed, Offer, Tty};
 use softfig_install::source;
 use softfig_install::stage::{INSTALL_LOCK_FILE, PREVIOUS_SET_DIR};
 use softfig_ipc::compat::{INSTALLED_SET, SWAP_IN_PROGRESS_MARKER};
-use softfig_ipc::{runtime_socket_path, verbs::op, StatusReply};
+use softfig_ipc::{StatusReply, runtime_socket_path, verbs::op};
 
 use crate::cmd_daemon::try_daemon_call;
 
@@ -89,8 +90,9 @@ pub fn run(args: UninstallArgs) -> Result<()> {
         id: "remove-program",
         summary: format!(
             "Remove the soft-fig program: {} binary/ies and the install state \
-             from {}, the systemd user units, and the MCP registration? (your \
-             store and garden will NOT be touched)",
+             from {}, the systemd user units, the MCP registration, and the \
+             opencode plugin + Claude Code depth hook? (your store and garden \
+             will NOT be touched)",
             plan.binaries.len(),
             prefix.display()
         ),
@@ -107,6 +109,13 @@ pub fn run(args: UninstallArgs) -> Result<()> {
     remove_install_state(&plan)?;
     remove_units()?;
     remove_mcp()?;
+    // spec-depth §8: a Claude Code hook left behind would call a `softfig`
+    // that no longer exists after every tool call. Best-effort: a piece that
+    // needs a human is printed, and the program removal goes on.
+    println!("removing softfig's coding-harness pieces (`softfig agents remove`)…");
+    if let Err(e) = crate::cmd_agents::remove_device() {
+        println!("note: {e:#}");
+    }
 
     // The install records its `--source` checkout in the prefix; remove that
     // record with the program (best-effort — the program is already gone).
@@ -162,7 +171,9 @@ pub fn removal_plan(prefix: &Path) -> RemovalPlan {
     if gui.is_file() {
         binaries.push(gui);
     }
-    let units = unit_dir().map(|d| existing_units_in(&d)).unwrap_or_default();
+    let units = unit_dir()
+        .map(|d| existing_units_in(&d))
+        .unwrap_or_default();
     let has_mcp = which_claude();
     RemovalPlan {
         binaries,
@@ -209,7 +220,11 @@ fn print_plan(plan: &RemovalPlan, store: Option<&StorePaths>, recorded: Option<&
         }
     }
     for p in &plan.install_state {
-        let what = if p.ends_with(PREVIOUS_SET_DIR) { " (the previous set kept for rollback)" } else { "" };
+        let what = if p.ends_with(PREVIOUS_SET_DIR) {
+            " (the previous set kept for rollback)"
+        } else {
+            ""
+        };
         println!("  install state {}{what}", p.display());
     }
     if plan.units.is_empty() {
@@ -221,10 +236,20 @@ fn print_plan(plan: &RemovalPlan, store: Option<&StorePaths>, recorded: Option<&
     }
     println!(
         "  MCP           {}",
-        if plan.has_mcp { "softfig-mcp registration (deregister)" } else { "(claude CLI not found)" }
+        if plan.has_mcp {
+            "softfig-mcp registration (deregister)"
+        } else {
+            "(claude CLI not found)"
+        }
+    );
+    println!(
+        "  agents        the opencode depth plugin and the Claude Code depth hook (the garden's agent config stays)"
     );
     match recorded {
-        Some(src) => println!("  source        {} (recorded at install; removed with the program)", src.display()),
+        Some(src) => println!(
+            "  source        {} (recorded at install; removed with the program)",
+            src.display()
+        ),
         None => println!("  source        (none recorded)"),
     }
     match store {
@@ -342,9 +367,8 @@ fn remove_units() -> Result<()> {
 }
 
 fn which_claude() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join("claude").is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("claude").is_file()))
 }
 
 fn remove_mcp() -> Result<()> {
@@ -399,7 +423,9 @@ fn read_state_root(garden: &Path) -> Option<PathBuf> {
     struct KeeperToml {
         state_root: Option<PathBuf>,
     }
-    toml::from_str::<KeeperToml>(&raw).ok().and_then(|c| c.state_root)
+    toml::from_str::<KeeperToml>(&raw)
+        .ok()
+        .and_then(|c| c.state_root)
 }
 
 fn data_removal_summary(sp: &StorePaths) -> String {
@@ -591,7 +617,10 @@ mod tests {
 
         let sp = resolve_store_paths(&garden);
         assert_eq!(sp.garden, garden);
-        assert_eq!(sp.store.as_deref(), Some(state_root.join(".softfig").as_path()));
+        assert_eq!(
+            sp.store.as_deref(),
+            Some(state_root.join(".softfig").as_path())
+        );
     }
 
     #[test]

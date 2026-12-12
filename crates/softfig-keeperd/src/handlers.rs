@@ -8,31 +8,28 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use softfig_vcs::{fsck as run_fsck, log_collect, Intent, Repo};
 use softfig_fuse::SealedQuery;
-use softfig_net::{DeviceState, WriteTurn};
+use softfig_ipc::ErrorKind;
+use softfig_ipc::compat::this_build_axes;
 use softfig_ipc::verbs::{
     CommitArgs, CommitReply, CoordinationStatusReply, DiscoverListReply, FsckReply, HostedChain,
-    LogArgs, LogEntry, LogReply, PeerCoordRow, TurnCoordRow,
-    MigrateFinalizeArgs, MigrateFinalizeReply, MigrateIntoShareArgs, MigrateIntoShareReply,
-    PairBeginArgs, PairBeginReply,
-    PairConfirmArgs, PairConfirmReply, PairListReply, PairPeer, PairRemoveArgs, PushTarget,
-    PairRemoveReply, PendingPairing, PendingShareOfferInfo, RelockMintArgs, RelockMintReply,
-    RelockRedeemArgs,
-    RelockRedeemReply, ReplaceFileArgs, ReplaceFileReply,
-    ReplicaGrantArgs, ReplicaGrantReply, ReplicaRevokeArgs, ReplicaRevokeReply,
-    ReplicaStatusReply, SharedSubtreeAcceptArgs, SharedSubtreeAcceptReply, SharedSubtreeAddArgs,
-    SharedSubtreeAddReply, SharedSubtreeInfo,
+    LogArgs, LogEntry, LogReply, MigrateFinalizeArgs, MigrateFinalizeReply, MigrateIntoShareArgs,
+    MigrateIntoShareReply, PairBeginArgs, PairBeginReply, PairConfirmArgs, PairConfirmReply,
+    PairListReply, PairPeer, PairRemoveArgs, PairRemoveReply, PeerCoordRow, PendingPairing,
+    PendingShareOfferInfo, PushTarget, RelockMintArgs, RelockMintReply, RelockRedeemArgs,
+    RelockRedeemReply, ReplaceFileArgs, ReplaceFileReply, ReplicaGrantArgs, ReplicaGrantReply,
+    ReplicaRevokeArgs, ReplicaRevokeReply, ReplicaStatusReply, SharedSubtreeAcceptArgs,
+    SharedSubtreeAcceptReply, SharedSubtreeAddArgs, SharedSubtreeAddReply, SharedSubtreeInfo,
     SharedSubtreeListReply, SharedSubtreeRemoveArgs, SharedSubtreeRemoveReply,
-    SharedSubtreeToggleArgs, SharedSubtreeToggleReply,
-    ShowArgs, ShowCommit, ShowReply, ShowTreeEntry, StatusReply, UnlockArgs,
-    UnlockReply, VaultListSealedReply, VaultRevealArgs, VaultRevealReply,
-    VaultSealArgs, VaultSealReply, VaultUnsealArgs, VaultUnsealReply,
+    SharedSubtreeToggleArgs, SharedSubtreeToggleReply, ShowArgs, ShowCommit, ShowReply,
+    ShowTreeEntry, StatusReply, TurnCoordRow, UnlockArgs, UnlockReply, VaultListSealedReply,
+    VaultRevealArgs, VaultRevealReply, VaultSealArgs, VaultSealReply, VaultUnsealArgs,
+    VaultUnsealReply,
 };
-use softfig_ipc::compat::this_build_axes;
-use softfig_ipc::ErrorKind;
+use softfig_net::{DeviceState, WriteTurn};
 use softfig_store::{Hash, TreeEntryKind};
-use softfig_vault::{RelockToken, Vault, RELOCK_TTL_SECS};
+use softfig_vault::{RELOCK_TTL_SECS, RelockToken, Vault};
+use softfig_vcs::{Intent, Repo, fsck as run_fsck, log_collect};
 
 use crate::daemon::{Daemon, KeeperError};
 use crate::layer_b::{self, LayerBHook, SealedPaths};
@@ -59,8 +56,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
         };
         // Growlight: surface an armed relock token (lazily prunes an expired
         // one). The state dir is real disk (never the mount), safe under `inner`.
-        let relock_expires_at =
-            crate::relock::pending_expires_at(&inner.config, unix_now());
+        let relock_expires_at = crate::relock::pending_expires_at(&inner.config, unix_now());
         (
             inner.state.label().to_string(),
             tip_hex,
@@ -94,7 +90,9 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
             softfig_store::db::SCHEMA_VERSION,
             softfig_net::PROTOCOL_VERSION,
         )),
-        exe: std::env::current_exe().ok().map(|p| p.display().to_string()),
+        exe: std::env::current_exe()
+            .ok()
+            .map(|p| p.display().to_string()),
     };
     Ok(serde_json::to_value(reply).unwrap())
 }
@@ -139,6 +137,10 @@ pub fn unlock(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     drop(inner);
     apply_garden_config(daemon);
     start_net_if_enabled(daemon);
+    // review 064 D9: the garden half of the agents scaffold, best-effort. Before
+    // the fleet gate, so a growlightd it starts finds the garden `opencode.json`
+    // its launch check (D3) compares.
+    crate::actions::scaffold_on_unlock(daemon);
     crate::growlight_unit::apply_fleet_gate(daemon);
 
     Ok(serde_json::to_value(UnlockReply {
@@ -277,9 +279,9 @@ fn apply_garden_config(daemon: &Daemon) {
             daemon.inner.lock().unwrap().config.apply_garden_config(gc);
         }
         Ok(None) => {}
-        Err(e) => eprintln!(
-            "keeperd: config/keeper.toml load failed ({e}); using pointer/default values"
-        ),
+        Err(e) => {
+            eprintln!("keeperd: config/keeper.toml load failed ({e}); using pointer/default values")
+        }
     }
 }
 
@@ -446,6 +448,9 @@ pub fn relock_redeem(daemon: &Daemon, args: serde_json::Value) -> HandlerResult 
     drop(inner);
     apply_garden_config(daemon);
     start_net_if_enabled(daemon);
+    // review 064 D9: as on `unlock` — `softfig upgrade`'s relock cycle lands here,
+    // and the new build's templates reach the garden now.
+    crate::actions::scaffold_on_unlock(daemon);
     // Resume re-applies the gate: a fleet left running across the cycle is
     // re-confirmed (idempotent start), one not yet up arms now, and one whose gate
     // was flipped off between cycles is stopped (live disable, locked-decision 6).
@@ -468,8 +473,8 @@ pub fn commit(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
 
-    let intent = Intent::new(&args.intent, args.payload)
-        .map_err(|e| (ErrorKind::BadArgs, e.to_string()))?;
+    let intent =
+        Intent::new(&args.intent, args.payload).map_err(|e| (ErrorKind::BadArgs, e.to_string()))?;
 
     // FUSE-mode-safe commit: in FUSE mode this snapshots the in-memory
     // (tip ∪ overlay) tree rather than walking the mount under `inner`.
@@ -489,9 +494,7 @@ pub fn log(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let repo = inner.repo.as_ref().expect("unlocked");
     let tip = match repo.tip().map_err(|e| err_to_response(e.into()))? {
         Some(h) => h,
-        None => {
-            return Ok(serde_json::to_value(LogReply { commits: vec![] }).unwrap())
-        }
+        None => return Ok(serde_json::to_value(LogReply { commits: vec![] }).unwrap()),
     };
 
     let commits = log_collect(repo.db(), tip).map_err(|e| err_to_response(e.into()))?;
@@ -522,8 +525,9 @@ pub fn show(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
 
     let repo = inner.repo.as_ref().expect("unlocked");
     let target = match args.hash {
-        Some(hex) => Hash::from_hex(&hex)
-            .map_err(|e| (ErrorKind::BadArgs, format!("hash: {e}")))?,
+        Some(hex) => {
+            Hash::from_hex(&hex).map_err(|e| (ErrorKind::BadArgs, format!("hash: {e}")))?
+        }
         None => repo
             .tip()
             .map_err(|e| err_to_response(e.into()))?
@@ -572,8 +576,7 @@ pub fn fsck(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
     let inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
     let repo = inner.repo.as_ref().expect("unlocked");
-    let report =
-        run_fsck(repo.db(), repo.objects()).map_err(|e| err_to_response(e.into()))?;
+    let report = run_fsck(repo.db(), repo.objects()).map_err(|e| err_to_response(e.into()))?;
     let reply = FsckReply {
         commits_checked: report.commits_checked as u64,
         trees_checked: report.trees_checked as u64,
@@ -655,7 +658,10 @@ pub fn replace_file(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
                     &String::from_utf8_lossy(&on_disk),
                 ),
             ),
-            _ => (softfig_store::Hash::of(args.content.as_bytes()).to_hex(), Vec::new()),
+            _ => (
+                softfig_store::Hash::of(args.content.as_bytes()).to_hex(),
+                Vec::new(),
+            ),
         }
     };
 
@@ -726,11 +732,8 @@ pub fn migrate_finalize(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
     // Step 2: best-effort sweep of plaintext under garden_root,
     // skipping the legacy `.softfig/` directory (handled in step 3).
     let mut plaintext_skipped = Vec::new();
-    let plaintext_deleted = crate::migrate::delete_tree_except(
-        &garden_root,
-        &[".softfig"],
-        &mut plaintext_skipped,
-    );
+    let plaintext_deleted =
+        crate::migrate::delete_tree_except(&garden_root, &[".softfig"], &mut plaintext_skipped);
 
     // Step 3: delete the orphan `garden_root/.softfig/` tree. The
     // canonical state already lives at state_dir.
@@ -769,17 +772,13 @@ pub fn migrate_finalize(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         let session = match inner.session.as_ref() {
             Some(s) => s.clone(),
             None => {
-                return Err((
-                    ErrorKind::Internal,
-                    "session vanished mid-finalize".into(),
-                ));
+                return Err((ErrorKind::Internal, "session vanished mid-finalize".into()));
             }
         };
         if !inner.config.enable_fuse {
             true
         } else {
-            let sink =
-                crate::fuse_sink::AccumulatorSink::spawn(daemon.accumulator.clone());
+            let sink = crate::fuse_sink::AccumulatorSink::spawn(daemon.accumulator.clone());
             let sealed_q: Arc<dyn SealedQuery> = inner.layer_b.clone();
             // M5c slice 003 — config-derived registry (see `load_chain_registry`).
             // Absent repo/config ⇒ default() = device_only ⇒ byte-identical.
@@ -876,10 +875,10 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     }
 
     if needs_prompt {
-        let pw = args
-            .master_password
-            .as_deref()
-            .ok_or((ErrorKind::MasterPasswordRequired, "master password required".into()))?;
+        let pw = args.master_password.as_deref().ok_or((
+            ErrorKind::MasterPasswordRequired,
+            "master password required".into(),
+        ))?;
         let session = inner.session.as_ref().expect("unlocked").clone();
         session
             .verify_master_passphrase(pw.as_bytes())
@@ -897,8 +896,7 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         .config
         .runtime_dir("the revealed plaintext")
         .map_err(|e| (ErrorKind::Io, e.to_string()))?;
-    let rel = validate_repo_path(&garden_root, &args.path)
-        .map_err(|m| (ErrorKind::BadArgs, m))?;
+    let rel = validate_repo_path(&garden_root, &args.path).map_err(|m| (ErrorKind::BadArgs, m))?;
     let rel_string = path_to_repo_rel_string(&garden_root, &rel)
         .ok_or((ErrorKind::BadArgs, "path outside garden root".into()))?;
 
@@ -920,11 +918,10 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         .db()
         .get_commit(&tip)
         .map_err(|e| err_to_response(KeeperError::Store(e)))?;
-    let blob_hash = resolve_path_in_tree(repo, &row.root_tree, &rel_string)?
-        .ok_or((
-            ErrorKind::SealedPathNotFound,
-            format!("{rel_string}: not in tip tree"),
-        ))?;
+    let blob_hash = resolve_path_in_tree(repo, &row.root_tree, &rel_string)?.ok_or((
+        ErrorKind::SealedPathNotFound,
+        format!("{rel_string}: not in tip tree"),
+    ))?;
     let cipher = repo
         .objects()
         .get(&blob_hash)
@@ -946,8 +943,8 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
                 .decrypt_tracked_blob(&rel_string, &cipher)
                 .map_err(|e| (ErrorKind::AuthFailed, format!("decrypt: {e}")))?;
             let parser = layer_b::regions::parser_for(&rel_string);
-            let spans = layer_b::regions::parse(parser, &layer_a, &session, &rel_string)
-                .map_err(|e| {
+            let spans =
+                layer_b::regions::parse(parser, &layer_a, &session, &rel_string).map_err(|e| {
                     (
                         ErrorKind::MalformedVaultTag,
                         format!("vault tag parse failed: {e}"),
@@ -995,22 +992,19 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
                 .decrypt_tracked_blob(&rel_string, &cipher)
                 .map_err(|e| (ErrorKind::AuthFailed, format!("decrypt: {e}")))?;
             let parser = layer_b::regions::parser_for(&rel_string);
-            let spans = layer_b::regions::parse(parser, &layer_a, &session, &rel_string)
-                .map_err(|e| {
+            let spans =
+                layer_b::regions::parse(parser, &layer_a, &session, &rel_string).map_err(|e| {
                     (
                         ErrorKind::MalformedVaultTag,
                         format!("vault tag parse failed: {e}"),
                     )
                 })?;
-            let span = spans
-                .into_iter()
-                .find(|s| s.id == *name)
-                .ok_or_else(|| {
-                    (
-                        ErrorKind::SealedPathNotFound,
-                        format!("{rel_string}: no <vault id={name:?}> region"),
-                    )
-                })?;
+            let span = spans.into_iter().find(|s| s.id == *name).ok_or_else(|| {
+                (
+                    ErrorKind::SealedPathNotFound,
+                    format!("{rel_string}: no <vault id={name:?}> region"),
+                )
+            })?;
             if span.kind == layer_b::regions::RegionKind::Plaintext {
                 // Region body is not encrypted yet — return as-is so
                 // the user can still see what's in there.
@@ -1038,8 +1032,9 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     };
 
     // Write 0600 temp file in XDG_RUNTIME_DIR. Caller `open()`s it.
-    let temp_path = write_reveal_temp_file(&reveal_dir, &rel_string, args.id.as_deref(), &plaintext)
-        .map_err(|e| (ErrorKind::Io, e))?;
+    let temp_path =
+        write_reveal_temp_file(&reveal_dir, &rel_string, args.id.as_deref(), &plaintext)
+            .map_err(|e| (ErrorKind::Io, e))?;
 
     // Commit a `vault_reveal` audit intent. Failure to commit is fatal
     // — we'd rather not surface the temp path without the log entry.
@@ -1048,9 +1043,8 @@ pub fn vault_reveal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let actor = "device:local".to_string();
-    let intent =
-        layer_b::vault_reveal_intent(&rel_string, &actor, unix_ts, args.id.as_deref())
-            .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent = layer_b::vault_reveal_intent(&rel_string, &actor, unix_ts, args.id.as_deref())
+        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     // Commit the audit intent from the in-memory snapshot (FUSE) / disk walk
     // (direct mode) — `commit_now_with` installs the `PriorTipGuard` and never
     // self-reads the mount under `inner`. `Record`: a reveal writes only a temp
@@ -1093,13 +1087,11 @@ pub fn vault_seal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     // (state-root-targeted) watcher's accept filter skips it.
     daemon.mark_self_write(layer_b::sealed_paths_file_path(&state_dir));
 
-    let added = layer_b::append_glob(&state_dir, &args.pattern)
-        .map_err(err_to_response)?;
+    let added = layer_b::append_glob(&state_dir, &args.pattern).map_err(err_to_response)?;
 
     // Reload the matcher and reinstall (Arc swap inside the hook).
     let hook = inner.layer_b.clone();
-    hook.reload(&state_dir)
-        .map_err(err_to_response)?;
+    hook.reload(&state_dir).map_err(err_to_response)?;
 
     // Which tracked files the enlarged glob set newly covers. Read from the
     // working tree, before committing, so the commit this call mints can name
@@ -1172,19 +1164,16 @@ pub fn vault_unseal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     // paths through Layer B (same plaintext + same path-keyed subkey
     // → same blob hash, no new ciphertext written). Reload happens
     // afterward so future commits stop sealing.
-    let removed = layer_b::remove_glob(&state_dir, &args.pattern)
-        .map_err(err_to_response)?;
+    let removed = layer_b::remove_glob(&state_dir, &args.pattern).map_err(err_to_response)?;
 
     // Commit while the OLD matcher is still active, from the in-memory snapshot
     // (FUSE) / disk walk (direct mode) — never self-reading the mount under
     // `inner`. The snapshot reconstructs each still-sealed file's plaintext (a
     // Layer B tip blob is decrypted under its subkey), and the old matcher
     // re-seals it to the identical blob (convergent), so no bulk-decrypt leaks.
-    let intent = layer_b::schema_change_intent(
-        "softfig-layer-b-impl",
-        layer_b::SEALED_PATHS_CHANGED_KIND,
-    )
-    .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent =
+        layer_b::schema_change_intent("softfig-layer-b-impl", layer_b::SEALED_PATHS_CHANGED_KIND)
+            .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     // `Record` when a glob was actually removed. Unsealing deliberately re-seals
     // every still-matching file to its identical blob, and `sealed-paths.toml`
     // is not in the tree — so this commit is empty by construction and the
@@ -1198,9 +1187,7 @@ pub fn vault_unseal(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let schema_commit = crate::actions::commit_now_with(&mut inner, intent, policy)?.hash;
 
     // Now swap the matcher to the new (smaller) glob set.
-    inner.layer_b
-        .reload(&state_dir)
-        .map_err(err_to_response)?;
+    inner.layer_b.reload(&state_dir).map_err(err_to_response)?;
 
     Ok(serde_json::to_value(VaultUnsealReply {
         schema_commit: schema_commit.to_string(),
@@ -1242,7 +1229,10 @@ pub fn pair_begin(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         let local = crate::net::build_local_device(&session, name);
         let endpoint = match &args.endpoint {
             Some(ep) => Some(ep.clone()),
-            None => inner.net.as_ref().and_then(|n| n.resolve_endpoint(&fp_query)),
+            None => inner
+                .net
+                .as_ref()
+                .and_then(|n| n.resolve_endpoint(&fp_query)),
         };
         (local, endpoint)
     };
@@ -1282,14 +1272,16 @@ pub fn pair_begin(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         .unwrap()
         .pending_pairs
         .park(parked)
-        .ok_or_else(|| (
-            ErrorKind::PairFailed,
-            format!(
-                "paired with {actual_fp} but cannot park the result: too many unconfirmed \
+        .ok_or_else(|| {
+            (
+                ErrorKind::PairFailed,
+                format!(
+                    "paired with {actual_fp} but cannot park the result: too many unconfirmed \
                  pairings are already held. Confirm or let the stale ones expire \
                  (`softfig pair list`), then retry"
-            ),
-        ))?;
+                ),
+            )
+        })?;
 
     Ok(serde_json::to_value(PairBeginReply {
         pairing_id,
@@ -1398,14 +1390,17 @@ pub fn pair_remove(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
             return Err((
                 ErrorKind::NotFound,
                 format!("no ring peer matching {fp_query}"),
-            ))
+            ));
         }
         [id] => *id,
         many => {
             return Err((
                 ErrorKind::BadArgs,
-                format!("ambiguous fingerprint {fp_query}: {} ring peers match", many.len()),
-            ))
+                format!(
+                    "ambiguous fingerprint {fp_query}: {} ring peers match",
+                    many.len()
+                ),
+            ));
         }
     };
     let full_fp = hex::encode(device_id);
@@ -1511,14 +1506,17 @@ pub fn replica_revoke(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             return Err((
                 ErrorKind::NotFound,
                 format!("no replication grant matching {fp_query}"),
-            ))
+            ));
         }
         [one] => one.clone(),
         many => {
             return Err((
                 ErrorKind::BadArgs,
-                format!("ambiguous fingerprint {fp_query}: {} grants match", many.len()),
-            ))
+                format!(
+                    "ambiguous fingerprint {fp_query}: {} grants match",
+                    many.len()
+                ),
+            ));
         }
     };
     let revoked = ledger.revoke(&full_fp);
@@ -1711,7 +1709,10 @@ fn resolve_ring_fingerprint(
         [one] => Ok(one.clone()),
         many => Err((
             ErrorKind::BadArgs,
-            format!("ambiguous fingerprint {fp_query}: {} ring peers match", many.len()),
+            format!(
+                "ambiguous fingerprint {fp_query}: {} ring peers match",
+                many.len()
+            ),
         )),
     }
 }
@@ -1865,7 +1866,9 @@ pub(crate) fn read_committed_shared_subtrees_for_mutation(
     let text = read_committed_shared_subtrees_text(repo, session).map_err(|e| {
         (
             ErrorKind::Io,
-            format!("could not read committed {rel} ({e}); refusing to modify shared-subtree membership"),
+            format!(
+                "could not read committed {rel} ({e}); refusing to modify shared-subtree membership"
+            ),
         )
     })?;
     match text {
@@ -1941,9 +1944,14 @@ fn save_local_toggles(
     let toml = local
         .to_toml()
         .map_err(|e| (ErrorKind::Internal, format!("serialize local toggles: {e}")))?;
-    std::fs::write(&tmp, toml).map_err(|e| (ErrorKind::Io, format!("write {}: {e}", tmp.display())))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| (ErrorKind::Io, format!("rename {} -> {}: {e}", tmp.display(), path.display())))
+    std::fs::write(&tmp, toml)
+        .map_err(|e| (ErrorKind::Io, format!("write {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        (
+            ErrorKind::Io,
+            format!("rename {} -> {}: {e}", tmp.display(), path.display()),
+        )
+    })
 }
 
 /// Validate an explicit share id: 1–64 chars of `[a-z0-9-]` (the slug charset,
@@ -1962,7 +1970,9 @@ pub(crate) fn validate_share_id(raw: &str) -> std::result::Result<String, (Error
     } else {
         Err((
             ErrorKind::BadArgs,
-            format!("invalid share id {raw:?}: expect 1–64 chars of [a-z0-9-], not the reserved device id"),
+            format!(
+                "invalid share id {raw:?}: expect 1–64 chars of [a-z0-9-], not the reserved device id"
+            ),
         ))
     }
 }
@@ -2178,9 +2188,12 @@ pub fn shared_subtree_add(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
         key_id: None,
         recommended_path: Some(mount_path.clone()),
     });
-    let toml = membership
-        .to_toml()
-        .map_err(|e| (ErrorKind::Internal, format!("serialize shared-subtrees: {e}")))?;
+    let toml = membership.to_toml().map_err(|e| {
+        (
+            ErrorKind::Internal,
+            format!("serialize shared-subtrees: {e}"),
+        )
+    })?;
     {
         let wt = crate::actions::WorkTree::new(daemon, &inner);
         wt.write(&shared_subtrees_rel(), toml.as_bytes())?;
@@ -2215,8 +2228,12 @@ pub fn shared_subtree_add(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
 /// accepts no content). Placement never crosses the wire
 /// ([[decision-shared-subtree-recipient-placement]]).
 pub fn shared_subtree_accept(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: SharedSubtreeAcceptArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("shared_subtree_accept args: {e}")))?;
+    let args: SharedSubtreeAcceptArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("shared_subtree_accept args: {e}"),
+        )
+    })?;
     let id = validate_share_id(&args.id)?;
 
     let mut inner = daemon.inner.lock().unwrap();
@@ -2327,9 +2344,12 @@ pub fn shared_subtree_accept(daemon: &Daemon, args: serde_json::Value) -> Handle
         key_id: None,
         recommended_path: offer.recommended_path.clone(),
     });
-    let toml = membership
-        .to_toml()
-        .map_err(|e| (ErrorKind::Internal, format!("serialize shared-subtrees: {e}")))?;
+    let toml = membership.to_toml().map_err(|e| {
+        (
+            ErrorKind::Internal,
+            format!("serialize shared-subtrees: {e}"),
+        )
+    })?;
     {
         let wt = crate::actions::WorkTree::new(daemon, &inner);
         wt.write(&shared_subtrees_rel(), toml.as_bytes())?;
@@ -2470,8 +2490,11 @@ pub fn migrate_into_share(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
     // Skip files already in the share (idempotent: after a crash between the
     // two commits below, re-running the migrate finds the content already
     // durably in the share from commit 1 and should proceed to commit 2).
-    let existing: std::collections::HashSet<PathBuf> =
-        share_snapshot.files().into_iter().map(|(p, _, _)| p).collect();
+    let existing: std::collections::HashSet<PathBuf> = share_snapshot
+        .files()
+        .into_iter()
+        .map(|(p, _, _)| p)
+        .collect();
     let mut files = 0usize;
     for (rel, mode, content) in source_snapshot.files() {
         if existing.contains(&rel) {
@@ -2479,7 +2502,12 @@ pub fn migrate_into_share(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
         }
         share_snapshot
             .insert_file(&rel, mode, content.to_vec())
-            .map_err(|e| (ErrorKind::Internal, format!("compose {rel:?} into share: {e}")))?;
+            .map_err(|e| {
+                (
+                    ErrorKind::Internal,
+                    format!("compose {rel:?} into share: {e}"),
+                )
+            })?;
         files += 1;
     }
 
@@ -2550,8 +2578,12 @@ fn paths_overlap(a: &str, b: &str) -> bool {
 }
 
 pub fn shared_subtree_remove(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: SharedSubtreeRemoveArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("shared_subtree_remove args: {e}")))?;
+    let args: SharedSubtreeRemoveArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("shared_subtree_remove args: {e}"),
+        )
+    })?;
     let id = args.id.trim().to_string();
 
     let mut inner = daemon.inner.lock().unwrap();
@@ -2587,9 +2619,12 @@ pub fn shared_subtree_remove(daemon: &Daemon, args: serde_json::Value) -> Handle
         // slice 011, contract (a): every ref is live). Reclaiming the objects
         // needs an explicit chain-drop verb (not built); this only stops
         // composing the subtree.
-        let toml = membership
-            .to_toml()
-            .map_err(|e| (ErrorKind::Internal, format!("serialize shared-subtrees: {e}")))?;
+        let toml = membership.to_toml().map_err(|e| {
+            (
+                ErrorKind::Internal,
+                format!("serialize shared-subtrees: {e}"),
+            )
+        })?;
         {
             let wt = crate::actions::WorkTree::new(daemon, &inner);
             wt.write(&shared_subtrees_rel(), toml.as_bytes())?;
@@ -2612,12 +2647,13 @@ pub fn shared_subtree_remove(daemon: &Daemon, args: serde_json::Value) -> Handle
         // loudly rather than failing an op that did remove the member.
         let mut local = load_local_toggles(&state_dir);
         if local.enable(&id)
-            && let Err((_, e)) = save_local_toggles(&state_dir, &local) {
-                eprintln!(
-                    "keeperd: shared_subtree_remove {id}: could not purge the local toggle \
+            && let Err((_, e)) = save_local_toggles(&state_dir, &local)
+        {
+            eprintln!(
+                "keeperd: shared_subtree_remove {id}: could not purge the local toggle \
                      sidecar ({e}); a future re-add of this id would start disabled here"
-                );
-            }
+            );
+        }
         refresh_mount_registry(&inner, &state_dir);
     }
 
@@ -2635,8 +2671,12 @@ pub fn shared_subtree_disable(daemon: &Daemon, args: serde_json::Value) -> Handl
 /// The shared body of `enable`/`disable`: flip ONLY the never-committed local
 /// sidecar (no membership change, no commit, no ceremony), then live-recompose.
 fn toggle_shared_subtree(daemon: &Daemon, args: serde_json::Value, disable: bool) -> HandlerResult {
-    let args: SharedSubtreeToggleArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("shared_subtree toggle args: {e}")))?;
+    let args: SharedSubtreeToggleArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("shared_subtree toggle args: {e}"),
+        )
+    })?;
     let id = args.id.trim().to_string();
 
     let inner = daemon.inner.lock().unwrap();
@@ -2651,7 +2691,10 @@ fn toggle_shared_subtree(daemon: &Daemon, args: serde_json::Value, disable: bool
         match membership.subtrees.iter().find(|s| s.id == id) {
             Some(entry) => entry.mount_path.clone(),
             None => {
-                return Err((ErrorKind::NotFound, format!("no shared subtree with id {id:?}")));
+                return Err((
+                    ErrorKind::NotFound,
+                    format!("no shared subtree with id {id:?}"),
+                ));
             }
         }
     };
@@ -2848,8 +2891,7 @@ fn write_reveal_temp_file(
     plaintext: &[u8],
 ) -> std::result::Result<PathBuf, String> {
     if !runtime_dir.exists() {
-        std::fs::create_dir_all(runtime_dir)
-            .map_err(|e| format!("create runtime dir: {e}"))?;
+        std::fs::create_dir_all(runtime_dir).map_err(|e| format!("create runtime dir: {e}"))?;
     }
     // Crude random suffix from nanos — sufficient for collision
     // avoidance in $XDG_RUNTIME_DIR; not a security boundary.
@@ -2898,7 +2940,10 @@ fn validate_reveal_id(id: &str) -> std::result::Result<(), (ErrorKind, String)> 
     if id.len() > layer_b::regions::REGION_ID_MAX {
         return Err((
             ErrorKind::BadArgs,
-            format!("reveal --id exceeds {} bytes", layer_b::regions::REGION_ID_MAX),
+            format!(
+                "reveal --id exceeds {} bytes",
+                layer_b::regions::REGION_ID_MAX
+            ),
         ));
     }
     if !id
@@ -2924,7 +2969,9 @@ pub(crate) fn path_to_repo_rel_string(garden_root: &Path, abs: &Path) -> Option<
         .and_then(|s| crate::actions::worktree::canonical_rel(&s.replace('\\', "/")))
 }
 
-pub(crate) fn require_unlocked(inner: &crate::daemon::DaemonInner) -> std::result::Result<(), (ErrorKind, String)> {
+pub(crate) fn require_unlocked(
+    inner: &crate::daemon::DaemonInner,
+) -> std::result::Result<(), (ErrorKind, String)> {
     match inner.state {
         State::Unlocked => Ok(()),
         State::Locked => Err((ErrorKind::VaultLocked, "vault is locked".into())),
@@ -2932,7 +2979,10 @@ pub(crate) fn require_unlocked(inner: &crate::daemon::DaemonInner) -> std::resul
     }
 }
 
-pub(crate) fn validate_repo_path(garden_root: &Path, rel: &str) -> std::result::Result<PathBuf, String> {
+pub(crate) fn validate_repo_path(
+    garden_root: &Path,
+    rel: &str,
+) -> std::result::Result<PathBuf, String> {
     if rel.is_empty() {
         return Err("empty path".into());
     }
@@ -3031,7 +3081,11 @@ mod tests {
 
         let members: HashSet<String> = ["journals".to_string()].into_iter().collect();
         let surfaced = surface_pending_offers(&store, &members);
-        assert_eq!(surfaced.len(), 1, "the accepted-member offer must be deduped");
+        assert_eq!(
+            surfaced.len(),
+            1,
+            "the accepted-member offer must be deduped"
+        );
         assert_eq!(surfaced[0].id, "wiki");
         assert_eq!(surfaced[0].ref_name, "chain/wiki");
         assert_eq!(surfaced[0].recommended_path.as_deref(), Some("shared/wiki"));
@@ -3045,9 +3099,15 @@ mod tests {
     fn accepts_simple_relative_paths() {
         let r = root();
         assert_eq!(validate_repo_path(&r, "foo.md").unwrap(), r.join("foo.md"));
-        assert_eq!(validate_repo_path(&r, "a/b/c.md").unwrap(), r.join("a/b/c.md"));
+        assert_eq!(
+            validate_repo_path(&r, "a/b/c.md").unwrap(),
+            r.join("a/b/c.md")
+        );
         // A leading ./ is allowed and normalizes away on the join.
-        assert_eq!(validate_repo_path(&r, "./a/b.md").unwrap(), r.join("a/b.md"));
+        assert_eq!(
+            validate_repo_path(&r, "./a/b.md").unwrap(),
+            r.join("a/b.md")
+        );
     }
 
     #[test]
@@ -3063,7 +3123,11 @@ mod tests {
 
     #[test]
     fn rejects_empty() {
-        assert!(validate_repo_path(&root(), "").unwrap_err().contains("empty"));
+        assert!(
+            validate_repo_path(&root(), "")
+                .unwrap_err()
+                .contains("empty")
+        );
     }
 
     #[test]
@@ -3071,7 +3135,11 @@ mod tests {
         let e = validate_repo_path(&root(), "/etc/passwd").unwrap_err();
         assert!(e.contains("absolute"), "{e}");
         // A bare root is also absolute.
-        assert!(validate_repo_path(&root(), "/").unwrap_err().contains("absolute"));
+        assert!(
+            validate_repo_path(&root(), "/")
+                .unwrap_err()
+                .contains("absolute")
+        );
     }
 
     #[test]
@@ -3128,7 +3196,10 @@ mod tests {
         assert_eq!(out[0].reason, "unknown-chain");
         assert_eq!(out[0].age_secs, 27 * 86_400);
         assert_eq!(out[0].count, 12_854);
-        assert!(out[0].terminal, "a membership verdict must read as terminal");
+        assert!(
+            out[0].terminal,
+            "a membership verdict must read as terminal"
+        );
         assert_eq!(out[0].peer, hex::encode(peer));
         assert_eq!(out[0].peer_name, None);
 
@@ -3149,18 +3220,30 @@ mod tests {
         let mut peer_states: HashMap<[u8; 32], crate::net::PeerAnnounce> = HashMap::new();
         peer_states.insert(
             dev(0x02),
-            crate::net::PeerAnnounce { state: DeviceState::OnlineActive, unlocked: true, seq: 7 },
+            crate::net::PeerAnnounce {
+                state: DeviceState::OnlineActive,
+                unlocked: true,
+                seq: 7,
+            },
         );
         peer_states.insert(
             dev(0x01),
-            crate::net::PeerAnnounce { state: DeviceState::OnlineIdle, unlocked: false, seq: 3 },
+            crate::net::PeerAnnounce {
+                state: DeviceState::OnlineIdle,
+                unlocked: false,
+                seq: 3,
+            },
         );
 
         // One held chain (holder = dev(0x09)) + one free chain, again out of order.
         let mut held = WriteTurn::whole_subtree();
         held.request(dev(0x09), 5);
         held.poll(1_000);
-        assert_eq!(held.holder(), Some(dev(0x09)), "turn should be granted after poll");
+        assert_eq!(
+            held.holder(),
+            Some(dev(0x09)),
+            "turn should be granted after poll"
+        );
         let free = WriteTurn::whole_subtree();
         let mut write_turns: HashMap<String, WriteTurn> = HashMap::new();
         write_turns.insert("shared/projects".to_string(), held);
@@ -3190,6 +3273,9 @@ mod tests {
         assert_eq!(reply.turns[0].chain, "shared/journals");
         assert_eq!(reply.turns[0].holder_device_id, None);
         assert_eq!(reply.turns[1].chain, "shared/projects");
-        assert_eq!(reply.turns[1].holder_device_id, Some(hex::encode(dev(0x09))));
+        assert_eq!(
+            reply.turns[1].holder_device_id,
+            Some(hex::encode(dev(0x09)))
+        );
     }
 }

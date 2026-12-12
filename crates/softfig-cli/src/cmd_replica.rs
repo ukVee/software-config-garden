@@ -10,15 +10,14 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};
 use softfig_ipc::{
-    human_age_secs, runtime_socket_path,
+    Request, human_age_secs, runtime_socket_path,
     verbs::{
-        op, ReplicaGrantArgs, ReplicaGrantReply, ReplicaRevokeArgs, ReplicaRevokeReply,
-        ReplicaStatusReply,
+        ReplicaGrantArgs, ReplicaGrantReply, ReplicaRevokeArgs, ReplicaRevokeReply,
+        ReplicaStatusReply, op,
     },
-    Request,
 };
 
 #[derive(Subcommand, Debug)]

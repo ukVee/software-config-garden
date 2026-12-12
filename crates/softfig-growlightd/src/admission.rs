@@ -478,7 +478,7 @@ mod tests {
         let g = gov();
         let mut burst = fresh_rate();
         burst.tpm_used = 90_000; // also over TPM
-                                 // 5h + 7d + rate all hot → 5h wins.
+        // 5h + 7d + rate all hot → 5h wins.
         assert_eq!(
             g.decide(Intent::Start, 0, BudgetUsage::new(85, 90), burst),
             AdmissionDecision::Refuse {
@@ -500,21 +500,24 @@ mod tests {
     fn admits_again_once_headroom_returns() {
         let g = gov();
         // First: budget exhausted → refuse.
-        assert!(g
-            .decide(Intent::Start, 1, BudgetUsage::new(90, 5), fresh_rate())
-            .is_refused());
+        assert!(
+            g.decide(Intent::Start, 1, BudgetUsage::new(90, 5), fresh_rate())
+                .is_refused()
+        );
         // Budget recovers (window reset) → the same start now admits.
         assert_eq!(
             g.decide(Intent::Start, 1, BudgetUsage::new(40, 5), fresh_rate()),
             AdmissionDecision::Admit
         );
         // Likewise a queued start admits once a slot frees.
-        assert!(g
-            .decide(Intent::Start, 2, fresh_budget(), fresh_rate())
-            .is_queued());
-        assert!(g
-            .decide(Intent::Start, 1, fresh_budget(), fresh_rate())
-            .is_admit());
+        assert!(
+            g.decide(Intent::Start, 2, fresh_budget(), fresh_rate())
+                .is_queued()
+        );
+        assert!(
+            g.decide(Intent::Start, 1, fresh_budget(), fresh_rate())
+                .is_admit()
+        );
     }
 
     /// A non-default device policy (a beefier cap) is honored.
@@ -527,9 +530,10 @@ mod tests {
         let g = AdmissionGovernor::new(policy);
         assert_eq!(g.max_concurrent_agents(), 8);
         // 7 running, an 8th starts fine; the 9th queues.
-        assert!(g
-            .decide(Intent::Start, 7, fresh_budget(), fresh_rate())
-            .is_admit());
+        assert!(
+            g.decide(Intent::Start, 7, fresh_budget(), fresh_rate())
+                .is_admit()
+        );
         assert_eq!(
             g.decide(Intent::Start, 8, fresh_budget(), fresh_rate()),
             AdmissionDecision::Queue { active: 8, cap: 8 }

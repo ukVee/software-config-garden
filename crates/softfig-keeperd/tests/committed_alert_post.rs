@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use softfig_growlightd::{KeeperdBusEmit, NotifyDispatcher, NotifyEvent, NotifyPolicy};
-use softfig_ipc::verbs::{op, ChatMessage, TailBusReply};
+use softfig_ipc::verbs::{ChatMessage, TailBusReply, op};
 use softfig_ipc::{Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
@@ -72,7 +72,8 @@ impl Keeper {
         );
         match resp {
             Response::Ok { data, .. } => {
-                let reply: TailBusReply = serde_json::from_value(data).expect("TailBusReply decodes");
+                let reply: TailBusReply =
+                    serde_json::from_value(data).expect("TailBusReply decodes");
                 reply.messages
             }
             other => panic!("tail_bus: {other:?}"),
@@ -107,7 +108,10 @@ fn a_human_attention_alert_lands_once_on_the_committed_bus_addressed_human() {
     let m = &msgs[0];
     assert_eq!(m.from, "growlightd", "posted as the orchestrator");
     assert_eq!(m.kind, "alert", "kind: alert (the §4a alert history)");
-    assert_eq!(m.to, "@human", "a human-attention alert is addressed @human");
+    assert_eq!(
+        m.to, "@human",
+        "a human-attention alert is addressed @human"
+    );
     assert_eq!(m.body, "`004` is blocked on a human decision");
 
     // The same alert within the §9 dedup window is suppressed → nothing new
@@ -130,6 +134,9 @@ fn a_routine_alert_broadcasts_to_all_on_the_committed_bus() {
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].from, "growlightd");
     assert_eq!(msgs[0].kind, "alert");
-    assert_eq!(msgs[0].to, "@all", "a routine alert broadcasts to every lane");
+    assert_eq!(
+        msgs[0].to, "@all",
+        "a routine alert broadcasts to every lane"
+    );
     assert_eq!(msgs[0].body, "slice `001` complete");
 }
