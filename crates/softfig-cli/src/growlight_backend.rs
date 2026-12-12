@@ -24,7 +24,7 @@ use softfig_ipc::opencode::{
 /// and tests keep their names. The **launch** machinery (argv/env/cwd
 /// construction) stays in this crate, as free functions below.
 pub use softfig_ipc::model_choice::{
-    Backend, DEEPSEEK_FLASH, DEEPSEEK_REASONING, ModelChoice, ModelSpec, item_doc_candidates,
+    Backend, DEEPSEEK_FLASH, ModelChoice, ModelSpec, item_doc_candidates,
     parse_model_spec, resolve_item_models,
 };
 
@@ -409,7 +409,7 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
 mod tests {
     use super::*;
 
-    use softfig_ipc::model_choice::item_model_field;
+    use softfig_ipc::model_choice::{item_model_field, DEEPSEEK_REASONING};
 
     /// The claude launch argv is the hardwired seam contract: `--name` /
     /// `--settings` / `--mcp-config`, rooted at the garden.

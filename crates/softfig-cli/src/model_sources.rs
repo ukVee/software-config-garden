@@ -96,6 +96,8 @@ impl ModelsConfig {
             ModelKind::Opencode => has("opencode"),
             ModelKind::Router => has("router") || has("local"),
             ModelKind::Custom => has("custom"),
+            // Auto is the picker's own entry, not a source — always offered.
+            ModelKind::Auto => true,
         }
     }
 }
@@ -109,6 +111,10 @@ pub enum ModelKind {
     Opencode,
     Router,
     Custom,
+    /// The picker's own "let growlight decide" entry (slice 003) — not a source,
+    /// so it is never gated by the `sources` list and never produced by
+    /// [`enumerate`]; the caller prepends it.
+    Auto,
 }
 
 /// One selectable model: a searchable display name and a spec the shared model
