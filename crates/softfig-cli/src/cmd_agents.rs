@@ -1341,7 +1341,7 @@ mod tests {
     fn an_unsupported_or_absent_opencode_installs_no_plugin() {
         for (v, want) in [
             (Some("opencode v1.14.2"), Status::Unsupported),
-            (Some("opencode v2.5.0"), Status::Unsupported),
+            (Some("opencode v2.6.0"), Status::Unsupported),
             (Some("garbage"), Status::Unsupported),
             (None, Status::Skipped),
         ] {

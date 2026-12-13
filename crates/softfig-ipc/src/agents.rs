@@ -822,10 +822,10 @@ pub fn is_agent_config_rel(rel: &str) -> bool {
 // ---- harness version pins (spec-depth §8) ----------------------------------
 
 /// The opencode versions the plugin and config shapes were probed on
-/// (spec-depth §13: 2.4.1 on the tablet, 2.3.0 on the laptop), as
+/// (spec-depth §13: 2.4.1 and 2.5.0 on the tablet, 2.3.0 on the laptop), as
 /// `[min, max)`. The 1.x plugin API is gone in 2.x; a version outside the
 /// range is refused rather than half-guarded.
-pub const OPENCODE_SUPPORTED: ((u64, u64, u64), (u64, u64, u64)) = ((2, 3, 0), (2, 5, 0));
+pub const OPENCODE_SUPPORTED: ((u64, u64, u64), (u64, u64, u64)) = ((2, 3, 0), (2, 6, 0));
 
 /// `major.minor.patch` out of `opencode --version` output (`opencode v2.4.1`,
 /// `2.3.0`, `v2.4.1-beta.2`). `None` when there is no such triple.
@@ -1455,7 +1455,8 @@ mod tests {
         assert!(opencode_supported((2, 3, 0)));
         assert!(opencode_supported((2, 4, 99)));
         assert!(!opencode_supported((2, 2, 9)));
-        assert!(!opencode_supported((2, 5, 0)));
+        assert!(opencode_supported((2, 5, 0)));
+        assert!(!opencode_supported((2, 6, 0)));
         assert!(!opencode_supported((1, 14, 0)));
     }
 

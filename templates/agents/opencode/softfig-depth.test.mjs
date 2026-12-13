@@ -617,7 +617,8 @@ test("an unsupported harness version gets one notice, a probed one gets none", a
   assert.equal(t.versionSupported("v2.4.1-beta.2"), true);
   assert.equal(t.versionSupported("2.4.9"), true);
   assert.equal(t.versionSupported("2.2.9"), false);
-  assert.equal(t.versionSupported("2.5.0"), false);
+  assert.equal(t.versionSupported("2.5.0"), true);
+  assert.equal(t.versionSupported("2.6.0"), false);
   assert.equal(t.versionSupported("garbage"), null);
 
   const old = mockCtx({ version: "2.2.0" });
@@ -630,7 +631,7 @@ test("an unsupported harness version gets one notice, a probed one gets none", a
     assert.equal(notices.length, 1, "one notice per session");
     assert.match(notices[0].value, /2\.2\.0/);
     assert.match(notices[0].value, /2\.3\.0/);
-    assert.match(notices[0].value, /2\.5\.0/);
+    assert.match(notices[0].value, /2\.6\.0/);
     assert.match(notices[0].value, /write and secret guards still run/);
   });
 
