@@ -324,19 +324,22 @@ fn run_step(
     Ok((code, signal, Some(sandbox_policy)))
 }
 
-/// Set the runner-owned job environment (spec §7): `SOFTFIG_JOB_ID` and a pinned
-/// `RUSTUP_TOOLCHAIN` when the tree pins a channel (`offer.toolchain` names a
-/// toolchain *kind*, e.g. `rust`, not a channel, so it is not used here).
-/// Applied after the offer's `env`, so a requester cannot override either.
+/// Set the runner-owned job environment (spec §7): `SOFTFIG_JOB_ID`, and
+/// `RUSTUP_TOOLCHAIN` set to the channel the tree pins or removed when it pins
+/// none (`offer.toolchain` names a toolchain *kind*, e.g. `rust`, not a
+/// channel, so it is not used here). Applied after the offer's `env`, so a
+/// requester cannot override either: the run step resolves the same toolchain
+/// the probe, the target-cache key and the attestation describe.
 fn apply_job_env(
     policy: &mut Policy,
     offer: &softfig_net::proto::JobOffer,
     pinned_toolchain: Option<&str>,
 ) {
     policy.env.insert("SOFTFIG_JOB_ID".into(), hex::encode(&offer.job_id));
-    if let Some(channel) = pinned_toolchain.filter(|c| !c.is_empty()) {
-        policy.env.insert("RUSTUP_TOOLCHAIN".into(), channel.to_string());
-    }
+    match pinned_toolchain.filter(|c| !c.is_empty()) {
+        Some(channel) => policy.env.insert("RUSTUP_TOOLCHAIN".into(), channel.to_string()),
+        None => policy.env.remove("RUSTUP_TOOLCHAIN"),
+    };
 }
 
 /// BLAKE3 the declared artifact globs inside the collect sandbox.
@@ -607,10 +610,8 @@ mod tests {
         assert_eq!(policy.env["RUSTUP_TOOLCHAIN"], "1.80.0", "tree pin wins, and the offer env cannot override");
 
         policy.env.insert("RUSTUP_TOOLCHAIN".into(), "nightly".into());
-        super::apply_job_env(&mut policy, &offer, None);
-        assert_eq!(policy.env["RUSTUP_TOOLCHAIN"], "nightly", "no pin leaves the offer's own env alone");
-
-        policy.env.clear();
+        // D2: the probe, the cache key and the attestation all describe the
+        // tree's toolchain, so the offer may not pick another when it pins none.
         super::apply_job_env(&mut policy, &offer, None);
         assert!(!policy.env.contains_key("RUSTUP_TOOLCHAIN"));
     }

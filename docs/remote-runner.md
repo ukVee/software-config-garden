@@ -79,6 +79,11 @@ softfig runner toolchain list             # toolchains [serve] declares
 softfig runner toolchain add <spec>       # prints the root command (rustup as runner)
 ```
 
+A job builds with the toolchain its tree pins (`rust-toolchain(.toml)`), or
+with the runner's default when the tree pins none. A `RUSTUP_TOOLCHAIN` in the
+job's `env` is dropped, so the attestation and the target cache always describe
+the toolchain that built.
+
 A runner certificate lasts **14 days**, and a requester refuses a longer one.
 Run `softfig runner renew` about every two weeks with the laptop's garden
 unlocked. A runner whose certificate has lapsed stops serving, and jobs fall
