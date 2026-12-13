@@ -1608,6 +1608,46 @@ fn loopback_job_can_be_cancelled_mid_run() {
     let _ = std::fs::remove_dir_all(&shm_root);
 }
 
+/// M13: the offer's `time_max` is the job unit's run-time cap, below the
+/// runner's own.
+#[test]
+fn a_job_is_stopped_at_the_time_max_its_offer_asked_for() {
+    if systemd_skip() {
+        return;
+    }
+    if sandbox_skip() {
+        return;
+    }
+    let req = Requester::new(0x88, 0x89);
+    let shm_root = PathBuf::from("/dev/shm").join(format!("softfig-wire-timemax-{}", std::process::id()));
+    std::fs::create_dir_all(&shm_root).unwrap();
+    let fx = RunnerFixture::new_transient_unit(
+        shm_root.clone(),
+        [0x88; 16],
+        NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS,
+    );
+    stage_sandbox_bins(&shm_root);
+    fx.grant(&req);
+    fx.serve_one();
+
+    let snap = SnapshotFixture::new([0x88; 32]);
+    let mut offer = snap.offer();
+    offer.cmd = vec!["sh".into(), "-c".into(), "sleep 25".into()];
+    offer.time_max = "3s".into();
+    req.sign_offer(&mut offer, &fx);
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let started = Instant::now();
+    let (_caps, outcome, _logs, _events) =
+        run_job_collecting(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    let took = started.elapsed();
+    let _ = std::fs::remove_dir_all(&shm_root);
+    match outcome {
+        JobOutcome::Accepted(r) => assert_ne!(r.exit_code, 0, "the job was cut short"),
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+    assert!(took < Duration::from_secs(20), "the 3 s request was not applied: {took:?}");
+}
+
 /// The slice-006 chunk-4 "done when": a finished job can be re-attached from a
 /// `from_seq`, replaying exactly the retained tail (seq >= from_seq) and the
 /// stored result. Direct mode (in-process executor) keeps the job in the table.

@@ -1189,7 +1189,7 @@ impl WireServer {
         let result_path = job_dir.join("result.json");
         std::fs::write(&spec_path, serde_json::to_vec(&spec)?)?;
 
-        let caps = Caps::resolve(serve, on_battery)?;
+        let caps = Caps::for_offer(serve, on_battery, &offer.time_max)?;
         let payload = vec![
             self.runnerd_bin.display().to_string(),
             "--run-job".to_string(),

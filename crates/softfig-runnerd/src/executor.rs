@@ -137,7 +137,8 @@ pub fn parse_size(s: &str) -> Result<u64> {
         .trim()
         .parse()
         .map_err(|_| Error::malformed("size", s.to_string()))?;
-    Ok(n * mult)
+    n.checked_mul(mult)
+        .ok_or_else(|| Error::malformed("size", s.to_string()))
 }
 
 /// Parse a human-readable duration ("60m", "45m", "20m", "10s", "2h", "1d")
@@ -165,7 +166,8 @@ pub fn parse_duration(s: &str) -> Result<u64> {
         .trim()
         .parse()
         .map_err(|_| Error::malformed("duration", s.to_string()))?;
-    Ok(n * mult)
+    n.checked_mul(mult)
+        .ok_or_else(|| Error::malformed("duration", s.to_string()))
 }
 
 /// Whether the fetch step runs: the offer asks for it (`fetch != "none"`) and
@@ -644,6 +646,8 @@ mod tests {
         assert_eq!(parse_size("4096").unwrap(), 4096);
         assert!(parse_size("").is_err());
         assert!(parse_size("bogus").is_err());
+        // Too large for u64 bytes: refused, not wrapped to a small number.
+        assert!(parse_size("17179869184G").is_err());
     }
 
     #[test]
@@ -657,6 +661,7 @@ mod tests {
         assert_eq!(parse_duration("90").unwrap(), 90);
         assert!(parse_duration("").is_err());
         assert!(parse_duration("bogus").is_err());
+        assert!(parse_duration("213503982334602d").is_err());
     }
 
     #[test]

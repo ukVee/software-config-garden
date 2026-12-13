@@ -115,7 +115,8 @@ pub fn limits_exceed(
         Ok(c) => c.time_max_sec,
         Err(_) => return Some(softfig_net::JobRejectReason::LimitsExceed),
     };
-    if requested_secs > cap_secs {
+    // Zero is not "no time at all" to systemd, so it is refused too.
+    if requested_secs == 0 || requested_secs > cap_secs {
         Some(softfig_net::JobRejectReason::LimitsExceed)
     } else {
         None
@@ -161,6 +162,16 @@ impl Caps {
             tasks_max,
             time_max_sec: parse_duration(time_max)?,
         })
+    }
+
+    /// [`Self::resolve`] for one job: a run time the offer asks for lowers the
+    /// cap and never raises it.
+    pub fn for_offer(serve: &ServeConfig, on_battery: bool, time_max: &str) -> Result<Self> {
+        let mut caps = Self::resolve(serve, on_battery)?;
+        if !time_max.trim().is_empty() {
+            caps.time_max_sec = caps.time_max_sec.min(parse_duration(time_max)?);
+        }
+        Ok(caps)
     }
 
     /// The `--property=` list: the cgroup caps plus spec §7.1's hardening set.
@@ -575,6 +586,24 @@ mod tests {
             Some(softfig_net::JobRejectReason::LimitsExceed),
             "an unparsable request fails closed"
         );
+    }
+
+    #[test]
+    fn a_zero_run_time_is_refused() {
+        let s = serve("allow", None);
+        assert_eq!(
+            limits_exceed(&offer("0"), &s, false),
+            Some(softfig_net::JobRejectReason::LimitsExceed)
+        );
+    }
+
+    #[test]
+    fn an_offers_time_max_lowers_the_job_cap_and_never_raises_it() {
+        let s = serve("allow", None); // time_max = "60m"
+        let secs = |asked| Caps::for_offer(&s, false, asked).unwrap().time_max_sec;
+        assert_eq!(secs("5m"), 300);
+        assert_eq!(secs(""), 3600);
+        assert_eq!(secs("90m"), 3600);
     }
 
     #[test]
