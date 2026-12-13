@@ -11,10 +11,18 @@ decision record or crate that owns it, rather than at every internal change.
 
 ### Added
 
+- **Incremental model picker for `growlight start`.** On a TTY with no selector,
+  the numbered `1/2/3/4` menu is replaced by a raw-mode picker: type to narrow, and
+  a unique prefix selects without Enter. Candidates are the claude aliases and
+  account extras, DeepSeek `reasoning`/`flash`, the local llm-router's presets
+  (read live from `/v1/models`), custom servers from `config/growlight.toml`'s
+  `[models]` table, and a leading `growlight-auto(…)` entry. Choosing a router
+  preset writes its `providers` block into the generated `opencode.json`.
+  (`softfig-cli` `model_sources`, `model_match`, `model_picker`)
 - **opencode rows in the semi-auto picker.** `softfig growlight start` lists
-  `config/growlight.toml`'s `[opencode] models = [...]` as numbered rows after the
-  claude extras. A model with no letter key, such as one served by a local
-  llama.cpp router, can now be picked by number instead of typed. Each entry is a
+  `config/growlight.toml`'s `[opencode] models = [...]` as picker candidates after
+  the DeepSeek entries. A row the live router already lists appears once, and a
+  configured preset stays selectable while the router is unreachable. Each entry is a
   spec in the shared `--model` grammar (`provider/model`, optional ` variant=<v>`).
   An entry that does not parse, or is not an opencode model, is skipped with a
   warning. The opencode catalog check still runs at launch, and growlightd ignores
