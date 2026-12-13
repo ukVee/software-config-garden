@@ -4,6 +4,10 @@
 //!
 //! - [`touch`]: gesture recognition and the generic hit map.
 //! - [`kit`]: theme, draw primitives, hit vocabulary, panes, flow, easing.
+//! - [`registry`]: every metric the front shows and the feed that fills it.
+//! - [`model`]: what those feeds have said, and when; no timers and no IO.
 
 pub mod kit;
+pub mod model;
+pub mod registry;
 pub mod touch;

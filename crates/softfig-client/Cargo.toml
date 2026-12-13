@@ -9,6 +9,7 @@ description = "soft-fig IPC client: Unix-socket connect, call and reconnect, the
 
 [dependencies]
 softfig-protocol-keeperd.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 semver.workspace = true

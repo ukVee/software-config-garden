@@ -38,6 +38,7 @@ that now defines it.
 | `client`, `socket`, `call`, `call_reconnecting`, `connect`, `RetryPolicy`, the runtime socket paths | `softfig-client` |
 | `verbs::VersionAxes` (named by `StatusReply.axes`) and `queue_v2::SCHEMA_VERSION` | `softfig-protocol-keeperd` |
 | `compat` (the build stamp, `stamped`, `check_request`, `version_check`, `this_build_axes`, the installed-set scan) | `softfig-client` |
+| `usage` (the `usage.json` budget file: `UsageSnapshot`, `RateWindow` and its `vouchable_pct_at` judgement, load and atomic write) | `softfig-client` |
 | `baton` (`parse_baton`, `classify_status`, `validate_head`, `is_continue_status`, `BatonDisposition`, `BatonView`, `BatonHeadError`, `STATUS_VOCABULARY`) | `softfig-client-core` (added by `feat/tui-split-core`) |
 
 **`queue_v2` and `fleet` are split on purpose, and the split is the stability

@@ -17,9 +17,10 @@
 //!
 //! and **three readers**: the `--auto` between-iteration governor, the loop
 //! protocol's §2b boot check (the agent reads the file itself), and the human.
-//! Both crates that touch it depend on `softfig-ipc`, so — exactly like
-//! [`crate::baton`] — the shape lives here once rather than being re-declared per
-//! writer, where the two copies would drift.
+//! The shape lives here once rather than being re-declared per writer, where the
+//! two copies would drift. It sits in `softfig-client`, the IO layer every
+//! frontend already depends on, so a frontend judges a window exactly as the
+//! daemons do; `softfig_ipc::usage` re-exports it.
 //!
 //! ## What a reading may and may not claim
 //!

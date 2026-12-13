@@ -4,8 +4,7 @@
 //!
 //! Lifted from the touch prototype's `kit.rs` (primitive half only). The
 //! painters that read live data (rows, metric rows, source cards, rail, bell)
-//! live in the view modules and read `Model`; the registry colours
-//! (`Theme::level` / `Theme::source`) arrive with the registry.
+//! live in the view modules and read `Model`.
 //!
 //! Everything draws into a `Buffer` (not a `Frame`) so the front can render a
 //! sheet off-screen and slide it in under a finger.
@@ -19,6 +18,8 @@ use ratatui::{
     widgets::{Axis, Chart, Dataset, GraphType, Widget},
 };
 
+use super::model::Act;
+use super::registry::{Level, MetricDef, Source, Unit, fmt_value};
 use super::touch::{HitMap, Modality};
 
 // ─── theme ───────────────────────────────────────────────────────────
@@ -149,6 +150,25 @@ impl Theme {
             _ => Theme::folio(),
         }
     }
+    pub fn level(&self, l: Level) -> Color {
+        match l {
+            Level::Ok => self.ok,
+            Level::Info => self.info,
+            Level::Warn => self.warn,
+            Level::Crit => self.crit,
+        }
+    }
+    pub fn source(&self, s: Source) -> Color {
+        self.src[s.index()]
+    }
+    /// The colour of a trend arrow, from `Model::trend_level`.
+    pub fn trend(&self, l: Level) -> Color {
+        match l {
+            Level::Warn => self.warn,
+            Level::Ok => self.ok,
+            _ => self.sub,
+        }
+    }
 }
 
 pub fn fg(c: Color) -> Style {
@@ -170,7 +190,11 @@ pub enum Target<S> {
     /// A row/card/cell that stands for a subject.
     Open(S),
     Range(u8),
+    /// A dock or sheet action.
+    Act(Act),
     Pin(S),
+    /// A source's rail pill or card.
+    Source(Source),
     Page(u16),
     PagePrev,
     PageNext,
@@ -469,6 +493,95 @@ pub fn big(buf: &mut Buffer, x: u16, y: u16, s: &str, st: Style) -> u16 {
         cx += gw as u16 + 1;
     }
     cx.saturating_sub(x + 1)
+}
+
+/// Chart of one metric over a time window, with its warn and crit lines.
+/// `data` is evenly spaced, oldest first (`Model::hist`); the line breaks
+/// where there is no reading. `d` is `Model::def`, so the lines sit at the
+/// thresholds in force. `left` labels the old end of the window.
+#[allow(clippy::too_many_arguments)]
+pub fn chart(
+    buf: &mut Buffer,
+    r: Rect,
+    data: &[Option<f32>],
+    th: &Theme,
+    color: Color,
+    bg: Color,
+    d: &MetricDef,
+    left: &str,
+) {
+    let seen: Vec<f32> = data.iter().filter_map(|v| *v).collect();
+    if r.width < 12 || r.height < 4 || seen.is_empty() {
+        return;
+    }
+    let n = data.len();
+    let (mut lo, mut hi) = minmax(&seen);
+    let span0 = (hi - lo).max(hi.abs() * 0.05).max(0.5);
+    for t in [d.warn, d.crit].into_iter().flatten() {
+        if t >= lo - span0 * 1.2 && t <= hi + span0 * 1.2 {
+            lo = lo.min(t);
+            hi = hi.max(t);
+        }
+    }
+    let span = (hi - lo).max(0.5);
+    lo -= span * 0.12;
+    hi += span * 0.12;
+    if d.unit == Unit::Pct {
+        lo = lo.max(0.0);
+        hi = hi.min(100.0);
+    }
+    if lo >= hi {
+        hi = lo + 1.0;
+    }
+    // One dataset per unbroken run of readings.
+    let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
+    for (i, v) in data.iter().enumerate() {
+        match (v, runs.last_mut()) {
+            (Some(v), Some(run)) => run.push((i as f64, *v as f64)),
+            (None, Some(run)) if !run.is_empty() => runs.push(Vec::new()),
+            _ => {}
+        }
+    }
+    let line = |v: Option<f32>| {
+        v.filter(|t| *t >= lo && *t <= hi)
+            .map(|t| vec![(0.0, t as f64), ((n - 1) as f64, t as f64)])
+    };
+    let marks = [(line(d.crit), th.crit), (line(d.warn), th.warn)];
+    let set = |pts, c| {
+        Dataset::default()
+            .marker(Marker::Braille)
+            .graph_type(GraphType::Line)
+            .style(fg(c))
+            .data(pts)
+    };
+    let mut ds = Vec::new();
+    for (pts, c) in &marks {
+        if let Some(pts) = pts {
+            ds.push(set(pts.as_slice(), *c));
+        }
+    }
+    for run in runs.iter().filter(|r| !r.is_empty()) {
+        ds.push(set(run.as_slice(), color));
+    }
+    let lab = |v: f32| Span::styled(fmt_value(d.unit, v), fg(th.sub));
+    Chart::new(ds)
+        .style(Style::default().bg(bg))
+        .x_axis(
+            Axis::default()
+                .bounds([0.0, (n - 1).max(1) as f64])
+                .style(fg(th.line))
+                .labels(vec![
+                    Span::styled(left.to_string(), fg(th.sub)),
+                    Span::styled("now", fg(th.sub)),
+                ]),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds([lo as f64, hi as f64])
+                .style(fg(th.line))
+                .labels(vec![lab(lo), lab((lo + hi) / 2.0), lab(hi)]),
+        )
+        .render(r, buf);
 }
 
 /// Chart for a bare series (agent context history, etc).
@@ -920,6 +1033,29 @@ mod tests {
         assert_eq!(spark(&[0.0, 7.0], 4).chars().count(), 4);
         assert_eq!(tail(&[1.0, 2.0, 3.0], 2), &[2.0, 3.0]);
         assert_eq!(tail(&[1.0], 5), &[1.0]);
+    }
+
+    #[test]
+    fn metric_chart_breaks_at_gaps_and_skips_an_empty_window() {
+        let d = crate::stage::registry::REGISTRY[0];
+        let th = Theme::folio();
+        let area = Rect::new(0, 0, 40, 8);
+        let draw = |data: &[Option<f32>]| {
+            let mut buf = Buffer::empty(area);
+            chart(&mut buf, area, data, &th, th.ok, th.bg, &d, "-30m");
+            buf.content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        assert_eq!(draw(&[None, None]).trim(), "");
+        let whole = draw(&[Some(0.0); 20]);
+        assert!(whole.contains("-30m") && whole.contains("now"), "{whole}");
+        let braille = |s: &str| {
+            s.chars()
+                .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+                .count()
+        };
+        let mut gappy = [Some(0.0); 20];
+        gappy[5..15].fill(None);
+        assert!(braille(&draw(&gappy)) < braille(&whole));
     }
 
     #[test]
