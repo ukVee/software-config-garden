@@ -68,6 +68,10 @@ pub struct KeeperConfig {
     /// [`softfig_ipc::growlightd_runtime_socket_path`]; overridable so tests
     /// point keeperd at a growlightd bound on a tempdir socket.
     pub growlightd_socket: Option<PathBuf>,
+    /// The growlight runtime dir whose `semi/<id>/` loop batons a semi loop's
+    /// roll verbs are checked against and written to (report 203). `None` →
+    /// [`softfig_ipc::semi_loop::default_runtime_dir`]; overridable for tests.
+    pub growlight_runtime_dir: Option<PathBuf>,
     /// config-in-garden: when true, keeperd manages the
     /// `softfig-growlightd.service` user unit — `systemctl --user start`s it on
     /// unlock when the in-garden `config/growlight.toml` `fleet_enabled` gate is
@@ -216,6 +220,7 @@ impl KeeperConfig {
             deploy_cache_root: None,
             growlight: GrowlightConfig::default(),
             growlightd_socket: None,
+            growlight_runtime_dir: None,
             enable_growlight_supervision: false,
             agents_device: None,
             scaffold_on_unlock: false,
@@ -255,6 +260,7 @@ impl KeeperConfig {
             deploy_cache_root: None,
             growlight: cfg.growlight.into(),
             growlightd_socket: None,
+            growlight_runtime_dir: None,
             enable_growlight_supervision: false,
             agents_device: None,
             scaffold_on_unlock: false,
@@ -289,6 +295,12 @@ impl KeeperConfig {
     /// (tests; production resolves the default).
     pub fn with_growlightd_socket(mut self, path: impl AsRef<Path>) -> Self {
         self.growlightd_socket = Some(path.as_ref().to_path_buf());
+        self
+    }
+
+    /// Point the semi roll path at a specific growlight runtime dir (tests).
+    pub fn with_growlight_runtime_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.growlight_runtime_dir = Some(dir.as_ref().to_path_buf());
         self
     }
 

@@ -1179,18 +1179,24 @@ enum MemberRoute {
 /// identity comes from `caller` — the startup-read `SOFTFIG_MEMBER` — and
 /// never from the arguments: the typed args refuse any extra key, so a model
 /// cannot name a member. Pure (no socket), so it's unit-testable.
+///
+/// Report 203: a semi loop (`semi_loop`, no member) forwards the four roll
+/// verbs with no member on the envelope; keeperd checks the request's loop
+/// stamp against the loop's baton and serves them itself. A sub-milestone
+/// stays fleet-only.
 fn route_member_verb(
     caller: &MemberIdentity,
+    semi_loop: Option<&str>,
     name: &str,
     args: Value,
 ) -> Result<Option<MemberRoute>> {
     fn wrap<A: serde::de::DeserializeOwned + Serialize>(
-        member: &str,
+        member: Option<&str>,
         args: Value,
     ) -> Result<Value> {
         let args: A = serde_json::from_value(args)?;
         Ok(serde_json::to_value(MemberCall {
-            member: Some(member.to_string()),
+            member: member.map(str::to_string),
             args,
         })?)
     }
@@ -1200,13 +1206,16 @@ fn route_member_verb(
     else {
         return Ok(None);
     };
-    let Some(member) = caller.member() else {
+    let member = caller.member();
+    let semi_roll =
+        member.is_none() && semi_loop.is_some() && op_name != op::GROWLIGHT_ADD_SUB_MILESTONE;
+    if member.is_none() && !semi_roll {
         return Ok(Some(MemberRoute::Refused(MemberVerbReply::refused(
             op_name,
             RefusalCode::NotAMember,
             NOT_A_MEMBER_MESSAGE,
         ))));
-    };
+    }
     let envelope = match op_name {
         op::GROWLIGHT_ADD_FOLLOW_UP_SESSION => wrap::<AddFollowUpSessionArgs>(member, args)?,
         op::GROWLIGHT_COMPLETE_SLICE => wrap::<CompleteSliceArgs>(member, args)?,
@@ -1779,7 +1788,12 @@ fn call_tool(caller: &MemberIdentity, agent: bool, params: &Value) -> Result<Val
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing tool name"))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let (op_name, ipc_args) = match route_member_verb(caller, name, args.clone())? {
+    let (op_name, ipc_args) = match route_member_verb(
+        caller,
+        SEMI_LOOP.get().and_then(Option::as_deref),
+        name,
+        args.clone(),
+    )? {
         Some(MemberRoute::Refused(reply)) => {
             return Ok(json!({
                 "content": [{ "type": "text", "text": summarize_member_verb(&serde_json::to_value(reply)?) }],
@@ -1936,6 +1950,7 @@ mod tests {
         let caller = MemberIdentity::Member("oc".into());
         let route = route_member_verb(
             &caller,
+            None,
             "growlight_block",
             json!({ "kind": "stuck", "reason": "r", "baton": "b" }),
         )
@@ -1952,6 +1967,7 @@ mod tests {
         }
         let forged = route_member_verb(
             &caller,
+            None,
             "growlight_complete_slice",
             json!({ "summary": "s", "baton": "b", "member": "someone-else" }),
         );
@@ -1961,10 +1977,40 @@ mod tests {
         );
         // Not a member verb: no route, the garden verbs' dispatch handles it.
         assert!(
-            route_member_verb(&caller, "log_decision", json!({}))
+            route_member_verb(&caller, None, "log_decision", json!({}))
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Report 203: a semi loop (no member) forwards the four roll verbs with no
+    /// member on the envelope, for keeperd to check against the loop's baton.
+    /// A sub-milestone stays fleet-only, and with no loop either, every member
+    /// verb is still `not_a_member` before any socket.
+    #[test]
+    fn a_semi_loop_forwards_the_roll_verbs_without_a_member() {
+        const LOOP: &str = "semi-0f8e2c4a-1b2c-4d3e-8f9a-0123456789ab";
+        let human = MemberIdentity::NotAMember;
+        let args = json!({ "summary": "s", "baton": "b" });
+        match route_member_verb(&human, Some(LOOP), "growlight_complete_slice", args.clone()) {
+            Ok(Some(MemberRoute::Forward(op_name, envelope))) => {
+                assert_eq!(op_name, op::GROWLIGHT_COMPLETE_SLICE);
+                assert_eq!(envelope, json!({ "args": args }));
+            }
+            other => panic!("expected a forward, got {other:?}"),
+        }
+        let sub = json!({ "slug": "x", "title": "t", "mission": "m", "finish": "f", "baton": "b" });
+        for (semi, verb, a) in [
+            (Some(LOOP), "growlight_add_sub_milestone", sub),
+            (None, "growlight_complete_slice", args),
+        ] {
+            match route_member_verb(&human, semi, verb, a) {
+                Ok(Some(MemberRoute::Refused(r))) => {
+                    assert_eq!(r.code, Some(RefusalCode::NotAMember), "{verb}");
+                }
+                other => panic!("{verb}: expected not_a_member, got {other:?}"),
+            }
+        }
     }
 
     /// §6.7's reach over the six §6.8 human verbs: a member may add found work

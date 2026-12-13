@@ -1296,11 +1296,17 @@ pub enum RefusalCode {
     TaskHasNoSlices,
     OpenItems,
     FieldNotAllowed,
+    /// A semi loop's roll verb whose stamp names no open loop (report 203):
+    /// closed, never minted, or a baton naming another loop.
+    NotASemiLoop,
+    /// A semi loop's handed-on baton names an item another open loop claims
+    /// (report 203, ruling 6).
+    EntryClaimedBySemi,
 }
 
 impl RefusalCode {
     /// Every code, in §6.3's listing order.
-    pub const ALL: [RefusalCode; 12] = [
+    pub const ALL: [RefusalCode; 14] = [
         RefusalCode::UnknownReason,
         RefusalCode::NotAMember,
         RefusalCode::NotYourSession,
@@ -1313,6 +1319,8 @@ impl RefusalCode {
         RefusalCode::TaskHasNoSlices,
         RefusalCode::OpenItems,
         RefusalCode::FieldNotAllowed,
+        RefusalCode::NotASemiLoop,
+        RefusalCode::EntryClaimedBySemi,
     ];
 
     /// The wire name (`cap_reached`, …).
@@ -1330,6 +1338,8 @@ impl RefusalCode {
             RefusalCode::TaskHasNoSlices => "task_has_no_slices",
             RefusalCode::OpenItems => "open_items",
             RefusalCode::FieldNotAllowed => "field_not_allowed",
+            RefusalCode::NotASemiLoop => "not_a_semi_loop",
+            RefusalCode::EntryClaimedBySemi => "entry_claimed_by_semi",
         }
     }
 }

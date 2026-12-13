@@ -32,6 +32,7 @@ mod queue;
 mod queue_verbs;
 mod queues;
 pub(crate) mod reports;
+mod semi_roll;
 mod set_resources;
 mod v2;
 
@@ -47,6 +48,7 @@ pub use queue_verbs::{
     queue_v2_enqueue_restack, slice_insert, slice_update,
 };
 pub use reports::{file_report, list_reports, update_report};
+pub use semi_roll::{is_semi_roll_verb, semi_roll};
 pub use set_resources::growlight_set_resources;
 /// The unlocked Disk-mode test daemon, for the action tests outside this
 /// module (the worktree's §6.7 guard).

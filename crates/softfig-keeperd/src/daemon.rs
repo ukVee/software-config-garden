@@ -259,6 +259,18 @@ impl Daemon {
         self.inner.lock().unwrap().state
     }
 
+    /// The growlight runtime dir the semi loops live under (report 203): the
+    /// config override, else `$XDG_CONFIG_HOME/softfig/growlight`.
+    pub fn growlight_runtime_dir(&self) -> Option<PathBuf> {
+        self.inner
+            .lock()
+            .unwrap()
+            .config
+            .growlight_runtime_dir
+            .clone()
+            .or_else(softfig_ipc::semi_loop::default_runtime_dir)
+    }
+
     /// growlightd's socket path for the keeperd→growlightd lease hop (spec §4c):
     /// the configured override, else the default
     /// [`softfig_ipc::growlightd_runtime_socket_path`], which refuses rather

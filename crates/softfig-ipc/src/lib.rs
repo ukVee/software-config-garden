@@ -44,6 +44,7 @@ pub mod member;
 pub mod model_choice;
 pub mod opencode;
 pub mod queue_v2;
+pub mod semi_loop;
 pub mod slot_name;
 pub mod testing;
 pub mod tz;
