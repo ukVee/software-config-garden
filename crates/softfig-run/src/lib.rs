@@ -10,6 +10,7 @@
 //! run/attach/cancel), which therefore lives in the caller's process, never in
 //! the daemon's IPC loop.
 
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -863,12 +864,35 @@ fn load_runner_cache(socket: &Path) -> Result<(RunnerCache, PathBuf)> {
 /// typed runner failure) that must still reach the user, so a save error is a
 /// stderr warning rather than a replacement for it — but never silent.
 fn save_runner_cache(cache: &RunnerCache, path: &Path) {
-    if let Err(e) = cache.save(path) {
+    if let Err(e) = merge_and_save(cache, path) {
         eprintln!(
             "softfig: warning: could not save the runner certificate cache {}: {e}",
             path.display()
         );
     }
+}
+
+/// The write half of the sidecar's read-modify-write. A run holds its loaded
+/// cache across the whole job, so another run may have saved in between: under
+/// an exclusive lock on `runners.lock`, fold the current file into `cache` and
+/// write the result.
+fn merge_and_save(cache: &RunnerCache, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    // SAFETY: flock on a descriptor `lock` owns; closing it releases the lock.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let mut merged = cache.clone();
+    merged.merge_saved(RunnerCache::load(path)?);
+    merged.save(path)?;
+    Ok(())
 }
 
 /// A random 128-bit job id (spec §6 step 1), from `/dev/urandom`.
@@ -1045,13 +1069,57 @@ mod resolve_tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "this is [not valid toml");
     }
 
+    /// D15: a run that loaded before another run learned a revocation must not
+    /// write the file back without it.
+    #[test]
+    fn a_later_save_keeps_a_revocation_another_run_learned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = runner_cache_path(dir.path());
+        let mut stale = RunnerCache::default();
+
+        let mut other = RunnerCache::default();
+        other.revoke(&"ab".repeat(16));
+        save_runner_cache(&other, &path);
+
+        stale.set_endpoint("fingerprint", RUNNER_ENDPOINT);
+        save_runner_cache(&stale, &path);
+
+        let saved = RunnerCache::load(&path).unwrap();
+        assert!(saved.is_serial_revoked(&[0xab; 16]));
+        assert_eq!(saved.endpoint("fingerprint"), Some(RUNNER_ENDPOINT));
+    }
+
+    /// D15: concurrent saves are serialised, so none of them is lost between
+    /// another's read and write.
+    #[test]
+    fn concurrent_saves_lose_no_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = runner_cache_path(dir.path());
+        std::thread::scope(|scope| {
+            for t in 0..8u8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for i in 0..16u8 {
+                        let mut cache = RunnerCache::default();
+                        let mut serial = [0u8; 16];
+                        (serial[0], serial[1]) = (t, i);
+                        cache.revoke(&hex::encode(serial));
+                        save_runner_cache(&cache, path);
+                    }
+                });
+            }
+        });
+        let saved = RunnerCache::load(&path).unwrap();
+        assert_eq!(saved.revoked_serial_bytes().len(), 8 * 16);
+    }
+
     #[test]
     fn a_failed_save_is_reported_not_swallowed() {
         // The sidecar's parent is a regular file, so `create_dir_all` fails.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(".softfig"), b"in the way").unwrap();
         let path = runner_cache_path(dir.path());
-        assert!(RunnerCache::default().save(&path).is_err());
+        assert!(merge_and_save(&RunnerCache::default(), &path).is_err());
         // `save_runner_cache` must not panic on that error (it warns on stderr).
         save_runner_cache(&RunnerCache::default(), &path);
     }

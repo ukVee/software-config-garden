@@ -3893,6 +3893,7 @@ dependencies = [
  "base64",
  "blake3",
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "softfig-ipc",

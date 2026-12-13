@@ -15,7 +15,7 @@
 //! domain-separated, length-prefixed bytes re-derived from the fields, never a
 //! re-serialization (same discipline as `turn` / `ceremony` / `offer`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -477,6 +477,13 @@ pub struct RunnerCache {
     /// peer's keeperd sync endpoint in the ring — the two differ.
     #[serde(default)]
     endpoints: BTreeMap<String, String>,
+    /// The `runners` keys [`put`](Self::put) wrote since the load, and the
+    /// `endpoints` keys set since then: what [`merge_saved`](Self::merge_saved)
+    /// keeps over the file.
+    #[serde(skip)]
+    put_runners: BTreeSet<String>,
+    #[serde(skip)]
+    put_endpoints: BTreeSet<String>,
 }
 
 impl RunnerCache {
@@ -510,6 +517,7 @@ impl RunnerCache {
 
     /// Store (or refresh) a verified certificate for `device_id` (hex).
     pub fn put(&mut self, device_id: &str, cached: CachedRunner) {
+        self.put_runners.insert(device_id.to_string());
         self.runners.insert(device_id.to_string(), cached);
     }
 
@@ -520,7 +528,30 @@ impl RunnerCache {
 
     /// Remember the runner endpoint a browse just resolved for `device_id` (hex).
     pub fn set_endpoint(&mut self, device_id: &str, endpoint: &str) {
+        self.put_endpoints.insert(device_id.to_string());
         self.endpoints.insert(device_id.to_string(), endpoint.to_string());
+    }
+
+    /// Fold in `saved`, the sidecar as it is now, which another run may have
+    /// written since this cache was loaded. Revocations are the union, so
+    /// neither run can forget one, and a revoked pin is dropped whichever side
+    /// held it. For pins and endpoints, what this cache wrote itself wins and
+    /// everything else is taken from `saved`.
+    pub fn merge_saved(&mut self, saved: RunnerCache) {
+        for serial in &saved.revoked_serials {
+            self.revoke(serial);
+        }
+        for (id, theirs) in saved.runners {
+            let keep_ours = self.put_runners.contains(&id) && self.runners.contains_key(&id);
+            if !keep_ours && !self.is_serial_revoked(&theirs.cert.serial) {
+                self.runners.insert(id, theirs);
+            }
+        }
+        for (id, endpoint) in saved.endpoints {
+            if !self.put_endpoints.contains(&id) {
+                self.endpoints.insert(id, endpoint);
+            }
+        }
     }
 
     /// Record a revoked serial (deduplicated). Returns `true` if it was new.
