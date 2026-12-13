@@ -151,6 +151,16 @@ and `✕`, a sideways slide or `x` drops it; `Tab` moves the keys between the
 stage and the list. Pins and the list are not saved yet. Quit with `q` or the
 dock's quit button.
 
+The stage's bottom row is a dock of the acts for what is selected: `a` arm,
+`z` pause/resume, `e` stop after the slice, `d` disarm, `c` cycle the daemon,
+`u` lock/unlock, `g` run the gate, `r` refresh. Refresh asks keeperd for its
+state again. Every other act opens a confirm sheet, and confirming it **sends
+nothing yet**: the grants it needs do not exist. The stage has no unlock form,
+so unlock from `--front classic`. `☰ more` or `:` opens a palette of every act
+and view (type to filter), and `?` (or the palette's help row) lists each
+gesture and key. `Esc` closes a sheet, the palette or help first, then goes
+back.
+
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·
 scroll the preview (right pane) vim-style: `^e`/`^y` line, `^d`/`^u`

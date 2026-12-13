@@ -213,6 +213,7 @@ impl EventLoop {
             }
         }
 
+        stage.send_requests(ipc);
         Ok(!stage.should_quit)
     }
 

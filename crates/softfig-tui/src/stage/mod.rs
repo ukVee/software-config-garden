@@ -10,10 +10,14 @@
 //! - [`rail`]: the source pills and the notification bell.
 //! - [`overview`]: the stage column's body: NEEDS YOU, the cards, drilled views.
 //! - [`watch`]: the watch list's live tiles, beside the stage or under it.
+//! - [`dock`]: the acts of what is in focus, then the palette and quit.
+//! - [`overlay`]: the confirm sheet, the help table and the `:` palette.
 
+pub mod dock;
 pub mod front;
 pub mod kit;
 pub mod model;
+pub mod overlay;
 pub mod overview;
 pub mod rail;
 pub mod registry;

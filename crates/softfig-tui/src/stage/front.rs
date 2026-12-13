@@ -7,18 +7,20 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::json;
 use softfig_client::usage::UsageSnapshot;
 use softfig_growlightd_client::ClientEvent;
 
+use super::dock;
 use super::kit::{
     Hit, Hits, Pane, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put,
     shorten, vrule,
 };
-use super::model::{Model, Subject};
+use super::model::{Act, Model, Subject};
+use super::overlay::{Command, Out, Overlay, Palette};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
@@ -81,6 +83,10 @@ pub struct StageFront {
     tapped: Option<((u16, u16), Subject)>,
     drag: Option<Drag>,
     pub watch: WatchList,
+    /// What lies over everything and takes all input.
+    overlay: Option<Overlay>,
+    /// Refresh was asked for; [`Self::send_requests`] sends it.
+    refresh: bool,
     pub should_quit: bool,
 }
 
@@ -107,6 +113,8 @@ impl StageFront {
             tapped: None,
             drag: None,
             watch: WatchList::default(),
+            overlay: None,
+            refresh: false,
             should_quit: false,
         }
     }
@@ -125,6 +133,13 @@ impl StageFront {
     /// First contact: ask keeperd for its state.
     pub fn bootstrap(&mut self, ipc: &mut IpcClient) {
         ipc.send("status", json!({}), Tag::Status);
+    }
+
+    /// Send what the input since the last call asked keeperd for.
+    pub fn send_requests(&mut self, ipc: &mut IpcClient) {
+        if std::mem::take(&mut self.refresh) {
+            ipc.send("status", json!({}), Tag::Status);
+        }
     }
 
     /// Whether the event loop should hold the growlightd subscription: keeperd
@@ -183,8 +198,28 @@ impl StageFront {
         self.drag = None;
         self.tapped = None;
         self.spent = None;
+        // No chords: one must not pass for its letter.
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return;
+        }
+        if let Some(overlay) = &mut self.overlay {
+            let out = overlay.key(key.code, &self.model);
+            self.overlay_did(out);
+            return;
+        }
+        if let KeyCode::Char(c) = key.code
+            && let Some(a) = Act::all(&self.model).into_iter().find(|a| a.key() == c)
+        {
+            self.act(a);
+            return;
+        }
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char(':') => self.open_palette(),
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Tab | KeyCode::BackTab => {
                 if self.watch.active {
                     self.watch.active = false;
@@ -252,6 +287,123 @@ impl StageFront {
             }
             _ => {}
         }
+    }
+
+    // ─── acts and overlays ──────────────────────────────────────────
+
+    /// What the dock acts on: the tile or row that has the selection, else the
+    /// view itself. Touch selects only what was tapped.
+    fn focused(&self) -> Subject {
+        if self.watch.active
+            && let Some(s) = self.watch.cursor()
+        {
+            return s;
+        }
+        let selected = if self.rec.modality == Modality::Touch {
+            self.picked
+        } else {
+            self.pane.current()
+        };
+        selected.unwrap_or(self.pane.subject)
+    }
+
+    /// Ask for `a`: one that changes something is confirmed first.
+    fn act(&mut self, a: Act) {
+        if a.mutating() {
+            self.drag = None;
+            self.overlay = Some(Overlay::Confirm(a));
+        } else {
+            self.refresh = true;
+            self.toast.show("refreshing keeperd status");
+        }
+    }
+
+    /// The only way a confirmed act leaves the front. It sends nothing until
+    /// directord's grant model exists.
+    fn dispatch_act(&mut self, a: Act) {
+        let why = if a == Act::Unlock {
+            "no unlock form here yet, use --front classic"
+        } else {
+            "needs directord grants (stubbed)"
+        };
+        self.toast.show(format!("{} · {why}", a.label()));
+    }
+
+    fn open_palette(&mut self) {
+        self.drag = None;
+        let ctx = self.focused();
+        self.overlay = Some(Overlay::Palette(Palette::new(ctx)));
+    }
+
+    fn overlay_did(&mut self, out: Out) {
+        if out == Out::Stay {
+            return;
+        }
+        self.overlay = None;
+        match out {
+            Out::Stay | Out::Close => {}
+            Out::Confirm(a) => self.dispatch_act(a),
+            Out::Run(Command::Act(a)) => self.act(a),
+            Out::Run(Command::Open(s)) => self.drill(s),
+            Out::Run(Command::Theme) => {
+                self.th = self.th.next();
+                self.toast.show(format!("theme · {}", self.th.name));
+            }
+            Out::Run(Command::Help) => self.overlay = Some(Overlay::Help),
+            Out::Run(Command::Quit) => self.should_quit = true,
+        }
+    }
+
+    /// A gesture while an overlay is up: nothing under it hears it.
+    fn overlay_gesture(&mut self, g: Gesture) -> bool {
+        match g {
+            Gesture::Tap { x, y } | Gesture::DoubleTap { x, y } => {
+                let double = matches!(g, Gesture::DoubleTap { .. });
+                if self.take_spent(x, y, double) {
+                    return false;
+                }
+                let t = self.hits.at(x, y).map(|h| h.t);
+                let Some(overlay) = &mut self.overlay else {
+                    return false;
+                };
+                let out = overlay.tap(t, &self.model);
+                if out != Out::Stay {
+                    self.spent = (!double).then_some((x, y));
+                }
+                self.overlay_did(out);
+                out != Out::Stay
+            }
+            Gesture::Scroll { dx, dy, .. } => {
+                let d = if dx != 0 { dx } else { dy };
+                self.overlay.as_mut().is_some_and(|o| o.scroll(d))
+            }
+            Gesture::Pan { y0, dy, .. } => {
+                self.spent = None;
+                self.overlay.as_mut().is_some_and(|o| o.pan(y0, dy))
+            }
+            Gesture::PanEnd { x0, y0, swipe, .. } => {
+                let on_handle = self
+                    .hits
+                    .all_at(x0, y0)
+                    .iter()
+                    .any(|h| h.t == Target::Handle);
+                let Some(overlay) = &mut self.overlay else {
+                    return false;
+                };
+                let out = overlay.pan_end(on_handle, swipe);
+                self.overlay_did(out);
+                out != Out::Stay
+            }
+            Gesture::Hold { .. } | Gesture::Hover { .. } => false,
+        }
+    }
+
+    /// Whether this is the second tap of a double tap whose first already
+    /// acted here.
+    fn take_spent(&mut self, x: u16, y: u16, double: bool) -> bool {
+        self.spent
+            .take()
+            .is_some_and(|at| double && same_spot(at, (x, y)))
     }
 
     // ─── the watch list ─────────────────────────────────────────────
@@ -377,6 +529,9 @@ impl StageFront {
     }
 
     fn gesture(&mut self, g: Gesture) -> bool {
+        if self.overlay.is_some() {
+            return self.overlay_gesture(g);
+        }
         match g {
             Gesture::Tap { x, y } => self.press(x, y, false),
             Gesture::DoubleTap { x, y } => self.press(x, y, true),
@@ -513,13 +668,11 @@ impl StageFront {
     /// ★ and ✕ act at once.
     fn press(&mut self, x: u16, y: u16, double: bool) -> bool {
         self.drag = None;
-        let spent = self
-            .spent
-            .take()
-            .is_some_and(|at| double && same_spot(at, (x, y)));
         let tapped = self.tapped.take();
+        if self.take_spent(x, y, double) {
+            return false;
+        }
         if double
-            && !spent
             && let Some((at, s)) = tapped
             && same_spot(at, (x, y))
         {
@@ -536,14 +689,14 @@ impl StageFront {
                 self.watch.active = false;
                 self.pane.cursor = idx;
                 self.picked = Some(s);
-                if (double && !spent) || (!double && again) {
+                if double || again {
                     self.drill(s);
                     self.spent = (!double).then_some((x, y));
                 }
                 true
             }
             Target::Slot => {
-                let Some(s) = self.watch.subject(hit.slot).filter(|_| !spent) else {
+                let Some(s) = self.watch.subject(hit.slot) else {
                     return false;
                 };
                 let again = self.watch.active && self.watch.cursor() == Some(s);
@@ -577,6 +730,16 @@ impl StageFront {
                 true
             }
             Target::Back => self.pop(),
+            Target::Act(a) => {
+                self.spent = (!double).then_some((x, y));
+                self.act(a);
+                true
+            }
+            Target::Menu => {
+                self.spent = (!double).then_some((x, y));
+                self.open_palette();
+                true
+            }
             Target::Ui(UiCmd::Quit) => {
                 self.should_quit = true;
                 true
@@ -597,6 +760,8 @@ impl StageFront {
         let th = self.th;
         clear(buf, area, th.bg);
         if area.width < 20 || area.height < 6 {
+            // Nothing can be confirmed that cannot be seen.
+            self.overlay = None;
             return;
         }
         let m = self.rec.modality;
@@ -659,12 +824,24 @@ impl StageFront {
         self.draw_dock(buf, dock_r);
         self.draw_hints(buf, hint_r);
         self.draw_toss(buf, area);
+        if let Some(overlay) = &mut self.overlay {
+            let over = Rect {
+                height: hint_r.y - area.y,
+                ..area
+            };
+            overlay.draw(buf, over, &self.model, &th, m, &mut self.hits);
+        }
         self.toast.draw(buf, area, &th);
     }
 
     /// Only what works from where the keys are.
     fn draw_hints(&self, buf: &mut Buffer, r: Rect) {
         let th = self.th;
+        if let Some(overlay) = &self.overlay {
+            let items = overlay.hints();
+            hints(buf, r, &th, self.rec.modality, &items, th.name);
+            return;
+        }
         let mut items = if self.watch.active {
             vec![
                 hint("hjkl", "tap", "click", "select"),
@@ -687,6 +864,8 @@ impl StageFront {
             }
             items
         };
+        items.push(hint(":", "☰", "click ☰", "more"));
+        items.push(hint("?", "", "", "help"));
         items.push(hint("q", "tap ✕", "click ✕", "quit"));
         hints(buf, r, &th, self.rec.modality, &items, th.name);
     }
@@ -817,32 +996,9 @@ impl StageFront {
     }
 
     fn draw_dock(&mut self, buf: &mut Buffer, r: Rect) {
-        let th = self.th;
-        clear(buf, r, th.bg);
-        let w = 10.min(r.width);
-        let quit = Rect {
-            x: r.x + r.width - w,
-            width: w,
-            ..r
-        };
-        button(
-            buf,
-            quit,
-            "✕",
-            "quit",
-            Some("q"),
-            th.body,
-            th.raised,
-            self.rec.modality,
-            &th,
-        );
-        self.hits.push(
-            quit,
-            Hit {
-                slot: 0,
-                t: Target::Ui(UiCmd::Quit),
-            },
-        );
+        let acts = Act::for_subject(&self.model, self.focused());
+        let m = self.rec.modality;
+        dock::draw(buf, r, &acts, &self.th, m, &mut self.hits);
     }
 }
 
@@ -1655,5 +1811,377 @@ mod tests {
         }
         let rows = settle(&mut front, W, 20);
         in_list(&rows, "usage");
+    }
+
+    // ─── dock and overlays ──────────────────────────────────────────
+
+    /// One way to leave a confirm sheet.
+    type Way = &'static dyn Fn(&mut StageFront, Instant);
+
+    /// A front over a garden that is `state`, with a fleet armed and paused as
+    /// asked.
+    fn with_fleet(state: &str, enabled: bool, paused: bool) -> StageFront {
+        let mut front = StageFront::new();
+        front.apply_reply(100, status(state));
+        let mut ev = fleet("running", &[]);
+        if let ClientEvent::Event(softfig_protocol_growlightd::Event::FleetStatus { status }) =
+            &mut ev
+        {
+            status.fleet_enabled = enabled;
+            status.paused = paused;
+        }
+        front.apply_fleet(100, &ev);
+        front.expire(100);
+        front
+    }
+
+    /// States that between them offer every act.
+    fn every_state() -> [StageFront; 4] {
+        [
+            with_fleet("unlocked", false, false),
+            with_fleet("unlocked", true, false),
+            with_fleet("unlocked", true, true),
+            with_fleet("locked", true, false),
+        ]
+    }
+
+    const MUTATING: usize = 9;
+
+    fn confirming(front: &StageFront) -> Option<Act> {
+        match front.overlay {
+            Some(Overlay::Confirm(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The dock button of `a` in a wide frame.
+    fn dock_button(front: &mut StageFront, a: Act) -> (usize, usize) {
+        let rows = render(front, 200, 62);
+        let top = rows.len() - 4;
+        let (y, x) = find(&rows[top..], &format!("{} {}", a.glyph(), a.label()));
+        (top + y, x)
+    }
+
+    fn hover(front: &mut StageFront, now: Instant) {
+        for x in 1..=3 {
+            front.mouse(mouse(MouseEventKind::Moved, x, 1), now);
+        }
+    }
+
+    #[test]
+    fn every_mutating_act_reaches_its_confirm_sheet_by_tap_click_and_key() {
+        let mut seen = std::collections::HashSet::new();
+        for mut front in every_state() {
+            // The Usage view has no acts of its own, so its dock offers all.
+            front.drill(Subject::Source(Source::Usage));
+            let now = Instant::now();
+            for (k, a) in Act::all(&front.model).into_iter().enumerate() {
+                if !a.mutating() {
+                    continue;
+                }
+                seen.insert(a);
+                // Far enough apart that no two taps are one double tap.
+                let at = now + Duration::from_secs(k as u64 * 3);
+                for way in ["tap", "click", "key"] {
+                    match way {
+                        "key" => press(&mut front, KeyCode::Char(a.key())),
+                        _ => {
+                            let target = dock_button(&mut front, a);
+                            let at = if way == "tap" {
+                                at
+                            } else {
+                                hover(&mut front, at + Duration::from_secs(1));
+                                at + Duration::from_secs(1)
+                            };
+                            click(&mut front, target, at);
+                        }
+                    }
+                    assert_eq!(confirming(&front), Some(a), "{} by {way}", a.label());
+                    let rows = render(&mut front, 200, 62);
+                    find(&rows, &format!("{} {}?", a.glyph(), a.label()));
+                    find(&rows, &format!("goes to {}", a.daemon()));
+                    press(&mut front, KeyCode::Esc);
+                    assert!(front.overlay.is_none());
+                }
+            }
+        }
+        assert_eq!(seen.len(), MUTATING, "{seen:?}");
+    }
+
+    #[test]
+    fn the_keys_of_the_acts_offered_together_are_distinct() {
+        let taken = ['q', 's', 'x', 'p', 'h', 'j', 'k', 'l', 'n', ':', '?'];
+        for front in every_state() {
+            let keys: Vec<char> = Act::all(&front.model).iter().map(|a| a.key()).collect();
+            let distinct: std::collections::HashSet<_> = keys.iter().collect();
+            assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+            assert!(keys.iter().all(|k| !taken.contains(k)), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn a_chord_is_not_its_letter() {
+        let mut front = with_fleet("unlocked", true, false);
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            front.key(KeyEvent::new(KeyCode::Char('c'), m));
+            front.key(KeyEvent::new(KeyCode::Char('q'), m));
+        }
+        assert!(front.overlay.is_none());
+        assert!(!front.should_quit);
+    }
+
+    #[test]
+    fn esc_the_scrim_and_cancel_close_without_dispatch_or_popping() {
+        let mut front = with_fleet("unlocked", true, false);
+        front.drill(Subject::Source(Source::Keeperd));
+        let now = Instant::now();
+        let ways: [Way; 4] = [
+            &|f, _| press(f, KeyCode::Esc),
+            &|f, _| press(f, KeyCode::Char('n')),
+            // Above the sheet is the scrim.
+            &|f, at| click(f, (5, 40), at),
+            &|f, at| {
+                let rows = render(f, 200, 62);
+                click(f, find(&rows, "cancel"), at);
+            },
+        ];
+        for (k, way) in ways.into_iter().enumerate() {
+            press(&mut front, KeyCode::Char('c'));
+            render(&mut front, 200, 62);
+            way(&mut front, now + Duration::from_secs(k as u64));
+            assert!(front.overlay.is_none(), "way {k}");
+            assert_eq!(front.back.len(), 1, "way {k} popped the stage");
+            assert!(!front.toast.msg.contains("stubbed"), "way {k} dispatched");
+        }
+    }
+
+    #[test]
+    fn a_confirmed_act_sends_nothing() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let mut seen = std::collections::HashSet::new();
+        for mut front in every_state() {
+            for a in Act::all(&front.model) {
+                if !a.mutating() {
+                    continue;
+                }
+                seen.insert(a);
+                press(&mut front, KeyCode::Char(a.key()));
+                press(&mut front, KeyCode::Enter);
+                assert!(front.overlay.is_none());
+                assert!(
+                    front.toast.msg.starts_with(a.label()),
+                    "{}",
+                    front.toast.msg
+                );
+                front.toast.msg.clear();
+
+                press(&mut front, KeyCode::Char(a.key()));
+                let rows = render(&mut front, 200, 62);
+                let button = format!("{} {}", a.glyph(), a.label());
+                let lower = rows.len() - 7;
+                let (y, x) = find(&rows[lower..], &button);
+                click(&mut front, (lower + y, x), Instant::now());
+                assert!(front.overlay.is_none(), "{button} confirms");
+                assert!(
+                    front.toast.msg.starts_with(a.label()),
+                    "{}",
+                    front.toast.msg
+                );
+                front.send_requests(&mut ipc);
+                assert_eq!(sent.take(), Vec::<String>::new(), "{}", a.label());
+            }
+        }
+        assert_eq!(seen.len(), MUTATING);
+    }
+
+    #[test]
+    fn refresh_sends_exactly_one_status() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let mut front = with_fleet("unlocked", true, false);
+        let now = Instant::now();
+
+        // A double tap is one request.
+        let at = dock_button(&mut front, Act::Refresh);
+        click(&mut front, at, now);
+        click(&mut front, at, now + Duration::from_millis(100));
+        front.send_requests(&mut ipc);
+        front.send_requests(&mut ipc);
+        assert_eq!(sent.take(), ["status"]);
+
+        press(&mut front, KeyCode::Char('r'));
+        front.send_requests(&mut ipc);
+        assert_eq!(sent.take(), ["status"]);
+        assert!(front.overlay.is_none(), "refresh asks no confirmation");
+    }
+
+    #[test]
+    fn a_second_tap_on_the_dock_neither_confirms_nor_cancels_the_wrong_thing() {
+        let mut front = with_fleet("unlocked", true, false);
+        let now = Instant::now();
+        let at = dock_button(&mut front, Act::Disarm);
+        click(&mut front, at, now);
+        render(&mut front, 200, 62);
+        click(&mut front, at, now + Duration::from_millis(100));
+        assert_eq!(confirming(&front), Some(Act::Disarm), "a double tap");
+        // Later, the sheet's margin covers the button that raised it.
+        click(&mut front, at, now + Duration::from_secs(2));
+        assert_eq!(confirming(&front), Some(Act::Disarm), "a slow second tap");
+        assert!(!front.toast.msg.contains("stubbed"));
+
+        // The tap that closes a sheet is spent too: nothing under it acts.
+        let rows = render(&mut front, 200, 62);
+        let quit_side = (5, find(&rows, "cancel").1);
+        click(&mut front, quit_side, now + Duration::from_secs(4));
+        assert!(front.overlay.is_none());
+        render(&mut front, 200, 62);
+        click(&mut front, quit_side, now + Duration::from_millis(4100));
+        assert!(front.back.is_empty() && front.picked.is_none());
+    }
+
+    #[test]
+    fn the_dock_acts_on_what_is_in_focus() {
+        let mut front = with_fleet("unlocked", true, false);
+        let dock = |f: &mut StageFront| render(f, 200, 62)[58..61].join("\n");
+        assert!(dock(&mut front).contains("pause fleet"));
+
+        select_card(&mut front, Source::Keeperd);
+        let text = dock(&mut front);
+        assert!(
+            text.contains("cycle daemon") && text.contains("lock garden"),
+            "{text}"
+        );
+        assert!(!text.contains("pause fleet"), "{text}");
+    }
+
+    #[test]
+    fn the_palette_opens_by_tap_click_and_key_and_runs_what_is_typed_or_tapped() {
+        let mut front = with_fleet("unlocked", true, false);
+        let now = Instant::now();
+        let rows = render(&mut front, 200, 62);
+        let more = find(&rows, "☰ more");
+        click(&mut front, more, now);
+        assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
+        // A row.
+        let rows = render(&mut front, 200, 62);
+        click(
+            &mut front,
+            find(&rows, "disarm fleet"),
+            now + Duration::from_secs(1),
+        );
+        assert_eq!(confirming(&front), Some(Act::Disarm));
+        press(&mut front, KeyCode::Esc);
+
+        hover(&mut front, now + Duration::from_secs(2));
+        let rows = render(&mut front, 200, 62);
+        click(
+            &mut front,
+            find(&rows, "☰ more"),
+            now + Duration::from_secs(2),
+        );
+        assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
+        press(&mut front, KeyCode::Esc);
+        assert!(front.overlay.is_none());
+
+        // Typed: `q` and `j` are letters here, not commands.
+        press(&mut front, KeyCode::Char(':'));
+        for c in "qj".chars() {
+            press(&mut front, KeyCode::Char(c));
+        }
+        find(&render(&mut front, 200, 62), "nothing matches");
+        assert!(!front.should_quit);
+        press(&mut front, KeyCode::Backspace);
+        press(&mut front, KeyCode::Backspace);
+        for c in "open keeperd".chars() {
+            press(&mut front, KeyCode::Char(c));
+        }
+        press(&mut front, KeyCode::Enter);
+        assert!(front.overlay.is_none());
+        assert_eq!(front.pane.subject, Subject::Source(Source::Keeperd));
+    }
+
+    #[test]
+    fn the_palette_list_scrolls_by_finger_wheel_and_keys() {
+        let mut front = with_fleet("unlocked", true, false);
+        let now = Instant::now();
+        press(&mut front, KeyCode::Char(':'));
+        // Touch rows again after the keys.
+        front.rec.modality = Modality::Touch;
+        let first = |f: &mut StageFront| {
+            f.rec.modality = Modality::Touch;
+            render(f, 100, 40)
+        };
+        let rows = first(&mut front);
+        let pause = find(&rows, "pause fleet");
+        slide(&mut front, (pause.0 + 9, pause.1), (pause.0, pause.1), now);
+        assert!(front.overlay.is_some(), "a slide on the rows scrolls");
+        assert!(!first(&mut front).join("").contains("‖ pause fleet  "));
+
+        let (x, y) = (pause.1 as u16, pause.0 as u16);
+        for _ in 0..3 {
+            front.mouse(mouse(MouseEventKind::ScrollUp, x, y), now);
+        }
+        find(&first(&mut front), "pause fleet");
+
+        for _ in 0..40 {
+            press(&mut front, KeyCode::Down);
+        }
+        find(&render(&mut front, 100, 40), "quit");
+
+        // A swipe down from the handle closes it.
+        first(&mut front);
+        let grab = front.hits.rect_of(|h| h.t == Target::Handle).unwrap();
+        let handle = (usize::from(grab.y) + 1, usize::from(grab.width / 2));
+        slide(&mut front, handle, (handle.0 + 8, handle.1), now);
+        assert!(front.overlay.is_none());
+    }
+
+    #[test]
+    fn help_opens_by_key_and_from_the_palette_and_any_input_closes_it() {
+        let mut front = StageFront::new();
+        press(&mut front, KeyCode::Char('?'));
+        let rows = render(&mut front, 100, 40);
+        find(&rows, "GESTURES + KEYS");
+        find(&rows, "a z e d");
+        press(&mut front, KeyCode::Esc);
+        assert!(front.overlay.is_none());
+
+        let now = Instant::now();
+        let rows = render(&mut front, 100, 40);
+        click(&mut front, find(&rows, "☰ more"), now);
+        press(&mut front, KeyCode::Char('h'));
+        press(&mut front, KeyCode::Char('e'));
+        press(&mut front, KeyCode::Char('l'));
+        press(&mut front, KeyCode::Char('p'));
+        press(&mut front, KeyCode::Enter);
+        assert!(matches!(front.overlay, Some(Overlay::Help)));
+        render(&mut front, 100, 40);
+        click(&mut front, (2, 2), now + Duration::from_secs(1));
+        assert!(front.overlay.is_none());
+    }
+
+    #[test]
+    fn every_overlay_draws_at_any_size() {
+        let states = [
+            Overlay::Help,
+            Overlay::Confirm(Act::Disarm),
+            Overlay::Palette(Palette::new(Subject::Overview)),
+        ];
+        let mut front = alerting();
+        for overlay in states {
+            front.overlay = Some(overlay);
+            for w in [20, 21, 40, 60, 110, 250] {
+                for h in 6..=40 {
+                    for touch in [Modality::Touch, Modality::Keys] {
+                        front.rec.modality = touch;
+                        render(&mut front, w, h);
+                    }
+                }
+            }
+        }
+        render(&mut front, 19, 5);
+        assert!(
+            front.overlay.is_none(),
+            "an unseen sheet cannot be confirmed"
+        );
     }
 }

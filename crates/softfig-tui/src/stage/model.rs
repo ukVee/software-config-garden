@@ -288,6 +288,32 @@ impl Act {
     pub fn destructive(self) -> bool {
         matches!(self, Act::Disarm | Act::Cycle | Act::Lock)
     }
+    /// Whether it changes anything; one that does is confirmed first.
+    pub fn mutating(self) -> bool {
+        self != Act::Refresh
+    }
+    /// The daemon that carries it out.
+    pub fn daemon(self) -> &'static str {
+        match self {
+            Act::Arm | Act::Disarm | Act::Pause | Act::Resume | Act::StopAfter | Act::Gate => {
+                "growlightd"
+            }
+            Act::Cycle | Act::Lock | Act::Unlock | Act::Refresh => "keeperd",
+        }
+    }
+    /// Its letter. Acts that are never offered together share one.
+    pub fn key(self) -> char {
+        match self {
+            Act::Arm => 'a',
+            Act::Disarm => 'd',
+            Act::Pause | Act::Resume => 'z',
+            Act::StopAfter => 'e',
+            Act::Cycle => 'c',
+            Act::Lock | Act::Unlock => 'u',
+            Act::Gate => 'g',
+            Act::Refresh => 'r',
+        }
+    }
 
     /// The fleet acts that make sense right now; none before growlightd has
     /// said what state the fleet is in.
