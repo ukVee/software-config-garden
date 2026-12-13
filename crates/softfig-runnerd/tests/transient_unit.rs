@@ -31,10 +31,9 @@ fn systemd_skip() -> bool {
     false
 }
 
-/// The built `softfig-runnerd` binary, beside this test's target dir.
+/// The built `softfig-runnerd` binary.
 fn runnerd_bin() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join("softfig-runnerd")
+    PathBuf::from(env!("CARGO_BIN_EXE_softfig-runnerd"))
 }
 
 /// Copy the built runnerd binary to a non-`/tmp` location: the unit's
@@ -53,8 +52,7 @@ fn stage_runnerd(dir: &Path) -> PathBuf {
     // The payload resolves its sandbox helpers from beside itself
     // (`SandboxBinaries::next_to_runnerd`), and the skeleton step now runs
     // through them (M1) — stage them next to the copy.
-    let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    let profile_dir = std::path::Path::new(env!("CARGO_BIN_EXE_softfig-runnerd")).parent().unwrap();
     for name in ["softfig-sandbox-init", "softfig-sandbox-forward", "softfig-sandbox-collect"] {
         let helper = profile_dir.join(name);
         if helper.exists() {

@@ -18,8 +18,7 @@ use softfig_sandbox::{profile_ingest, JobContext};
 use softfig_source::{create_bundle, snapshot_repo, SourceId, SubmodulePolicy};
 
 fn sandbox_bins() -> SandboxBinaries {
-    let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    let profile_dir = std::path::Path::new(env!("CARGO_BIN_EXE_softfig-runnerd")).parent().unwrap();
     SandboxBinaries::new(
         profile_dir.join("softfig-sandbox-init"),
         profile_dir.join("softfig-sandbox-forward"),

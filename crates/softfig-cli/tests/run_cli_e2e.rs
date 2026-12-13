@@ -75,11 +75,11 @@ fn rpc(socket: &Path, op: &str, args: serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// The sandbox helper binaries, beside this test's own target dir:
-/// `<target>/<profile>/deps/<test>` → `<target>/<profile>/<name>`.
+/// The sandbox helper binaries, `<target>/<profile>/<name>`, found from the
+/// built binary cargo names (the test executable's own path depends on cargo's
+/// build-dir layout).
 fn sandbox_bins() -> SandboxBinaries {
-    let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    let profile_dir = std::path::Path::new(env!("CARGO_BIN_EXE_softfig")).parent().unwrap();
     SandboxBinaries::new(
         profile_dir.join("softfig-sandbox-init"),
         profile_dir.join("softfig-sandbox-forward"),
@@ -91,8 +91,7 @@ fn sandbox_bins() -> SandboxBinaries {
 /// `true` when the sandbox helper binaries (built under `cargo test
 /// --workspace`, not by a bare `-p softfig-cli`) are absent, after a loud skip.
 fn sandbox_bins_missing() -> bool {
-    let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    let profile_dir = std::path::Path::new(env!("CARGO_BIN_EXE_softfig")).parent().unwrap();
     !profile_dir.join("softfig-sandbox-init").exists()
 }
 

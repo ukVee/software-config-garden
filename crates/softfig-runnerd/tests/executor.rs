@@ -43,10 +43,10 @@ fn skip() -> bool {
 }
 
 /// The sandbox helper binaries live beside this test's own target dir:
-/// `<target>/<profile>/deps/<test-binary>` → `<target>/<profile>/<name>`.
+/// `<target>/<profile>/<name>`, found from the built binary cargo names (the
+/// test executable's own path depends on cargo's build-dir layout).
 fn sandbox_bins() -> SandboxBinaries {
-    let exe = std::env::current_exe().unwrap();
-    let profile_dir = exe.parent().unwrap().parent().unwrap();
+    let profile_dir = std::path::Path::new(env!("CARGO_BIN_EXE_softfig-runnerd")).parent().unwrap();
     SandboxBinaries::new(
         profile_dir.join("softfig-sandbox-init"),
         profile_dir.join("softfig-sandbox-forward"),
