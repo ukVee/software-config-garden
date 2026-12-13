@@ -410,18 +410,17 @@ impl WireServer {
                                 }))?;
                                 slot
                             }
-                            Err(pos) => {
+                            Err(waiting) => {
                                 let accepted = session.send_frame(&Frame::job_accept(JobAccept {
                                     job_id: offer.job_id.clone(),
-                                    queue_pos: pos as u32,
+                                    queue_pos: waiting.position() as u32,
                                 }));
                                 if accepted.is_err() {
                                     // The requester left before it could wait;
-                                    // give the queue position back.
-                                    self.admission.abandon();
+                                    // dropping `waiting` gives its place up.
                                     return Ok(());
                                 }
-                                match self.admission.wait_slot(serve.max_jobs, self.busy_timeout) {
+                                match waiting.wait(serve.max_jobs, self.busy_timeout) {
                                     Some(slot) => slot,
                                     None => {
                                         self.jobs.remove(&job.key);

@@ -6,20 +6,26 @@
 //! requester uses for least-loaded selection (spec §5.1) — the whole reason a
 //! runner advertises how busy it is.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The shared admission state. Owned by [`crate::wire::WireServer`] in an
 /// `Arc`, because the reservation must outlive a single connection thread.
 pub struct Admission {
-    /// Jobs currently running (each holds one [`Slot`]).
-    active: AtomicUsize,
-    /// Offers currently queued, waiting for a slot.
-    waiting: AtomicUsize,
-    /// Guards the check-and-increment of `active`/`waiting` and the wait.
-    mu: Mutex<()>,
+    /// Every change to the counts happens under this lock and is followed by a
+    /// `notify_all`, so a waiter cannot miss a wakeup.
+    state: Mutex<State>,
     cv: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// Jobs currently running (each holds one [`Slot`]).
+    active: usize,
+    next_ticket: u64,
+    /// The tickets of the queued offers, in arrival order.
+    queue: VecDeque<u64>,
 }
 
 /// A reserved running slot. The job holds it for its whole run; dropping it —
@@ -39,67 +45,103 @@ impl std::fmt::Debug for Slot {
     }
 }
 
+/// A place in the queue. Dropping it (the requester left, the wait ran out)
+/// gives the place up, so the offers behind it move forward.
+pub struct Waiting {
+    admission: Arc<Admission>,
+    ticket: u64,
+    position: usize,
+}
+
+impl Waiting {
+    /// The place in line at the time of the offer, 1 for the next to run.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Block until this offer is first in line and a slot is free. `None` means
+    /// the wait outlasted `timeout` (the caller rejects `busy-timeout`).
+    pub fn wait(self, max_jobs: u32, timeout: Duration) -> Option<Slot> {
+        let max = max_jobs.max(1) as usize;
+        let deadline = Instant::now() + timeout;
+        let mut st = self.admission.lock();
+        loop {
+            // Looked at before the deadline, so a slot that frees as the wait
+            // runs out is still taken.
+            if st.queue.front() == Some(&self.ticket) && st.active < max {
+                st.queue.pop_front();
+                st.active += 1;
+                drop(st);
+                // More than one slot may be free (`max_jobs` was raised).
+                self.admission.cv.notify_all();
+                return Some(Slot(Arc::clone(&self.admission)));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                drop(st);
+                return None;
+            }
+            st = self.admission.cv.wait_timeout(st, deadline - now).unwrap().0;
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.admission.lock().queue.retain(|t| *t != self.ticket);
+        self.admission.cv.notify_all();
+    }
+}
+
+impl std::fmt::Debug for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Waiting({})", self.position)
+    }
+}
+
 impl Admission {
     pub fn new() -> Self {
         Self {
-            active: AtomicUsize::new(0),
-            waiting: AtomicUsize::new(0),
-            mu: Mutex::new(()),
+            state: Mutex::new(State::default()),
             cv: Condvar::new(),
         }
     }
 
-    /// Decide an offer's fate. `Ok(slot)` reserves a slot now (`queue_pos = 0`).
-    /// `Err(pos)` means the runner is at capacity and this offer is `pos`th in
-    /// line; the caller sends `JobAccept{queue_pos: pos}` and then either
-    /// [`wait_slot`](Self::wait_slot) or [`abandon`](Self::abandon).
-    pub fn offer(self: &Arc<Self>, max_jobs: u32) -> Result<Slot, usize> {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    /// Decide an offer's fate. `Ok(slot)` reserves a slot now (`queue_pos = 0`),
+    /// which happens only when no earlier offer is waiting. `Err(waiting)` is a
+    /// place in line: the caller sends `JobAccept{queue_pos}` and then
+    /// [`Waiting::wait`]s.
+    pub fn offer(self: &Arc<Self>, max_jobs: u32) -> Result<Slot, Waiting> {
         let max = max_jobs.max(1) as usize;
-        let _g = self.mu.lock().unwrap();
-        if self.active.load(Ordering::SeqCst) < max {
-            self.active.fetch_add(1, Ordering::SeqCst);
+        let mut st = self.lock();
+        if st.active < max && st.queue.is_empty() {
+            st.active += 1;
             Ok(Slot(Arc::clone(self)))
         } else {
-            Err(self.waiting.fetch_add(1, Ordering::SeqCst) + 1)
+            let ticket = st.next_ticket;
+            st.next_ticket += 1;
+            st.queue.push_back(ticket);
+            Err(Waiting {
+                admission: Arc::clone(self),
+                ticket,
+                position: st.queue.len(),
+            })
         }
     }
 
-    /// A queued offer blocks here until a slot frees. `Some(slot)` reserves the
-    /// slot; `None` means the wait outlasted `timeout` (the caller rejects
-    /// `busy-timeout`). Consumes this offer's queue position.
-    pub fn wait_slot(self: &Arc<Self>, max_jobs: u32, timeout: Duration) -> Option<Slot> {
-        let max = max_jobs.max(1) as usize;
-        let mut g = self.mu.lock().unwrap();
-        loop {
-            if self.active.load(Ordering::SeqCst) < max {
-                self.active.fetch_add(1, Ordering::SeqCst);
-                self.waiting.fetch_sub(1, Ordering::SeqCst);
-                return Some(Slot(Arc::clone(self)));
-            }
-            let (ng, res) = self.cv.wait_timeout(g, timeout).unwrap();
-            g = ng;
-            if res.timed_out() {
-                self.waiting.fetch_sub(1, Ordering::SeqCst);
-                return None;
-            }
-        }
-    }
-
-    /// Give back a queue position reserved by [`offer`](Self::offer) when the
-    /// offer's connection ends before it can wait (a departed requester).
-    pub fn abandon(&self) {
-        self.waiting.fetch_sub(1, Ordering::SeqCst);
-    }
-
-    /// Release a running slot, waking one queued offer.
+    /// Release a running slot and wake the queue.
     fn release(&self) {
-        self.active.fetch_sub(1, Ordering::SeqCst);
-        self.cv.notify_one();
+        self.lock().active -= 1;
+        self.cv.notify_all();
     }
 
     /// The current running count, for `RunnerCaps.active_jobs`.
     pub fn active(&self) -> u32 {
-        self.active.load(Ordering::SeqCst) as u32
+        self.lock().active as u32
     }
 }
 
@@ -120,8 +162,10 @@ mod tests {
         // real (increasing) position.
         let _j1 = a.offer(2).unwrap();
         let _j2 = a.offer(2).unwrap();
-        assert_eq!(a.offer(2).unwrap_err(), 1, "third offer is 1st in line");
-        assert_eq!(a.offer(2).unwrap_err(), 2, "fourth offer is 2nd in line");
+        let w1 = a.offer(2).unwrap_err();
+        let w2 = a.offer(2).unwrap_err();
+        assert_eq!(w1.position(), 1, "third offer is 1st in line");
+        assert_eq!(w2.position(), 2, "fourth offer is 2nd in line");
         assert_eq!(a.active(), 2);
     }
 
@@ -129,16 +173,18 @@ mod tests {
     fn a_queued_offer_with_no_freed_slot_times_out() {
         let a = Arc::new(Admission::new());
         let _j1 = a.offer(1).unwrap(); // max_jobs = 1 is now full
-        assert_eq!(a.offer(1).unwrap_err(), 1);
+        let w = a.offer(1).unwrap_err();
         // No slot has freed: the wait times out (the caller rejects busy-timeout).
-        assert!(a.wait_slot(1, Duration::from_millis(20)).is_none());
+        assert!(w.wait(1, Duration::from_millis(20)).is_none());
+        // The timed-out offer no longer holds a place.
+        assert_eq!(a.offer(1).unwrap_err().position(), 1);
     }
 
     #[test]
     fn a_queued_offer_waits_and_a_freed_slot_lets_it_start() {
         let a = Arc::new(Admission::new());
         let j1 = a.offer(1).unwrap(); // the only slot, max_jobs = 1
-        assert_eq!(a.offer(1).unwrap_err(), 1);
+        let w = a.offer(1).unwrap_err();
 
         // Another thread drops the running slot after a delay; the queued
         // offer's wait then returns a fresh slot.
@@ -146,11 +192,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(40));
             drop(j1);
         });
-        let slot = a.wait_slot(1, Duration::from_secs(5)).expect("a slot freed");
+        let slot = w.wait(1, Duration::from_secs(5)).expect("a slot freed");
         assert_eq!(a.active(), 1, "the new slot is held while it runs");
         drop(slot);
         dropper.join().unwrap();
         assert_eq!(a.active(), 0, "dropping the slot released it");
+    }
+
+    #[test]
+    fn a_new_offer_does_not_barge_past_a_queued_one() {
+        let a = Arc::new(Admission::new());
+        let j1 = a.offer(1).unwrap();
+        let w1 = a.offer(1).unwrap_err();
+        // The slot frees before the queued offer has woken up.
+        drop(j1);
+        let late = a.offer(1).expect_err("the queued offer is first");
+        assert_eq!(late.position(), 2);
+        assert!(w1.wait(1, Duration::ZERO).is_some());
+    }
+
+    #[test]
+    fn the_queue_is_served_in_arrival_order() {
+        let a = Arc::new(Admission::new());
+        let j1 = a.offer(1).unwrap();
+        let w1 = a.offer(1).unwrap_err();
+        let w2 = a.offer(1).unwrap_err();
+        drop(j1);
+        assert!(
+            w2.wait(1, Duration::from_millis(20)).is_none(),
+            "the second in line must not overtake the first"
+        );
+        assert!(w1.wait(1, Duration::ZERO).is_some());
     }
 
     #[test]
@@ -164,21 +236,22 @@ mod tests {
     }
 
     #[test]
-    fn abandon_returns_a_queue_position_without_a_slot() {
+    fn dropping_a_queue_place_moves_the_others_forward() {
         let a = Arc::new(Admission::new());
-        let _j1 = a.offer(1).unwrap();
-        assert_eq!(a.offer(1).unwrap_err(), 1);
-        a.abandon(); // the requester vanished before waiting
-        // The runner is still full (abandon does not free a slot), and the next
-        // offer is again 1st in line rather than 2nd.
+        let j1 = a.offer(1).unwrap();
+        let w1 = a.offer(1).unwrap_err();
+        let w2 = a.offer(1).unwrap_err();
+        drop(w1); // the requester vanished before waiting
+        // Giving up a place does not free a slot.
         assert_eq!(a.active(), 1);
-        assert_eq!(a.offer(1).unwrap_err(), 1);
+        drop(j1);
+        assert!(w2.wait(1, Duration::ZERO).is_some());
     }
 
     #[test]
     fn max_jobs_zero_is_clamped_to_one() {
         let a = Arc::new(Admission::new());
         let _j1 = a.offer(0).unwrap();
-        assert_eq!(a.offer(0).unwrap_err(), 1, "0 max_jobs still runs one job");
+        assert_eq!(a.offer(0).unwrap_err().position(), 1, "0 max_jobs still runs one job");
     }
 }
