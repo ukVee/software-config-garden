@@ -237,6 +237,10 @@ pub fn opencode_context(garden_root: &Path, claude_projects: &Path) -> Result<St
 /// Borrows throughout (the caller owns the paths); pure data, no I/O.
 #[derive(Clone, Copy)]
 pub struct OpencodeConfigInputs<'a> {
+    /// The semi-auto loop this session belongs to (report 203): written into
+    /// the softfig-mcp server's `environment` as `SOFTFIG_SEMI_LOOP`, so every
+    /// keeperd request it sends is stamped with the loop.
+    pub semi_loop: Option<&'a str>,
     /// The generated agent's name — opencode's `agent.<name>`, and what the
     /// launch passes to `--agent`.
     pub agent_name: &'a str,
@@ -341,8 +345,19 @@ pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
 /// **Fail-closed:** a floor directory the shared builder refuses (relative,
 /// non-UTF-8, a pattern metacharacter, or `/`), or a protocol path opencode's
 /// `{file:}` cannot carry, is an error, and no config is written.
+/// softfig-mcp's opencode server block for an interactive session: the shared
+/// block, plus `SOFTFIG_SEMI_LOOP` when the session belongs to a semi loop.
+fn semi_mcp_server(mcp_bin: &Path, semi_loop: Option<&str>, switches: &Switches) -> Value {
+    let mut server = agents::softfig_mcp_server(mcp_bin, None, switches);
+    if let (Some(id), Some(env)) = (semi_loop, server.get_mut("environment")) {
+        env[softfig_ipc::SEMI_LOOP_ENV] = Value::from(id);
+    }
+    server
+}
+
 pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
     let OpencodeConfigInputs {
+        semi_loop,
         agent_name,
         protocol,
         baton,
@@ -412,7 +427,7 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         "permissions": permissions,
         "mcp": {
             "servers": {
-                (agents::MCP_SERVER): agents::softfig_mcp_server(mcp_bin, None, switches),
+                (agents::MCP_SERVER): semi_mcp_server(mcp_bin, semi_loop, switches),
             }
         },
         "agents": Value::Object(agent_blocks),
@@ -637,6 +652,7 @@ mod tests {
             Switches::defaults_for(softfig_ipc::depth::Harness::Opencode)
         });
         OpencodeConfigInputs {
+            semi_loop: None,
             agent_name: "softfig-loop",
             protocol: Path::new("/g/growlight/protocol.md"),
             baton: Path::new("/rt/baton.md"),
@@ -786,6 +802,7 @@ mod tests {
         );
         // Without one there is no stop, so it stays on (review 064 D10).
         let unguarded = OpencodeConfigInputs {
+            semi_loop: None,
             guard_current: false,
             ..opencode_inputs(DEEPSEEK_FLASH, None)
         };

@@ -229,6 +229,9 @@ pub struct ReportsArgs {
 
 #[derive(Args, Debug)]
 pub struct StartArgs {
+    /// Resume this semi loop (`semi-<uuid>`) instead of minting a new one.
+    #[arg(long = "loop", value_name = "ID")]
+    pub semi_loop: Option<String>,
     /// Override the socket path used to derive the garden root. Defaults to
     /// `$XDG_RUNTIME_DIR/softfig-keeperd.sock`.
     #[arg(long)]
@@ -451,6 +454,54 @@ fn short_hash(hash: &str) -> &str {
 
 // ---- start (Phase 2b): runtime + launcher ------------------------------
 
+/// A semi-auto loop's own runtime dir: `<runtime>/semi/<id>/` (report 203).
+/// It holds the loop's baton and every generated file that names it.
+fn semi_loop_dir(runtime: &Path, id: &str) -> PathBuf {
+    runtime.join("semi").join(id)
+}
+
+/// The loop this start runs, and whether it resumes one. `--loop <id>` resumes:
+/// the id must be well formed and its baton must exist. No flag mints a fresh
+/// `semi-<uuid>`.
+fn resolve_semi_loop(runtime: &Path, requested: Option<&str>) -> Result<(String, bool)> {
+    let Some(id) = requested else {
+        let id = format!("{}{}", softfig_ipc::SEMI_LOOP_PREFIX, uuid::Uuid::new_v4());
+        return Ok((id, false));
+    };
+    if !softfig_ipc::is_semi_loop_id(id) {
+        return Err(anyhow!("--loop {id:?} is not a semi-<uuid> loop id"));
+    }
+    let baton = semi_loop_dir(runtime, id).join("baton.md");
+    if !baton.is_file() {
+        return Err(anyhow!(
+            "no semi loop {id} ({} missing); `softfig growlight status` lists the live loops",
+            baton.display()
+        ));
+    }
+    Ok((id.to_string(), true))
+}
+
+/// Park the pre-report-203 root `baton.md` in `<runtime>/archive/` (owner
+/// ruling 2026-12-13: parked, not adopted; the first loop starts fresh). Returns
+/// where it went, or `None` when there was none.
+fn park_root_baton(runtime: &Path, date: &str) -> Result<Option<PathBuf>> {
+    let root = runtime.join("baton.md");
+    if !root.is_file() {
+        return Ok(None);
+    }
+    let archive = runtime.join("archive");
+    fs::create_dir_all(&archive).with_context(|| format!("creating {}", archive.display()))?;
+    let mut dest = archive.join(format!("root-baton-{date}.md"));
+    let mut n = 1;
+    while dest.exists() {
+        n += 1;
+        dest = archive.join(format!("root-baton-{date}-{n}.md"));
+    }
+    fs::rename(&root, &dest)
+        .with_context(|| format!("parking {} at {}", root.display(), dest.display()))?;
+    Ok(Some(dest))
+}
+
 fn start(args: StartArgs) -> Result<()> {
     let socket = args.socket.clone().map_or_else(runtime_socket_path, Ok)?;
     let garden_root = resolve_garden_root(&socket, args.garden_root.clone())?;
@@ -469,13 +520,32 @@ fn start(args: StartArgs) -> Result<()> {
     fs::create_dir_all(&runtime)
         .with_context(|| format!("creating runtime dir {}", runtime.display()))?;
 
-    let loop_path = runtime.join("loop.json");
-    let mcp_path = runtime.join("mcp.json");
-    let opencode_path = runtime.join("opencode.json");
-    let inject_path = runtime.join("inject.sh");
+    // Report 203: every start runs one semi loop, minted or resumed. The loop's
+    // baton and every generated file that names it live in its own dir, so
+    // several loops can run at once without clobbering each other's inject
+    // script or MCP identity. The statusline script stays shared.
+    let (semi_loop, resumed) = resolve_semi_loop(&runtime, args.semi_loop.as_deref())?;
+    if let Some(parked) = park_root_baton(&runtime, &today_iso())? {
+        eprintln!(
+            "parked the pre-loop root baton at {} (each semi loop now has its own)",
+            parked.display()
+        );
+    }
+    let loop_dir = semi_loop_dir(&runtime, &semi_loop);
+    fs::create_dir_all(&loop_dir)
+        .with_context(|| format!("creating loop dir {}", loop_dir.display()))?;
+    eprintln!(
+        "semi loop {semi_loop} ({}); resume it with `softfig growlight start --loop {semi_loop}`",
+        if resumed { "resumed" } else { "new" }
+    );
+
+    let loop_path = loop_dir.join("loop.json");
+    let mcp_path = loop_dir.join("mcp.json");
+    let opencode_path = loop_dir.join("opencode.json");
+    let inject_path = loop_dir.join("inject.sh");
     let statusline_path = runtime.join("statusline.sh");
-    let baton_path = runtime.join("baton.md");
-    let questions_path = runtime.join("questions.md");
+    let baton_path = loop_dir.join("baton.md");
+    let questions_path = loop_dir.join("questions.md");
 
     // Generated + derived → always refreshed (self-heal if paths moved).
     // `~/.claude/projects` is granted to the loop so it can keep its own
@@ -496,7 +566,7 @@ fn start(args: StartArgs) -> Result<()> {
     // garden verbs exist regardless of where the loop is launched from (the
     // project-scoped registration in ~/.claude.json only loads with cwd in the
     // garden). Without it every state-advancing iteration STUCKs (auto-run log).
-    write_file(&mcp_path, &mcp_json(&softfig_mcp_path()))?;
+    write_file(&mcp_path, &mcp_json(&softfig_mcp_path(), &semi_loop))?;
     write_script(
         &inject_path,
         &inject_script(&protocol, &baton_path, &softfig_bin_path(), &garden_root),
@@ -523,7 +593,10 @@ fn start(args: StartArgs) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("garden");
-    let baton_seeded = seed_if_absent(&baton_path, &seed_baton(garden_name, &today_iso()))?;
+    let baton_seeded = seed_if_absent(
+        &baton_path,
+        &seed_baton(garden_name, &semi_loop, &today_iso()),
+    )?;
     let questions_seeded = seed_if_absent(&questions_path, SEED_QUESTIONS)?;
 
     // Task 064: surface a repo whose dirt the baton doesn't know about (report
@@ -603,6 +676,7 @@ fn start(args: StartArgs) -> Result<()> {
     }
     let opencode_cfg = opencode_context(&garden_root, &claude_projects).and_then(|context| {
         opencode_config(&OpencodeConfigInputs {
+            semi_loop: Some(&semi_loop),
             agent_name: AGENT_NAME,
             protocol: &protocol,
             baton: &baton_path,
@@ -1431,14 +1505,17 @@ fn loop_json(
 /// gap" trial finding). Attaching it here makes the garden verbs exist for the
 /// loop session regardless of cwd, with no dependency on the user's global
 /// Claude config — the AUR-distributable posture (no hardcoded host paths).
-fn mcp_json(mcp_bin: &Path) -> String {
+/// The loop's own MCP config. `env` carries the loop id (report 203), the way
+/// growlightd's member configs carry `SOFTFIG_MEMBER`, so softfig-mcp stamps
+/// every keeperd request with the loop it serves.
+fn mcp_json(mcp_bin: &Path, semi_loop: &str) -> String {
     let v = serde_json::json!({
         "mcpServers": {
             "softfig-mcp": {
                 "type": "stdio",
                 "command": mcp_bin.display().to_string(),
                 "args": [],
-                "env": {}
+                "env": { (softfig_ipc::SEMI_LOOP_ENV): semi_loop }
             }
         }
     });
@@ -1572,11 +1649,12 @@ printf 'softfig-loop · ctx %s%% · 5h %s%%' "$ctx" "$five"
 /// A fresh garden has an empty backlog, so the seed points the loop at the
 /// queue table and tells it to either reseed from a queued item or surface that
 /// there's nothing to do.
-fn seed_baton(garden_name: &str, date: &str) -> String {
+fn seed_baton(garden_name: &str, semi_loop: &str, date: &str) -> String {
     format!(
         "---\n\
          loop: {garden_name}\n\
          mode: semi\n\
+         session: {semi_loop}\n\
          status: QUEUE_EMPTY\n\
          item: null\n\
          item_type: null\n\
@@ -4146,6 +4224,45 @@ fn slice_status(socket: &Path, args: SliceStatusArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    const TEST_LOOP: &str = "semi-0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    #[test]
+    fn a_fresh_start_mints_a_loop_and_parks_the_root_baton() {
+        let rt = tempfile::tempdir().unwrap();
+        fs::write(rt.path().join("baton.md"), "old root baton").unwrap();
+        let (id, resumed) = resolve_semi_loop(rt.path(), None).unwrap();
+        assert!(softfig_ipc::is_semi_loop_id(&id) && !resumed);
+        let parked = park_root_baton(rt.path(), "2026-12-13")
+            .unwrap()
+            .expect("parked");
+        assert!(!rt.path().join("baton.md").exists());
+        assert_eq!(fs::read_to_string(parked).unwrap(), "old root baton");
+        assert!(park_root_baton(rt.path(), "2026-12-13").unwrap().is_none());
+    }
+
+    #[test]
+    fn resuming_needs_a_well_formed_id_with_a_live_baton() {
+        let rt = tempfile::tempdir().unwrap();
+        assert!(resolve_semi_loop(rt.path(), Some("semi-../../x")).is_err());
+        assert!(
+            resolve_semi_loop(rt.path(), Some(TEST_LOOP)).is_err(),
+            "no baton yet"
+        );
+        let dir = semi_loop_dir(rt.path(), TEST_LOOP);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("baton.md"),
+            seed_baton("g", TEST_LOOP, "2026-12-13"),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_semi_loop(rt.path(), Some(TEST_LOOP)).unwrap(),
+            (TEST_LOOP.to_string(), true)
+        );
+        let baton = fs::read_to_string(dir.join("baton.md")).unwrap();
+        assert!(baton.contains(&format!("session: {TEST_LOOP}\n")));
+    }
+
     #[test]
     fn reports_listing_hides_closed_reports_unless_asked() {
         let row = |n: u32, status: &str| ReportRow {
@@ -4330,11 +4447,13 @@ mod tests {
         // launch cwd (not just when cwd is the garden). Without it the headless
         // loop STUCKs trying to write the baton/commit (auto-run.log).
         let bin = Path::new("/opt/softfig/bin/softfig-mcp");
-        let json: serde_json::Value = serde_json::from_str(&mcp_json(bin)).expect("valid JSON");
+        let json: serde_json::Value =
+            serde_json::from_str(&mcp_json(bin, TEST_LOOP)).expect("valid JSON");
         let server = &json["mcpServers"]["softfig-mcp"];
         assert_eq!(server["type"], "stdio");
         assert_eq!(server["command"], bin.display().to_string());
         assert_eq!(server["args"].as_array().unwrap().len(), 0);
+        assert_eq!(server["env"][softfig_ipc::SEMI_LOOP_ENV], TEST_LOOP);
     }
 
     #[test]
@@ -4568,7 +4687,7 @@ mod tests {
 
     #[test]
     fn seed_baton_has_frontmatter_and_priority_sections() {
-        let b = seed_baton("soft-fig_garden", "2026-06-14");
+        let b = seed_baton("soft-fig_garden", TEST_LOOP, "2026-06-14");
         assert!(b.starts_with("---\n"));
         assert!(b.contains("loop: soft-fig_garden\n"));
         assert!(b.contains("status: QUEUE_EMPTY\n"));

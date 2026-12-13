@@ -12,6 +12,7 @@ name = "softfig"
 path = "src/main.rs"
 
 [dependencies]
+uuid.workspace = true
 softfig-vault.workspace = true
 softfig-store.workspace = true
 softfig-vcs.workspace = true
