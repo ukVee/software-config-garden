@@ -357,6 +357,17 @@ pub fn ingest_bundle(mirror: &Path, source_id: &SourceId, bundle: &[u8]) -> Resu
     ingest_bundle_with(&HostGit, mirror, !mirror.exists(), source_id, tmp.path())
 }
 
+/// `git init --bare` at `mirror`, as `exec` sees it.
+pub fn init_mirror_with(exec: &dyn GitExec, mirror: &Path) -> Result<()> {
+    exec.run(&GitCall {
+        dir: None,
+        env: &[],
+        config: &[],
+        args: &["init", "--bare", path_str(mirror, "mirror")?],
+    })?;
+    Ok(())
+}
+
 /// [`ingest_bundle`] over an arbitrary [`GitExec`], from a bundle *file*.
 /// `init` says whether the mirror still needs `git init --bare` (decided by the
 /// caller on the host: inside a sandbox the mirror directory already exists, as
@@ -369,12 +380,7 @@ pub fn ingest_bundle_with(
     bundle: &Path,
 ) -> Result<()> {
     if init {
-        exec.run(&GitCall {
-            dir: None,
-            env: &[],
-            config: &[],
-            args: &["init", "--bare", path_str(mirror, "mirror")?],
-        })?;
+        init_mirror_with(exec, mirror)?;
     }
     let refname = snapshot_ref(source_id);
     let refspec = format!("+{refname}:{refname}");

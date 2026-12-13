@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use softfig_sandbox::{profile_ingest, profile_materialize, Bind, JobContext, Policy};
 use softfig_source::{
-    git_result, ingest_bundle_with, materialize_with, negotiate_tips_with, verify_snapshot_with,
+    git_result, ingest_bundle_with, init_mirror_with, materialize_with, negotiate_tips_with, verify_snapshot_with,
     GitCall, GitExec, SourceId,
 };
 
@@ -172,9 +172,47 @@ pub fn run_source_step(spec: &SourceSpec, bins: &SandboxBinaries) -> SourceRepor
     }
 }
 
+/// Whether there is a mirror to use. A directory without `HEAD` is the remains
+/// of an interrupted creation or removal, and counts as absent.
+fn mirror_ready(mirror: &Path) -> bool {
+    mirror.join("HEAD").is_file()
+}
+
+/// Put an empty bare repository at `spec.mirror`. It is initialized beside it
+/// and renamed into place, so the mirror's path never holds a half-made one
+/// (D13).
+fn create_mirror(spec: &SourceSpec, bins: &SandboxBinaries) -> Result<(), SourceFail> {
+    let other = |what: &str, e: &dyn std::fmt::Display| SourceFail::Other(format!("{what}: {e}"));
+    // Named for this job: two jobs on one repo must not share the staging dir.
+    let job = spec.ctx.src.parent().and_then(Path::file_name).unwrap_or_default();
+    let mut name = spec.mirror.file_name().unwrap_or_default().to_os_string();
+    name.push(".init-");
+    name.push(job);
+    let staging = spec.mirror.with_file_name(name);
+
+    // `HEAD`-less leftovers would block the rename.
+    if spec.mirror.exists() {
+        std::fs::remove_dir_all(&spec.mirror).map_err(|e| other("remove broken mirror", &e))?;
+    }
+    // The bind target must exist; git initializes it *inside* the sandbox.
+    std::fs::create_dir_all(&staging).map_err(|e| other("create mirror", &e))?;
+    let exec = SandboxGit::new(ingest_policy(&spec.ctx, &staging, None), bins);
+    let made = init_mirror_with(&exec, Path::new(MIRROR_MOUNT))
+        .map_err(|e| other("init mirror", &e))
+        .and_then(|()| match std::fs::rename(&staging, &spec.mirror) {
+            Ok(()) => Ok(()),
+            // Another job made it first.
+            Err(_) if mirror_ready(&spec.mirror) => Ok(()),
+            Err(e) => Err(other("install mirror", &e)),
+        });
+    // Gone already when the rename took it.
+    let _ = std::fs::remove_dir_all(&staging);
+    made
+}
+
 fn negotiate(spec: &SourceSpec, bins: &SandboxBinaries) -> SourceReport {
     // A first job: no mirror yet, so nothing to enumerate (and nothing to bind).
-    if !spec.mirror.exists() {
+    if !mirror_ready(&spec.mirror) {
         return SourceReport::default();
     }
     let exec = SandboxGit::new(ingest_policy(&spec.ctx, &spec.mirror, None), bins);
@@ -208,16 +246,13 @@ fn try_ingest(spec: &SourceSpec, bins: &SandboxBinaries) -> Result<(), SourceFai
         .as_deref()
         .ok_or_else(|| SourceFail::Other("the ingest step needs a bundle dir".into()))?;
 
-    // The bind target must exist; the first job's mirror is initialized *inside*
-    // the sandbox (`git init --bare /repo`) once the empty directory is mounted.
-    let init = !spec.mirror.exists();
-    if init {
-        std::fs::create_dir_all(&spec.mirror).map_err(|e| other("create mirror", &e))?;
+    if !mirror_ready(&spec.mirror) {
+        create_mirror(spec, bins)?;
     }
     let mirror = Path::new(MIRROR_MOUNT);
     let exec = SandboxGit::new(ingest_policy(&spec.ctx, &spec.mirror, Some(bundle_dir)), bins);
     let bundle = Path::new(BUNDLE_MOUNT).join(BUNDLE_FILE);
-    ingest_bundle_with(&exec, mirror, init, &source_id, &bundle)
+    ingest_bundle_with(&exec, mirror, false, &source_id, &bundle)
         .map_err(|e| other("ingest failed", &e))?;
     verify_snapshot_with(&exec, mirror, &source_id, &commit).map_err(|e| match e {
         softfig_source::Error::SourceMismatch(why) => SourceFail::Mismatch(why),

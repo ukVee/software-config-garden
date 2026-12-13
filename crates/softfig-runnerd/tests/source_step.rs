@@ -242,3 +242,40 @@ fn the_ingest_profile_cannot_see_runnerds_keys_or_allowlist() {
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("SECRET-TRANSPORT-KEY"));
 }
+
+#[test]
+fn a_half_initialized_mirror_is_rebuilt() {
+    if sandbox_skip() {
+        return;
+    }
+    let bins = sandbox_bins();
+    let runner = Runner::new();
+    let snap = Snapshot::new();
+    // What an interrupted first job left behind.
+    std::fs::create_dir_all(&runner.mirror).unwrap();
+
+    let first = run_source_step(&negotiate_spec(&runner), &bins);
+    assert_eq!(first.error, None);
+    assert!(first.tips.is_empty());
+    let done = run_source_step(&snap.ingest_spec(&runner, &snap.commit), &bins);
+    assert_eq!(done.error, None, "the mirror must be rebuilt");
+}
+
+#[test]
+fn a_failed_mirror_init_leaves_nothing_at_the_mirror_path() {
+    if sandbox_skip() {
+        return;
+    }
+    let bins = sandbox_bins();
+    let broken = SandboxBinaries { init: "/nonexistent/shim".into(), ..bins };
+    let runner = Runner::new();
+    let snap = Snapshot::new();
+
+    let done = run_source_step(&snap.ingest_spec(&runner, &snap.commit), &broken);
+    assert!(done.error.is_some());
+    let parent = runner.mirror.parent().unwrap();
+    let left: Vec<_> = std::fs::read_dir(parent)
+        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}

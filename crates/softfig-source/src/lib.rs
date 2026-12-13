@@ -29,7 +29,7 @@ pub mod source_id;
 pub use backend::{bundle, ref_name, snapshot, GitBackend, SourceBackend};
 pub use error::{Error, Result};
 pub use git::{
-    create_bundle, git_result, ingest_bundle, ingest_bundle_with, materialize, materialize_with,
+    create_bundle, git_result, ingest_bundle, ingest_bundle_with, init_mirror_with, materialize, materialize_with,
     negotiate_tips, negotiate_tips_with, object_format, root_commits, snapshot_ref, snapshot_repo,
     verify_snapshot, verify_snapshot_with, GitCall, GitExec, HaveTips, HostGit, RUNNER_GIT_CONFIG,
     SNAPSHOT_AUTHOR_EMAIL, SNAPSHOT_AUTHOR_NAME, SNAPSHOT_MESSAGE, Snapshot, SubmodulePolicy,
