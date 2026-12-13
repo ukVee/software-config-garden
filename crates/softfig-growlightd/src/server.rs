@@ -173,13 +173,14 @@ fn handle_connection(daemon: Daemon, mut stream: UnixStream) -> Result<()> {
         // assigns a member now, and why each skipped entry was skipped.
         op::QUEUE_PICK => write_one_shot(&mut stream, queue_pick(&daemon, &req)),
         op::QUEUE_SHOW => write_one_shot(&mut stream, queue_show(&daemon)),
-        // Which v2 entries a live member holds (report 172): keeperd's `running`
-        // refusals ask it. Answered from memory, never from a read.
+        // Which v2 entries a live session holds (report 172): keeperd's
+        // `running` refusals ask it. Members come from memory; semi loops'
+        // claims from their batons on disk (report 203, ruling 9).
         op::QUEUE_LIVE => write_one_shot(
             &mut stream,
             ok_reply(
                 &QueueLiveReply {
-                    held: daemon.v2_live(),
+                    held: queue_live_held(daemon.v2_live(), &daemon.runtime_dir()),
                 },
                 "queue_live",
             ),
@@ -503,6 +504,19 @@ pub(crate) fn is_simple_agent_id(id: &str) -> bool {
 /// `<growlight>/agents/<id>/baton.md`. A missing file is the documented soft-fail
 /// — empty `text`, never an error, never a panic. Pure but for the one read, so
 /// the default / per-member / missing-file shapes are unit-tested with a temp dir.
+/// The `queue_live` set: the entries live members hold, plus every entry an
+/// open semi loop claims, so a human drop/status/done refuses a semi-held
+/// entry as `running` until its loop closes. Sorted, without duplicates.
+pub(crate) fn queue_live_held(members: Vec<String>, runtime_dir: &Path) -> Vec<String> {
+    let mut held: std::collections::BTreeSet<String> = members.into_iter().collect();
+    held.extend(
+        softfig_ipc::semi_loop::claimed_entries(runtime_dir)
+            .into_iter()
+            .map(|(entry, _)| entry),
+    );
+    held.into_iter().collect()
+}
+
 pub(crate) fn read_runtime_baton(growlight_dir: &Path, agent: Option<&str>) -> BatonReply {
     let path = match agent {
         None => growlight_dir.join("baton.md"),
@@ -1995,5 +2009,31 @@ mod tests {
                 vec!["CARGO_BUILD_JOBS".to_string()],
             ),
         );
+    }
+
+    #[test]
+    fn queue_live_counts_an_open_semi_loops_claim_as_held() {
+        // Report 203, ruling 9: a human drop of a semi-held entry is `running`.
+        let runtime =
+            std::env::temp_dir().join(format!("sf-queue-live-semi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runtime);
+        assert_eq!(
+            queue_live_held(vec!["b".into(), "a".into()], &runtime),
+            vec!["a".to_string(), "b".to_string()],
+            "no runtime dir: members only"
+        );
+        let id = "semi-00000000-0000-4000-8000-000000000001";
+        std::fs::create_dir_all(softfig_ipc::semi_loop::loop_dir(&runtime, id)).unwrap();
+        std::fs::write(
+            softfig_ipc::semi_loop::loop_baton(&runtime, id),
+            format!("---\nsession: {id}\nstatus: IN_PROGRESS\nitem: c/002-x\n---\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            queue_live_held(vec!["a".into(), "c".into()], &runtime),
+            vec!["a".to_string(), "c".to_string()],
+        );
+        assert_eq!(queue_live_held(vec![], &runtime), vec!["c".to_string()]);
+        let _ = std::fs::remove_dir_all(&runtime);
     }
 }

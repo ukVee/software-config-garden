@@ -144,7 +144,12 @@ fn main() -> Result<()> {
     // 172), which the legacy snapshot never held. Gate off ⇒ skipped,
     // so growlightd stays byte-identical to today when disarmed.
     if fleet_config.enabled {
-        reconcile_on_boot(&keeperd_socket, &garden_root, fleet_config.queue);
+        reconcile_on_boot(
+            &keeperd_socket,
+            &garden_root,
+            &handle.daemon.runtime_dir(),
+            fleet_config.queue,
+        );
     }
 
     // Token telemetry (token-telemetry-p1 slice 004): installed before

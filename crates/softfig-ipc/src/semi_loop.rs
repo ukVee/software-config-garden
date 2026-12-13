@@ -120,6 +120,21 @@ pub fn open_loops(runtime: &Path) -> Vec<SemiLoop> {
     loops
 }
 
+/// The queue entry an item names: its top segment (a sub-milestone's slice
+/// holds `<parent>/<sub>`, and the queue row is the parent's).
+pub fn entry_of(item: &str) -> &str {
+    item.split('/').next().unwrap_or(item)
+}
+
+/// `(entry, loop id)` for each entry an open loop claims now, sorted by loop
+/// id. An unreadable runtime dir reads as no claims.
+pub fn claimed_entries(runtime: &Path) -> Vec<(String, String)> {
+    open_loops(runtime)
+        .into_iter()
+        .filter_map(|l| Some((entry_of(l.claim()?).to_string(), l.id.clone())))
+        .collect()
+}
+
 /// The baton statuses a loop waits on the owner in. `growlight_block` hands
 /// one on, and the owner's answer on the bus lifts it (ruling 7).
 pub const BLOCKED_STATUSES: &[&str] = &["BLOCKED_ON_HUMAN", "STUCK"];
