@@ -2791,6 +2791,9 @@ fn a_job_whose_accept_cannot_be_sent_is_finished() {
     // reads the offer and then cannot send.
     std::thread::sleep(Duration::from_millis(500));
     session.send_frame(&Frame::job_offer(offer.clone())).unwrap();
+    // Let the offer leave first (a reset discards what is still unsent), well
+    // inside the runner's dawdle above.
+    std::thread::sleep(Duration::from_millis(100));
     drop(session);
     conn_log
         .recv_timeout(Duration::from_secs(10))
