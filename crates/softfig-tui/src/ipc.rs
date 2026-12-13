@@ -150,6 +150,18 @@ pub enum Tag {
     CoordinationSidecar,
 }
 
+/// The requests a [`IpcClient::detached_logged`] client has sent, read in
+/// order. Test support: nothing answers them.
+#[derive(Debug)]
+pub struct SentOps(Receiver<Command>);
+
+impl SentOps {
+    /// The ops sent since the last call, oldest first.
+    pub fn take(&self) -> Vec<String> {
+        self.0.try_iter().map(|cmd| cmd.op).collect()
+    }
+}
+
 #[derive(Debug)]
 struct Command {
     id: ReqId,
@@ -205,17 +217,13 @@ impl IpcClient {
 
     /// [`Self::detached`] that also reports the op of every request sent, so a
     /// test can prove which verbs went out (no reply is ever produced).
-    pub fn detached_logged() -> (Self, Sender<Reply>, Receiver<String>) {
+    ///
+    /// The log is the command channel itself, with no forwarding thread, so a
+    /// request is visible to [`SentOps::take`] as soon as [`Self::send`]
+    /// returns. A forwarding thread made the read race the send under load.
+    pub fn detached_logged() -> (Self, Sender<Reply>, SentOps) {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Command>();
         let (rep_tx, rep_rx) = std::sync::mpsc::channel::<Reply>();
-        let (op_tx, op_rx) = std::sync::mpsc::channel::<String>();
-        thread::spawn(move || {
-            for cmd in cmd_rx {
-                if op_tx.send(cmd.op).is_err() {
-                    break;
-                }
-            }
-        });
         (
             Self {
                 tx: cmd_tx,
@@ -223,7 +231,7 @@ impl IpcClient {
                 next_id: 1,
             },
             rep_tx,
-            op_rx,
+            SentOps(cmd_rx),
         )
     }
 

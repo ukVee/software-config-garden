@@ -153,13 +153,13 @@ impl EventLoop {
 mod tests {
     use super::*;
     use crate::app::{FleetHeader, View};
-    use crate::ipc::{Reply, Tag};
+    use crate::ipc::{Reply, SentOps, Tag};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use softfig_growlightd_client::ClientEvent;
     use softfig_protocol_growlightd::{AgentDeltaKind, Event as GrowlightEvent, FleetStatusReply};
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::mpsc::Sender;
 
     /// An `App` and both clients, plus the senders that play the two daemons.
     struct Harness {
@@ -169,7 +169,7 @@ mod tests {
         keeperd: Sender<Reply>,
         fleet: Sender<Reply>,
         /// Every op sent on the growlightd request channel.
-        fleet_ops: Receiver<String>,
+        fleet_ops: SentOps,
         /// Plays growlightd's subscribe stream: the sender of the detached
         /// stream the loop started most recently.
         stream: Rc<RefCell<Option<Sender<ClientEvent>>>>,
@@ -227,7 +227,7 @@ mod tests {
         }
 
         fn ops(&self) -> Vec<String> {
-            self.fleet_ops.try_iter().collect()
+            self.fleet_ops.take()
         }
 
         /// One iteration whose input poll times out.
