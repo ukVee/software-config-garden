@@ -59,7 +59,8 @@ softfig run fetch <job> <path> [-o <dest>]
     its exit code passes through.
   - **`local`** runs the command in the repo and prints `ran LOCALLY: <reason>`;
     the result is `where: local` with no attestation.
-  - **`wait`** retries until `wait_timeout`; **`fail`** exits 254 at once.
+  - **`wait`** retries until `wait_timeout`, streaming the log of the attempt
+    that runs (Ctrl-C cancels that attempt); **`fail`** exits 254 at once.
 
 ## Configuration — `config/runner.toml`
 
@@ -111,7 +112,8 @@ in-memory, bounded (last 128) table holding a log ring per job, reset on a
 daemon cycle. A log file is written only on request, defaulting to
 `$XDG_RUNTIME_DIR`.
 
-- `softfig run ls` — recent jobs.
+- `softfig run ls` — recent jobs. An attempt that never started on the runner
+  (unreachable, refused, rejected) leaves no row.
 - `softfig run show <job> [--attestation]` — one job's result (+ its signed
   attestation hash; `attestation: (none — local run)` for a local fallback).
 - `softfig run logs <job> [-f]` — the sanitized log, printed once. `-f`

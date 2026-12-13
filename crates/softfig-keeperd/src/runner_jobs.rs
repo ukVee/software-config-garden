@@ -265,6 +265,13 @@ impl RunnerJobTable {
         self.jobs.iter_mut().find(|j| j.job_id == job_id)
     }
 
+    /// Remove the row with exactly this id if it holds no outcome: the attempt
+    /// it announced never started on the runner.
+    pub fn discard_unstarted(&mut self, job_id: &str) {
+        self.jobs
+            .retain(|j| j.job_id != job_id || j.exit.is_some() || j.cancelled);
+    }
+
     fn index_of(&self, job_id: &str) -> Result<usize, FindError> {
         let id = job_id.trim().to_lowercase();
         if let Some(i) = self.jobs.iter().position(|j| j.job_id == id) {
@@ -323,6 +330,24 @@ mod tests {
             attestation: None,
             log: JobLogRing::new(LOG_RING_CAP),
         }
+    }
+
+    #[test]
+    fn discard_removes_only_an_outcomeless_row() {
+        let mut t = RunnerJobTable::new(8);
+        let mut done = job("bbbbbbbbbbbb");
+        done.exit = Some(0);
+        let mut cancelled = job("cccccccccccc");
+        cancelled.cancelled = true;
+        for j in [job("aaaaaaaaaaaa"), done, cancelled] {
+            t.insert(j);
+        }
+        for id in ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"] {
+            t.discard_unstarted(id);
+        }
+        assert!(t.find("aaaaaaaaaaaa").is_err());
+        assert!(t.find("bbbbbbbbbbbb").is_ok());
+        assert!(t.find("cccccccccccc").is_ok());
     }
 
     #[test]

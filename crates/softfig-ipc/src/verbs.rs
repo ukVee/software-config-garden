@@ -1733,6 +1733,10 @@ pub struct RunnerJobRecordArgs {
     /// `cancel` marks the row `cancelled` (a terminal state).
     #[serde(default)]
     pub cancelled: bool,
+    /// The attempt never started on the runner: drop its `running` row (a row
+    /// that already holds an outcome is kept, and none is ever inserted).
+    #[serde(default)]
+    pub discard: bool,
 }
 
 /// One job's summary row, for `runner_job_ls`.

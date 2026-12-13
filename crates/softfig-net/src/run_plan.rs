@@ -63,6 +63,22 @@ pub enum RunFailure {
 }
 
 impl RunFailure {
+    /// `true` when the job may have run (or still be running) on the runner.
+    /// Every other failure means it never started there, so the requester's
+    /// `running` row for it describes nothing and is dropped.
+    pub fn job_may_have_run(&self) -> bool {
+        match self {
+            Self::Lost { .. } | Self::Attestation(_) => true,
+            Self::NoRunner
+            | Self::InvalidCert
+            | Self::RevokedCert
+            | Self::RunnerKeyRefused(_)
+            | Self::Rejected(_)
+            | Self::Bundle(_)
+            | Self::Sign(_) => false,
+        }
+    }
+
     /// The human-readable reason, for the `ran LOCALLY:` / 254 message.
     pub fn reason(&self) -> String {
         match self {

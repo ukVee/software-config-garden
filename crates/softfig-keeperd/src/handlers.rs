@@ -1666,6 +1666,10 @@ pub fn runner_job_record(daemon: &Daemon, args: serde_json::Value) -> HandlerRes
     };
 
     let mut inner = daemon.inner.lock().unwrap();
+    if args.discard {
+        inner.runner_jobs.discard_unstarted(&job_id);
+        return Ok(serde_json::json!({}));
+    }
     // Upsert by job id: a re-record (retry, or the attach path later) replaces.
     if let Some(existing) = inner.runner_jobs.find_mut(&job_id) {
         if !log_bytes.is_empty() {

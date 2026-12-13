@@ -415,6 +415,76 @@ fn run_returns_254_on_no_runner_with_fallback_fail() {
     );
 }
 
+/// D8: an attempt that never started on the runner leaves no `running` row
+/// behind — neither on a dead endpoint nor on a reject.
+#[test]
+fn run_leaves_no_running_row_for_a_job_that_never_started() {
+    let fx = boot(true, false); // enabled, but the requester is not granted
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let out = run_on(&fx, &dead, &["--fallback", "fail", "--", "true"]);
+    assert_eq!(code(&out), Some(254), "stderr: {}", stderr(&out));
+    assert!(jobs(&fx).jobs.is_empty(), "no-runner left {:?}", jobs(&fx).jobs);
+
+    serve_one(&fx);
+    let out = run_on(&fx, &fx.addr, &["--", "true"]);
+    assert!(stderr(&out).contains("not-granted"), "stderr: {}", stderr(&out));
+    assert!(jobs(&fx).jobs.is_empty(), "a reject left {:?}", jobs(&fx).jobs);
+}
+
+/// D8: under `--fallback wait` the attempt that finally runs streams its log,
+/// is the only row in the table, and is the job Ctrl-C cancels.
+#[test]
+fn run_wait_retry_streams_and_cancels_the_attempt_in_flight() {
+    if execution_skip() {
+        return;
+    }
+    let fx = boot(true, true);
+    let child = spawn_run(
+        &fx,
+        &fx.addr,
+        &["--fallback", "wait", "--", "sh", "-c", "echo retry-marker; sleep 30"],
+    );
+
+    // Hold the first dial open long enough to read its row, then drop it: the
+    // attempt fails as no-runner and the CLI retries.
+    let first = softfig_net::testing::accept_within(fx.runner.listener(), "first dial");
+    let first_id = jobs(&fx).jobs[0].job_id.clone();
+    drop(first);
+    let runner = Arc::clone(&fx.runner);
+    std::thread::spawn(move || {
+        let _ = runner.run();
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let second_id = loop {
+        if let Some(j) = jobs(&fx).jobs.iter().find(|j| j.job_id != first_id) {
+            break j.job_id.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "no retry row appeared");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // Give the job time to be accepted and print its marker.
+    std::thread::sleep(Duration::from_secs(5));
+    let ids: Vec<String> = jobs(&fx).jobs.into_iter().map(|j| j.job_id).collect();
+
+    let pid = child.id().to_string();
+    let killed = Command::new("kill").args(["-INT", &pid]).status().expect("kill");
+    assert!(killed.success(), "kill -INT failed");
+    let out = child.wait_with_output().expect("softfig exits");
+
+    assert_eq!(ids, vec![second_id.clone()], "the failed first attempt must leave no row");
+    assert_eq!(code(&out), Some(130), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains(&format!("cancelled {second_id}")),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert!(stdout(&out).contains("retry-marker"), "stdout: {}", stdout(&out));
+}
+
 /// The decided `local` fallback (spec §9): a `no-runner` trigger runs the same
 /// command locally in the repo, prints a loud `ran LOCALLY: <reason>` line, and
 /// propagates the local command's own exit code.

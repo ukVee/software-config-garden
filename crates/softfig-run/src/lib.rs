@@ -135,8 +135,8 @@ where
     // 041 M10): a Ctrl-C'd synchronous run must have a row `cancel` can find —
     // today the row is only written on completion, so an interrupted job runs
     // on with nothing to cancel. A `Lost` job keeps this row (it may still be
-    // running on the runner); a job that never starts there leaves it until the
-    // bounded in-memory table evicts it.
+    // running on the runner); a job that never started there has it dropped
+    // below, so failed and retried attempts never push history out of the table.
     let job_id = hex::encode(&offer.job_id);
     on_start(&job_id);
     record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
@@ -157,7 +157,15 @@ where
     // Saved on the failure path too: a revocation learned from a refused
     // runner is the very state the next attempt must not forget.
     save_runner_cache(&cache, &cache_path);
-    let (outcome, logs, _events) = result.map_err(AttemptFailure::Runner)?;
+    let (outcome, logs, _events) = match result {
+        Ok(run) => run,
+        Err(failure) => {
+            if !failure.job_may_have_run() {
+                discard_start(socket, &job_id, started_at);
+            }
+            return Err(AttemptFailure::Runner(failure));
+        }
+    };
 
     record_job(
         socket,
@@ -213,11 +221,14 @@ pub fn start_detached_job(
         now,
     );
     save_runner_cache(&cache, &cache_path);
+    // A start that was lost after the runner accepted it needs its row too:
+    // `attach` finds the runner through it.
+    if result.as_ref().map_or_else(RunFailure::job_may_have_run, |()| true) {
+        record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
+    }
     result.map_err(AttemptFailure::Runner)?;
 
-    let job_id = hex::encode(&offer.job_id);
-    record_start(socket, &local, &offer, &endpoint, &ring_identity, now);
-    Ok(job_id)
+    Ok(hex::encode(&offer.job_id))
 }
 
 /// `attach` a detached job (spec §6): re-dial the runner (IK via the cached
@@ -481,6 +492,7 @@ fn record_job(
         endpoint: target.0.to_string(),
         runner_identity: hex::encode(target.1),
         cancelled: false,
+        discard: false,
     };
 
     if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
@@ -523,10 +535,41 @@ fn record_start(
         endpoint: endpoint.to_string(),
         runner_identity: hex::encode(runner_identity),
         cancelled: false,
+        discard: false,
     };
 
     if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
         eprintln!("warning: could not record the running job in the keeperd table: {e:#}");
+    }
+}
+
+/// Drop the `running` row of an attempt that never started on the runner.
+fn discard_start(socket: &Path, job_id: &str, started_at: i64) {
+    let args = RunnerJobRecordArgs {
+        job_id: job_id.to_string(),
+        requester_device: String::new(),
+        repo_key: String::new(),
+        source_id: String::new(),
+        snapshot_commit: String::new(),
+        profile: String::new(),
+        cmd: Vec::new(),
+        env_names: Vec::new(),
+        toolchain: String::new(),
+        cache: String::new(),
+        where_: String::new(),
+        started_at,
+        exit: None,
+        attestation_hash: None,
+        attestation: None,
+        finished_at: None,
+        log_base64: String::new(),
+        endpoint: String::new(),
+        runner_identity: String::new(),
+        cancelled: false,
+        discard: true,
+    };
+    if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
+        eprintln!("warning: could not drop the unstarted job from the keeperd table: {e:#}");
     }
 }
 
@@ -560,6 +603,7 @@ pub fn record_local(socket: &Path, resolved: &ResolvedRun, started_at: i64, exit
         endpoint: String::new(),
         runner_identity: String::new(),
         cancelled: false,
+        discard: false,
     };
 
     if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
@@ -598,6 +642,7 @@ fn record_attach_terminal(
         endpoint: String::new(),
         runner_identity: String::new(),
         cancelled: false,
+        discard: false,
     };
 
     if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
@@ -629,6 +674,7 @@ fn record_cancel(socket: &Path, job_id: &str, started_at: i64) {
         endpoint: String::new(),
         runner_identity: String::new(),
         cancelled: true,
+        discard: false,
     };
 
     if let Err(e) = daemon_call(socket, op::RUNNER_JOB_RECORD, serde_json::to_value(args).unwrap()) {
