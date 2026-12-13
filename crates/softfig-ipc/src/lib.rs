@@ -51,7 +51,10 @@ pub mod usage;
 
 pub use baton::{BatonDisposition, BatonView, classify_status, parse_baton};
 pub use fleet::fleet_marker;
-pub use member::{AGENT_ENV, MEMBER_ENV, MemberIdentity, agent_from_env, is_safe_member_id};
+pub use member::{
+    AGENT_ENV, MEMBER_ENV, MemberIdentity, SEMI_LOOP_ENV, SEMI_LOOP_PREFIX, agent_from_env,
+    is_safe_member_id, is_semi_loop_id, semi_loop_from_env,
+};
 pub use model_choice::{
     Backend, Declaration, DeclaredModels, ModelChoice, ModelList, ModelRuleError, ModelSpec,
     item_doc_candidates, item_doc_candidates_listed, item_model_field, member_default,

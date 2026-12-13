@@ -95,6 +95,10 @@ fn err(id: Value, code: i32, message: impl Into<String>) -> Value {
     .unwrap()
 }
 
+/// The semi-auto loop this server serves (report 203), from `SOFTFIG_SEMI_LOOP`
+/// at startup. Unset in tests and for every non-loop session.
+static SEMI_LOOP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 fn main() -> Result<()> {
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("softfig-mcp {}", softfig_ipc::compat::binary_version());
@@ -102,6 +106,20 @@ fn main() -> Result<()> {
     }
     let caller = MemberIdentity::from_process_env();
     let agent = softfig_ipc::member::agent_from_env();
+    // Report 203: a semi-auto loop's identity, stamped on every keeperd
+    // request. Read once; a malformed id, or one beside a member id, stops the
+    // server here rather than serving a session under an identity it can't use.
+    let semi_loop = softfig_ipc::semi_loop_from_env().map_err(|e| anyhow::anyhow!(e))?;
+    if semi_loop.is_some() && !matches!(caller, MemberIdentity::NotAMember) {
+        anyhow::bail!(
+            "{} and {} are both set: a session is a fleet member or a semi-auto loop, not both",
+            softfig_ipc::MEMBER_ENV,
+            softfig_ipc::SEMI_LOOP_ENV
+        );
+    }
+    SEMI_LOOP
+        .set(semi_loop)
+        .expect("SEMI_LOOP is set once, at startup");
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -1789,7 +1807,8 @@ fn call_tool(caller: &MemberIdentity, agent: bool, params: &Value) -> Result<Val
     let socket = softfig_client::runtime_socket_path()?;
     let req = Request::new(op_name, ipc_args)
         .with_member(caller.member())
-        .with_agent(agent);
+        .with_agent(agent)
+        .with_semi_loop(SEMI_LOOP.get().and_then(Option::as_deref));
     let resp =
         softfig_client::call_reconnecting(&socket, &req, softfig_client::RetryPolicy::default())?;
     match resp {
