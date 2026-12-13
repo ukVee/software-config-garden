@@ -2315,7 +2315,9 @@ fn send_subscribe(stream: &mut std::os::unix::net::UnixStream) -> Result<()> {
 /// `softfig-growlightd-client` crate (the one tolerant-framing rule every
 /// frontend uses): a frame that fails to decode is noted and skipped, never
 /// fatal (forward-compatible with event variants this build predates — e.g.
-/// `BusMessage` before the bus exists).
+/// `BusMessage` before the bus exists). The state frames (`FleetStatus`,
+/// `Baton`) print nothing: `watch` is a live event tail, and a status line on
+/// every change of a busy run would bury the deltas (tui-split-subscribe D5).
 fn watch_stream(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
     let mut line = String::new();
     loop {
@@ -2326,15 +2328,20 @@ fn watch_stream(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
         }
         match decode_frame(&line) {
             Frame::Blank => continue,
-            Frame::Event(event) => writeln!(out, "{}", render_event(&event))?,
+            Frame::Event(event) => {
+                if let Some(text) = render_event(&event) {
+                    writeln!(out, "{text}")?;
+                }
+            }
             Frame::Undecodable(e) => writeln!(out, "(unrecognized event frame: {e})")?,
         }
     }
 }
 
 /// Render one [`Event`] as a single terminal line.
-fn render_event(e: &Event) -> String {
-    match e {
+/// One `watch` line for `e`, or `None` for a state frame `watch` doesn't print.
+fn render_event(e: &Event) -> Option<String> {
+    let line = match e {
         Event::AgentDelta { agent, kind, text } => {
             format!("[{agent}] {} {text}", delta_kind_label(*kind))
         }
@@ -2377,8 +2384,11 @@ fn render_event(e: &Event) -> String {
             to,
             kind,
             body,
+            number: _,
         } => format!("bus {from}→{to} [{kind}] {body}"),
-    }
+        Event::FleetStatus { .. } | Event::Baton { .. } => return None,
+    };
+    Some(line)
 }
 
 /// `say`: post to the coordination bus as the human. The store lives in keeperd,
@@ -5003,9 +5013,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("growlightd.sock");
         let garden = dir.join("garden");
-        let handle = Daemon::new(GrowlightdConfig::new(socket.clone(), garden))
-            .start()
-            .expect("growlightd boots");
+        let config =
+            GrowlightdConfig::new(socket.clone(), garden).with_runtime_dir(dir.join("runtime"));
+        let handle = Daemon::new(config).start().expect("growlightd boots");
         (handle, socket, dir)
     }
 
@@ -5197,12 +5207,7 @@ mod tests {
                 holder: Some("loop-1".into()),
                 state: "granted".into(),
             },
-            Event::BusMessage {
-                from: "human".into(),
-                to: "all".into(),
-                kind: "note".into(),
-                body: "hi".into(),
-            },
+            Event::bus_message_numbered(3, "human", "all", "note", "hi"),
         ];
         let mut input = String::new();
         for f in &frames {
@@ -5232,6 +5237,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn watch_stream_skips_state_frames_and_renders_the_rest() {
+        let status: FleetStatusReply = serde_json::from_value(serde_json::json!({
+            "state": "running",
+            "garden_root": "/g",
+            "protocol_version": 1,
+            "policy": {
+                "max_concurrent_agents": 2,
+                "ctx_roll_pct": 50,
+                "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85,
+                "session_7d_halt_pct": 95,
+            },
+        }))
+        .unwrap();
+        let frames = [
+            Event::FleetStatus {
+                status: Box::new(status),
+            },
+            Event::Baton {
+                baton: growlightd::BatonReply {
+                    agent: None,
+                    path: "/r/baton.md".into(),
+                    text: "# NEXT ACTION\n".into(),
+                },
+            },
+            Event::agent_delta("loop-1", AgentDeltaKind::Assistant, "hello"),
+        ];
+        let mut input = String::new();
+        for f in &frames {
+            input.push_str(&serde_json::to_string(f).unwrap());
+            input.push('\n');
+        }
+        let mut out = Vec::new();
+        watch_stream(&mut std::io::Cursor::new(input.into_bytes()), &mut out).unwrap();
+        // Exactly the delta: no line, blank or otherwise, for the state frames.
+        assert_eq!(String::from_utf8(out).unwrap(), "[loop-1] say hello\n");
+    }
+
     /// THE milestone e2e (finish criterion): growlightd drives a fake agent
     /// (scripted events via the hub) while a CLI client observes the `watch`
     /// stream AND exercises a control verb (pause → status shows `paused:true`),
@@ -5259,8 +5303,15 @@ mod tests {
         }
 
         // Read them back live as newline-framed Event JSON and render each
-        // through the watch path (read_line → decode Event → render_event).
+        // through the watch path (read_line → decode Event → render_event),
+        // after the status + baton snapshot every stream opens with.
         let mut reader = BufReader::new(stream.try_clone().unwrap());
+        for _ in 0..2 {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read snapshot frame");
+            let got: Event = serde_json::from_str(line.trim_end()).expect("decode Event");
+            assert_eq!(render_event(&got), None, "watch prints no state frame");
+        }
         for expected in &scripted {
             let mut line = String::new();
             let n = reader.read_line(&mut line).expect("read event frame");
@@ -5268,7 +5319,7 @@ mod tests {
             let got: Event = serde_json::from_str(line.trim_end()).expect("decode Event");
             assert_eq!(&got, expected);
             assert!(
-                render_event(&got).starts_with("[loop-1] "),
+                render_event(&got).is_some_and(|l| l.starts_with("[loop-1] ")),
                 "the watch renderer formats the live frame"
             );
         }

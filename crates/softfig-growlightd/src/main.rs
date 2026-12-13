@@ -17,8 +17,9 @@ use softfig_growlightd::singleton::InstanceLock;
 use softfig_growlightd::telemetry_capture::TelemetrySink;
 use softfig_growlightd::{
     BUS_POLL_MS, BusEmit, Daemon, GrowlightdConfig, KeeperdBusEmit, KeeperdBusSource,
-    KeeperdItemResumer, KeeperdResourcePersister, NotifyEvent, Policy, garden_root_via_keeperd,
-    load_fleet_config, reconcile_on_boot, spawn_bus_tailer, spawn_fleet,
+    KeeperdItemResumer, KeeperdResourcePersister, NotifyEvent, Policy, STATE_FEED_MS,
+    garden_root_via_keeperd, load_fleet_config, reconcile_on_boot, spawn_bus_tailer, spawn_fleet,
+    spawn_state_feed,
 };
 use softfig_ipc::{growlightd_runtime_socket_path, runtime_socket_path};
 use softfig_telemetry::{
@@ -114,6 +115,14 @@ fn main() -> Result<()> {
         handle.daemon.clone(),
         Box::new(KeeperdBusSource::new(keeperd_socket.clone())),
         std::time::Duration::from_millis(BUS_POLL_MS),
+    )?;
+
+    // Publish `FleetStatus` / `Baton` frames onto `subscribe` when they change
+    // (tui-split-subscribe D2), so a subscriber never polls `status` or `baton`.
+    // Idle when no one subscribes; never touches the drive loop.
+    let state_feed = spawn_state_feed(
+        handle.daemon.clone(),
+        std::time::Duration::from_millis(STATE_FEED_MS),
     )?;
 
     // Assemble + spawn the live fleet drive loop, but ONLY when the off-by-default
@@ -257,6 +266,7 @@ fn main() -> Result<()> {
     // The daemon is `Stopping` now; the tailer + drive loop each notice on their
     // next tick and exit.
     let _ = bus_tailer.join();
+    let _ = state_feed.join();
     if let Some(drive) = drive_loop {
         let _ = drive.join();
     }

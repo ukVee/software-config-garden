@@ -130,9 +130,11 @@ impl BusBridge {
 /// Project a wire [`ChatMessage`] onto a `subscribe` [`Event::BusMessage`]: the
 /// chat kind token passes straight through as the class (lossless — the variant's
 /// `kind` is a free class string), and the `@` sigil is stripped from the bus
-/// addresses to match the event's documented address form.
+/// addresses to match the event's documented address form. The bus number rides
+/// along so a client that also tails the bus can skip a frame it already has.
 fn bus_event(m: &ChatMessage) -> Event {
-    Event::bus_message(
+    Event::bus_message_numbered(
+        m.number,
         strip_at(&m.from),
         strip_at(&m.to),
         m.kind.clone(),
@@ -213,6 +215,21 @@ mod tests {
     }
 
     #[test]
+    fn bus_event_carries_the_message_number() {
+        let e = bus_event(&msg(41, "@human", "@all", "note", "x"));
+        assert!(
+            matches!(
+                e,
+                Event::BusMessage {
+                    number: Some(41),
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+    }
+
+    #[test]
     fn bus_event_strips_sigils_and_passes_kind_through() {
         let e = bus_event(&msg(1, "@human", "@all", "coord-request", "rebase pls"));
         assert_eq!(
@@ -222,6 +239,7 @@ mod tests {
                 to: "all".into(),
                 kind: "coord-request".into(),
                 body: "rebase pls".into(),
+                number: Some(1),
             }
         );
         // A direct agent→agent message keeps the slugs verbatim.
@@ -233,6 +251,7 @@ mod tests {
                 to: "agent-b".into(),
                 kind: "info".into(),
                 body: "hi".into(),
+                number: Some(2),
             }
         );
     }
@@ -252,11 +271,11 @@ mod tests {
         assert_eq!(bridge.poll().unwrap(), 2, "both new messages published");
         assert_eq!(
             sub.try_recv().unwrap(),
-            Event::bus_message("agent-a", "all", "info", "one")
+            Event::bus_message_numbered(1, "agent-a", "all", "info", "one")
         );
         assert_eq!(
             sub.try_recv().unwrap(),
-            Event::bus_message("agent-b", "all", "alert", "two"),
+            Event::bus_message_numbered(2, "agent-b", "all", "alert", "two"),
             "the alert rides the same stream",
         );
         // Watermark advanced past #2 → a re-poll over the same source is empty.
@@ -312,14 +331,10 @@ mod tests {
             1,
             "only #2 is new on the second tick"
         );
-        assert_eq!(
-            sub.try_recv().unwrap(),
-            Event::bus_message("a", "all", "info", "first")
-        );
-        assert_eq!(
-            sub.try_recv().unwrap(),
-            Event::bus_message("a", "all", "info", "second")
-        );
+        let want = Event::bus_message_numbered(1, "a", "all", "info", "first");
+        assert_eq!(sub.try_recv().unwrap(), want);
+        let want = Event::bus_message_numbered(2, "a", "all", "info", "second");
+        assert_eq!(sub.try_recv().unwrap(), want);
         assert!(sub.try_recv().is_err(), "no duplicate of #1");
     }
 }

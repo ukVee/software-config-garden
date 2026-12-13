@@ -3943,6 +3943,7 @@ dependencies = [
  "serde_json",
  "softfig-client",
  "softfig-client-core",
+ "softfig-growlightd-client",
  "softfig-protocol-growlightd",
  "softfig-protocol-keeperd",
 ]

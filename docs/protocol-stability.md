@@ -77,6 +77,17 @@ ever be refused by build is still directord ruling 7.
 - The six closed `queue_v2` vocabularies render exactly their TOML wire name
   (`queue_v2::tests::wire_names` in the protocol crate, and
   `display_matches_wire_names` through the facade).
+- growlightd's `subscribe` stream opens with a snapshot: an `Event::FleetStatus`
+  (the whole `status` reply), then an `Event::Baton` (the default runtime baton),
+  then live events. A state feed in growlightd sends each again, whole, when it
+  changes, and sends nothing while the fleet is quiet. `Event::BusMessage`
+  gained an optional `number` (the keeperd bus number, absent on growlightd's
+  own alerts) that is skipped when absent, so a frame without it still
+  decodes. A client older than these variants reads them as undecodable
+  frames and skips them (`softfig-growlightd-client::decode_frame`). Pinned by
+  `fleet_status_and_baton_events_round_trip`,
+  `bus_message_without_number_still_decodes` and growlightd's
+  `tests/subscribe_stream.rs`.
 - The five member-verb `op` strings are frozen
   (`verbs::op_wire_values::member_verb_op_values_are_frozen`). Single-sourcing
   them stops the crates diverging; only a test stops a value changing under

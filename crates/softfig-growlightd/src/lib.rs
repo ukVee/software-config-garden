@@ -61,6 +61,7 @@ pub mod scheduler_v2;
 pub mod server;
 pub mod singleton;
 pub mod state;
+pub mod state_feed;
 pub mod supervisor;
 pub mod telemetry_capture;
 pub mod thrash_bridge;
@@ -121,6 +122,7 @@ pub use scheduler::{
     pick, pick_for,
 };
 pub use state::State;
+pub use state_feed::{STATE_FEED_MS, StateFeed, spawn_state_feed};
 pub use supervisor::{
     AgentBackend, AgentHealth, AgentSpec, Backoff, PollOutcome, RerollOutcome, SpawnError,
     SpawnKind, StartOutcome, Supervisor,

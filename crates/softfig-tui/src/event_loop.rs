@@ -7,38 +7,58 @@
 //! the [`RedrawGate`] work, so the tests at the bottom pin it: drain, poll the
 //! fleet, draw if dirty, then block on input.
 
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{Event, KeyEventKind};
 
 use crate::app::App;
+use crate::fleet_stream::FleetStream;
 use crate::ipc::IpcClient;
 use crate::redraw::RedrawGate;
 
-/// How often the live fleet header is repolled while the Growlight tab is the
-/// active view (spec: ~1–2 s). Off-tab the poll is skipped entirely, so
-/// growlightd is never hammered from another tab.
-pub const FLEET_POLL_INTERVAL: Duration = Duration::from_millis(1500);
-
-/// How long one iteration waits for input before looping back to the drains.
-/// It is how IPC replies (an mpsc channel crossterm can't wait on) are noticed.
+/// How long one iteration waits for input. It is also how often the reply
+/// channels and the fleet stream are drained, so it bounds the time from a
+/// stream frame to its pixels at 100 ms.
 pub const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// The loop's own state: the redraw gate and the fleet-poll clock.
-#[derive(Debug, Default)]
+/// Starts the growlightd subscription when the Growlight tab becomes active.
+/// Production dials the socket; tests hand back a detached stream.
+type StreamFactory = Box<dyn FnMut() -> FleetStream>;
+
+/// The loop's own state: the redraw gate and the growlightd stream.
+#[derive(Default)]
 pub struct EventLoop {
     /// Draw only when something visible can have changed (report 093): the
     /// unconditional per-iteration `draw` was ~8 % of a core while idle.
     gate: RedrawGate,
-    /// `None` whenever we're off the Growlight tab, so re-entering it polls the
-    /// fleet header immediately instead of waiting out the interval.
-    last_fleet_poll: Option<Instant>,
+    /// The live growlightd subscription, held only while the Growlight tab is
+    /// active (D7). Dropping it cancels the stream and joins its thread, and
+    /// re-entering the tab is instant because the first frame is a snapshot.
+    fleet: Option<FleetStream>,
+    start_fleet: Option<StreamFactory>,
 }
 
 impl EventLoop {
+    /// A loop with no growlightd stream (the fleet header stays `Unknown`).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A loop that subscribes to growlightd at `socket` while the Growlight
+    /// tab is active.
+    pub fn with_fleet_socket(socket: PathBuf) -> Self {
+        Self::with_fleet_factory(move || FleetStream::start(socket.clone()))
+    }
+
+    /// A loop whose fleet stream comes from `factory`, called each time the
+    /// Growlight tab becomes active.
+    pub fn with_fleet_factory(factory: impl FnMut() -> FleetStream + 'static) -> Self {
+        Self {
+            start_fleet: Some(Box::new(factory)),
+            ..Self::default()
+        }
     }
 
     /// Run one iteration. Returns `Ok(false)` once the app asked to quit.
@@ -66,7 +86,8 @@ impl EventLoop {
         for reply in fleet_replies {
             app.apply_reply(reply, ipc);
         }
-        self.poll_fleet(app, growlightd);
+        self.fold_fleet_stream(app, ipc);
+        self.poll_queue_v2(app, growlightd);
 
         // Paint after everything above has had its say and right before the one
         // call that blocks, so a reply drained this iteration doesn't wait out the
@@ -96,29 +117,31 @@ impl EventLoop {
 
     /// The growlightd polls. `tui-split-subscribe` retires this: frames replace
     /// the poll, so everything fleet-shaped is kept in here.
-    fn poll_fleet(&mut self, app: &mut App, growlightd: &mut IpcClient) {
-        // Poll the live fleet header on a ~1.5 s cadence, but only while the
-        // Growlight tab is the active, enabled view (mirrors the view-gated
-        // loads) — and immediately on entry so the header isn't blank for a tick.
-        if app.should_poll_fleet() {
-            let due = self
-                .last_fleet_poll
-                .is_none_or(|t| t.elapsed() >= FLEET_POLL_INTERVAL);
-            if due {
-                app.poll_fleet_status(growlightd);
-                // The live runtime baton rides the same growlightd channel + cadence
-                // (slice 004); both soft-fail independently in `apply_reply`.
-                app.poll_runtime_baton(growlightd);
-                self.last_fleet_poll = Some(Instant::now());
-            }
-        } else {
-            self.last_fleet_poll = None;
+    /// Hold the stream while the tab wants it, fold its frames, and mark the
+    /// gate once if any frame changed what the page renders (D6). A re-dial
+    /// marks the bus stale, which is re-tailed on the keeperd channel here.
+    fn fold_fleet_stream(&mut self, app: &mut App, ipc: &mut IpcClient) {
+        if !app.should_stream_fleet() {
+            self.fleet = None;
+            return;
         }
+        if self.fleet.is_none() {
+            self.fleet = self.start_fleet.as_mut().map(|f| f());
+        }
+        let Some(stream) = &self.fleet else { return };
+        let mut changed = false;
+        for ev in stream.drain() {
+            changed |= app.apply_fleet_event(ev);
+        }
+        if changed {
+            self.gate.mark();
+        }
+        app.retail_bus_if_stale(ipc);
+    }
 
-        // The queue-v2 two-lane snapshot (slice 007) is a heavier garden read
-        // than the status poll, so it is one-shot: fired when marked stale (tab
-        // entry / refresh / a confirmed action), then the run loop clears the
-        // mark. It rides the same growlightd channel as the fleet/baton poll.
+    /// The queue-v2 snapshot stays a one-shot `queue_show` on the growlightd
+    /// request channel, fetched when marked stale.
+    fn poll_queue_v2(&mut self, app: &mut App, growlightd: &mut IpcClient) {
         if app.should_poll_queue_v2() {
             app.poll_queue_v2(growlightd);
             app.growlight_v2_stale = false;
@@ -129,8 +152,13 @@ impl EventLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::{Reply, Tag};
+    use crate::app::{FleetHeader, View};
+    use crate::ipc::{Reply, SentOps, Tag};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use softfig_growlightd_client::ClientEvent;
+    use softfig_protocol_growlightd::{AgentDeltaKind, Event as GrowlightEvent, FleetStatusReply};
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::mpsc::Sender;
 
     /// An `App` and both clients, plus the senders that play the two daemons.
@@ -140,6 +168,13 @@ mod tests {
         growlightd: IpcClient,
         keeperd: Sender<Reply>,
         fleet: Sender<Reply>,
+        /// Every op sent on the growlightd request channel.
+        fleet_ops: SentOps,
+        /// Plays growlightd's subscribe stream: the sender of the detached
+        /// stream the loop started most recently.
+        stream: Rc<RefCell<Option<Sender<ClientEvent>>>>,
+        /// How many streams the loop has started.
+        streams_started: Rc<RefCell<usize>>,
         event_loop: EventLoop,
         /// What the loop did, in order: `"draw"` and `"poll"`.
         log: Vec<&'static str>,
@@ -148,16 +183,51 @@ mod tests {
     impl Harness {
         fn new() -> Self {
             let (ipc, keeperd) = IpcClient::detached();
-            let (growlightd, fleet) = IpcClient::detached();
+            let (growlightd, fleet, fleet_ops) = IpcClient::detached_logged();
+            let stream = Rc::new(RefCell::new(None));
+            let streams_started = Rc::new(RefCell::new(0));
+            let (slot, count) = (stream.clone(), streams_started.clone());
+            let event_loop = EventLoop::with_fleet_factory(move || {
+                let (s, tx) = FleetStream::detached();
+                *slot.borrow_mut() = Some(tx);
+                *count.borrow_mut() += 1;
+                s
+            });
             Self {
                 app: App::new(),
                 ipc,
                 growlightd,
                 keeperd,
                 fleet,
-                event_loop: EventLoop::new(),
+                fleet_ops,
+                stream,
+                streams_started,
+                event_loop,
                 log: Vec::new(),
             }
+        }
+
+        /// On the Growlight tab, stepped once so the loop holds a stream.
+        fn on_growlight_tab() -> Self {
+            let mut h = Self::new();
+            h.app.view = View::Growlight;
+            h.app.growlight_enabled = Some(true);
+            h.step();
+            h.log.clear();
+            h
+        }
+
+        /// Send a frame as growlightd would. Fails if the loop dropped the
+        /// stream (the receiver is gone).
+        fn frame(&self, ev: ClientEvent) -> bool {
+            self.stream
+                .borrow()
+                .as_ref()
+                .is_some_and(|tx| tx.send(ev).is_ok())
+        }
+
+        fn ops(&self) -> Vec<String> {
+            self.fleet_ops.take()
         }
 
         /// One iteration whose input poll times out.
@@ -250,7 +320,9 @@ mod tests {
         let mut h = Harness::new();
         h.step();
         h.log.clear();
-        h.fleet.send(Harness::reply(Tag::FleetStatus)).unwrap();
+        h.fleet
+            .send(Harness::reply(Tag::GrowlightQueueShow))
+            .unwrap();
         h.step();
         assert_eq!(
             h.log,
@@ -294,5 +366,92 @@ mod tests {
         let (a, i, g) = (&mut h.app, &mut h.ipc, &mut h.growlightd);
         keep_going &= h.event_loop.step(a, i, g, |_| Ok(()), || Ok(None)).unwrap();
         assert!(!keep_going);
+    }
+
+    fn snapshot(state: &str) -> ClientEvent {
+        let status: FleetStatusReply = serde_json::from_value(serde_json::json!({
+            "state": state, "garden_root": "/g", "protocol_version": 1,
+            "policy": { "max_concurrent_agents": 2, "ctx_roll_pct": 50, "ctx_handoff_pct": 60,
+                        "session_5h_halt_pct": 85, "session_7d_halt_pct": 90 }
+        }))
+        .unwrap();
+        ClientEvent::Event(GrowlightEvent::FleetStatus {
+            status: Box::new(status),
+        })
+    }
+
+    #[test]
+    fn a_fleet_snapshot_frame_is_painted_in_the_iteration_that_drained_it() {
+        let mut h = Harness::on_growlight_tab();
+        assert!(h.frame(ClientEvent::Connected));
+        assert!(h.frame(snapshot("running")));
+        h.step();
+        assert!(matches!(h.app.fleet, FleetHeader::Live(_)));
+        assert_eq!(
+            h.log,
+            ["draw", "poll"],
+            "painted before the loop blocks again"
+        );
+    }
+
+    #[test]
+    fn an_agent_delta_frame_does_not_redraw() {
+        let mut h = Harness::on_growlight_tab();
+        h.frame(snapshot("running"));
+        h.step();
+        h.log.clear();
+        for _ in 0..20 {
+            h.frame(ClientEvent::Event(GrowlightEvent::agent_delta(
+                "a",
+                AgentDeltaKind::Assistant,
+                "tok",
+            )));
+            h.step();
+        }
+        assert_eq!(h.draws(), 0);
+    }
+
+    #[test]
+    fn an_unchanged_fleet_snapshot_does_not_redraw() {
+        let mut h = Harness::on_growlight_tab();
+        h.frame(snapshot("running"));
+        h.step();
+        h.log.clear();
+        h.frame(snapshot("running"));
+        h.step();
+        assert_eq!(h.draws(), 0);
+    }
+
+    #[test]
+    fn no_status_or_baton_request_is_sent_while_the_stream_is_live() {
+        let mut h = Harness::on_growlight_tab();
+        h.frame(ClientEvent::Connected);
+        h.frame(snapshot("running"));
+        for _ in 0..50 {
+            h.step();
+        }
+        assert_eq!(h.ops(), ["queue_show"], "only the one-shot v2 snapshot");
+        assert_eq!(*h.streams_started.borrow(), 1);
+    }
+
+    #[test]
+    fn leaving_the_growlight_tab_drops_the_stream() {
+        let mut h = Harness::on_growlight_tab();
+        assert!(h.frame(snapshot("running")));
+        h.app.view = View::Browse;
+        h.step();
+        assert!(!h.frame(snapshot("running")), "the stream was dropped");
+        h.app.view = View::Growlight;
+        h.step();
+        assert_eq!(*h.streams_started.borrow(), 2, "re-entry subscribes again");
+    }
+
+    #[test]
+    fn a_reconnect_re_tails_the_bus_on_the_keeperd_channel() {
+        let mut h = Harness::on_growlight_tab();
+        h.app.growlight_bus_stale = false;
+        h.frame(ClientEvent::Connected);
+        h.step();
+        assert!(!h.app.growlight_bus_stale, "the re-tail was sent");
     }
 }
