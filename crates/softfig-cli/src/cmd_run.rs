@@ -8,10 +8,9 @@
 //! The run/attach/cancel orchestration (snapshot → sign → connect → run) lives
 //! in [`softfig_run`] and is shared with `softfig-mcp`'s `run_job`/`job_log`/
 //! `job_cancel` verbs; this module is the CLI's thin dispatch + exit-code +
-//! fallback layer. Runner discovery (mDNS `_softfig-runner._tcp` + relay) is a
-//! later chunk / slice-008 manual smoke — today a peer's endpoint comes from
-//! its ring entry and `--on host:port` dials a runner directly (the
-//! loopback/test form).
+//! fallback layer. A runner named by peer is found by an mDNS
+//! `_softfig-runner._tcp` browse, falling back to the last endpoint seen;
+//! `--on host:port` dials one directly.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

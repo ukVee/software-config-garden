@@ -74,7 +74,7 @@ softfig runner revoke-cert                # sign + store a revocation for the se
 softfig runner grant <peer>               # allow a ring peer (reads the ring)
 softfig runner revoke <peer>              # remove + purge that peer
 softfig runner apply                      # copy config/runner.toml [serve] -> serve.toml
-softfig runner purge                      # clear mirrors + caches
+softfig runner purge                      # clear mirrors, caches + cargo homes
 softfig runner toolchain list             # toolchains [serve] declares
 softfig runner toolchain add <spec>       # prints the root command (rustup as runner)
 ```

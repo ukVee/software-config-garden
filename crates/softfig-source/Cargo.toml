@@ -16,6 +16,3 @@ tempfile = { workspace = true }
 # paths and walks the materialized tree.
 toml = { workspace = true }
 walkdir = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }

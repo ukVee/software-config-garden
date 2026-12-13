@@ -1,6 +1,6 @@
 # remote runner — requester usage (`softfig run`)
 
-> Last reviewed: 2026-10-18
+> Last reviewed: 2026-12-13
 
 How to offload a build or test to a paired runner (`softfig-runnerd`) from the
 requester side. The runner-side install is in
@@ -61,6 +61,12 @@ softfig run fetch <job> <path> [-o <dest>]
     the result is `where: local` with no attestation.
   - **`wait`** retries until `wait_timeout`, streaming the log of the attempt
     that runs (Ctrl-C cancels that attempt); **`fail`** exits 254 at once.
+  - An offer queued behind other jobs, or waiting on its source to be
+    prepared, is kept alive by heartbeats; it ends as the `busy-timeout`
+    reject (a trigger), not as a lost job.
+- **Results are checked** against the runner's signed attestation: the job
+  offered, this device, and the log actually received. `attach` checks the same
+  against the recorded job row. A mismatch exits 254.
 
 ## Configuration — `config/runner.toml`
 
@@ -72,7 +78,7 @@ keeperd (so it is edited like any other garden file). Unknown keys are refused
 version = 1
 
 [use]
-peers = ["sillyguy76"]   # eligible runners; least-loaded first, ties by list order
+peers = ["sillyguy76"]   # eligible runners; only the first is used today (report #066)
 fallback = "local"       # local | wait | fail   (default: local)
 wait_timeout = "20m"     # used only by fallback = "wait"
 connect_timeout = "10s"
@@ -109,7 +115,9 @@ artifacts = ["target/release/softfig", "target/release/softfig-keeperd"]
 
 `ls` / `show` / `logs` / `attach` / `cancel` read the keeperd job table — an
 in-memory, bounded (last 128) table holding a log ring per job, reset on a
-daemon cycle. A log file is written only on request, defaulting to
+daemon cycle. Logs are bounded: each job keeps its newest 4 MiB, and the whole
+table 32 MiB (oldest jobs trimmed first). A log file is written only on
+request, defaulting to
 `$XDG_RUNTIME_DIR`.
 
 - `softfig run ls` — recent jobs. An attempt that never started on the runner
@@ -130,7 +138,7 @@ glob base is unresolved (builds write to `/cache/target`, not the repo tree).
 | Verb | In | Out |
 |---|---|---|
 | `run_job` | `repo` (absolute path; required), `profile` or `cmd`, `wait_secs` | `{job_id, state, exit?, where: remote\|local, tail (last 60 lines), attestation_hash?}` |
-| `job_log` | `job_id`, `from_seq?`, `max_bytes` | a windowed read (last N bytes, default 8192); never the whole log by default |
+| `job_log` | `job_id`, `from_seq?`, `max_bytes` | a windowed read (last N bytes, default 8192, at most 65536); never the whole log by default |
 | `job_cancel` | `job_id` | final state |
 
 `run_job` is **remote-only** — no local fallback in the MCP verb (an agent
