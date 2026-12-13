@@ -167,6 +167,16 @@ pub enum Trend {
     Flat,
 }
 
+impl Trend {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Trend::Up => "↗",
+            Trend::Down => "↘",
+            Trend::Flat => "→",
+        }
+    }
+}
+
 /// Where a metric's samples come from. `Model` fills a metric only from here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {

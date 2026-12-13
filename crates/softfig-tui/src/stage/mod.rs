@@ -8,10 +8,12 @@
 //! - [`model`]: what those feeds have said, and when; no timers and no IO.
 //! - [`front`]: the front's state, input and frame; the event loop drives it.
 //! - [`rail`]: the source pills and the notification bell.
+//! - [`overview`]: the stage column's body: NEEDS YOU, the cards, drilled views.
 
 pub mod front;
 pub mod kit;
 pub mod model;
+pub mod overview;
 pub mod rail;
 pub mod registry;
 pub mod touch;

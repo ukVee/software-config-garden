@@ -15,11 +15,13 @@ use softfig_client::usage::UsageSnapshot;
 use softfig_growlightd_client::ClientEvent;
 
 use super::kit::{
-    Hit, Hits, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put, put_c,
-    vrule,
+    Hit, Hits, Pane, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put,
+    put_c, vrule,
 };
 use super::model::{Model, Subject};
+use super::overview::{self, View};
 use super::rail;
+use super::registry::Source;
 use super::touch::{Gesture, Modality, Recognizer};
 use crate::ipc::{IpcClient, Reply, Tag};
 
@@ -39,6 +41,17 @@ pub struct StageFront {
     toast: Toast,
     /// `usage.json`, the only live source of the 5h/7d windows.
     usage_path: Option<PathBuf>,
+    /// Unix seconds as of the last [`Self::expire`].
+    now: i64,
+    /// The stage column's view, and the ones drilled through to reach it.
+    pane: Pane<Subject>,
+    back: Vec<Pane<Subject>>,
+    /// What the pointer selected on this view; a second tap on it opens it.
+    picked: Option<Subject>,
+    /// A tap just opened `picked`: the double tap that may follow is spent.
+    spent_double: bool,
+    /// The pane's scroll when a drag over it began.
+    drag: Option<i32>,
     pub should_quit: bool,
 }
 
@@ -57,6 +70,12 @@ impl StageFront {
             hits: Hits::default(),
             toast: Toast::default(),
             usage_path: None,
+            now: 0,
+            pane: Pane::new(Subject::Overview),
+            back: Vec::new(),
+            picked: None,
+            spent_double: false,
+            drag: None,
             should_quit: false,
         }
     }
@@ -116,19 +135,89 @@ impl StageFront {
         }
     }
 
-    /// Drop readings that stopped being true by `now`.
+    /// Take `now` and drop readings that stopped being true by it. Returns
+    /// whether the frame changed: a reading left, or the keeperd card's age
+    /// ticked over.
     pub fn expire(&mut self, now: i64) -> bool {
-        self.model.expire(now)
+        let at = self.model.as_of(Source::Keeperd);
+        let aged = overview::age(at, self.now) != overview::age(at, now);
+        self.now = now;
+        self.model.expire(now) || aged
     }
 
     // ─── input ──────────────────────────────────────────────────────
 
     pub fn key(&mut self, key: KeyEvent) {
         self.rec.key();
-        // Esc pops one level and never quits; at the root there is none.
-        if key.code == KeyCode::Char('q') {
-            self.should_quit = true;
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            // Esc pops one level and never quits; at the root there is none.
+            KeyCode::Esc | KeyCode::Backspace => {
+                self.pop();
+            }
+            KeyCode::Char('h') | KeyCode::Left => self.pane.move_cursor(-1),
+            KeyCode::Char('l') | KeyCode::Right => self.pane.move_cursor(1),
+            KeyCode::Char('j') | KeyCode::Down => self.move_row(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_row(-1),
+            KeyCode::PageDown => self.pane.scroll_by(i32::from(self.pane.view_h / 2)),
+            KeyCode::PageUp => self.pane.scroll_by(-i32::from(self.pane.view_h / 2)),
+            KeyCode::Enter => {
+                if let Some(s) = self.pane.current() {
+                    self.drill(s);
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// Move the selection to the row above or below, staying in its column
+    /// when cards sit side by side. With nothing that way, scroll instead.
+    fn move_row(&mut self, d: i32) {
+        let pane = &self.pane;
+        let Some(&(y, _)) = pane.item_y.get(pane.cursor) else {
+            self.pane.scroll_by(d);
+            return;
+        };
+        let beyond = pane
+            .item_y
+            .iter()
+            .map(|&(iy, _)| iy)
+            .filter(|&iy| if d > 0 { iy > y } else { iy < y });
+        let Some(row) = (if d > 0 { beyond.min() } else { beyond.max() }) else {
+            self.pane.scroll_by(d);
+            return;
+        };
+        let column = pane.item_y[..pane.cursor]
+            .iter()
+            .filter(|&&(iy, _)| iy == y)
+            .count();
+        let in_row: Vec<usize> = (0..pane.item_y.len())
+            .filter(|&i| pane.item_y[i].0 == row)
+            .collect();
+        let next = in_row[column.min(in_row.len() - 1)];
+        self.pane.cursor = next;
+        self.pane.follow = true;
+    }
+
+    /// Open `s` in the stage column.
+    fn drill(&mut self, s: Subject) {
+        if s == self.pane.subject {
+            return;
+        }
+        let below = std::mem::replace(&mut self.pane, Pane::new(s));
+        self.back.push(below);
+        self.picked = None;
+        self.model.habits.opened(s);
+    }
+
+    /// One level back. Returns whether there was one.
+    fn pop(&mut self) -> bool {
+        let Some(below) = self.back.pop() else {
+            return false;
+        };
+        self.pane = below;
+        self.picked = None;
+        true
     }
 
     /// Returns whether to redraw: a gesture did something, or the hint bar's
@@ -148,11 +237,64 @@ impl StageFront {
     }
 
     fn gesture(&mut self, g: Gesture) -> bool {
-        let (Gesture::Tap { x, y } | Gesture::DoubleTap { x, y }) = g else {
+        match g {
+            Gesture::Tap { x, y } => self.press(x, y, false),
+            Gesture::DoubleTap { x, y } => self.press(x, y, true),
+            Gesture::Scroll { x, y, dy, .. } => self.over_pane(x, y) && self.scroll_to_by(dy * 3),
+            Gesture::Pan { x0, y0, dy, .. } => {
+                if self.drag.is_none() && self.over_pane(x0, y0) {
+                    self.drag = Some(self.pane.scroll);
+                }
+                match self.drag {
+                    Some(start) => self.scroll_to_by(start - dy - self.pane.scroll),
+                    None => false,
+                }
+            }
+            Gesture::PanEnd { .. } => {
+                self.drag = None;
+                false
+            }
+            Gesture::Hold { .. } | Gesture::Hover { .. } => false,
+        }
+    }
+
+    fn over_pane(&self, x: u16, y: u16) -> bool {
+        self.hits
+            .all_at(x, y)
+            .iter()
+            .any(|h| matches!(h.t, Target::Pane))
+    }
+
+    fn scroll_to_by(&mut self, d: i32) -> bool {
+        let before = self.pane.scroll;
+        self.pane.scroll_by(d);
+        self.pane.scroll != before
+    }
+
+    /// Tap selects; a double tap, or a tap on the selection, opens.
+    fn press(&mut self, x: u16, y: u16, double: bool) -> bool {
+        let spent = std::mem::take(&mut self.spent_double) && double;
+        let Some(hit) = self.hits.near(x, y, 1, 1) else {
             return false;
         };
-        match self.hits.near(x, y, 1, 1).map(|h| h.t) {
-            Some(Target::Ui(UiCmd::Quit)) => {
+        match hit.t {
+            Target::Open(s) => {
+                let idx = usize::from(hit.slot);
+                let again = self.picked == Some(s) && self.pane.cursor == idx;
+                self.pane.cursor = idx;
+                self.picked = Some(s);
+                if (double && !spent) || (!double && again) {
+                    self.drill(s);
+                    self.spent_double = !double;
+                }
+                true
+            }
+            Target::Source(s) => {
+                self.drill(Subject::Source(s));
+                true
+            }
+            Target::Back => self.pop(),
+            Target::Ui(UiCmd::Quit) => {
                 self.should_quit = true;
                 true
             }
@@ -236,7 +378,14 @@ impl StageFront {
             );
         }
         self.draw_dock(buf, dock_r);
-        let items = [hint("q", "tap ✕", "click ✕", "quit")];
+        let mut items = vec![
+            hint("hjkl", "tap", "click", "select"),
+            hint("⏎", "tap twice", "double-click", "open"),
+        ];
+        if !self.back.is_empty() {
+            items.push(hint("esc", "tap ◂", "click ◂", "back"));
+        }
+        items.push(hint("q", "tap ✕", "click ✕", "quit"));
         hints(buf, hint_r, &th, m, &items, th.name);
         self.toast.draw(buf, area, &th);
     }
@@ -246,18 +395,78 @@ impl StageFront {
             return;
         }
         let th = self.th;
+        let modality = self.rec.modality;
         clear(buf, r, th.surface);
-        put(
-            buf,
-            r.x + 1,
-            r.y,
-            r.width.saturating_sub(2),
-            "◆ OVERVIEW",
-            fgb(th.text),
-        );
-        if r.height > 1 {
-            hrule(buf, r.x, r.y + 1, r.width, th.accent, "━");
+        // A drilled view in touch needs a back button a finger can hit.
+        let drilled = !self.back.is_empty();
+        let head = if drilled && modality == Modality::Touch && r.height >= 6 {
+            3
+        } else {
+            2
+        };
+        let mut x = r.x + 1;
+        if drilled {
+            let back = Rect {
+                x,
+                width: 8.min(r.width.saturating_sub(1)),
+                height: (head - 1).min(r.height),
+                ..r
+            };
+            button(
+                buf,
+                back,
+                "◂",
+                "back",
+                Some("esc"),
+                th.text,
+                th.sel,
+                modality,
+                &th,
+            );
+            self.hits.push(
+                back,
+                Hit {
+                    slot: 0,
+                    t: Target::Back,
+                },
+            );
+            x += 9;
         }
+        let room = (r.x + r.width).saturating_sub(x + 1);
+        let subject = self.pane.subject;
+        let title = match (subject, self.model.source_of(subject)) {
+            (Subject::Overview, _) => "◆ OVERVIEW".to_string(),
+            (_, Some(s)) => format!("{} {}", s.icon(), self.model.title(subject)),
+            (_, None) => self.model.title(subject),
+        };
+        put(buf, x, r.y, room, &title, fgb(th.text));
+        if head > 2 {
+            put(
+                buf,
+                x,
+                r.y + 1,
+                room,
+                &self.model.crumb(subject),
+                fg(th.sub),
+            );
+        }
+        if r.height < head {
+            return;
+        }
+        hrule(buf, r.x, r.y + head - 1, r.width, th.accent, "━");
+        let body = Rect {
+            y: r.y + head,
+            height: r.height - head,
+            ..r
+        };
+        let view = View {
+            model: &self.model,
+            th: &th,
+            now: self.now,
+            modality,
+            picked: self.picked,
+        };
+        overview::draw(buf, body, &mut self.pane, &view, &mut self.hits);
     }
 
     fn draw_watch(&mut self, buf: &mut Buffer, r: Rect) {
@@ -321,6 +530,7 @@ mod tests {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use std::time::Duration;
 
     /// The frame as one string per row.
     fn render(front: &mut StageFront, w: u16, h: u16) -> Vec<String> {
@@ -388,9 +598,13 @@ mod tests {
         front
             .toast
             .show("status failed: a long message for a small screen");
+        let mut drilled = alerting();
+        drilled.drill(Subject::Source(Source::Keeperd));
         for w in [1, 2, 10, 20, 21, 40, 60, 109, 110, 250] {
             for h in [1, 2, 5, 6, 7, 10, 29, 30, 70] {
                 render(&mut front, w, h);
+                render(&mut alerting(), w, h);
+                render(&mut drilled, w, h);
             }
         }
     }
@@ -452,5 +666,244 @@ mod tests {
         find(&render(&mut front, 100, 40), "status failed: scripted");
         assert!(front.step(10.0), "the frame that clears it");
         assert!(!front.step(0.1), "then nothing moves");
+    }
+
+    fn status(state: &str) -> Reply {
+        Reply {
+            id: 1,
+            tag: Tag::Status,
+            result: Ok(json!({
+                "state": state,
+                "tip": "0123456789abcdef",
+                "garden_root": "/g",
+                "protocol_version": 1,
+                "shared_key_divergence": null,
+            })),
+        }
+    }
+
+    fn fleet(agent: &str, held: &[&str]) -> ClientEvent {
+        let held: Vec<_> = held
+            .iter()
+            .map(|p| json!({"queue": "default", "part": p, "reason": "human only"}))
+            .collect();
+        let reply = serde_json::from_value(json!({
+            "state": "ready",
+            "garden_root": "/g",
+            "protocol_version": 1,
+            "fleet_enabled": true,
+            "paused": false,
+            "policy": {
+                "max_concurrent_agents": 2, "ctx_roll_pct": 50, "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85, "session_7d_halt_pct": 70
+            },
+            "agents": [{"id": "fx", "status": agent, "running": agent == "running"}],
+            "held": held,
+        }))
+        .unwrap();
+        ClientEvent::Event(softfig_protocol_growlightd::Event::FleetStatus {
+            status: Box::new(reply),
+        })
+    }
+
+    fn healthy() -> StageFront {
+        let mut front = StageFront::new();
+        front.apply_reply(100, status("unlocked"));
+        front.apply_fleet(100, &fleet("running", &[]));
+        front.expire(100);
+        front
+    }
+
+    fn alerting() -> StageFront {
+        let mut front = StageFront::new();
+        front.apply_reply(100, status("locked"));
+        front.apply_fleet(100, &fleet("crashed", &["task-9"]));
+        front.expire(100);
+        front
+    }
+
+    fn click(front: &mut StageFront, (y, x): (usize, usize), now: Instant) {
+        let (x, y) = (x as u16, y as u16);
+        front.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y), now);
+        front.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, y), now);
+    }
+
+    fn press(front: &mut StageFront, c: KeyCode) {
+        front.key(KeyEvent::new(c, KeyModifiers::NONE));
+    }
+
+    /// The first row of the card of `s`, below the SYSTEMS heading.
+    fn card_title(rows: &[String], s: Source) -> (usize, usize) {
+        let top = find(rows, "SYSTEMS").0;
+        let (y, x) = find(&rows[top..], &s.name().to_uppercase());
+        (top + y, x)
+    }
+
+    #[test]
+    fn a_healthy_overview_is_all_clear_with_a_card_per_fed_source() {
+        let rows = render(&mut healthy(), 200, 62);
+        find(&rows, "NEEDS YOU");
+        find(&rows, "all clear");
+        find(&rows, "unlocked · tip 0123456");
+        find(&rows, "armed · 1/2 running");
+        find(&rows, "as of <1m");
+        for s in Source::ALL.into_iter().filter(|s| s.fed()) {
+            card_title(&rows, s);
+        }
+    }
+
+    #[test]
+    fn an_alerting_overview_names_what_needs_you_and_why() {
+        let mut front = alerting();
+        let rows = render(&mut front, 200, 62);
+        let needs = find(&rows, "NEEDS YOU").0;
+        let systems = find(&rows, "SYSTEMS").0;
+        let strip = &rows[needs..systems];
+        let row = |title: &str, why: &str| {
+            let (y, _) = find(strip, title);
+            assert!(strip[y].contains(why), "{title}: {}", strip[y]);
+            y
+        };
+        let keeperd = row("keeperd", "crit");
+        let fx = row("agent fx", "failed");
+        let held = row("task-9", "on you");
+        assert!(keeperd < fx && fx < held, "loudest first: {strip:#?}");
+        // The held part and the failed member explain their systems.
+        assert!(!strip.iter().any(|r| r.contains("held parts")));
+        assert!(!strip.iter().any(|r| r.contains("◆ fleet")));
+        assert!(!rows.iter().any(|r| r.contains("all clear")));
+    }
+
+    #[test]
+    fn every_key_metric_in_the_registry_has_a_card_row() {
+        let rows = render(&mut healthy(), 200, 62);
+        let below = &rows[find(&rows, "SYSTEMS").0..];
+        for d in crate::stage::registry::REGISTRY.iter().filter(|d| d.key) {
+            find(below, d.label);
+        }
+    }
+
+    #[test]
+    fn a_tap_selects_a_card_and_a_double_tap_drills_it() {
+        for s in Source::ALL.into_iter().filter(|s| s.fed()) {
+            let mut front = healthy();
+            let rows = render(&mut front, 200, 62);
+            let at = card_title(&rows, s);
+            let t0 = Instant::now();
+            click(&mut front, at, t0);
+            assert_eq!(front.picked, Some(Subject::Source(s)));
+            assert_eq!(front.pane.current(), Some(Subject::Source(s)));
+            assert_eq!(front.pane.subject, Subject::Overview);
+            render(&mut front, 200, 62);
+            click(&mut front, at, t0 + Duration::from_millis(100));
+            assert_eq!(front.pane.subject, Subject::Source(s));
+            let rows = render(&mut front, 200, 62);
+            find(&rows, "◂ back");
+            press(&mut front, KeyCode::Esc);
+            assert_eq!(front.pane.subject, Subject::Overview);
+            assert_eq!(front.pane.current(), Some(Subject::Source(s)), "kept");
+        }
+    }
+
+    #[test]
+    fn tapping_the_selection_again_opens_it_once() {
+        let mut front = healthy();
+        let rows = render(&mut front, 200, 62);
+        let at = card_title(&rows, Source::Fleet);
+        let t0 = Instant::now();
+        click(&mut front, at, t0);
+        // Too late to be a double tap.
+        let t1 = t0 + Duration::from_secs(1);
+        click(&mut front, at, t1);
+        assert_eq!(front.pane.subject, Subject::Source(Source::Fleet));
+        // The quick tap after it opens nothing on the new view.
+        render(&mut front, 200, 62);
+        click(&mut front, at, t1 + Duration::from_millis(100));
+        assert_eq!(front.back.len(), 1);
+    }
+
+    #[test]
+    fn the_back_button_and_a_rail_pill_navigate() {
+        let mut front = healthy();
+        let rows = render(&mut front, 200, 62);
+        let pill = find(&rows, Source::Usage.name());
+        assert_eq!(pill.0, 0);
+        click(&mut front, pill, Instant::now());
+        assert_eq!(front.pane.subject, Subject::Source(Source::Usage));
+        let rows = render(&mut front, 200, 62);
+        click(&mut front, find(&rows, "back"), Instant::now());
+        assert_eq!(front.pane.subject, Subject::Overview);
+    }
+
+    #[test]
+    fn keys_move_between_cards_open_and_pop_one_level_at_a_time() {
+        let mut front = alerting();
+        render(&mut front, 200, 62);
+        let first = front.pane.current().unwrap();
+        assert_eq!(first, Subject::Source(Source::Keeperd));
+        // Three NEEDS YOU rows, then the cards side by side.
+        for _ in 0..3 {
+            press(&mut front, KeyCode::Down);
+        }
+        assert_eq!(front.pane.current(), Some(Subject::Source(Source::Keeperd)));
+        assert_eq!(front.pane.cursor, 3, "the card, not the strip row");
+        press(&mut front, KeyCode::Char('l'));
+        assert_eq!(
+            front.pane.current(),
+            Some(Subject::Source(Source::Growlightd))
+        );
+        press(&mut front, KeyCode::Char('k'));
+        assert_eq!(front.pane.cursor, 2, "back up into the strip");
+        press(&mut front, KeyCode::Char('j'));
+        press(&mut front, KeyCode::Char('l'));
+        press(&mut front, KeyCode::Enter);
+        assert_eq!(front.pane.subject, Subject::Source(Source::Growlightd));
+        render(&mut front, 200, 62);
+        press(&mut front, KeyCode::Enter);
+        assert!(matches!(front.pane.subject, Subject::Metric(_)));
+        press(&mut front, KeyCode::Esc);
+        assert_eq!(front.pane.subject, Subject::Source(Source::Growlightd));
+        press(&mut front, KeyCode::Esc);
+        press(&mut front, KeyCode::Esc);
+        assert_eq!(front.pane.subject, Subject::Overview);
+        assert!(!front.should_quit);
+    }
+
+    #[test]
+    fn a_short_stage_scrolls_to_the_selection_and_by_wheel_and_drag() {
+        let mut front = healthy();
+        let rows = render(&mut front, 100, 16);
+        let usage = Source::Usage.name().to_uppercase();
+        assert!(!rows.iter().any(|r| r.contains(&usage)));
+        for _ in 0..3 {
+            press(&mut front, KeyCode::Right);
+        }
+        let rows = render(&mut front, 100, 16);
+        find(&rows, &usage);
+        assert!(front.pane.scroll > 0);
+
+        let (y, x) = find(&rows, &usage);
+        let (x, y) = (x as u16, y as u16);
+        let now = Instant::now();
+        front.mouse(mouse(MouseEventKind::ScrollUp, x, y), now);
+        assert!(front.pane.scroll < front.pane.content_h - i32::from(front.pane.view_h));
+
+        front.pane.scroll = 0;
+        render(&mut front, 100, 16);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        front.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 5, 8), now);
+        let later = now + Duration::from_millis(300);
+        front.mouse(mouse(drag, 5, 7), later);
+        front.mouse(mouse(drag, 5, 5), later);
+        assert_eq!(front.pane.scroll, 3, "content follows the finger");
+    }
+
+    #[test]
+    fn the_keeperd_age_redraws_only_when_its_text_changes() {
+        let mut front = healthy();
+        assert!(!front.expire(130));
+        assert!(front.expire(170), "a minute old");
+        assert!(!front.expire(200));
+        find(&render(&mut front, 200, 62), "as of 1m");
     }
 }

@@ -73,6 +73,40 @@ pub enum Link {
     Down,
 }
 
+/// Attention from which a subject belongs on the NEEDS YOU strip.
+pub const ALERT: f32 = 30.0;
+
+/// Why a subject is on the NEEDS YOU strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// A threshold is crossed, or a system is down or locked.
+    Alert(Level),
+    Failed,
+    Waiting,
+    /// A queued part only the human can take.
+    Held,
+}
+
+impl Why {
+    pub fn label(self) -> &'static str {
+        match self {
+            Why::Alert(Level::Crit) => "crit",
+            Why::Alert(_) => "warn",
+            Why::Failed => "failed",
+            Why::Waiting => "waiting",
+            Why::Held => "on you",
+        }
+    }
+
+    pub fn level(self) -> Level {
+        match self {
+            Why::Alert(l) => l,
+            Why::Failed => Level::Crit,
+            Why::Waiting | Why::Held => Level::Warn,
+        }
+    }
+}
+
 /// A reply and when it arrived.
 #[derive(Clone, Debug)]
 pub struct Seen<T> {
@@ -992,6 +1026,49 @@ impl Model {
             Subject::Event(id) => self.event(id).map_or(0.0, |e| e.level.weight() * 0.5),
             Subject::Overview | Subject::Peer(_) => 0.0,
         }
+    }
+
+    /// The subjects that call for the human, loudest first: everything whose
+    /// [`Model::attention`] reaches [`ALERT`] for a reason that can be named.
+    /// A value that only moved is not one, and a system is listed only when
+    /// nothing under it already explains its state.
+    pub fn needs_you(&self, now: i64) -> Vec<(Subject, Why)> {
+        let mut out: Vec<(Subject, Why)> = Vec::new();
+        for h in self.fleet().iter().flat_map(|f| &f.held) {
+            if let Some(i) = self.names.iter().position(|n| *n == h.part) {
+                let id = NameId(u16::try_from(i).unwrap_or(u16::MAX));
+                out.push((Subject::Held(id), Why::Held));
+            }
+        }
+        let held_listed = !out.is_empty();
+        for a in &self.agents {
+            let why = match a.state() {
+                AgentState::Failed => Why::Failed,
+                AgentState::Waiting => Why::Waiting,
+                AgentState::Running | AgentState::Idle => continue,
+            };
+            out.push((Subject::Agent(a.name), why));
+        }
+        for (i, d) in REGISTRY.iter().enumerate() {
+            let level = self.level(i);
+            if level >= Level::Warn && !(held_listed && d.id == HELD) {
+                out.push((Subject::Metric(i), Why::Alert(level)));
+            }
+        }
+        for src in Source::ALL.into_iter().filter(|s| s.fed()) {
+            let level = self.health(src);
+            let explained = out.iter().any(|(s, _)| self.source_of(*s) == Some(src));
+            if level >= Level::Warn && !explained {
+                out.push((Subject::Source(src), Why::Alert(level)));
+            }
+        }
+        let mut ranked: Vec<(f32, Subject, Why)> = out
+            .into_iter()
+            .map(|(s, w)| (self.attention(s, now), s, w))
+            .filter(|(a, _, _)| *a >= ALERT)
+            .collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        ranked.into_iter().map(|(_, s, w)| (s, w)).collect()
     }
 
     // ─── subjects ───────────────────────────────────────────────────
