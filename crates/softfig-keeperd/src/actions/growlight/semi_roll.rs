@@ -24,7 +24,9 @@
 //! - `complete_entry`: `queue_update_entry` `done` (archives the row), or the
 //!   `## Deferred verification` section from `deferred_tests` and then
 //!   `deferred`;
-//! - `block`: `queue_update_entry` `blocked`;
+//! - `block`: `queue_update_entry` `blocked`, then the reason posted to
+//!   `@human` on the bus from the loop id (slice 2c, ruling 3): a `question`
+//!   for `kind = human`, an `alert` for `stuck`;
 //! - `add_follow_up_session`: none (a semi loop keeps no follow-up count).
 //!
 //! The effects are fail-closed: the first refusal ends the call with the loop
@@ -34,7 +36,20 @@
 //! Last, `log_baton` records the roll, its summary prefixed with the loop id.
 //! It is audit only, so a failure is a reply warning, never a refusal.
 //!
-//! The block's @human post and the bus-answer unblock are slice 2c.
+//! The post is the last effect, so a refused post leaves the baton unchanged
+//! and a retry re-runs the whole block; only a baton write that fails after a
+//! landed post posts the question twice.
+//!
+//! **The owner's answer unblocks** (slice 2c, ruling 7). [`answer`] runs after
+//! keeperd commits a bus message of kind `answer` from `@human` addressed to a
+//! loop id (`softfig growlight answer`). Any other message to the loop, such as
+//! a follow-up `say`, is only a message, so a "let me think" does not unblock
+//! it. If that
+//! loop is open and its baton is `BLOCKED_ON_HUMAN` or `STUCK`, the entry goes
+//! `blocked` → `queued` (only from `blocked`, so a status the owner set by hand
+//! stands), and then the baton goes to `IN_PROGRESS` with the answer appended
+//! ([`semi_loop::answer_baton`]). `growlight start --loop <id>` resumes from
+//! it. An answer to a loop that is not blocked is just a message.
 
 use std::path::Path;
 
@@ -49,8 +64,9 @@ use softfig_ipc::semi_loop::{self, SemiRollRefusal};
 use softfig_ipc::verbs::DeferredTestSpec;
 use softfig_ipc::{ErrorKind, op};
 
+use super::v2::load_queue_state;
 use crate::daemon::Daemon;
-use crate::handlers::HandlerResult;
+use crate::handlers::{HandlerResult, require_unlocked};
 
 /// Whether `verb` is one a semi loop may call (the fleet's four roll verbs;
 /// a sub-milestone stays fleet-only).
@@ -91,8 +107,15 @@ pub(crate) enum SemiOp {
         entry: String,
         tests: Vec<DeferredTestSpec>,
     },
-    /// `queue_update_entry` to `status` (`done`, `deferred` or `blocked`).
+    /// `queue_update_entry` to `status` (`done`, `deferred`, `blocked`, or
+    /// `queued` when the owner's answer unblocks).
     EntryStatus { entry: String, status: &'static str },
+    /// `post_message` to `@human` from the loop id.
+    AskHuman {
+        from: String,
+        kind: &'static str,
+        body: String,
+    },
 }
 
 impl SemiOp {
@@ -101,6 +124,7 @@ impl SemiOp {
             SemiOp::SliceDone { .. } => "slice_update",
             SemiOp::Deferred { .. } => "queue_v2_deferred",
             SemiOp::EntryStatus { .. } => "queue_update_entry",
+            SemiOp::AskHuman { .. } => "post_message",
         }
     }
 }
@@ -111,6 +135,8 @@ pub(crate) trait SemiQueue {
     fn apply(&self, op: &SemiOp) -> Result<(), (ErrorKind, String)>;
     /// `log_baton`, with its wire args.
     fn log(&self, args: serde_json::Value) -> Result<(), (ErrorKind, String)>;
+    /// The live entry's status (`None`: no such live entry, or no v2 queue).
+    fn entry_status(&self, entry: &str) -> Result<Option<String>, (ErrorKind, String)>;
 }
 
 struct DaemonQueue<'a>(&'a Daemon);
@@ -129,12 +155,32 @@ impl SemiQueue for DaemonQueue<'_> {
             SemiOp::EntryStatus { entry, status } => {
                 super::queue_update_entry(d, json!({ "id": entry, "status": status }))
             }
+            SemiOp::AskHuman { from, kind, body } => super::post_message(
+                d,
+                json!({ "from": from, "to": "@human", "kind": kind, "body": body }),
+            ),
         }
         .map(drop)
     }
 
     fn log(&self, args: serde_json::Value) -> Result<(), (ErrorKind, String)> {
         super::log_baton(self.0, args).map(drop)
+    }
+
+    fn entry_status(&self, entry: &str) -> Result<Option<String>, (ErrorKind, String)> {
+        let inner = self.0.inner.lock().unwrap();
+        require_unlocked(&inner)?;
+        let wt = super::WorkTree::new(self.0, &inner);
+        let state =
+            load_queue_state(&wt, &inner).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+        Ok(state.and_then(|qs| {
+            qs.queue
+                .model
+                .entries
+                .iter()
+                .find(|e| e.id == entry)
+                .map(|e| e.status.to_string())
+        }))
     }
 }
 
@@ -177,6 +223,101 @@ fn unwrap_args<A: DeserializeOwned>(
     Ok(call.args)
 }
 
+/// The block's bus post: the reason, and how the owner's answer reaches the
+/// loop.
+fn ask_human(stamp: &str, item: &str, kind: BlockKind, reason: &str) -> SemiOp {
+    let (kind, what) = match kind {
+        BlockKind::Human => ("question", "is blocked on a question"),
+        BlockKind::Stuck => ("alert", "is stuck"),
+    };
+    SemiOp::AskHuman {
+        from: stamp.to_string(),
+        kind,
+        body: format!(
+            "Semi loop {stamp} {what} on `{item}`:\n\n{}\n\nAnswer once, with your \
+             final answer: `softfig growlight answer {stamp} \"<answer>\"`. That unblocks \
+             the loop and goes into its baton; a `say` to the loop is only a message. \
+             Then `softfig growlight start --loop {stamp}` resumes it.",
+            reason.trim()
+        ),
+    }
+}
+
+/// Unblock loop `to` on the owner's bus answer (ruling 7). keeperd calls this
+/// after it commits message `number`. `None` when the message is not an
+/// answer to a blocked loop. The message already stands, so the result is a
+/// note for the poster, never an error.
+pub fn answer(
+    daemon: &Daemon,
+    number: u32,
+    from: &str,
+    to: &str,
+    kind: &str,
+    body: &str,
+) -> Option<String> {
+    if from != super::chat::HUMAN
+        || kind != super::chat::MessageKind::Answer.as_wire()
+        || !softfig_ipc::is_semi_loop_id(to)
+    {
+        return None;
+    }
+    let runtime = daemon.growlight_runtime_dir()?;
+    answer_at(&runtime, &DaemonQueue(daemon), number, to, body)
+}
+
+/// [`answer`] against an explicit runtime dir and queue (the testable seam).
+pub(crate) fn answer_at(
+    runtime: &Path,
+    queue: &dyn SemiQueue,
+    number: u32,
+    id: &str,
+    body: &str,
+) -> Option<String> {
+    let current = semi_loop::read_loop(runtime, id)?;
+    let path = semi_loop::loop_baton(runtime, id);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let answered = semi_loop::answer_baton(&text, number, body)?;
+    // Entry first, baton last (the commit point), as in a roll: if the entry
+    // write fails, the loop stays blocked and another answer retries.
+    let mut entry_note = String::new();
+    if let Some(item) = current.item.as_deref() {
+        let entry = item.split('/').next().unwrap_or(item).to_string();
+        match queue.entry_status(&entry) {
+            Ok(Some(s)) if s == "blocked" => {
+                let op = SemiOp::EntryStatus {
+                    entry: entry.clone(),
+                    status: "queued",
+                };
+                if let Err((_, msg)) = queue.apply(&op) {
+                    return Some(format!(
+                        "{id} stays blocked: queue_update_entry `{entry}` queued refused: {msg}. \
+                         Answer again to retry."
+                    ));
+                }
+                entry_note = format!(", entry `{entry}` queued");
+            }
+            Ok(Some(s)) => entry_note = format!(", entry `{entry}` left `{s}`"),
+            Ok(None) => entry_note = format!(", no live entry `{entry}`"),
+            Err((_, msg)) => {
+                return Some(format!(
+                    "{id} stays blocked: reading entry `{entry}` failed: {msg}. Answer again to retry."
+                ));
+            }
+        }
+    }
+    let tmp = path.with_extension("md.tmp");
+    if let Err(e) = std::fs::write(&tmp, &answered).and_then(|()| std::fs::rename(&tmp, &path)) {
+        return Some(format!(
+            "{id} stays blocked: writing {} failed: {e}. Answer again to retry.",
+            path.display()
+        ));
+    }
+    Some(format!(
+        "unblocked {id}: baton IN_PROGRESS with the answer{entry_note}; \
+         resume with `softfig growlight start --loop {id}`."
+    ))
+}
+
 /// What a roll closes, read from its args before any check.
 enum Roll {
     FollowUp,
@@ -185,7 +326,10 @@ enum Roll {
         outcome: EntryOutcome,
         tests: Vec<DeferredTestSpec>,
     },
-    Block,
+    Block {
+        kind: BlockKind,
+        reason: String,
+    },
 }
 
 fn non_empty(verb: &str, field: &str, value: &str) -> Result<(), (ErrorKind, String)> {
@@ -258,7 +402,10 @@ pub(crate) fn roll_at(
             };
             let summary = format!("blocked ({kind}): {}", a.reason.trim());
             (
-                Roll::Block,
+                Roll::Block {
+                    kind: a.kind,
+                    reason: a.reason,
+                },
                 summary,
                 a.baton,
                 &["BLOCKED_ON_HUMAN", "STUCK"],
@@ -369,10 +516,13 @@ pub(crate) fn roll_at(
                 status: "deferred",
             },
         ],
-        Roll::Block => vec![SemiOp::EntryStatus {
-            entry: entry.clone(),
-            status: "blocked",
-        }],
+        Roll::Block { kind, reason } => vec![
+            SemiOp::EntryStatus {
+                entry: entry.clone(),
+                status: "blocked",
+            },
+            ask_human(stamp, item, kind, &reason),
+        ],
     };
     for (i, op) in ops.iter().enumerate() {
         if let Err((kind, msg)) = queue.apply(op) {
@@ -458,6 +608,8 @@ mod tests {
         ops: std::cell::RefCell<Vec<SemiOp>>,
         logs: std::cell::RefCell<Vec<serde_json::Value>>,
         fail: Option<&'static str>,
+        /// What `entry_status` answers for every entry.
+        status: Option<&'static str>,
     }
 
     impl SemiQueue for Rec {
@@ -474,6 +626,12 @@ mod tests {
             }
             self.logs.borrow_mut().push(args);
             Ok(())
+        }
+        fn entry_status(&self, _: &str) -> Result<Option<String>, (ErrorKind, String)> {
+            if self.fail == Some("entry_status") {
+                return Err((ErrorKind::Internal, "bad toml".into()));
+            }
+            Ok(self.status.map(str::to_string))
         }
     }
 
@@ -556,7 +714,14 @@ mod tests {
                     status("deferred"),
                 ],
             ),
-            (op::GROWLIGHT_BLOCK, block, vec![status("blocked")]),
+            (
+                op::GROWLIGHT_BLOCK,
+                block,
+                vec![
+                    status("blocked"),
+                    ask_human(A, "acv-m2/sub", BlockKind::Human, "which?"),
+                ],
+            ),
         ];
         for (verb, args, want) in cases {
             let rt = tempfile::tempdir().unwrap();
@@ -686,5 +851,105 @@ mod tests {
         let r = roll_at(rt, &q, A, op::GROWLIGHT_ADD_SUB_MILESTONE, json!({}));
         assert_eq!(r.unwrap_err().0, ErrorKind::BadArgs);
         assert!(!is_semi_roll_verb(op::GROWLIGHT_ADD_SUB_MILESTONE));
+    }
+
+    #[test]
+    fn a_block_asks_human_from_the_loop_and_a_refused_post_leaves_the_baton() {
+        let ask = ask_human(A, "acv-m2", BlockKind::Stuck, " build loops \n");
+        let SemiOp::AskHuman { from, kind, body } = &ask else {
+            panic!("{ask:?}")
+        };
+        assert_eq!((from.as_str(), *kind), (A, "alert"));
+        assert!(
+            body.contains("is stuck on `acv-m2`:\n\nbuild loops\n"),
+            "{body}"
+        );
+        assert!(body.contains(&format!("growlight answer {A}")), "{body}");
+        assert!(body.contains(&format!("start --loop {A}")), "{body}");
+
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        let held = baton(A, "IN_PROGRESS", "acv-m2");
+        seed(rt, A, &held);
+        let q = Rec {
+            fail: Some("post_message"),
+            ..Rec::default()
+        };
+        let block = json!({ "args": { "kind": "human", "reason": "which?",
+            "baton": baton(A, "BLOCKED_ON_HUMAN", "acv-m2") } });
+        let (_, msg) = roll_at(rt, &q, A, op::GROWLIGHT_BLOCK, block).unwrap_err();
+        assert!(
+            msg.contains("landed before it: queue_update_entry"),
+            "{msg}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap(),
+            held
+        );
+    }
+
+    #[test]
+    fn an_owner_answer_requeues_a_blocked_entry_then_lifts_the_baton() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        let read = || std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
+        seed(rt, A, &baton(A, "BLOCKED_ON_HUMAN", "acv-m2/sub"));
+        let q = Rec {
+            status: Some("blocked"),
+            ..Rec::default()
+        };
+        let note = answer_at(rt, &q, 7, A, "take plan B").unwrap();
+        assert!(note.starts_with(&format!("unblocked {A}")), "{note}");
+        assert_eq!(
+            *q.ops.borrow(),
+            vec![SemiOp::EntryStatus {
+                entry: "acv-m2".into(),
+                status: "queued"
+            }]
+        );
+        let now = read();
+        assert!(now.contains("status: IN_PROGRESS\n"), "{now}");
+        assert!(
+            now.ends_with("## Owner answer (bus #7)\n\ntake plan B\n"),
+            "{now}"
+        );
+
+        // Answered once, the loop is no longer blocked: a second message is
+        // just a message.
+        assert_eq!(answer_at(rt, &q, 8, A, "also"), None);
+        assert_eq!(read(), now);
+        // An unknown or closed loop is not an answer either.
+        assert_eq!(answer_at(rt, &q, 9, B, "hi"), None);
+    }
+
+    #[test]
+    fn an_answer_leaves_a_hand_set_entry_and_a_failed_entry_write_stays_blocked() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        let blocked = baton(A, "STUCK", "acv-m2");
+        seed(rt, A, &blocked);
+        let read = || std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
+
+        // The entry write fails: nothing moves, and the note says so.
+        for fail in ["queue_update_entry", "entry_status"] {
+            let q = Rec {
+                status: Some("blocked"),
+                fail: Some(fail),
+                ..Rec::default()
+            };
+            let note = answer_at(rt, &q, 3, A, "go").unwrap();
+            assert!(note.starts_with(&format!("{A} stays blocked")), "{note}");
+            assert_eq!(read(), blocked);
+        }
+
+        // The owner already set the entry by hand: it stays, the baton lifts.
+        let q = Rec {
+            status: Some("deferred"),
+            ..Rec::default()
+        };
+        let note = answer_at(rt, &q, 4, A, "go").unwrap();
+        assert!(note.contains("entry `acv-m2` left `deferred`"), "{note}");
+        assert!(q.ops.borrow().is_empty());
+        assert!(read().contains("status: IN_PROGRESS\n"));
     }
 }

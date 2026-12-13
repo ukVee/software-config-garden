@@ -120,6 +120,55 @@ pub fn open_loops(runtime: &Path) -> Vec<SemiLoop> {
     loops
 }
 
+/// The baton statuses a loop waits on the owner in. `growlight_block` hands
+/// one on, and the owner's answer on the bus lifts it (ruling 7).
+pub const BLOCKED_STATUSES: &[&str] = &["BLOCKED_ON_HUMAN", "STUCK"];
+
+/// A blocked loop baton, answered by the owner on bus message `number`
+/// (ruling 7). The frontmatter `status:` becomes `IN_PROGRESS`, and the answer
+/// is appended as an `## Owner answer` section, so the loop's next session
+/// reads it at boot. The rest of the baton stays as written. `None` when the
+/// baton has no closed frontmatter or its status is not a blocked one.
+pub fn answer_baton(baton: &str, number: u32, answer: &str) -> Option<String> {
+    let mut lines = baton.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim() != "---" {
+        return None;
+    }
+    let mut out = String::with_capacity(baton.len() + answer.len() + 48);
+    out.push_str(first);
+    let (mut swapped, mut closed) = (false, false);
+    for line in lines.by_ref() {
+        let t = line.trim();
+        if t == "---" {
+            out.push_str(line);
+            closed = true;
+            break;
+        }
+        if !swapped && let Some(v) = t.strip_prefix("status:") {
+            if !BLOCKED_STATUSES.contains(&v.trim().trim_matches(['"', '\''])) {
+                return None;
+            }
+            out.push_str("status: IN_PROGRESS\n");
+            swapped = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    if !(closed && swapped) {
+        return None;
+    }
+    out.extend(lines);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n## Owner answer (bus #{number})\n\n{}\n",
+        answer.trim()
+    ));
+    Some(out)
+}
+
 /// Why a semi loop's roll verb was refused before it touched anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SemiRollRefusal {
@@ -265,5 +314,31 @@ mod tests {
         // A deferred park releases the item.
         put(rt, A, &baton(A, "ITEM_DEFERRED", "acv-m2"));
         assert!(check_claim(rt, B, "acv-m2").is_ok());
+    }
+
+    #[test]
+    fn an_answer_lifts_only_a_blocked_baton_and_carries_the_answer() {
+        for status in BLOCKED_STATUSES {
+            let out = answer_baton(&baton(A, status, "acv-m2"), 41, "  use plan B \n").unwrap();
+            let view = parse_baton(&out);
+            assert_eq!(view.status.as_deref(), Some("IN_PROGRESS"));
+            assert_eq!(view.item.as_deref(), Some("acv-m2"));
+            assert_eq!(baton_session(&out), Some(A));
+            assert!(out.contains("# NEXT ACTION\nx\n"), "{out}");
+            assert!(
+                out.ends_with("\n## Owner answer (bus #41)\n\nuse plan B\n"),
+                "{out}"
+            );
+        }
+        for status in ["IN_PROGRESS", "ITEM_COMPLETE", "QUEUE_EMPTY"] {
+            assert_eq!(answer_baton(&baton(A, status, "acv-m2"), 1, "a"), None);
+        }
+        // A `status:` below the frontmatter is body text, not the head.
+        assert_eq!(
+            answer_baton("---\nsession: x\n---\nstatus: STUCK\n", 1, "a"),
+            None
+        );
+        assert_eq!(answer_baton("status: STUCK\n", 1, "a"), None);
+        assert_eq!(answer_baton("---\nstatus: STUCK\n", 1, "a"), None);
     }
 }

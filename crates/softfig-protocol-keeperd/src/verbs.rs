@@ -3186,7 +3186,8 @@ pub struct PostMessageArgs {
     /// Addressee: an agent slug, `@all` (every agent's lane), or `@human`.
     pub to: String,
     /// Message kind: `info | coord-request | lease-request | question | alert |
-    /// restart-request`. An unknown token is rejected.
+    /// restart-request | answer`. An unknown token is rejected. `answer` from
+    /// `@human` to a semi loop id unblocks that loop (report 203).
     pub kind: String,
     /// The message text (non-empty).
     pub body: String,
@@ -3199,6 +3200,10 @@ pub struct PostMessageReply {
     /// Garden-relative path the daemon wrote (`growlight/chat/messages/NNN-…`).
     pub path: String,
     pub hash: String,
+    /// What the post did to a blocked semi loop it answered (report 203,
+    /// ruling 7): only an `@human` message addressed to a semi loop id sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semi_unblock: Option<String>,
 }
 
 /// `read_inbox({agent}) -> {messages}`. The agent's unread lane messages since

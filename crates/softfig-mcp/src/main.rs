@@ -719,7 +719,7 @@ fn tool_defs() -> Vec<Value> {
                             human-visible groupchat). Appends a numbered message under \
                             growlight/chat/messages/ addressed to an agent slug, @all (every \
                             agent's lane), or @human. kind is one of info | coord-request | \
-                            lease-request | question | alert | restart-request. The daemon assigns \
+                            lease-request | question | alert | restart-request | answer. The daemon assigns \
                             the number and stamps the timestamp. Async turn-boundary: post at \
                             handoff, not mid-iteration.",
             "inputSchema": {
@@ -728,7 +728,7 @@ fn tool_defs() -> Vec<Value> {
                 "properties": {
                     "from": { "type": "string", "description": "sender: this agent's slug, or @human" },
                     "to": { "type": "string", "description": "addressee: an agent slug, @all, or @human" },
-                    "kind": { "type": "string", "description": "info | coord-request | lease-request | question | alert | restart-request" },
+                    "kind": { "type": "string", "description": "info | coord-request | lease-request | question | alert | restart-request | answer" },
                     "body": { "type": "string", "description": "the message text (non-empty)" },
                 },
             },

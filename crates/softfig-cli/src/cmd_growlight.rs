@@ -136,6 +136,12 @@ pub enum GrowlightCmd {
     /// (which owns the bus store), unlike the growlightd client verbs above.
     Say(SayArgs),
 
+    /// Answer a blocked semi loop (report 203): post your final answer to the
+    /// loop as a bus `answer`. That unblocks it: its entry goes back to
+    /// `queued`, and the answer goes into its baton for the next session.
+    /// With only the answer given, it goes to the one blocked loop.
+    Answer(AnswerArgs),
+
     /// List the filed growlight reports (`growlight/reports/`) — bugs, flakes,
     /// security gaps, doc drift, findings, questions, blockers, ideas — that
     /// carry every `--tag` given (`ns:*` matches any value in a namespace).
@@ -289,11 +295,24 @@ pub struct SayArgs {
     #[arg(long, default_value = "@all")]
     pub to: String,
     /// Message kind (default `info`): info | coord-request | lease-request |
-    /// question | alert | restart-request.
+    /// question | alert | restart-request | answer. To answer a blocked semi
+    /// loop, use `growlight answer`.
     #[arg(long, default_value = "info")]
     pub kind: String,
     /// The message text.
     pub body: String,
+}
+
+/// `growlight answer [<semi-id>] <answer>`.
+#[derive(Args, Debug)]
+pub struct AnswerArgs {
+    /// keeperd socket. Defaults to `$XDG_RUNTIME_DIR/softfig-keeperd.sock`.
+    #[arg(long)]
+    pub socket: Option<PathBuf>,
+    /// The loop id (`semi-<uuid>`) then the answer, or only the answer when
+    /// exactly one semi loop is blocked.
+    #[arg(num_args = 1..=2, required = true, value_names = ["SEMI_ID", "ANSWER"])]
+    pub args: Vec<String>,
 }
 
 /// Shared args for the growlight client subcommands. They talk to growlightd's
@@ -385,6 +404,7 @@ pub fn run(cmd: GrowlightCmd) -> Result<()> {
         GrowlightCmd::Pause(args) => client_pause(args),
         GrowlightCmd::Resume(args) => client_resume(args),
         GrowlightCmd::Say(args) => client_say(args),
+        GrowlightCmd::Answer(args) => client_answer(args),
         GrowlightCmd::Reports(args) => client_reports(args),
         GrowlightCmd::Resources(args) => client_resources(args),
         GrowlightCmd::Queue(args) => client_queue(args),
@@ -2474,20 +2494,85 @@ fn render_event(e: &Event) -> Option<String> {
 /// half of the bus's async turn-boundary model: agents read it in their inbox at
 /// their next boot (spec §4a). The GUI input box is the same seam later.
 fn client_say(args: SayArgs) -> Result<()> {
-    let socket = args.socket.map_or_else(runtime_socket_path, Ok)?;
-    let post = human_say_args(&args.to, &args.kind, &args.body);
-    match try_daemon_call(&socket, op::POST_MESSAGE, serde_json::to_value(post)?) {
-        Ok(Some(value)) => {
-            let reply: PostMessageReply = serde_json::from_value(value)?;
-            println!(
-                "posted msg {} → {} [{}]  ({})",
-                reply.number,
-                args.to,
-                args.kind,
-                short_hash(&reply.hash)
-            );
-            Ok(())
+    let reply = post_as_human(args.socket, &args.to, &args.kind, &args.body)?;
+    println!(
+        "posted msg {} → {} [{}]  ({})",
+        reply.number,
+        args.to,
+        args.kind,
+        short_hash(&reply.hash)
+    );
+    if let Some(note) = reply.semi_unblock {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+/// `answer`: post the owner's answer to a blocked semi loop as a bus `answer`,
+/// which keeperd turns into the unblock (report 203, ruling 7).
+fn client_answer(args: AnswerArgs) -> Result<()> {
+    let mut words = args.args.into_iter();
+    let (id, body) = match (words.next(), words.next()) {
+        (Some(id), Some(body)) => (id, body),
+        (Some(body), None) => (only_blocked_loop(&runtime_dir(None)?)?, body),
+        _ => {
+            return Err(anyhow!(
+                "give the answer, and the loop id when several are blocked"
+            ));
         }
+    };
+    if !softfig_ipc::is_semi_loop_id(&id) {
+        return Err(anyhow!("`{id}` is not a semi loop id (`semi-<uuid>`)"));
+    }
+    if body.trim().is_empty() {
+        return Err(anyhow!("the answer is empty"));
+    }
+    let reply = post_as_human(args.socket, &id, "answer", &body)?;
+    println!("posted answer msg {} → {id}", reply.number);
+    match reply.semi_unblock {
+        Some(note) => println!("{note}"),
+        None => println!("{id} is not a blocked open loop, so nothing was unblocked."),
+    }
+    Ok(())
+}
+
+/// The one blocked semi loop under `runtime`, or an error naming the choices.
+fn only_blocked_loop(runtime: &Path) -> Result<String> {
+    let blocked: Vec<_> = softfig_ipc::semi_loop::open_loops(runtime)
+        .into_iter()
+        .filter(|l| {
+            l.status
+                .as_deref()
+                .is_some_and(|s| softfig_ipc::semi_loop::BLOCKED_STATUSES.contains(&s))
+        })
+        .collect();
+    match blocked.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] => Err(anyhow!(
+            "no semi loop is blocked; name the loop: softfig growlight answer <semi-id> \"<answer>\""
+        )),
+        many => Err(anyhow!(
+            "{} semi loops are blocked ({}); name one: softfig growlight answer <semi-id> \"<answer>\"",
+            many.len(),
+            many.iter()
+                .map(|l| format!("{} on {}", l.id, l.item.as_deref().unwrap_or("?")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// Post one bus message as `@human` through keeperd.
+fn post_as_human(
+    socket: Option<PathBuf>,
+    to: &str,
+    kind: &str,
+    body: &str,
+) -> Result<PostMessageReply> {
+    let socket = socket.map_or_else(runtime_socket_path, Ok)?;
+    let post = human_say_args(to, kind, body);
+    match try_daemon_call(&socket, op::POST_MESSAGE, serde_json::to_value(post)?) {
+        Ok(Some(value)) => Ok(serde_json::from_value(value)?),
         Ok(None) => Err(anyhow!(
             "no daemon at {} — unlock the garden first (`softfig daemon unlock`)",
             socket.display()
@@ -5142,6 +5227,29 @@ mod tests {
     fn shell_quote_escapes_embedded_single_quotes() {
         assert_eq!(shell_quote(Path::new("/a/b")), "'/a/b'");
         assert_eq!(shell_quote(Path::new("/a'b")), "'/a'\\''b'");
+    }
+
+    #[test]
+    fn answer_without_an_id_picks_the_only_blocked_loop() {
+        let rt = tempfile::tempdir().unwrap();
+        let put = |id: &str, status: &str| {
+            let dir = softfig_ipc::semi_loop::loop_dir(rt.path(), id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("baton.md"),
+                format!("---\nsession: {id}\nstatus: {status}\nitem: m\n---\n"),
+            )
+            .unwrap();
+        };
+        let a = "semi-0f8e2c4a-1b2c-4d3e-8f9a-0123456789ab";
+        let b = "semi-1f8e2c4a-1b2c-4d3e-8f9a-0123456789ab";
+        assert!(only_blocked_loop(rt.path()).is_err());
+        put(a, "BLOCKED_ON_HUMAN");
+        put(b, "IN_PROGRESS");
+        assert_eq!(only_blocked_loop(rt.path()).unwrap(), a);
+        put(b, "STUCK");
+        let e = only_blocked_loop(rt.path()).unwrap_err().to_string();
+        assert!(e.contains("2 semi loops are blocked"), "{e}");
     }
 
     #[test]

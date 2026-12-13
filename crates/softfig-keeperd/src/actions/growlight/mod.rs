@@ -227,11 +227,24 @@ pub fn post_message(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let intent = Intent::new("chat_message_posted", payload)
         .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = commit_now(&mut inner, intent)?;
+    drop(inner);
+
+    // An owner answer to a blocked semi loop unblocks it (report 203, ruling
+    // 7). It runs after the commit, outside the lock its queue write takes.
+    let semi_unblock = semi_roll::answer(
+        daemon,
+        msg.number,
+        &msg.from,
+        &msg.to.to_wire(),
+        msg.kind.as_wire(),
+        &draft.body,
+    );
 
     Ok(serde_json::to_value(PostMessageReply {
         number: msg.number,
         path: note_rel,
         hash: hash.to_string(),
+        semi_unblock,
     })
     .unwrap())
 }
