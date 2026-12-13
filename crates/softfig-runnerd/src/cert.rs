@@ -135,7 +135,7 @@ mod tests {
             runner_attest_pubkey: "cc".repeat(32),
             serial: "dd".repeat(16),
             issued_at: 1_800_000_000,
-            expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
+            expires_at: 1_800_000_000 + softfig_net::RUNNER_MAX_LIFETIME_SECS,
             signature: "ee".repeat(64),
         };
         c.save(&path).unwrap();

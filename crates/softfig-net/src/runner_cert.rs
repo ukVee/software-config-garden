@@ -41,11 +41,13 @@ pub const RUNNER_CERT_DOMAIN: &[u8] = b"softfig/runner/delegation/v1";
 /// is the unit of revocation (`RunnerCertRevoke(serial)`, slice 003).
 pub const RUNNER_SERIAL_LEN: usize = 16;
 
-/// Default certificate lifetime in seconds: 90 days (spec §3.1).
-pub const RUNNER_DEFAULT_LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
+/// Default certificate lifetime in seconds: 14 days (spec §3.1). Revocation is
+/// pull-only, so this is also the longest a requester that never reaches the
+/// real runner keeps trusting a stolen certificate.
+pub const RUNNER_DEFAULT_LIFETIME_SECS: i64 = 14 * 24 * 60 * 60;
 
 /// The longest validity window a certificate may carry. Equal to the default:
-/// the 90 days of spec §3.1 is a ceiling, not just a CLI default, so keeperd
+/// the 14 days of spec §3.1 is a ceiling, not just a CLI default, so keeperd
 /// clamps what it signs to it and [`verify`] rejects anything longer.
 pub const RUNNER_MAX_LIFETIME_SECS: i64 = RUNNER_DEFAULT_LIFETIME_SECS;
 
@@ -440,7 +442,7 @@ mod tests {
     }
 
     /// m6: a validly signed cert with a window longer than the cap is refused —
-    /// "90 days" is a ceiling `verify` enforces, not a CLI default.
+    /// "14 days" is a ceiling `verify` enforces, not a CLI default.
     #[test]
     fn over_long_lifetime_fails() {
         let id = signer(1);
@@ -452,6 +454,17 @@ mod tests {
         cert.expires_at = cert.issued_at + RUNNER_MAX_LIFETIME_SECS;
         let sig = sign_cert(&id, &cert);
         assert!(verify(&cert, &sig, &cert.device_id, now(), &[]));
+    }
+
+    /// D4: revocation is pull-only, so the cap bounds how long a stolen cert
+    /// stays usable. A validly signed 15-day cert is refused.
+    #[test]
+    fn fifteen_day_cert_fails() {
+        let id = signer(1);
+        let mut cert = sample_cert(&id, 2);
+        cert.expires_at = cert.issued_at + 15 * 24 * 60 * 60;
+        let sig = sign_cert(&id, &cert);
+        assert!(!verify(&cert, &sig, &cert.device_id, now(), &[]));
     }
 
     /// m6: a far-future `issued_at` is refused; a few minutes of drift is not.

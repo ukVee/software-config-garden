@@ -1452,7 +1452,7 @@ mod tests {
             runner_attest_pubkey: [2u8; 32],
             serial: [9u8; RUNNER_SERIAL_LEN],
             issued_at: 1_800_000_000,
-            expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
+            expires_at: 1_800_000_000 + crate::RUNNER_MAX_LIFETIME_SECS,
         };
         let sig = id.sign(&cert.signing_message()).to_bytes();
 
@@ -1555,7 +1555,7 @@ mod tests {
             runner_attest_pubkey: [2u8; KEY_LEN],
             serial: [serial; RUNNER_SERIAL_LEN],
             issued_at: 1_800_000_000 - 100,
-            expires_at: 1_800_000_000 - 100 + 90 * 24 * 60 * 60,
+            expires_at: 1_800_000_000 - 100 + crate::RUNNER_MAX_LIFETIME_SECS,
         };
         let sig = owner.sign(&cert.signing_message()).to_bytes().to_vec();
         let msg = proto::RunnerCert {

@@ -143,7 +143,7 @@ fn enable_store_cert_and_status() {
         runner_attest_pubkey: attest,
         serial: "11".repeat(16),
         issued_at: 1_800_000_000,
-        expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
+        expires_at: 1_800_000_000 + softfig_net::RUNNER_MAX_LIFETIME_SECS,
         signature: "22".repeat(64),
     };
     let stored: serde_json::Value = client
@@ -202,7 +202,7 @@ fn cert_for(keys: &serde_json::Value, serial: [u8; 16]) -> StoredCert {
         runner_attest_pubkey: keys["attest_pubkey"].as_str().unwrap().into(),
         serial: hex::encode(serial),
         issued_at: 1_800_000_000,
-        expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
+        expires_at: 1_800_000_000 + softfig_net::RUNNER_MAX_LIFETIME_SECS,
         signature: "22".repeat(64),
     }
 }

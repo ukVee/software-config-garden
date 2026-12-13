@@ -560,7 +560,7 @@ mod tests {
                     "runner_transport_pubkey": transport,
                     "runner_attest_pubkey": attest,
                     "issued_at": now,
-                    "expires_at": now + 90 * 24 * 60 * 60,
+                    "expires_at": now + softfig_net::RUNNER_MAX_LIFETIME_SECS,
                 }),
             ),
         );
@@ -665,7 +665,7 @@ mod tests {
             )
         };
 
-        // A ten-year request comes back as a 90-day cert that still verifies.
+        // A ten-year request comes back as a 14-day cert that still verifies.
         match sign(now, now + 10 * 365 * 24 * 60 * 60) {
             Response::Ok { data, .. } => {
                 let reply: RunnerSignCertReply = serde_json::from_value(data).unwrap();

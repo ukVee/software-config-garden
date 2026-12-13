@@ -371,7 +371,7 @@ fn a_tampered_bundle_is_rejected_over_the_wire() {
         return;
     }
     let req = Requester::new(74, 75);
-    let fx = RunnerFixture::new([0x74; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x74; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -415,7 +415,7 @@ fn cache_fresh_never_creates_the_shared_cache() {
         return;
     }
     let req = Requester::new(76, 77);
-    let fx = RunnerFixture::new([0x76; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x76; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -458,7 +458,7 @@ fn a_job_attempting_network_is_denied_over_the_wire() {
         return;
     }
     let req = Requester::new(78, 79);
-    let fx = RunnerFixture::new([0x78; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x78; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -703,7 +703,7 @@ fn no_bundle(_haves: &[Vec<u8>]) -> softfig_source::Result<Vec<u8>> {
 #[test]
 fn happy_path_offer_accept_result() {
     let req = Requester::new(1, 2);
-    let fx = RunnerFixture::new([0xAA; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0xAA; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -734,7 +734,7 @@ fn happy_path_offer_accept_result() {
 fn a_requester_cannot_reach_anothers_mirror_or_cache_via_repo_key() {
     let a = Requester::new(0x61, 0x62);
     let b = Requester::new(0x71, 0x72);
-    let fx = RunnerFixture::new([0x55; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x55; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&a);
     fx.grant(&b);
 
@@ -798,7 +798,7 @@ fn a_requester_cannot_reach_anothers_mirror_or_cache_via_repo_key() {
 #[test]
 fn run_remote_happy_path_returns_the_job_code() {
     let req = Requester::new(21, 22);
-    let fx = RunnerFixture::new([0x21; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x21; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -828,7 +828,7 @@ fn run_remote_happy_path_returns_the_job_code() {
 #[test]
 fn run_remote_maps_a_reject_to_a_run_failure() {
     let req = Requester::new(31, 32);
-    let fx = RunnerFixture::new([0x31; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x31; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     // No grant: the runner refuses with `not-granted` before any bundle.
     fx.serve_one();
 
@@ -853,7 +853,7 @@ fn run_remote_maps_a_reject_to_a_run_failure() {
 #[test]
 fn run_remote_maps_a_cert_failure_to_invalid_cert() {
     let req = Requester::new(41, 42);
-    let fx = RunnerFixture::new([0x41; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x41; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -911,7 +911,7 @@ fn run_remote_maps_an_unreachable_runner_to_no_runner() {
 #[test]
 fn post_accept_runner_error_reads_as_lost_not_no_runner() {
     let req = Requester::new(61, 62);
-    let fx = RunnerFixture::new([0x61; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x61; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -948,7 +948,7 @@ fn post_accept_runner_error_reads_as_lost_not_no_runner() {
 #[test]
 fn connection_dropped_after_accept_reads_as_lost() {
     let req = Requester::new(63, 64);
-    let fx = RunnerFixture::new([0x63; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x63; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     let keys = RunnerKeys::load(&fx.root.keys_dir()).unwrap();
     let cert = fx.cert.clone();
     let cert_sig = fx.signer.sign(&cert.signing_message()).to_vec();
@@ -1010,7 +1010,7 @@ fn connection_dropped_after_accept_reads_as_lost() {
 /// runner's only record of why a connection never became a job.
 #[test]
 fn a_failed_connection_is_journalled() {
-    let fx = RunnerFixture::new([0x65; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x65; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     let client = std::thread::spawn({
         let addr = fx.addr();
         move || {
@@ -1030,7 +1030,7 @@ fn a_failed_connection_is_journalled() {
 #[test]
 fn second_connection_uses_ik() {
     let req = Requester::new(3, 4);
-    let fx = RunnerFixture::new([0xBB; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0xBB; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     // First contact: XX, then cache the verified certificate.
@@ -1066,7 +1066,7 @@ fn second_connection_uses_ik() {
 #[test]
 fn a_replayed_offer_is_refused_as_a_duplicate_job() {
     let req = Requester::new(15, 16);
-    let fx = RunnerFixture::new([0x15; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x15; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
     fx.serve_one();
@@ -1089,7 +1089,7 @@ fn a_replayed_offer_is_refused_as_a_duplicate_job() {
 #[test]
 fn an_offer_for_another_runner_or_from_the_past_is_refused() {
     let req = Requester::new(17, 18);
-    let fx = RunnerFixture::new([0x17; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x17; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
     fx.serve_one();
@@ -1113,7 +1113,7 @@ fn an_offer_for_another_runner_or_from_the_past_is_refused() {
 #[test]
 fn source_tree_mismatch_is_rejected_over_the_wire() {
     let req = Requester::new(13, 14);
-    let fx = RunnerFixture::new([0x10; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x10; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1137,7 +1137,7 @@ fn source_tree_mismatch_is_rejected_over_the_wire() {
 #[test]
 fn unknown_requester_is_refused() {
     let req = Requester::new(5, 6); // not granted
-    let fx = RunnerFixture::new([0xCC; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0xCC; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.serve_one();
 
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
@@ -1154,7 +1154,7 @@ fn malformed_job_id_is_refused_and_never_wipes_jobs_dir() {
     // malformed. Both are refused at intake, before any scratch dir exists.
     for job_id in [Vec::new(), vec![0x6d; 15]] {
         let req = Requester::new(60, 61);
-        let fx = RunnerFixture::new([0x60; 16], NOW + 90 * 24 * 60 * 60);
+        let fx = RunnerFixture::new([0x60; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
         fx.grant(&req);
         fx.serve_one();
         let (mut session, _cert) = connect(&req, &fx, None, &[]);
@@ -1183,7 +1183,7 @@ fn malformed_job_id_is_refused_and_never_wipes_jobs_dir() {
 #[test]
 fn offer_signed_by_wrong_key_is_refused() {
     let req = Requester::new(7, 8);
-    let fx = RunnerFixture::new([0xDD; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0xDD; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1223,7 +1223,7 @@ fn expired_certificate_is_refused() {
 #[test]
 fn revoked_serial_is_refused() {
     let req = Requester::new(11, 12);
-    let fx = RunnerFixture::new([0xFF; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0xFF; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1252,7 +1252,7 @@ fn revoked_serial_is_refused() {
 #[test]
 fn toolchain_missing_is_rejected_over_the_wire() {
     let req = Requester::new(30, 31);
-    let fx = RunnerFixture::new([0x30; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x30; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1278,7 +1278,7 @@ fn loopback_job_runs_fetch_build_collect_over_the_wire() {
     }
 
     let req = Requester::new(40, 41);
-    let fx = RunnerFixture::new([0x40; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x40; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     // Point the runner's rustup home at the build host's real toolchains
     // (production installs them into the state root with `runner toolchain
     // add`; bwrap resolves the symlink when it binds `/opt/toolchain`).
@@ -1333,7 +1333,7 @@ fn loopback_job_runs_in_a_transient_unit() {
         std::process::id()
     ));
     std::fs::create_dir_all(&shm_root).unwrap();
-    let fx = RunnerFixture::new_transient_unit(shm_root.clone(), [0x42; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new_transient_unit(shm_root.clone(), [0x42; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1365,7 +1365,7 @@ fn loopback_job_runs_in_a_transient_unit() {
 #[test]
 fn battery_refused_over_the_wire() {
     let req = Requester::new(44, 45);
-    let mut fx = RunnerFixture::new([0x44; 16], NOW + 90 * 24 * 60 * 60);
+    let mut fx = RunnerFixture::new([0x44; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
 
     // A fixture power_supply tree that reports "on battery".
     let ps = tempfile::tempdir().unwrap();
@@ -1407,7 +1407,7 @@ fn loopback_job_streams_logs_and_returns_verified_attestation() {
     }
 
     let req = Requester::new(50, 51);
-    let fx = RunnerFixture::new([0x50; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x50; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1517,7 +1517,7 @@ fn loopback_job_can_be_cancelled_mid_run() {
     ));
     std::fs::create_dir_all(&shm_root).unwrap();
     let fx =
-        RunnerFixture::new_transient_unit(shm_root.clone(), [0x60; 16], NOW + 90 * 24 * 60 * 60);
+        RunnerFixture::new_transient_unit(shm_root.clone(), [0x60; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     // Stage the sandbox helpers beside the staged runnerd so the payload can run
     // the (bwrap) run step.
     stage_sandbox_bins(&shm_root);
@@ -1618,7 +1618,7 @@ fn loopback_job_can_be_reattached_from_a_seq() {
     }
 
     let req = Requester::new(52, 53);
-    let fx = RunnerFixture::new([0x52; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x52; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     // Connection 1: run the job and collect its logs.
@@ -1701,7 +1701,7 @@ fn loopback_job_leaves_a_jobs_ndjson_row() {
     }
 
     let req = Requester::new(54, 55);
-    let fx = RunnerFixture::new([0x54; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x54; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1747,7 +1747,7 @@ fn a_job_that_ran_then_failed_still_leaves_an_ndjson_row() {
     }
 
     let req = Requester::new(56, 57);
-    let fx = RunnerFixture::new([0x56; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x56; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
 
@@ -1912,7 +1912,7 @@ fn run_against_forged(
     forge: impl FnOnce(&mut Forge) + Send + 'static,
 ) -> Result<JobOutcome, RunFailure> {
     let req = Requester::new(seed, seed + 1);
-    let fx = RunnerFixture::new([seed; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([seed; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     let addr = attesting_fake_runner(&fx, forge);
     let snap = SnapshotFixture::new([seed; 32]);
     let mut offer = snap.offer();
@@ -1977,7 +1977,7 @@ fn short_read(read_ms: u64) -> Timeouts {
 #[test]
 fn attach_after_a_post_accept_failure_gets_the_stored_terminal() {
     let req = Requester::new(66, 67);
-    let fx = RunnerFixture::new([0x66; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x66; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     fx.serve_one();
@@ -2012,7 +2012,7 @@ fn attach_after_a_post_accept_failure_gets_the_stored_terminal() {
 #[test]
 fn a_runner_silent_before_accept_reads_as_no_runner() {
     let req = Requester::new(68, 69);
-    let fx = RunnerFixture::new([0x68; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x68; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     let addr = fake_runner(&fx, |session, _offer| {
         std::thread::sleep(Duration::from_secs(3));
         drop(session);
@@ -2040,7 +2040,7 @@ fn a_runner_silent_before_accept_reads_as_no_runner() {
 #[test]
 fn a_runner_silent_after_accept_reads_as_lost() {
     let req = Requester::new(70, 71);
-    let fx = RunnerFixture::new([0x70; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x70; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     let addr = fake_runner(&fx, |mut session, offer| {
         session
             .send_frame(&Frame::job_accept(softfig_net::proto::JobAccept {
@@ -2105,7 +2105,7 @@ fn heartbeats_keep_a_quiet_job_alive_and_are_not_recorded() {
         return;
     }
     let req = Requester::new(74, 75);
-    let fx = RunnerFixture::new_tweaked([0x74; 16], NOW + 90 * 24 * 60 * 60, |s| {
+    let fx = RunnerFixture::new_tweaked([0x74; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
         s.set_heartbeat_interval(Duration::from_millis(100));
     });
     fx.grant(&req);
@@ -2139,7 +2139,7 @@ fn attach_heartbeats_and_ends_when_the_client_departs() {
         return;
     }
     let req = Requester::new(76, 77);
-    let fx = RunnerFixture::new_tweaked([0x76; 16], NOW + 90 * 24 * 60 * 60, |s| {
+    let fx = RunnerFixture::new_tweaked([0x76; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
         s.set_heartbeat_interval(Duration::from_millis(100));
     });
     fx.grant(&req);
@@ -2224,7 +2224,7 @@ fn cancel_over_new_connection(req: &Requester, fx: &RunnerFixture, job_id: &[u8]
 #[test]
 fn a_cancel_during_ingest_ends_the_job_cancelled_and_it_never_runs() {
     let req = Requester::new(86, 87);
-    let fx = RunnerFixture::new([0x86; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x86; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     fx.serve_one();
@@ -2287,7 +2287,7 @@ fn a_cancel_during_ingest_ends_the_job_cancelled_and_it_never_runs() {
 #[test]
 fn cancelling_a_finished_job_returns_its_real_outcome() {
     let req = Requester::new(88, 89);
-    let fx = RunnerFixture::new([0x88; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x88; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     // A job the runner rejects after accepting it (no such toolchain): a
@@ -2318,7 +2318,7 @@ fn run_remote_cancel_reports_a_finished_job_as_finished() {
         return;
     }
     let req = Requester::new(90, 91);
-    let fx = RunnerFixture::new([0x90; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x90; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     fx.serve_one();
@@ -2356,7 +2356,7 @@ fn run_remote_attach_replays_a_finished_job_through_the_requester_api() {
         return;
     }
     let req = Requester::new(94, 95);
-    let fx = RunnerFixture::new([0x94; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x94; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
 
     fx.serve_one();
@@ -2389,7 +2389,7 @@ fn run_remote_attach_replays_a_finished_job_through_the_requester_api() {
 #[test]
 fn a_detached_start_the_runner_refuses_surfaces_the_reject() {
     let req = Requester::new(92, 93);
-    let fx = RunnerFixture::new([0x92; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x92; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     // Deliberately not granted: the runner answers `not-granted`.
     fx.serve_one();
     let snap = SnapshotFixture::new([92u8; 32]);
@@ -2417,7 +2417,7 @@ fn a_signal_killed_job_reports_128_plus_the_signal() {
         return;
     }
     let req = Requester::new(94, 95);
-    let fx = RunnerFixture::new([0x94; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x94; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.serve_one();
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
@@ -2437,7 +2437,7 @@ fn a_signal_killed_job_reports_128_plus_the_signal() {
 /// deadline, and past the cap a new one is refused on arrival.
 #[test]
 fn stalled_handshakes_time_out_and_the_unauthenticated_cap_holds() {
-    let fx = RunnerFixture::new_tweaked([0x78; 16], NOW + 90 * 24 * 60 * 60, |s| {
+    let fx = RunnerFixture::new_tweaked([0x78; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
         s.set_handshake_limits(Duration::from_millis(400), 1);
     });
 
@@ -2472,7 +2472,7 @@ fn stalled_handshakes_time_out_and_the_unauthenticated_cap_holds() {
 #[test]
 fn a_byte_drip_handshake_is_cut_off_at_the_total_deadline() {
     use std::io::Write;
-    let fx = RunnerFixture::new_tweaked([0x79; 16], NOW + 90 * 24 * 60 * 60, |s| {
+    let fx = RunnerFixture::new_tweaked([0x79; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
         s.set_handshake_limits(Duration::from_millis(500), 1);
     });
     let mut dripper = testing::connect_within(fx.addr(), "byte-drip client");
@@ -2511,7 +2511,7 @@ fn an_oversized_bundle_is_refused_at_the_scratch_bound() {
         return;
     }
     let req = Requester::new(0x7A, 0x7B);
-    let fx = RunnerFixture::new([0x7A; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x7A; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     let mut serve = ServeConfig::load(&fx.root.serve_toml()).unwrap();
     serve.scratch_max = "1M".into();
@@ -2542,7 +2542,7 @@ fn a_stalled_bundle_transfer_is_cut_off_at_the_total_deadline() {
         return;
     }
     let req = Requester::new(0x7C, 0x7D);
-    let fx = RunnerFixture::new_tweaked([0x7C; 16], NOW + 90 * 24 * 60 * 60, |s| {
+    let fx = RunnerFixture::new_tweaked([0x7C; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
         s.set_transfer_timeout(Duration::from_millis(500));
     });
     fx.grant(&req);
@@ -2596,8 +2596,8 @@ impl RunnerFixture {
             runner_attest_pubkey: keys.attest_pubkey(),
             serial,
             issued_at: NOW - 100,
-            // Well inside the lifetime cap, so only the signer can fail it.
-            expires_at: NOW + 30 * 24 * 60 * 60,
+            // Within the lifetime cap, so only the signer can fail it.
+            expires_at: NOW - 100 + softfig_net::RUNNER_MAX_LIFETIME_SECS,
         };
         let sig = cert_signer.sign(&cert.signing_message()).to_bytes();
         StoredCert {
@@ -2644,7 +2644,7 @@ fn run_once(
 #[test]
 fn a_revoked_runner_reaches_a_fresh_requester_and_is_cached() {
     let req = Requester::new(81, 82);
-    let fx = RunnerFixture::new([0x81; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x81; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     fx.record_revocation(&fx.signer, fx.cert.serial);
     fx.serve_one();
@@ -2666,7 +2666,7 @@ fn a_revoked_runner_reaches_a_fresh_requester_and_is_cached() {
 #[test]
 fn a_pinned_certificate_is_evicted_when_the_runner_revokes_it() {
     let req = Requester::new(83, 84);
-    let fx = RunnerFixture::new([0x83; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x83; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     let snap = SnapshotFixture::new([83u8; 32]);
     let mut cache = RunnerCache::default();
@@ -2689,7 +2689,7 @@ fn a_pinned_certificate_is_evicted_when_the_runner_revokes_it() {
 #[test]
 fn a_rekeyed_runner_is_relearned_over_xx_and_the_job_runs() {
     let req = Requester::new(85, 86);
-    let fx = RunnerFixture::new([0x85; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x85; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     let snap = SnapshotFixture::new([85u8; 32]);
     let mut cache = RunnerCache::default();
@@ -2720,7 +2720,7 @@ fn a_rekeyed_runner_is_relearned_over_xx_and_the_job_runs() {
 #[test]
 fn a_rekeyed_runner_with_a_foreign_certificate_is_refused_loudly() {
     let req = Requester::new(87, 88);
-    let fx = RunnerFixture::new([0x87; 16], NOW + 90 * 24 * 60 * 60);
+    let fx = RunnerFixture::new([0x87; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
     fx.grant(&req);
     let snap = SnapshotFixture::new([87u8; 32]);
     let mut cache = RunnerCache::default();

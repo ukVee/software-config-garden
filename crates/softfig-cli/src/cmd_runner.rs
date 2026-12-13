@@ -36,9 +36,6 @@ use softfig_runnerd::{
     state::DEFAULT_ADMIN_SOCKET,
 };
 
-/// Default certificate lifetime: 90 days (spec §3.1).
-const DEFAULT_LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
-
 /// Default admin socket path (`/run/softfig-runner/admin.sock`, outside the
 /// 0700 state root so the owner uid can reach it).
 fn default_admin_socket() -> PathBuf {
@@ -187,7 +184,7 @@ fn sign_and_store(c: &AdminClient, dsock: &Path, transport: &str, attest: &str) 
         runner_transport_pubkey: transport.to_string(),
         runner_attest_pubkey: attest.to_string(),
         issued_at: issued,
-        expires_at: issued + DEFAULT_LIFETIME_SECS,
+        expires_at: issued + softfig_net::RUNNER_DEFAULT_LIFETIME_SECS,
     })?;
     let reply: RunnerSignCertReply =
         serde_json::from_value(daemon_call(dsock, op::RUNNER_SIGN_CERT, sign_args)?)?;
@@ -241,7 +238,7 @@ fn renew(args: RunnerArgs) -> Result<()> {
         ));
     }
     // Renewal re-signs the same keys under a new serial, so the certificate it
-    // replaces would otherwise stay valid until its own expiry (up to 90 days).
+    // replaces would otherwise stay valid until its own expiry (up to its 14-day lifetime).
     // Revoke that superseded serial. The order matters: the revocation is signed
     // first (the step that can fail — keeperd must be unlocked), the new
     // certificate is stored next, and only then is the revocation recorded.

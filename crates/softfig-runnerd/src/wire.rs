@@ -1794,7 +1794,7 @@ use crate::state::StateRoot;
             runner_attest_pubkey: "cd".repeat(32),
             serial: "ef".repeat(16),
             issued_at: 1_800_000_000,
-            expires_at: 1_800_000_000 + 90 * 24 * 60 * 60,
+            expires_at: 1_800_000_000 + softfig_net::RUNNER_MAX_LIFETIME_SECS,
             signature: "11".repeat(64),
         };
         let h = build_runner_handshake(Some(&cert), &[]).unwrap();

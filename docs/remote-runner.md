@@ -79,6 +79,16 @@ softfig runner toolchain list             # toolchains [serve] declares
 softfig runner toolchain add <spec>       # prints the root command (rustup as runner)
 ```
 
+A runner certificate lasts **14 days**, and a requester refuses a longer one.
+Run `softfig runner renew` about every two weeks with the laptop's garden
+unlocked. A runner whose certificate has lapsed stops serving, and jobs fall
+back to local. Nothing reminds you yet.
+
+Revocation is **pull-only**: the runner presents its signed revocations in the
+handshake, and nothing pushes them to ring peers. A requester that only ever
+reaches a thief holding stolen runner keys does not hear of the revocation, and
+trusts that certificate until it expires (at most 14 days).
+
 `enable`/`renew`/`revoke-cert` need the garden unlocked (keeperd signs with the
 device identity). `apply` reads the garden's `config/runner.toml` `[serve]`
 table through keeperd; add that table before applying:
