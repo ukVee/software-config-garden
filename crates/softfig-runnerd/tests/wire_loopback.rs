@@ -2706,6 +2706,50 @@ fn a_source_step_slower_than_the_read_timeout_does_not_lose_the_job() {
     assert!(started.elapsed() > Duration::from_secs(4), "both source steps must have been slow");
 }
 
+/// D10: a connection that fails right after the job is registered still leaves
+/// it with an outcome, so an attach is answered rather than left waiting.
+#[test]
+fn a_job_whose_accept_cannot_be_sent_is_finished() {
+    let req = Requester::new(0x86, 0x87);
+    let fx = RunnerFixture::new_tweaked([0x86; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
+        s.set_heartbeat_interval(Duration::from_millis(100));
+        // The clock is read while the offer is authorized; dawdling there lets
+        // the requester's reset land before the runner answers.
+        s.set_clock(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            NOW
+        });
+    });
+    fx.grant(&req);
+    let conn_log = fx.serve_one_logged();
+
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let mut offer = job_offer();
+    req.sign_offer(&mut offer, &fx);
+    // Closing with the caps still unread resets the connection, so the runner
+    // reads the offer and then cannot send.
+    std::thread::sleep(Duration::from_millis(500));
+    session.send_frame(&Frame::job_offer(offer.clone())).unwrap();
+    drop(session);
+    conn_log
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the runner's send must fail");
+
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    assert!(matches!(session.recv_frame().unwrap().kind, Some(frame::Kind::RunnerCaps(_))));
+    session
+        .send_frame(&Frame::job_attach(JobAttach { job_id: offer.job_id.clone(), from_seq: 0 }))
+        .unwrap();
+    match session.recv_frame().unwrap().kind {
+        Some(frame::Kind::JobEvent(e)) => {
+            assert_eq!(e.state, JobState::Lost as u32, "{e:?}");
+            assert!(e.detail.contains("before the job finished"), "{e:?}");
+        }
+        other => panic!("expected the stored outcome, got {other:?}"),
+    }
+}
+
 // --- M3: revocation reaches requesters; a re-keyed runner is re-learned -------
 
 impl RunnerFixture {

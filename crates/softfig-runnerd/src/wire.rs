@@ -402,6 +402,9 @@ impl WireServer {
                             }))?;
                             return Ok(());
                         }
+                        // From here every way out of the connection leaves the
+                        // job with an outcome (D10).
+                        let _finished = FinishOnExit(job.clone());
                         // Admission (M6): at most `max_jobs` jobs run; an
                         // offer beyond that queues with a real position and is
                         // rejected `busy-timeout` once its wait outlasts the
@@ -1446,6 +1449,22 @@ struct Prepared {
     repo_key: [u8; 32],
     ctx: JobContext,
     job_dir: PathBuf,
+}
+
+/// Gives a registered job a terminal outcome on drop if nothing else did (D10).
+/// The connection thread runs the job to its end, so a job still without one
+/// when that thread leaves will never get it: it would never be swept, and an
+/// attach would wait on it for ever.
+struct FinishOnExit(Arc<Job>);
+
+impl Drop for FinishOnExit {
+    fn drop(&mut self) {
+        if self.0.end.lock().unwrap().is_none() {
+            self.0.finish(JobEnd::Lost(
+                "the runner ended the connection before the job finished".into(),
+            ));
+        }
+    }
 }
 
 /// Removes a job's scratch dir on drop (M6), so no exit path from
