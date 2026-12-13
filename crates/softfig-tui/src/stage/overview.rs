@@ -5,16 +5,19 @@
 //! off-screen buffer and blitted through the pane's scroll, so a half-visible
 //! card is clipped and not dropped. The openable blocks are the pane's items.
 
+use std::collections::VecDeque;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
+use super::detail;
 use super::kit::{
-    Hit, Hits, Pane, Target, Theme, bg_only, blit_xy, chip, clear, fg, fgb, hrule, on, put, put_r,
-    spark, vrule, wrap,
+    Hit, Hits, Pane, RANGES, Target, Theme, bg_only, big, big_width, blit_xy, button, chart, chip,
+    clear, fg, fgb, hrule, on, put, put_r, spark, vrule, wrap,
 };
-use super::model::{Model, NO_READING, Subject, Why};
-use super::registry::{Level, REGISTRY, Source, key_metrics_of, metrics_of};
+use super::model::{Model, NO_READING, NameId, Sample, Subject, Why, window_of};
+use super::registry::{Level, MetricDef, REGISTRY, Source, key_metrics_of, metric_index};
 use super::touch::Modality;
 
 /// The narrowest card; a wider stage fits more cards side by side.
@@ -57,14 +60,34 @@ pub fn age(at: Option<i64>, now: i64) -> Option<String> {
     })
 }
 
+/// The width of one chart range button and the gap after it.
+const RANGE_W: u16 = 9;
+
 #[derive(Clone, Debug)]
-enum Kind {
+pub(super) enum Kind {
     Heading(&'static str, String),
     Line(String, Level),
     Need(Subject, Why),
     Card(Source),
     Metric(usize),
     Fact(&'static str, String, Level),
+    /// A row that drills: a member, a peer, an event.
+    Row {
+        to: Subject,
+        dot: Level,
+        title: String,
+        note: String,
+    },
+    /// A metric's line over its chart, at this range.
+    MetricChart(usize, u8),
+    /// A metric's chart alone.
+    Chart(usize, u8),
+    /// A member's context history.
+    CtxChart(NameId, u8),
+    /// The chart range buttons, with this one lit.
+    Ranges(u8),
+    /// A metric's value in big digits.
+    Big(usize),
 }
 
 impl Kind {
@@ -72,8 +95,15 @@ impl Kind {
         match self {
             Kind::Need(s, _) => Some(*s),
             Kind::Card(s) => Some(Subject::Source(*s)),
-            Kind::Metric(i) => Some(Subject::Metric(*i)),
-            Kind::Heading(..) | Kind::Line(..) | Kind::Fact(..) => None,
+            Kind::Metric(i) | Kind::MetricChart(i, _) => Some(Subject::Metric(*i)),
+            Kind::Row { to, .. } => Some(*to),
+            Kind::Heading(..)
+            | Kind::Line(..)
+            | Kind::Fact(..)
+            | Kind::Chart(..)
+            | Kind::CtxChart(..)
+            | Kind::Ranges(_)
+            | Kind::Big(_) => None,
         }
     }
 }
@@ -86,35 +116,35 @@ struct Block {
 }
 
 /// Blocks stacked top to bottom.
-struct Stack {
+pub(super) struct Stack {
     blocks: Vec<Block>,
     x: u16,
     w: u16,
-    y: u16,
+    pub(super) y: u16,
 }
 
 impl Stack {
-    fn add(&mut self, h: u16, kind: Kind) {
+    pub(super) fn add(&mut self, h: u16, kind: Kind) {
         let r = Rect::new(self.x, self.y, self.w, h);
         self.blocks.push(Block { r, kind });
         self.y = self.y.saturating_add(h);
     }
 
-    fn heading(&mut self, title: &'static str, right: String) {
+    pub(super) fn heading(&mut self, title: &'static str, right: String) {
         if self.y > 0 {
             self.y += 1;
         }
         self.add(1, Kind::Heading(title, right));
     }
 
-    fn text(&mut self, text: &str, level: Level) {
+    pub(super) fn text(&mut self, text: &str, level: Level) {
         for line in wrap(text, usize::from(self.w)) {
             self.add(1, Kind::Line(line, level));
         }
     }
 }
 
-fn overview(st: &mut Stack, v: &View) {
+pub(super) fn overview(st: &mut Stack, v: &View) {
     let m = v.model;
     let row = if v.modality == Modality::Touch { 3 } else { 1 };
     let needs = m.needs_you(v.now);
@@ -144,66 +174,6 @@ fn overview(st: &mut Stack, v: &View) {
     }
 }
 
-fn source_view(st: &mut Stack, v: &View, s: Source) {
-    let m = v.model;
-    st.text(&m.summary(s), m.health(s));
-    if s == Source::Keeperd
-        && let Some(age) = age(m.as_of(s), v.now)
-    {
-        st.text(&age, Level::Ok);
-    }
-    for (label, value, level) in m.facts(s) {
-        st.add(1, Kind::Fact(label, value, level));
-    }
-    let metrics = metrics_of(s);
-    if !metrics.is_empty() {
-        st.heading("METRICS", String::new());
-        for i in metrics {
-            st.add(1, Kind::Metric(i));
-        }
-    }
-}
-
-fn detail(st: &mut Stack, v: &View, subject: Subject) {
-    let m = v.model;
-    match subject {
-        Subject::Overview => overview(st, v),
-        Subject::Source(s) => source_view(st, v, s),
-        Subject::Metric(i) => {
-            st.add(1, Kind::Metric(i));
-            st.y += 1;
-            st.text(REGISTRY[i].help, Level::Ok);
-        }
-        Subject::Agent(id) => {
-            let Some(a) = m.agent(id) else {
-                st.text("this member left the fleet", Level::Info);
-                return;
-            };
-            st.add(1, Kind::Fact("state", a.status.clone(), Level::Ok));
-            st.add(1, Kind::Fact("backend", a.backend.clone(), Level::Ok));
-            if let Some(model) = &a.model {
-                st.add(1, Kind::Fact("model", model.clone(), Level::Ok));
-            }
-            let ctx = a.ctx.map_or_else(|| NO_READING.into(), |c| format!("{c}%"));
-            st.add(1, Kind::Fact("context", ctx, Level::Ok));
-        }
-        Subject::Held(id) => {
-            let reason = m
-                .fleet()
-                .and_then(|f| f.held.iter().find(|h| h.part == m.name(id)));
-            match reason {
-                Some(h) => st.text(&h.reason, Level::Warn),
-                None => st.text("no longer held", Level::Info),
-            }
-        }
-        Subject::Peer(id) => st.text(m.name(id), Level::Ok),
-        Subject::Event(id) => match m.event(id) {
-            Some(e) => st.text(&e.body, e.level),
-            None => st.text("this event has been dropped", Level::Info),
-        },
-    }
-}
-
 /// Draw `pane`'s subject into `r` and record its hits. The pane's items follow
 /// what is on screen; the selection stays on the same subject when rows above
 /// it come and go.
@@ -224,7 +194,7 @@ pub fn draw(
         w: r.width - 3,
         y: 0,
     };
-    detail(&mut st, v, pane.subject);
+    detail::build(&mut st, v, pane.subject, pane.range);
 
     let selected = pane.current();
     pane.items.clear();
@@ -253,7 +223,8 @@ pub fn draw(
             if y - 2 < pane.scroll {
                 pane.scroll = y - 2;
             } else if y + i32::from(h) > pane.scroll + i32::from(r.height) {
-                pane.scroll = y + i32::from(h) - i32::from(r.height);
+                // A block taller than the view shows from its top.
+                pane.scroll = (y + i32::from(h) - i32::from(r.height)).min(y);
             }
         }
     }
@@ -291,6 +262,17 @@ pub fn draw(
             item += 1;
         }
         paint(&mut content, b, v, bg);
+        if let Kind::Ranges(_) = b.kind {
+            for (k, r) in range_buttons(b.r) {
+                zones.push(
+                    r,
+                    Hit {
+                        slot: 0,
+                        t: Target::Range(k),
+                    },
+                );
+            }
+        }
     }
 
     hits.push(
@@ -347,6 +329,134 @@ fn paint(buf: &mut Buffer, b: &Block, v: &View, bg: Color) {
         Kind::Metric(i) => metric_row(buf, r, v, *i),
         Kind::Need(s, why) => need_row(buf, r, v, *s, *why, bg),
         Kind::Card(s) => card(buf, r, v, *s),
+        Kind::Row {
+            dot, title, note, ..
+        } => drill_row(buf, r, v, *dot, title, note, bg),
+        Kind::MetricChart(i, range) => {
+            metric_row(buf, Rect { height: 1, ..r }, v, *i);
+            let under = Rect {
+                x: r.x + 2,
+                y: r.y + 1,
+                width: r.width.saturating_sub(2),
+                height: r.height - 1,
+            };
+            metric_chart(buf, under, v, *i, *range, bg);
+        }
+        Kind::Chart(i, range) => metric_chart(buf, r, v, *i, *range, bg),
+        Kind::CtxChart(id, range) => ctx_chart(buf, r, v, *id, *range, bg),
+        Kind::Ranges(lit) => {
+            for (k, b) in range_buttons(r) {
+                let (f, back) = if k == *lit {
+                    (th.ink, th.accent)
+                } else {
+                    (th.body, th.sel)
+                };
+                let key = (k + 1).to_string();
+                let label = RANGES[usize::from(k)].0;
+                button(buf, b, "", label, Some(&key), f, back, v.modality, th);
+            }
+        }
+        Kind::Big(i) => big_value(buf, r, v, *i),
+    }
+}
+
+/// Where each range button of a row at `r` is.
+fn range_buttons(r: Rect) -> impl Iterator<Item = (u8, Rect)> {
+    (0..RANGES.len() as u8).filter_map(move |k| {
+        let x = r.x + u16::from(k) * RANGE_W;
+        (x + RANGE_W - 1 <= r.right()).then(|| (k, Rect::new(x, r.y, RANGE_W - 1, r.height)))
+    })
+}
+
+/// `● title                note`
+fn drill_row(buf: &mut Buffer, r: Rect, v: &View, dot: Level, title: &str, note: &str, bg: Color) {
+    let th = v.th;
+    let y = r.y + r.height.saturating_sub(1) / 2;
+    put(buf, r.x, y, 2, dot.dot(), fg(th.level(dot)).bg(bg));
+    let room = r.width.saturating_sub(2);
+    let n = put(buf, r.x + 2, y, room, title, fgb(th.text));
+    let nw = (note.chars().count() as u16).min(room.saturating_sub(n + 2));
+    if nw > 0 {
+        put_r(buf, r.x + r.width, y, nw, note, fg(th.sub));
+    }
+}
+
+fn metric_chart(buf: &mut Buffer, r: Rect, v: &View, i: usize, range: u8, bg: Color) {
+    let (m, th) = (v.model, v.th);
+    let level = m.level(i);
+    let color = if level >= Level::Warn {
+        th.level(level)
+    } else {
+        th.source(REGISTRY[i].source)
+    };
+    series_chart(buf, r, v, &m.def(i), m.series(i), range, color, bg);
+}
+
+fn ctx_chart(buf: &mut Buffer, r: Rect, v: &View, id: NameId, range: u8, bg: Color) {
+    let (m, th) = (v.model, v.th);
+    let (Some(a), Some(ctx)) = (m.agent(id), metric_index("fleet.ctx_max")) else {
+        return;
+    };
+    let color = th.source(Source::Fleet);
+    series_chart(buf, r, v, &m.def(ctx), &a.ctx_hist, range, color, bg);
+}
+
+/// Chart the `range`'s window of a step series, or say that it has nothing.
+#[allow(clippy::too_many_arguments)]
+fn series_chart(
+    buf: &mut Buffer,
+    r: Rect,
+    v: &View,
+    d: &MetricDef,
+    series: &VecDeque<Sample>,
+    range: u8,
+    color: Color,
+    bg: Color,
+) {
+    let (label, minutes) = RANGES[usize::from(range)];
+    let span = minutes as i64 * 60;
+    // Two braille dots to a column, inside the axis labels.
+    let points = usize::from(r.width.saturating_sub(7) * 2).clamp(12, 360);
+    let data = window_of(series, v.now, span, points);
+    if data.iter().all(Option::is_none) {
+        let text = format!("no readings in the last {label}");
+        put(buf, r.x, r.y, r.width, &text, fg(v.th.sub));
+        return;
+    }
+    chart(buf, r, &data, v.th, color, bg, d, &format!("-{label}"));
+}
+
+/// The value in big digits, its label and ten-minute trend beside it.
+fn big_value(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
+    let (m, th) = (v.model, v.th);
+    let level = m.level(i);
+    let color = if level >= Level::Warn {
+        th.level(level)
+    } else {
+        th.text
+    };
+    let label = REGISTRY[i].label;
+    let mut x = r.x;
+    if m.val(i).is_some() {
+        let text = m.text(i);
+        let w = big_width(&text);
+        if w <= r.width {
+            big(buf, x, r.y, &text, fgb(color));
+            x += w + 3;
+        }
+    } else {
+        x += put(buf, x, r.y + 1, r.width, "no reading", fg(th.sub)) + 3;
+    }
+    let room = r.right().saturating_sub(x);
+    put(buf, x, r.y, room, label, fg(th.body));
+    if m.val(i).is_some() {
+        let trend = format!(
+            "{} {:+.0}% over 10m",
+            m.trend(i, v.now).glyph(),
+            m.delta_pct(i, v.now)
+        );
+        let tc = th.trend(m.trend_level(i, v.now));
+        put(buf, x, r.y + 1, room, &trend, fg(tc));
     }
 }
 

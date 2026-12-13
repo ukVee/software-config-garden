@@ -528,9 +528,22 @@ pub fn chart(
     let span = (hi - lo).max(0.5);
     lo -= span * 0.12;
     hi += span * 0.12;
-    if d.unit == Unit::Pct {
-        lo = lo.max(0.0);
-        hi = hi.min(100.0);
+    match d.unit {
+        Unit::Pct => {
+            // A flat line still gets three labels that differ.
+            if hi - lo < 4.0 {
+                let mid = (lo + hi) / 2.0;
+                (lo, hi) = (mid - 2.0, mid + 2.0);
+            }
+            lo = lo.max(0.0);
+            hi = hi.min(100.0);
+        }
+        // Whole things: no "-0", and three labels that differ.
+        Unit::Count => {
+            lo = lo.max(0.0);
+            hi = hi.max(lo + 2.0);
+        }
+        Unit::Usd => {}
     }
     if lo >= hi {
         hi = lo + 1.0;

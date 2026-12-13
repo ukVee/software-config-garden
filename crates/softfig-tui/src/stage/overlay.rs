@@ -52,6 +52,7 @@ const HELP: &[[&str; 4]] = &[
     ["put on the stage", "⇱ in its sheet", "⇱ in its sheet", "o"],
     ["dismiss a tile", "✕ / slide it out", "✕ / drag it out", "x"],
     ["pin a tile", "★", "click ★", "p"],
+    ["chart range", "tap 30m 2h 6h", "click them", "1 2 3"],
     ["scroll", "drag / flick", "wheel", "pgup pgdn"],
     [
         "open a system",
@@ -138,6 +139,8 @@ impl Palette {
         let mut v: Vec<Command> = acts.into_iter().map(Command::Act).collect();
         let fed = Source::ALL.into_iter().filter(|s| s.fed());
         v.extend(fed.map(|s| Command::Open(Subject::Source(s))));
+        // Listed on request, so they have no metric to be fed by.
+        v.extend([Source::Vault, Source::Net].map(|s| Command::Open(Subject::Source(s))));
         v.extend((0..REGISTRY.len()).map(|i| Command::Open(Subject::Metric(i))));
         v.extend([Command::Theme, Command::Help, Command::Quit]);
         let q = self.query.to_lowercase();

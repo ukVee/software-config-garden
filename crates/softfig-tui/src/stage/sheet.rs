@@ -5,12 +5,14 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::dock;
 use super::kit::{
     Anim, Hit, Hits, Pane, Target, Theme, UiCmd, bg_only, button, clear, fg, fgb, hrule, put,
     put_c, shorten, tint,
 };
-use super::model::Subject;
+use super::model::{Act, Model, Subject};
 use super::overview::{self, View};
+use super::registry::Source;
 use super::touch::{Dir, Modality};
 
 /// From this height a sheet has a grab handle and header buttons.
@@ -83,6 +85,18 @@ pub(super) fn chrome(
     (title, body)
 }
 
+/// The acts a sheet on `s` offers in its own row; a reading offers none.
+fn acts_of(m: &Model, s: Subject) -> Vec<Act> {
+    match s {
+        Subject::Source(
+            Source::Keeperd | Source::Vault | Source::Growlightd | Source::Fleet | Source::Build,
+        )
+        | Subject::Agent(_)
+        | Subject::Held(_) => Act::for_subject(m, s),
+        _ => Vec::new(),
+    }
+}
+
 /// The sheet over the stage column, and the views drilled through inside it.
 #[derive(Debug)]
 pub struct Sheet {
@@ -93,6 +107,8 @@ pub struct Sheet {
     closing: bool,
     /// Rows of the column it was last drawn in: what a dragged row is worth.
     column: u16,
+    /// Whether the last draw gave it an action row.
+    acting: bool,
 }
 
 impl Sheet {
@@ -104,6 +120,7 @@ impl Sheet {
             height,
             closing: false,
             column: 0,
+            acting: false,
         }
     }
 
@@ -122,6 +139,11 @@ impl Sheet {
 
     pub fn is_up(&self) -> bool {
         !self.closing
+    }
+
+    /// Whether it showed its subject's acts in a row of its own.
+    pub fn shows_acts(&self) -> bool {
+        self.acting
     }
 
     /// Drill to `s`, one level further.
@@ -194,6 +216,7 @@ impl Sheet {
     /// records none.
     pub fn draw(&mut self, buf: &mut Buffer, column: Rect, v: &View, hits: &mut Hits<Subject>) {
         self.column = column.height;
+        self.acting = false;
         let rows = (f32::from(column.height) * self.height.value()).round() as u16;
         let rows = rows.min(column.height);
         if rows == 0 {
@@ -224,6 +247,28 @@ impl Sheet {
         let name = overview::heading(v.model, pane.subject);
         let name = shorten(&name, title.width.into());
         put(buf, title.x, title.y, title.width, &name, fgb(th.text));
-        overview::draw(buf, body, pane, v, hits);
+        let subject = pane.subject;
+        let acts = acts_of(v.model, subject);
+        // The action row takes the foot of the sheet, under the thumb.
+        let foot = match body.height {
+            _ if acts.is_empty() => 0,
+            10.. if m == Modality::Touch => 3,
+            5.. => 1,
+            _ => 0,
+        };
+        let view = Rect {
+            height: body.height - foot,
+            ..body
+        };
+        overview::draw(buf, view, pane, v, hits);
+        self.acting = foot > 0;
+        if foot > 0 {
+            let row = Rect {
+                y: view.bottom(),
+                height: foot,
+                ..body
+            };
+            dock::act_buttons(buf, row, row.right(), &acts, th, m, hits);
+        }
     }
 }

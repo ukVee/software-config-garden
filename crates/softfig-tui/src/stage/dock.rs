@@ -41,17 +41,36 @@ pub fn draw(
     button(buf, more, "☰", "more", Some(":"), th.ink, th.accent, m, th);
     hits.push(more, hit(Target::Menu));
 
+    act_buttons(buf, r, more.x, acts, th, m, hits);
+}
+
+/// Lay `acts` out from the left of `r`, as many as end before `end`.
+pub fn act_buttons(
+    buf: &mut Buffer,
+    r: Rect,
+    end: u16,
+    acts: &[Act],
+    th: &Theme,
+    m: Modality,
+    hits: &mut Hits<Subject>,
+) {
     let mut x = r.x + 1;
     for &a in acts {
         let w = (a.label().chars().count() as u16 + 6).max(12);
-        if x + w + 1 > more.x {
+        if x + w + 1 > end {
             break;
         }
         let b = Rect { x, width: w, ..r };
         let f = if a.destructive() { th.crit } else { th.text };
         let key = a.key().to_string();
         button(buf, b, a.glyph(), a.label(), Some(&key), f, th.sel, m, th);
-        hits.push(b, hit(Target::Act(a)));
+        hits.push(
+            b,
+            Hit {
+                slot: 0,
+                t: Target::Act(a),
+            },
+        );
         x += w + 1;
     }
 }

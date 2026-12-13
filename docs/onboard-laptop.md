@@ -155,13 +155,22 @@ the sheet at the first. Drag the handle up for full height and down to dismiss
 `⇱ stage` button (`o`) gives the sheet's subject the stage itself; `o` on a
 watched tile does the same.
 
+What a sheet holds depends on its subject. A system shows its facts, a chart per
+metric and its recent events. A metric shows its value in big digits, the chart
+and its thresholds. The fleet sheet lists members, leases and the budget; a
+member shows its context history and last activity. Chart windows are 30m, 2h
+(the default) and 6h: tap or click a range button, or press `1`/`2`/`3`. The
+keeperd sheet leads to the vault and peers sheets (also in the palette), which
+ask keeperd for their listing once each time they are opened.
+
 To watch a card or row, hold it and slide it right (drag with a mouse, `s` with
 keys). On a watched tile, `★`/`p` pins it to the top, and `✕`, a sideways slide
 or `x` drops it; `Tab` moves the keys to the list and back. Pins and the list
 are not saved yet. Quit with `q` or the dock's quit button.
 
-The stage's bottom row is a dock of the acts for what is selected (with a sheet
-up, for the sheet's subject): `a` arm,
+The stage's bottom row is a dock of the acts for what is selected. A sheet
+whose subject has acts shows them in a row at its own foot, and the dock leaves
+them to it. The acts are `a` arm,
 `z` pause/resume, `e` stop after the slice, `d` disarm, `c` cycle the daemon,
 `u` lock/unlock, `g` run the gate, `r` refresh. Refresh asks keeperd for its
 state again. Every other act opens a confirm sheet, and confirming it **sends

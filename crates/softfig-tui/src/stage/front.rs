@@ -19,7 +19,7 @@ use super::kit::{
     Hit, Hits, Pane, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put,
     shorten, vrule,
 };
-use super::model::{Act, Model, Subject};
+use super::model::{Act, Listing, Model, Subject};
 use super::overlay::{Command, Out, Overlay, Palette};
 use super::overview::{self, View};
 use super::rail;
@@ -119,6 +119,9 @@ pub struct StageFront {
     overlay: Option<Overlay>,
     /// Refresh was asked for; [`Self::send_requests`] sends it.
     refresh: bool,
+    /// Likewise the listings a sheet asks for as it opens.
+    ask_sealed: bool,
+    ask_peers: bool,
     pub should_quit: bool,
 }
 
@@ -148,6 +151,8 @@ impl StageFront {
             watch: WatchList::default(),
             overlay: None,
             refresh: false,
+            ask_sealed: false,
+            ask_peers: false,
             should_quit: false,
         }
     }
@@ -173,6 +178,12 @@ impl StageFront {
         if std::mem::take(&mut self.refresh) {
             ipc.send("status", json!({}), Tag::Status);
         }
+        if std::mem::take(&mut self.ask_sealed) {
+            ipc.send("vault_list_sealed", json!({}), Tag::VaultList);
+        }
+        if std::mem::take(&mut self.ask_peers) {
+            ipc.send("pair_list", json!({}), Tag::PairList);
+        }
     }
 
     /// Whether the event loop should hold the growlightd subscription: keeperd
@@ -185,14 +196,24 @@ impl StageFront {
 
     /// A keeperd reply that arrived at `at` (unix seconds).
     pub fn apply_reply(&mut self, at: i64, reply: Reply) {
-        if !matches!(reply.tag, Tag::Status) {
-            return;
-        }
-        match reply.result {
-            Ok(v) => {
+        match (reply.tag, reply.result) {
+            (Tag::Status, Ok(v)) => {
                 self.model.apply_status(at, &v);
             }
-            Err((_, m)) => self.toast.show(format!("status failed: {m}")),
+            (Tag::Status, Err((_, m))) => self.toast.show(format!("status failed: {m}")),
+            (Tag::VaultList, Ok(v)) => {
+                if !self.model.apply_sealed(&v) {
+                    self.model.sealed_failed("unreadable reply".into());
+                }
+            }
+            (Tag::VaultList, Err((_, m))) => self.model.sealed_failed(m),
+            (Tag::PairList, Ok(v)) => {
+                if !self.model.apply_peers(&v) {
+                    self.model.peers_failed("unreadable reply".into());
+                }
+            }
+            (Tag::PairList, Err((_, m))) => self.model.peers_failed(m),
+            _ => {}
         }
     }
 
@@ -299,6 +320,9 @@ impl StageFront {
                     let s = sheet.top().subject;
                     self.promote(s);
                 }
+            }
+            KeyCode::Char(c @ '1'..='3') => {
+                self.front_pane_mut().range = c as u8 - b'1';
             }
             KeyCode::Char('f') => {
                 if let Some(sheet) = self.sheet_up_mut() {
@@ -503,6 +527,17 @@ impl StageFront {
             sheet.close();
         }
         let old = self.pane.subject;
+        // A tile can reach the stage without a sheet having listed it.
+        let unasked = match s {
+            Subject::Source(Source::Vault) => {
+                matches!(self.model.sealed_listing(), Listing::Unasked)
+            }
+            Subject::Source(Source::Net) => matches!(self.model.peer_listing(), Listing::Unasked),
+            _ => false,
+        };
+        if unasked {
+            self.ask(s);
+        }
         if s == old {
             return;
         }
@@ -566,6 +601,22 @@ impl StageFront {
         }
         self.picked = None;
         self.model.habits.opened(s);
+        self.ask(s);
+    }
+
+    /// Ask keeperd for what `s` lists, once per opening of it.
+    fn ask(&mut self, s: Subject) {
+        match s {
+            Subject::Source(Source::Vault) => {
+                self.model.ask_sealed();
+                self.ask_sealed = true;
+            }
+            Subject::Source(Source::Net) => {
+                self.model.ask_peers();
+                self.ask_peers = true;
+            }
+            _ => {}
+        }
     }
 
     /// One level back, in the sheet if one is up, else down the stage. Returns
@@ -846,6 +897,10 @@ impl StageFront {
                 true
             }
             Target::Back => self.back_one(),
+            Target::Range(k) => {
+                self.front_pane_mut().range = k;
+                true
+            }
             // What a tap here changes, the second tap of a double must not.
             Target::Scrim => {
                 self.spent = (!double).then_some((x, y));
@@ -1180,7 +1235,13 @@ impl StageFront {
     }
 
     fn draw_dock(&mut self, buf: &mut Buffer, r: Rect) {
-        let acts = Act::for_subject(&self.model, self.focused());
+        // A sheet with an action row of its own needs no second one under it.
+        let shown = !self.watch.active && self.sheet_up().is_some_and(Sheet::shows_acts);
+        let acts = if shown {
+            Vec::new()
+        } else {
+            Act::for_subject(&self.model, self.focused())
+        };
         let m = self.rec.modality;
         dock::draw(buf, r, &acts, &self.th, m, &mut self.hits);
     }
@@ -2085,8 +2146,10 @@ mod tests {
         let t = Instant::now();
         let secs = |n| t + Duration::from_secs(n);
         let rows = tapped_open(&mut front, t);
+        // The card behind the sheet shows the same metric.
         let below = find(&rows, "METRICS").0;
-        let row = (below + 1, find(&rows[below + 1..below + 2], "●").1);
+        let (y, x) = find(&rows[below..], "● key split");
+        let row = (below + y, x);
         click(&mut front, row, secs(1));
         assert_eq!(depth(&front), 1, "one tap selects");
         render(&mut front, W, H);
@@ -2216,9 +2279,10 @@ mod tests {
         let usage = card_title(&rows, Source::Usage);
         front.open(source(Source::Keeperd));
         let rows = settle(&mut front, W, H);
-        let dock = rows[58..61].join("\n");
-        assert!(dock.contains("cycle daemon"), "{dock}");
-        assert!(!dock.contains("pause fleet"), "{dock}");
+        // The sheet's own row carries them, so the dock under it does not.
+        let foot = rows[55..61].join("\n");
+        assert_eq!(foot.matches("cycle daemon").count(), 1, "{foot}");
+        assert!(!foot.contains("pause fleet"), "{foot}");
         assert!(
             !front
                 .hits
@@ -2253,7 +2317,7 @@ mod tests {
         let mut front = healthy();
         front.open(source(Source::Keeperd));
         let rows = settle(&mut front, W, H);
-        let column: Vec<String> = rows[24..40]
+        let column: Vec<String> = rows[24..57]
             .iter()
             .map(|r| {
                 r.chars()
@@ -2266,7 +2330,7 @@ mod tests {
         assert_eq!(column, SHEET_TOP, "\n{}", column.join("\n"));
     }
 
-    const SHEET_TOP: [&str; 16] = [
+    const SHEET_TOP: [&str; 33] = [
         "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
         "                                                             ━━━━━━",
         "  ◆ keeperd                                                                                                   ⇱ stage      ✕",
@@ -2279,11 +2343,114 @@ mod tests {
         " protocol    v1",
         " relock      off",
         "",
-        " METRICS ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        " METRICS ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────  2h",
+        "",
+        "   30m       2h       6h",
+        "",
         " ● key split                                                                                              0 →                ▂",
+        "   2 │",
+        "     │⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
+        "   1 │",
+        "   0 │                                                                                                                       ⢀",
+        "     └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "   -2h                                                                                                                     now",
+        "",
+        " GARDEN ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "",
+        " ● vault                                                                                                                  open",
         "",
         "",
+        " ● peers                                                                                                                  open",
+        "",
+        "",
+        "   ↻ cycle daemon     ▣ lock garden     ↻ refresh",
     ];
+
+    /// A listing is asked for as its sheet opens, and never by a redraw.
+    #[test]
+    fn a_listing_sheet_asks_once_per_opening() {
+        for (s, op, reply, row) in [
+            (
+                Source::Vault,
+                "vault_list_sealed",
+                json!({"globs": ["personal/**"], "matching_files": ["personal/a.md"]}),
+                "personal/a.md",
+            ),
+            (
+                Source::Net,
+                "pair_list",
+                json!({"peers": [{
+                    "fingerprint": "ab", "name": "phone", "transport_pubkey": "ff",
+                    "endpoints": [], "paired_at": 40,
+                }]}),
+                "phone",
+            ),
+        ] {
+            let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+            let mut front = healthy();
+            front.open(source(Source::Keeperd));
+            front.open(source(s));
+            front.open(source(s));
+            front.send_requests(&mut ipc);
+            assert_eq!(sent.take(), [op]);
+            let rows = settle(&mut front, W, H);
+            find(&rows, "asking keeperd");
+
+            let tag = match s {
+                Source::Vault => Tag::VaultList,
+                _ => Tag::PairList,
+            };
+            front.apply_reply(
+                101,
+                Reply {
+                    id: 2,
+                    tag,
+                    result: Ok(reply),
+                },
+            );
+            for _ in 0..3 {
+                let rows = settle(&mut front, W, H);
+                find(&rows, row);
+                front.send_requests(&mut ipc);
+            }
+            // Coming back to it is not opening it.
+            if s == Source::Net {
+                press(&mut front, KeyCode::Enter);
+                assert_eq!(depth(&front), 3, "a peer row drills");
+                press(&mut front, KeyCode::Esc);
+            }
+            front.send_requests(&mut ipc);
+            assert!(sent.take().is_empty(), "{op} sent again");
+
+            press(&mut front, KeyCode::Esc);
+            front.open(source(s));
+            front.send_requests(&mut ipc);
+            assert_eq!(sent.take(), [op]);
+        }
+    }
+
+    #[test]
+    fn a_range_is_picked_by_tap_click_and_key() {
+        let mut front = healthy();
+        front.open(source(Source::Keeperd));
+        let rows = settle(&mut front, W, H);
+        assert_eq!(front.front_pane().range, 1);
+        click(&mut front, find(&rows, "30m"), Instant::now());
+        assert_eq!(front.front_pane().range, 0);
+        press(&mut front, KeyCode::Char('3'));
+        assert_eq!(front.front_pane().range, 2);
+        find(&settle(&mut front, W, H), "-6h");
+        assert_eq!(depth(&front), 1, "a range button opens nothing");
+    }
+
+    #[test]
+    fn a_sheets_action_row_confirms_like_the_dock() {
+        let mut front = with_fleet("unlocked", true, false);
+        front.open(source(Source::Fleet));
+        let rows = settle(&mut front, W, H);
+        click(&mut front, find(&rows, "pause fleet"), Instant::now());
+        assert_eq!(confirming(&front), Some(Act::Pause));
+    }
 
     // ─── dock and overlays ──────────────────────────────────────────
 

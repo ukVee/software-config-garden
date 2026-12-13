@@ -16,7 +16,7 @@ use softfig_growlightd_client::ClientEvent;
 use softfig_protocol_growlightd::{
     AgentDeltaKind, AgentSpendSummary, Event as FleetEvent, FleetStatusReply,
 };
-use softfig_protocol_keeperd::{PairListReply, PairPeer, StatusReply};
+use softfig_protocol_keeperd::{PairListReply, PairPeer, StatusReply, VaultListSealedReply};
 
 use super::registry::{
     Better, Level, MetricDef, REGISTRY, Source, Trend, fmt_full, fmt_value, level_for,
@@ -399,6 +399,35 @@ fn bus_level(kind: &str) -> Level {
     }
 }
 
+/// A keeperd listing that is asked for when its sheet opens, never polled.
+#[derive(Clone, Debug, Default)]
+pub enum Listing<T> {
+    #[default]
+    Unasked,
+    Asked,
+    Got(T),
+    Failed(String),
+}
+
+impl<T> Listing<T> {
+    pub fn got(&self) -> Option<&T> {
+        match self {
+            Listing::Got(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// What to say while there is nothing to list.
+    pub fn status(&self) -> Option<(String, Level)> {
+        match self {
+            Listing::Unasked => Some(("not asked yet".into(), Level::Info)),
+            Listing::Asked => Some(("asking keeperd…".into(), Level::Info)),
+            Listing::Failed(why) => Some((format!("no list: {why}"), Level::Warn)),
+            Listing::Got(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Model {
     series: Vec<VecDeque<Sample>>,
@@ -408,7 +437,8 @@ pub struct Model {
     link: Link,
     agents: Vec<Agent>,
     leases: BTreeMap<String, String>,
-    peers: Vec<PairPeer>,
+    peers: Listing<PairListReply>,
+    sealed: Listing<VaultListSealedReply>,
     events: VecDeque<Event>,
     /// When the 5h and 7d readings stop being true, if known.
     usage_resets: [Option<i64>; 2],
@@ -435,7 +465,8 @@ impl Model {
             link: Link::Unknown,
             agents: Vec::new(),
             leases: BTreeMap::new(),
-            peers: Vec::new(),
+            peers: Listing::Unasked,
+            sealed: Listing::Unasked,
             events: VecDeque::new(),
             usage_resets: [None; 2],
             bus_high: None,
@@ -457,6 +488,12 @@ impl Model {
             }
         };
         NameId(u16::try_from(i).unwrap_or(u16::MAX))
+    }
+
+    /// The id of a name already interned.
+    pub fn known(&self, name: &str) -> Option<NameId> {
+        let i = self.names.iter().position(|n| n == name)?;
+        u16::try_from(i).ok().map(NameId)
     }
 
     pub fn name(&self, id: NameId) -> &str {
@@ -486,8 +523,47 @@ impl Model {
         for p in &r.peers {
             self.intern(&p.name);
         }
-        self.peers = r.peers;
+        for p in &r.pending {
+            self.intern(&p.name);
+        }
+        self.peers = Listing::Got(r);
         true
+    }
+
+    /// The keeperd `vault_list_sealed` reply. Returns false if `reply` is not
+    /// one.
+    pub fn apply_sealed(&mut self, reply: &Value) -> bool {
+        let Ok(r) = VaultListSealedReply::deserialize(reply) else {
+            return false;
+        };
+        self.sealed = Listing::Got(r);
+        true
+    }
+
+    /// `pair_list` was sent; what was listed before is no longer shown.
+    pub fn ask_peers(&mut self) {
+        self.peers = Listing::Asked;
+    }
+
+    /// `vault_list_sealed` was sent.
+    pub fn ask_sealed(&mut self) {
+        self.sealed = Listing::Asked;
+    }
+
+    pub fn peers_failed(&mut self, why: String) {
+        self.peers = Listing::Failed(why);
+    }
+
+    pub fn sealed_failed(&mut self, why: String) {
+        self.sealed = Listing::Failed(why);
+    }
+
+    pub fn peer_listing(&self) -> &Listing<PairListReply> {
+        &self.peers
+    }
+
+    pub fn sealed_listing(&self) -> &Listing<VaultListSealedReply> {
+        &self.sealed
     }
 
     /// One observation of the growlightd stream. Returns whether anything a
@@ -722,8 +798,9 @@ impl Model {
     pub fn leases(&self) -> &BTreeMap<String, String> {
         &self.leases
     }
+    /// The ring as last listed; empty until it has been.
     pub fn peers(&self) -> &[PairPeer] {
-        &self.peers
+        self.peers.got().map_or(&[], |r| &r.peers)
     }
     /// `None` until keeperd has answered.
     pub fn locked(&self) -> Option<bool> {
@@ -919,8 +996,20 @@ impl Model {
                 self.text_of(USAGE_5H),
                 self.text_of(USAGE_7D)
             ),
-            Source::Net => format!("{} paired", self.peers.len()),
-            Source::Vault | Source::Build | Source::Device => String::new(),
+            Source::Net => match self.peers.got() {
+                Some(r) if r.pending.is_empty() => format!("{} paired", r.peers.len()),
+                Some(r) => format!("{} paired · {} pending", r.peers.len(), r.pending.len()),
+                None => self.peers.status().map_or_else(String::new, |s| s.0),
+            },
+            Source::Vault => match self.sealed.got() {
+                Some(r) => {
+                    let s = |n: usize| if n == 1 { "" } else { "s" };
+                    let (g, f) = (r.globs.len(), r.matching_files.len());
+                    format!("{g} sealed glob{} · {f} file{}", s(g), s(f))
+                }
+                None => self.sealed.status().map_or_else(String::new, |s| s.0),
+            },
+            Source::Build | Source::Device => String::new(),
         }
     }
 
@@ -1027,12 +1116,8 @@ impl Model {
                     v.push((label, value, self.level(i)));
                 }
             }
-            Source::Net => {
-                for p in &self.peers {
-                    v.push(("peer", p.name.clone(), ok));
-                }
-            }
-            Source::Vault | Source::Build | Source::Device => {}
+            // Listed on request; their sheets show the rows.
+            Source::Net | Source::Vault | Source::Build | Source::Device => {}
         }
         v
     }
@@ -1102,6 +1187,7 @@ impl Model {
     pub fn title(&self, s: Subject) -> String {
         match s {
             Subject::Overview => "overview".into(),
+            Subject::Source(Source::Net) => "peers".into(),
             Subject::Source(src) => src.name().into(),
             Subject::Metric(i) => REGISTRY[i].label.into(),
             Subject::Agent(id) => format!("agent {}", self.name(id)),
