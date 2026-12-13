@@ -534,6 +534,54 @@ fn attach_refuses_a_result_that_is_not_the_recorded_job() {
     assert!(stdout(&out).contains("m2"), "stdout: {}", stdout(&out));
 }
 
+/// B2: a connection that breaks after the runner accepted the job exits 254
+/// and, although the configured fallback is `local`, never runs it again here.
+#[test]
+fn run_returns_254_on_a_lost_job_and_does_not_rerun_it_locally() {
+    use std::io::{BufRead as _, Read as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    if execution_skip() {
+        return;
+    }
+    let fx = boot(true, true);
+    serve_one(&fx);
+
+    // A relay in front of the runner, so the test can cut the session.
+    let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+    let via = relay.local_addr().unwrap().to_string();
+    let runner_addr = fx.addr.clone();
+    let (cut_tx, cut_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let client = softfig_net::testing::accept_within(&relay, "relay");
+        let server = TcpStream::connect(runner_addr).unwrap();
+        for (mut from, mut to) in [
+            (client.try_clone().unwrap(), server.try_clone().unwrap()),
+            (server.try_clone().unwrap(), client.try_clone().unwrap()),
+        ] {
+            std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+        }
+        let _ = cut_rx.recv();
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = server.shutdown(Shutdown::Both);
+    });
+
+    let mut child = spawn_run(&fx, &via, &["--", "sh", "-c", "echo lost-marker; sleep 5"]);
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        lines.any(|l| l.unwrap().contains("lost-marker")),
+        "the job never started"
+    );
+    cut_tx.send(()).unwrap();
+
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(254), "stderr: {err}");
+    assert!(!err.contains("ran LOCALLY"), "a lost job was run again: {err}");
+    assert!(jobs(&fx).jobs.iter().all(|j| j.where_ == "remote"));
+    assert_eq!(jobs(&fx).jobs.len(), 1, "the lost job keeps its row for attach");
+}
+
 /// The decided `local` fallback (spec §9): a `no-runner` trigger runs the same
 /// command locally in the repo, prints a loud `ran LOCALLY: <reason>` line, and
 /// propagates the local command's own exit code.
