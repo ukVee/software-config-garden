@@ -289,3 +289,48 @@ fn store_cert_refuses_revoked_keys_and_rekey_recovers() {
         .unwrap();
     assert_eq!(StoredCert::load(&state.join("cert.toml")).unwrap(), new_cert);
 }
+
+/// The device id is joined into the paths `revoke` purges, and compared as
+/// lowercase hex: anything else is refused, and uppercase means the same key.
+#[test]
+fn grant_and_revoke_take_only_key_hex() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let client = boot(&state, &dir.path().join("admin.sock"));
+    let grant = |device_id: String| {
+        client.call_typed::<_, softfig_runnerd::admin::GrantReply>(
+            "grant",
+            GrantArgs { device_id, transport_pubkey: "bb".repeat(32), name: "t".into() },
+        )
+    };
+
+    assert!(grant("../..".into()).is_err());
+    assert!(client
+        .call_typed::<_, softfig_runnerd::admin::RevokeReply>(
+            "revoke",
+            RevokeArgs { device_id: "../..".into() },
+        )
+        .is_err());
+    assert!(AcceptConfig::load(&state.join("accept.toml")).unwrap().peer.is_empty());
+
+    grant("AA".repeat(32)).unwrap();
+    let accept = AcceptConfig::load(&state.join("accept.toml")).unwrap();
+    assert_eq!(accept.peer[0].device_id, "aa".repeat(32));
+}
+
+#[test]
+fn purge_clears_mirrors_caches_and_cargo_homes() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let client = boot(&state, &dir.path().join("admin.sock"));
+    let trees = ["repos", "cache", "cargo"].map(|t| state.join(t).join("aa"));
+    for tree in &trees {
+        std::fs::create_dir_all(tree).unwrap();
+    }
+
+    let _: serde_json::Value = client.request("purge", serde_json::json!({})).unwrap().data.unwrap();
+
+    for tree in &trees {
+        assert!(!tree.exists(), "{} survived", tree.display());
+    }
+}

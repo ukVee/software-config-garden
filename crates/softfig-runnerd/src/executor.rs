@@ -201,6 +201,18 @@ pub fn execute(
     // channel means the runner does not have it installed — reject
     // `toolchain-missing` so the owner runs `softfig runner toolchain add`
     // (spec §7.2). The offer's toolchain *kind* is checked at authorize time.
+    // The channel is the tree author's text and ends up in `RUSTUP_TOOLCHAIN`
+    // and in a command the owner is told to run: refuse anything but a name,
+    // without repeating it.
+    if let Some(c) = skel.toolchain.as_deref().map(str::trim)
+        && !c.is_empty()
+        && !is_channel_name(c)
+    {
+        return Err(Error::Malformed {
+            what: "rust-toolchain channel",
+            why: "it is not a toolchain name".into(),
+        });
+    }
     let toolchain = toolchain_info(ctx, skel.toolchain.as_deref(), bins);
     if let Some(channel) = skel.toolchain.as_deref().map(str::trim).filter(|c| !c.is_empty())
         && toolchain.rustc.is_empty()
@@ -324,6 +336,14 @@ fn run_step(
         }
     };
     Ok((code, signal, Some(sandbox_policy)))
+}
+
+/// Whether `channel` has the shape of a rustup toolchain name
+/// (`stable`, `1.85.0`, `nightly-2026-01-01-x86_64-unknown-linux-gnu`).
+fn is_channel_name(channel: &str) -> bool {
+    !channel.starts_with('-')
+        && channel.len() <= 100
+        && channel.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Set the runner-owned job environment (spec §7): `SOFTFIG_JOB_ID`, and

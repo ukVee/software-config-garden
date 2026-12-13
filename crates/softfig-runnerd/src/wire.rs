@@ -1353,6 +1353,10 @@ impl WireServer {
             return Ok(());
         }
         job.cancelled.store(true, Ordering::SeqCst);
+        // Written before the unit is stopped: a unit that does not exist yet
+        // finds it (D11). No scratch dir means nothing has been launched.
+        let marker = job.key.scratch_dir(&self.root).join(crate::systemd::CANCEL_MARKER);
+        let _ = std::fs::write(marker, b"");
         if let Some(unit) = job.unit.lock().unwrap().as_ref() {
             stop_unit(self.manager, unit);
         }

@@ -1997,7 +1997,8 @@ fn a_faithful_attestation_is_accepted() {
 /// than the one streamed, is refused.
 #[test]
 fn an_attestation_for_another_requester_or_log_is_refused() {
-    let cases: [(u8, fn(&mut Forge), &str); 2] = [
+    type Case = (u8, fn(&mut Forge), &'static str);
+    let cases: [Case; 2] = [
         (126, |f| f.attestation.requester_device = "aa".repeat(32), "different requester"),
         (128, |f| f.attestation.log_blake3 = "00".repeat(32), "log received"),
     ];
@@ -2996,4 +2997,34 @@ fn a_rekeyed_runner_with_a_foreign_certificate_is_refused_loudly() {
     assert!(matches!(err, RunFailure::RunnerKeyRefused(_)), "got {err:?}");
     let pinned = cache.get(&hex::encode(fx.ring_identity())).unwrap();
     assert_eq!(pinned.cert.serial, fx.cert.serial, "a refused re-learn keeps the old pin");
+}
+
+/// D11: cancelling a live job leaves the marker its unit payload looks for.
+#[test]
+fn a_cancel_leaves_a_marker_in_the_jobs_scratch_dir() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(0x8a, 0x8b);
+    let fx = RunnerFixture::new([0x8a; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
+    fx.grant(&req);
+    let release = hold_the_slot(&req, &fx, 0x8a);
+
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    assert!(matches!(session.recv_frame().unwrap().kind, Some(frame::Kind::RunnerCaps(_))));
+    session.send_frame(&Frame::job_cancel(JobCancel { job_id: vec![0xA1; 16] })).unwrap();
+    match session.recv_frame().unwrap().kind {
+        Some(frame::Kind::JobEvent(e)) => assert_eq!(e.state, JobState::Cancelled as u32, "{e:?}"),
+        other => panic!("expected the cancel to be acknowledged, got {other:?}"),
+    }
+
+    let marker = fx
+        .root
+        .jobs_dir()
+        .join(hex::encode(req.device_id))
+        .join(hex::encode([0xA1u8; 16]))
+        .join(softfig_runnerd::systemd::CANCEL_MARKER);
+    assert!(marker.is_file(), "no marker at {}", marker.display());
+    drop(release);
 }

@@ -240,6 +240,9 @@ fn run_job_mode(spec_path: &Path, result_path: &Path) -> Result<u8, String> {
         let bytes = std::fs::read(spec_path).map_err(|e| format!("read spec: {e}"))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse spec: {e}"))?
     };
+    if spec_path.with_file_name(softfig_runnerd::systemd::CANCEL_MARKER).exists() {
+        return Ok(u8::try_from(softfig_runnerd::systemd::CANCELLED_EXIT).unwrap_or(254));
+    }
     let bins = softfig_runnerd::SandboxBinaries::next_to_runnerd()
         .map_err(|e| format!("resolve helper bins: {e}"))?;
     let serve = softfig_runnerd::ServeConfig {

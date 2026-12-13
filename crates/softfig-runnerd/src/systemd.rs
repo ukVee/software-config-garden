@@ -281,10 +281,18 @@ pub fn run_unit_args(
     }
     for rw in read_write {
         args.push(format!("--property=ReadWritePaths={}", rw.display()));
+        // No unit needs the runner's private keys, and the code it parses is
+        // the requester's.
+        args.push(format!("--property=InaccessiblePaths=-{}", rw.join("keys").display()));
     }
     args.extend(payload.iter().cloned());
     args
 }
+
+/// The file in a job's scratch dir that says it was cancelled. A cancel that
+/// lands before `systemd-run` has created the unit has nothing to stop, so the
+/// payload looks for this before running anything.
+pub const CANCEL_MARKER: &str = "cancel";
 
 /// Run a payload command inside a transient unit with `caps`, under `manager`.
 ///
@@ -661,6 +669,8 @@ mod tests {
         assert!(args.contains(&"--property=Group=softfig-runner".to_string()));
         assert!(args.contains(&"--property=CapabilityBoundingSet=".to_string()));
         assert!(args.contains(&"--property=ReadWritePaths=/var/lib/softfig-runner".to_string()));
+        assert!(args
+            .contains(&"--property=InaccessiblePaths=-/var/lib/softfig-runner/keys".to_string()));
         assert_eq!(args.last().unwrap(), "/bin/true");
 
         let user = run_unit_args(Manager::User, "u2", &caps, &payload, &rw);

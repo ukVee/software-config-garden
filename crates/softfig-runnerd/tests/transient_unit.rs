@@ -285,3 +285,42 @@ fn payload_runs_executor_through_the_unit() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// D11: a payload whose job was cancelled before its unit came up runs nothing.
+#[test]
+fn a_payload_finding_the_cancel_marker_runs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = softfig_sandbox::JobContext {
+        src: dir.path().to_path_buf(),
+        target_cache: dir.path().to_path_buf(),
+        toolchain: dir.path().to_path_buf(),
+        cargo_home: dir.path().to_path_buf(),
+        etc: PathBuf::from("/etc"),
+        scratch_size: 64 * 1024 * 1024,
+    };
+    let spec = softfig_runnerd::JobSpec {
+        ctx,
+        egress: vec![],
+        cmd: vec!["true".into()],
+        env: vec![],
+        network: "none".into(),
+        artifacts: vec![],
+        fetch: "none".into(),
+        cache: "fresh".into(),
+        job_id: vec![],
+    };
+    let spec_path = dir.path().join("spec.json");
+    let result_path = dir.path().join("result.json");
+    std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
+    std::fs::write(dir.path().join(softfig_runnerd::systemd::CANCEL_MARKER), b"").unwrap();
+
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_softfig-runnerd"))
+        .arg("--run-job")
+        .args([&spec_path, &result_path])
+        .status()
+        .unwrap();
+
+    assert_eq!(status.code(), Some(softfig_runnerd::systemd::CANCELLED_EXIT));
+    assert!(!result_path.exists(), "the executor must not have run");
+    assert!(!dir.path().join("run.log").exists());
+}

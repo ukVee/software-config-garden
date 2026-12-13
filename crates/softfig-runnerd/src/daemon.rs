@@ -160,6 +160,14 @@ fn disable(runner: &mut Runner) -> AdminResponse {
     }
 }
 
+/// A 32-byte key as the lowercase hex everything compares against, or `None`
+/// for anything else.
+fn key_hex(value: &str) -> Option<String> {
+    let value = value.trim();
+    (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| value.to_ascii_lowercase())
+}
+
 /// `grant`: add (or refresh) a requester in `accept.toml` from the identity +
 /// transport key + name the CLI read out of the ring.
 fn grant(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
@@ -167,9 +175,14 @@ fn grant(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
         Ok(a) => a,
         Err(e) => return AdminResponse::err(format!("grant args: {e}")),
     };
+    let (Some(device_id), Some(transport_pubkey)) =
+        (key_hex(&args.device_id), key_hex(&args.transport_pubkey))
+    else {
+        return AdminResponse::err("grant refused: a key is not 64 hex characters");
+    };
     let granted = runner.accept.grant(AcceptedPeer {
-        device_id: args.device_id,
-        transport_pubkey: args.transport_pubkey,
+        device_id,
+        transport_pubkey,
         name: args.name,
     });
     if let Err(e) = runner.accept.save(&runner.root.accept_toml()) {
@@ -186,16 +199,20 @@ fn revoke(runner: &mut Runner, args: &serde_json::Value) -> AdminResponse {
         Ok(a) => a,
         Err(e) => return AdminResponse::err(format!("revoke args: {e}")),
     };
-    let revoked = runner.accept.revoke(&args.device_id);
+    // The id names the directories purged below.
+    let Some(device_id) = key_hex(&args.device_id) else {
+        return AdminResponse::err("revoke refused: the device id is not 64 hex characters");
+    };
+    let revoked = runner.accept.revoke(&device_id);
     if let Err(e) = runner.accept.save(&runner.root.accept_toml()) {
         return AdminResponse::err(format!("revoke failed: {e}"));
     }
     // Best-effort purge of that requester's namespaced subtrees; a missing dir
     // is not an error.
     if revoked {
-        let _ = std::fs::remove_dir_all(runner.root.requester_repos_dir(&args.device_id));
-        let _ = std::fs::remove_dir_all(runner.root.requester_cache_dir(&args.device_id));
-        let _ = std::fs::remove_dir_all(runner.root.requester_cargo_home_dir(&args.device_id));
+        let _ = std::fs::remove_dir_all(runner.root.requester_repos_dir(&device_id));
+        let _ = std::fs::remove_dir_all(runner.root.requester_cache_dir(&device_id));
+        let _ = std::fs::remove_dir_all(runner.root.requester_cargo_home_dir(&device_id));
     }
     AdminResponse::ok(serde_json::to_value(RevokeReply { revoked }).unwrap())
 }
@@ -309,11 +326,14 @@ fn rekey(runner: &mut Runner) -> AdminResponse {
     }))
 }
 
-/// `purge`: clear the mirrors and caches (best-effort; empty until slices 004
-/// and 006 populate them).
+/// `purge`: clear the mirrors, target caches and cargo homes (best-effort).
 fn purge(runner: &mut Runner) -> AdminResponse {
     let mut purged = 0usize;
-    for dir in [runner.root.repos_dir(), runner.root.cache_dir()] {
+    for dir in [
+        runner.root.repos_dir(),
+        runner.root.cache_dir(),
+        runner.root.cargo_home_dir(),
+    ] {
         if std::fs::remove_dir_all(&dir).is_ok() {
             purged += 1;
         }
