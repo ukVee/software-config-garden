@@ -52,10 +52,17 @@ fn syscall_number(name: &str) -> Option<i64> {
 #[cfg(target_arch = "x86_64")]
 const X32_SYSCALL_BIT: i64 = 0x4000_0000;
 
-/// x32's own number for `ptrace`; unlike the calls above (shared numbers with the
-/// x32 bit set) it has a dedicated entry in the x32 table.
+/// The calls x32 gives its own table entry instead of the native number with
+/// the x32 bit set.
 #[cfg(target_arch = "x86_64")]
-const X32_SYS_PTRACE: i64 = X32_SYSCALL_BIT | 521;
+fn x32_own_number(native: i64) -> Option<i64> {
+    let nr = match native {
+        libc::SYS_ptrace => 521,
+        libc::SYS_kexec_load => 528,
+        _ => return None,
+    };
+    Some(X32_SYSCALL_BIT | nr)
+}
 
 /// Every syscall number the deny list covers on this target: each name's
 /// native number, plus (x86_64) its x32 alias, which would otherwise bypass the
@@ -68,9 +75,7 @@ fn denied_numbers(deny: &[String]) -> Vec<i64> {
             #[cfg(target_arch = "x86_64")]
             {
                 nrs.push(nr | X32_SYSCALL_BIT);
-                if nr == libc::SYS_ptrace {
-                    nrs.push(X32_SYS_PTRACE);
-                }
+                nrs.extend(x32_own_number(nr));
             }
         }
     }
@@ -103,6 +108,16 @@ pub fn build_seccomp_filter(deny: &[String]) -> Result<BpfProgram, Box<dyn Error
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x32_own_table_entries_are_denied() {
+        let deny: Vec<String> = ["ptrace", "kexec_load"].map(String::from).to_vec();
+        let nrs = denied_numbers(&deny);
+        for own in [521, 528] {
+            assert!(nrs.contains(&(X32_SYSCALL_BIT | own)), "x32 {own} is allowed");
+        }
+    }
+
     #[test]
     fn known_names_resolve_to_distinct_syscall_numbers() {
         let ptrace = syscall_number("ptrace").expect("ptrace resolves");
@@ -120,7 +135,7 @@ mod tests {
         let nrs = denied_numbers(&deny);
         assert!(nrs.contains(&libc::SYS_io_uring_setup));
         assert!(nrs.contains(&(libc::SYS_io_uring_setup | X32_SYSCALL_BIT)));
-        assert!(nrs.contains(&X32_SYS_PTRACE));
+        assert!(nrs.contains(&(X32_SYSCALL_BIT | 521)));
     }
 
     #[test]
