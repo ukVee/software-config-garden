@@ -120,6 +120,19 @@ fn main() -> Result<()> {
     // Record the gate + roster so `growlight status` reports the configured fleet
     // even when it's disarmed (no drive loop spawned). config-in-garden slice 3.
     handle.daemon.set_fleet_config(fleet_config.clone());
+    // `[policy]` (report 159): before the drive loop's first tick, so a restart
+    // boots on the configured budget halts instead of the compiled 85/90. The
+    // flag still wins for the cap, as it did over the defaults.
+    match fleet_config.policy.apply(Policy::default()) {
+        Ok(mut configured) => {
+            if let Some(n) = cli.max_concurrent_agents {
+                configured.max_concurrent_agents = n;
+            }
+            handle.daemon.set_policy(configured);
+        }
+        // Unreachable for a loaded config (parse refuses it), kept loud anyway.
+        Err(e) => eprintln!("softfig-growlightd: [policy] {e}; keeping the compiled defaults"),
+    }
 
     // Boot reconcile — ONLY when the fleet is armed, and BEFORE `spawn_fleet` starts
     // the drive loop's first claim tick (crash-diagnostics slice 002). It runs
