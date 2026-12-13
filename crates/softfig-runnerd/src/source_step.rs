@@ -149,7 +149,11 @@ impl GitExec for SandboxGit<'_> {
 
 /// The ingest profile: the mirror rw at `/repo`, plus the bundle directory ro at
 /// [`BUNDLE_MOUNT`] when there is one.
-fn ingest_policy(ctx: &JobContext, mirror: &Path, bundle_dir: Option<&Path>) -> Policy {
+///
+/// Public only so the containment test probes the policy the ingest step really
+/// runs under (M1).
+#[doc(hidden)]
+pub fn ingest_policy(ctx: &JobContext, mirror: &Path, bundle_dir: Option<&Path>) -> Policy {
     let mut p = profile_ingest(ctx, mirror.to_path_buf());
     if let Some(dir) = bundle_dir {
         p.ro_binds.push(Bind::ro(dir, BUNDLE_MOUNT));

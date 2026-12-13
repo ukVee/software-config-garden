@@ -11,10 +11,10 @@ use std::process::Command;
 
 use softfig_runnerd::executor::run_sandboxed;
 use softfig_runnerd::source_step::{
-    run_source_step, SourceFail, SourceSpec, SourceStep, BUNDLE_FILE,
+    ingest_policy, run_source_step, SourceFail, SourceSpec, SourceStep, BUNDLE_FILE,
 };
 use softfig_runnerd::{SandboxBinaries, StateRoot};
-use softfig_sandbox::{profile_ingest, JobContext};
+use softfig_sandbox::{JobContext};
 use softfig_source::{create_bundle, snapshot_repo, SourceId, SubmodulePolicy};
 
 fn sandbox_bins() -> SandboxBinaries {
@@ -61,7 +61,10 @@ struct Runner {
 
 impl Runner {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn in_dir(dir: tempfile::TempDir) -> Self {
         let root = StateRoot::new(dir.path().join("state"));
         std::fs::create_dir_all(root.keys_dir()).unwrap();
         std::fs::write(root.keys_dir().join("transport.key"), "SECRET-TRANSPORT-KEY").unwrap();
@@ -214,9 +217,12 @@ fn the_ingest_profile_cannot_see_runnerds_keys_or_allowlist() {
         return;
     }
     let bins = sandbox_bins();
-    let runner = Runner::new();
+    // Outside `/tmp`: the sandbox mounts its own tmpfs there, which would hide a
+    // state root under it whatever the policy bound.
+    let runner = Runner::in_dir(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap());
     std::fs::create_dir_all(&runner.mirror).unwrap();
-    let policy = profile_ingest(&runner.ctx, runner.mirror.clone());
+    let bundle_dir = tempfile::tempdir().unwrap();
+    let policy = ingest_policy(&runner.ctx, &runner.mirror, Some(bundle_dir.path()));
 
     let probe = |script: &str| {
         let cmd = ["sh".to_string(), "-c".to_string(), script.to_string()];
@@ -241,6 +247,24 @@ fn the_ingest_profile_cannot_see_runnerds_keys_or_allowlist() {
     let out = probe(&format!("cat '{}'", keys.display()));
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("SECRET-TRANSPORT-KEY"));
+}
+
+/// M1: the ingest step's git runs inside the sandbox even when the mirror
+/// already exists — without the shim it cannot run at all.
+#[test]
+fn ingest_into_a_ready_mirror_runs_only_under_the_sandbox() {
+    if sandbox_skip() {
+        return;
+    }
+    let runner = Runner::new();
+    let snap = Snapshot::new();
+    assert_eq!(run_source_step(&negotiate_spec(&runner), &sandbox_bins()).error, None);
+    let broken = SandboxBinaries { init: "/nonexistent/shim".into(), ..sandbox_bins() };
+
+    let done = run_source_step(&snap.ingest_spec(&runner, &snap.commit), &broken);
+
+    assert!(done.error.is_some(), "git must not have run outside the sandbox");
+    assert!(!runner.ctx.src.join("f.txt").exists());
 }
 
 #[test]

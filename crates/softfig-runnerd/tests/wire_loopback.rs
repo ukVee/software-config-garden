@@ -395,10 +395,13 @@ fn a_tampered_bundle_is_rejected_over_the_wire() {
         NOW,
     )
     .unwrap_err();
-    assert!(
-        matches!(err, RunFailure::Lost { .. }),
-        "a tampered bundle must read as lost, got {err:?}"
-    );
+    match &err {
+        RunFailure::Lost { detail, .. } => assert!(
+            detail.contains("ingest failed"),
+            "lost for the wrong reason: {detail}"
+        ),
+        other => panic!("a tampered bundle must read as lost, got {other:?}"),
+    }
     assert!(
         !softfig_net::is_fallback_trigger(&err),
         "a tampered bundle must never trigger a local fallback"
@@ -466,18 +469,21 @@ fn a_job_attempting_network_is_denied_over_the_wire() {
     let mut offer = snap.offer();
     // Exit 0 iff the connect succeeds; an unhandled OSError (no network) exits
     // non-zero.
+    // The `control-ran` line proves python started and reached the connect; the
+    // errno proves the connect failed for want of a network.
     offer.cmd = vec![
         "python3".into(),
         "-c".into(),
-        "import socket,sys; s=socket.socket(); s.settimeout(2); s.connect(('1.1.1.1',443))"
+        "import socket; print('control-ran', flush=True); s=socket.socket(); \
+         s.settimeout(2); s.connect(('1.1.1.1',443))"
             .into(),
     ];
     offer.network = "none".into();
     req.sign_offer(&mut offer, &fx);
 
     let (mut session, _cert) = connect(&req, &fx, None, &[]);
-    let (_caps, outcome) =
-        softfig_net::run_job(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
+    let (_caps, outcome, logs, _events) =
+        run_job_collecting(&mut session, &offer, |haves| snap.make_bundle(haves)).unwrap();
     let result = match outcome {
         JobOutcome::Accepted(r) => r,
         other => panic!("expected Accepted, got {other:?}"),
@@ -486,6 +492,10 @@ fn a_job_attempting_network_is_denied_over_the_wire() {
         result.exit_code, 0,
         "connect() to 1.1.1.1:443 must fail under network = \"none\""
     );
+    let log = String::from_utf8_lossy(&logs.iter().flat_map(|l| l.bytes.clone()).collect::<Vec<_>>())
+        .into_owned();
+    assert!(log.contains("control-ran"), "python never ran: {log}");
+    assert!(log.contains("Network is unreachable"), "failed for another reason: {log}");
 }
 
 fn job_offer() -> softfig_net::proto::JobOffer {
