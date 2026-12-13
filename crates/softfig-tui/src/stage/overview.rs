@@ -14,9 +14,10 @@ use ratatui::style::Color;
 use super::detail;
 use super::kit::{
     Hit, Hits, Pane, RANGES, Target, Theme, bg_only, big, big_width, blit_xy, button, chart, chip,
-    clear, fg, fgb, hrule, on, put, put_r, spark, vrule, wrap,
+    clear, fg, fgb, hrule, on, put, put_r, shorten, spark, vrule, wrap,
 };
 use super::model::{Model, NO_READING, NameId, Sample, Subject, Why, window_of};
+use super::rail;
 use super::registry::{Level, MetricDef, REGISTRY, Source, key_metrics_of, metric_index};
 use super::touch::Modality;
 
@@ -44,6 +45,7 @@ pub struct View<'a> {
 pub fn heading(m: &Model, s: Subject) -> String {
     match (s, m.source_of(s)) {
         (Subject::Overview, _) => "◆ OVERVIEW".to_string(),
+        (Subject::Notifs, _) => format!("{} {}", rail::BELL, m.title(s)),
         (_, Some(source)) => format!("{} {}", source.icon(), m.title(s)),
         (_, None) => m.title(s),
     }
@@ -71,9 +73,10 @@ pub(super) enum Kind {
     Card(Source),
     Metric(usize),
     Fact(&'static str, String, Level),
-    /// A row that drills: a member, a peer, an event.
+    /// A row that drills: a member, a peer, an event. A notification about
+    /// nothing in particular has nowhere to go.
     Row {
-        to: Subject,
+        to: Option<Subject>,
         dot: Level,
         title: String,
         note: String,
@@ -96,7 +99,7 @@ impl Kind {
             Kind::Need(s, _) => Some(*s),
             Kind::Card(s) => Some(Subject::Source(*s)),
             Kind::Metric(i) | Kind::MetricChart(i, _) => Some(Subject::Metric(*i)),
-            Kind::Row { to, .. } => Some(*to),
+            Kind::Row { to, .. } => *to,
             Kind::Heading(..)
             | Kind::Line(..)
             | Kind::Fact(..)
@@ -138,7 +141,12 @@ impl Stack {
     }
 
     pub(super) fn text(&mut self, text: &str, level: Level) {
-        for line in wrap(text, usize::from(self.w)) {
+        self.excerpt(text, level, usize::MAX);
+    }
+
+    /// The first `max` wrapped lines of `text`.
+    pub(super) fn excerpt(&mut self, text: &str, level: Level, max: usize) {
+        for line in wrap(text, usize::from(self.w)).into_iter().take(max) {
             self.add(1, Kind::Line(line, level));
         }
     }
@@ -374,7 +382,10 @@ fn drill_row(buf: &mut Buffer, r: Rect, v: &View, dot: Level, title: &str, note:
     let y = r.y + r.height.saturating_sub(1) / 2;
     put(buf, r.x, y, 2, dot.dot(), fg(th.level(dot)).bg(bg));
     let room = r.width.saturating_sub(2);
-    let n = put(buf, r.x + 2, y, room, title, fgb(th.text));
+    // The note keeps its place: a long title gives up to half the row for it.
+    let taken = (note.chars().count() as u16 + 2).min(room / 2);
+    let title = shorten(title, usize::from(room - taken));
+    let n = put(buf, r.x + 2, y, room, &title, fgb(th.text));
     let nw = (note.chars().count() as u16).min(room.saturating_sub(n + 2));
     if nw > 0 {
         put_r(buf, r.x + r.width, y, nw, note, fg(th.sub));
@@ -470,7 +481,7 @@ fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: Color
             .fleet()
             .and_then(|f| f.held.iter().find(|h| h.part == m.name(id)))
             .map_or_else(String::new, |h| h.reason.clone()),
-        Subject::Overview | Subject::Peer(_) | Subject::Event(_) => String::new(),
+        Subject::Overview | Subject::Peer(_) | Subject::Event(_) | Subject::Notifs => String::new(),
     };
     let level = why.level();
     let y = r.y + r.height.saturating_sub(1) / 2;

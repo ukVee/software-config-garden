@@ -237,7 +237,9 @@ impl Sheet {
             title.x += 8;
             title.width -= 8;
         }
-        if headed && title.width >= 22 {
+        // The notifications are a list, not something to keep on the stage.
+        let stageable = self.top().subject != Subject::Notifs;
+        if headed && stageable && title.width >= 22 {
             let stage = Rect::new(title.right() - 10, title.y - 1, 9, 3);
             button(buf, stage, "⇱", "stage", Some("o"), th.body, th.sel, m, th);
             hits.push(stage, hit(Target::Ui(UiCmd::Stage)));

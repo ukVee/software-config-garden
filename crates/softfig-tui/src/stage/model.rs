@@ -63,6 +63,8 @@ pub enum Subject {
     /// A queued part the fleet leaves for the human.
     Held(NameId),
     Event(u64),
+    /// The bell's list.
+    Notifs,
 }
 
 /// The growlightd stream, as far as the model has seen it.
@@ -210,6 +212,18 @@ pub struct Event {
     pub number: Option<u32>,
 }
 
+impl Event {
+    /// Not routine: what the bell counts and the notifications sheet lists.
+    pub fn notable(&self) -> bool {
+        self.level > Level::Ok
+    }
+
+    /// Whether it came after a read mark of `(event id, bus number)`.
+    fn after(&self, (id, bus): (u64, u32)) -> bool {
+        self.id > id && self.number.is_none_or(|n| n > bus)
+    }
+}
+
 /// What the person opens and pins, so the front can rank it.
 #[derive(Clone, Debug, Default)]
 pub struct Habits {
@@ -220,7 +234,7 @@ pub struct Habits {
 
 impl Habits {
     pub fn opened(&mut self, s: Subject) {
-        if s == Subject::Overview {
+        if matches!(s, Subject::Overview | Subject::Notifs) {
             return;
         }
         *self.opens.entry(s).or_insert(0) += 1;
@@ -445,6 +459,8 @@ pub struct Model {
     bus_high: Option<u32>,
     next_id: u64,
     seen_id: u64,
+    /// The read mark as it was when the notifications were last opened.
+    listed: (u64, u32),
     seen_bus: u32,
     pub habits: Habits,
 }
@@ -472,6 +488,7 @@ impl Model {
             bus_high: None,
             next_id: 1,
             seen_id: 0,
+            listed: (0, 0),
             seen_bus: 0,
             habits: Habits::default(),
         }
@@ -1135,6 +1152,7 @@ impl Model {
             }),
             Subject::Held(_) => 40.0,
             Subject::Event(id) => self.event(id).map_or(0.0, |e| e.level.weight() * 0.5),
+            Subject::Notifs => 0.0,
             Subject::Overview | Subject::Peer(_) => 0.0,
         }
     }
@@ -1195,12 +1213,13 @@ impl Model {
             Subject::Event(id) => self
                 .event(id)
                 .map_or_else(|| "event".into(), |e| e.title.clone()),
+            Subject::Notifs => "notifications".into(),
         }
     }
 
     pub fn source_of(&self, s: Subject) -> Option<Source> {
         match s {
-            Subject::Overview => None,
+            Subject::Overview | Subject::Notifs => None,
             Subject::Source(src) => Some(src),
             Subject::Metric(i) => Some(REGISTRY[i].source),
             Subject::Agent(_) => Some(Source::Fleet),
@@ -1229,7 +1248,7 @@ impl Model {
             Subject::Agent(id) => format!("agent:{}", self.name(id)),
             Subject::Peer(id) => format!("peer:{}", self.name(id)),
             Subject::Held(id) => format!("held:{}", self.name(id)),
-            Subject::Event(_) => return None,
+            Subject::Event(_) | Subject::Notifs => return None,
         })
     }
 
@@ -1279,13 +1298,40 @@ impl Model {
             .collect()
     }
 
+    /// keeperd refused, or could not answer, a status request.
+    pub fn status_failed(&mut self, at: i64, message: &str) {
+        self.push_event(Event {
+            id: 0,
+            at,
+            source: Source::Keeperd,
+            level: Level::Warn,
+            title: "status failed".into(),
+            body: message.into(),
+            subject: Some(Subject::Source(Source::Keeperd)),
+            number: None,
+        });
+    }
+
     /// Notifications, newest first.
     pub fn notifs(&self) -> Vec<&Event> {
-        self.events_of(None, EVENTS_CAP)
+        self.events.iter().rev().filter(|e| e.notable()).collect()
     }
 
     fn is_unread(&self, e: &Event) -> bool {
-        e.id > self.seen_id && e.number.is_none_or(|n| n > self.seen_bus)
+        e.notable() && e.after((self.seen_id, self.seen_bus))
+    }
+
+    /// Whether `e` was unread when the notifications were last opened, or has
+    /// arrived since.
+    pub fn is_new(&self, e: &Event) -> bool {
+        e.after(self.listed)
+    }
+
+    /// The notifications were opened: all are read, and what was not stays
+    /// marked in the list.
+    pub fn open_notifs(&mut self) {
+        self.listed = (self.seen_id, self.seen_bus);
+        self.mark_read();
     }
 
     pub fn unread(&self) -> usize {

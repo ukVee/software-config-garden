@@ -442,7 +442,7 @@ fn level_of(m: &Model, s: Subject) -> Level {
         }),
         Subject::Held(_) => Level::Warn,
         Subject::Event(id) => m.event(id).map_or(Level::Ok, |e| e.level),
-        Subject::Overview | Subject::Peer(_) => Level::Ok,
+        Subject::Overview | Subject::Peer(_) | Subject::Notifs => Level::Ok,
     }
 }
 
@@ -455,6 +455,7 @@ fn kind_line(m: &Model, s: Subject) -> String {
         Subject::Peer(_) => "peer",
         Subject::Held(_) => "held part",
         Subject::Event(_) => "event",
+        Subject::Notifs => "notifications",
     };
     match m.source_of(s) {
         Some(src) => format!("{} · {kind}", src.name()),
@@ -476,7 +477,7 @@ fn brief(m: &Model, s: Subject) -> String {
         ),
         Subject::Held(id) => held_reason(m, m.name(id)),
         Subject::Event(id) => m.event(id).map_or_else(String::new, |e| e.body.clone()),
-        Subject::Overview | Subject::Peer(_) => String::new(),
+        Subject::Overview | Subject::Peer(_) | Subject::Notifs => String::new(),
     }
 }
 
@@ -623,7 +624,11 @@ impl TileView {
                     put(buf, r.x, r.y + k as u16, r.width, line, st);
                 }
             }
-            Subject::Held(_) | Subject::Event(_) | Subject::Peer(_) | Subject::Overview => {
+            Subject::Held(_)
+            | Subject::Event(_)
+            | Subject::Peer(_)
+            | Subject::Notifs
+            | Subject::Overview => {
                 let text = brief(m, s);
                 let lines = wrap(&text, usize::from(r.width));
                 for (k, line) in lines.iter().take(usize::from(r.height)).enumerate() {

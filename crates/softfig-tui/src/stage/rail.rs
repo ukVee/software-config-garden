@@ -10,7 +10,7 @@ use super::model::{Model, NO_READING, Subject};
 use super::registry::{Level, Source};
 
 /// The bell glyph (Nerd Font).
-const BELL: &str = "\u{f0f3}";
+pub(super) const BELL: &str = "\u{f0f3}";
 
 /// Draw the rail into `r`: three rows when it has them (name, value, health
 /// rule), else one.

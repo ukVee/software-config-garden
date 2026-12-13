@@ -34,6 +34,7 @@ pub(super) fn build(st: &mut Stack, v: &View, subject: Subject, range: u8) {
         }
         Subject::Peer(id) => peer(st, v, id),
         Subject::Event(id) => event(st, v, id),
+        Subject::Notifs => notifs(st, v),
     }
 }
 
@@ -58,7 +59,7 @@ fn link(st: &mut Stack, v: &View, to: Subject, dot: Level, title: String, note: 
     st.add(
         row_h(v),
         Kind::Row {
-            to,
+            to: Some(to),
             dot,
             title,
             note,
@@ -342,6 +343,43 @@ fn peer(st: &mut Stack, v: &View, id: NameId) {
     }
     if !found {
         st.text("not in the ring as last listed", Level::Info);
+    }
+}
+
+/// The most notifications the sheet lays out.
+const NOTIFS_SHOWN: usize = 100;
+/// Lines of a message that has nowhere to drill to.
+const EXCERPT: usize = 3;
+
+fn notifs(st: &mut Stack, v: &View) {
+    let m = v.model;
+    let list = m.notifs();
+    if list.is_empty() {
+        st.text("nothing yet", Level::Ok);
+        return;
+    }
+    for e in list.iter().take(NOTIFS_SHOWN) {
+        let age = ago(e.at, v.now);
+        let note = if m.is_new(e) {
+            format!("new · {age}")
+        } else {
+            age
+        };
+        st.add(
+            row_h(v),
+            Kind::Row {
+                to: e.subject,
+                dot: e.level,
+                title: e.title.clone(),
+                note,
+            },
+        );
+        if e.subject.is_none() {
+            st.excerpt(&e.body, Level::Ok, EXCERPT);
+        }
+    }
+    if let Some(older @ 1..) = list.len().checked_sub(NOTIFS_SHOWN) {
+        st.text(&format!("{older} older not shown"), Level::Ok);
     }
 }
 

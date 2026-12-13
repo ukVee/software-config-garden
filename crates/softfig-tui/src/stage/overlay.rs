@@ -63,6 +63,7 @@ const HELP: &[[&str; 4]] = &[
     ["arm pause stop disarm", "dock", "dock", "a z e d"],
     ["cycle lock gate refresh", "dock", "dock", "c u g r"],
     ["all commands", "☰ more", "click ☰", ":"],
+    ["notifications", "tap the bell", "click the bell", "n"],
     ["this help", "☰ then help", "☰ then help", "?"],
     ["quit", "✕ quit", "✕ quit", "q"],
 ];
@@ -93,6 +94,7 @@ impl Command {
         match self {
             Command::Act(a) => a.daemon(),
             Command::Open(Subject::Source(_)) => "system",
+            Command::Open(Subject::Notifs) => "view",
             Command::Open(s) => m.source_of(s).map_or("", Source::name),
             Command::Theme | Command::Help | Command::Quit => "view",
         }
@@ -141,6 +143,7 @@ impl Palette {
         v.extend(fed.map(|s| Command::Open(Subject::Source(s))));
         // Listed on request, so they have no metric to be fed by.
         v.extend([Source::Vault, Source::Net].map(|s| Command::Open(Subject::Source(s))));
+        v.push(Command::Open(Subject::Notifs));
         v.extend((0..REGISTRY.len()).map(|i| Command::Open(Subject::Metric(i))));
         v.extend([Command::Theme, Command::Help, Command::Quit]);
         let q = self.query.to_lowercase();

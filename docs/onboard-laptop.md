@@ -168,6 +168,13 @@ keys). On a watched tile, `★`/`p` pins it to the top, and `✕`, a sideways sl
 or `x` drops it; `Tab` moves the keys to the list and back. Pins and the list
 are not saved yet. Quit with `q` or the dock's quit button.
 
+The bell on the rail counts unread notifications, coloured by the most severe of
+them. Tap or click it, or press `n`, to open the list: growlightd bus messages
+and failed status requests, newest first. Opening it marks everything read; what
+was unread says `new`. A row about a member or a system drills into its sheet. A
+message about neither shows the start of its text and does not drill. The 100
+newest are listed. The read mark is not saved yet.
+
 The stage's bottom row is a dock of the acts for what is selected. A sheet
 whose subject has acts shows them in a row at its own foot, and the dock leaves
 them to it. The acts are `a` arm,

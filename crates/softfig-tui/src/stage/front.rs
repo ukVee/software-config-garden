@@ -200,7 +200,10 @@ impl StageFront {
             (Tag::Status, Ok(v)) => {
                 self.model.apply_status(at, &v);
             }
-            (Tag::Status, Err((_, m))) => self.toast.show(format!("status failed: {m}")),
+            (Tag::Status, Err((_, m))) => {
+                self.model.status_failed(at, &m);
+                self.toast.show(format!("status failed: {m}"));
+            }
             (Tag::VaultList, Ok(v)) => {
                 if !self.model.apply_sealed(&v) {
                     self.model.sealed_failed("unreadable reply".into());
@@ -274,6 +277,7 @@ impl StageFront {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char(':') => self.open_palette(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('n') => self.open(Subject::Notifs),
             KeyCode::Tab | KeyCode::BackTab => {
                 if self.watch.active {
                     self.watch.active = false;
@@ -494,7 +498,9 @@ impl StageFront {
 
     /// Put `s` on the watch list.
     fn watch_subject(&mut self, s: Subject) {
-        if s == Subject::Overview {
+        if s == Subject::Notifs {
+            self.toast.show("the notifications live on the bell");
+        } else if s == Subject::Overview {
             self.toast.show("the overview lives on the stage");
         } else if self.watch.add(s, &self.model, self.now) {
             self.model.habits.opened(s);
@@ -522,6 +528,9 @@ impl StageFront {
     /// Give `s` the stage, closing the sheet. A pinned tile stays on the list;
     /// any other leaves it, and a drilled view it displaces takes its place.
     fn promote(&mut self, s: Subject) {
+        if s == Subject::Notifs {
+            return;
+        }
         self.watch.active = false;
         if let Some(sheet) = &mut self.sheet {
             sheet.close();
@@ -594,8 +603,16 @@ impl StageFront {
             return;
         }
         self.watch.active = false;
+        if self
+            .sheet_up()
+            .is_some_and(|sheet| sheet.top().subject == s)
+        {
+            return;
+        }
+        if s == Subject::Notifs {
+            self.model.open_notifs();
+        }
         match self.sheet_up_mut() {
-            Some(sheet) if sheet.top().subject == s => return,
             Some(sheet) => sheet.push(s),
             None => self.sheet = Some(Sheet::new(s)),
         }
@@ -897,6 +914,11 @@ impl StageFront {
                 true
             }
             Target::Back => self.back_one(),
+            Target::Ui(UiCmd::Notifs) => {
+                self.spent = (!double).then_some((x, y));
+                self.open(Subject::Notifs);
+                true
+            }
             Target::Range(k) => {
                 self.front_pane_mut().range = k;
                 true
@@ -1058,14 +1080,17 @@ impl StageFront {
             } else {
                 hint("esc", "tap above", "click above", "close")
             };
-            vec![
+            let mut items = vec![
                 hint("hjkl", "tap", "click", "select"),
                 hint("⏎", "tap twice", "double-click", "open"),
                 back,
                 hint("f", "drag handle", "drag handle", "height"),
-                hint("o", "tap ⇱", "click ⇱", "to stage"),
-                hint("s", "hold + slide →", "drag →", "watch"),
-            ]
+            ];
+            if sheet.top().subject != Subject::Notifs {
+                items.push(hint("o", "tap ⇱", "click ⇱", "to stage"));
+            }
+            items.push(hint("s", "hold + slide →", "drag →", "watch"));
+            items
         } else {
             let mut items = vec![
                 hint("hjkl", "tap", "click", "select"),
@@ -1250,6 +1275,7 @@ impl StageFront {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::registry::Level;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -2824,5 +2850,123 @@ mod tests {
             front.overlay.is_none(),
             "an unseen sheet cannot be confirmed"
         );
+    }
+
+    fn bus(number: u32, from: &str, kind: &str, body: &str) -> ClientEvent {
+        ClientEvent::Event(softfig_protocol_growlightd::Event::bus_message_numbered(
+            number, from, "@human", kind, body,
+        ))
+    }
+
+    /// One subject-less message and one alert from the member `fx`.
+    fn with_messages() -> StageFront {
+        let mut front = healthy();
+        front.apply_fleet(100, &bus(1, "@sched", "info", "window closed"));
+        front.apply_fleet(100, &bus(2, "@fx", "alert", "gate is red"));
+        front
+    }
+
+    /// The bell's cell on the rail.
+    fn bell(rows: &[String]) -> (usize, usize) {
+        find(rows, "\u{f0f3}")
+    }
+
+    #[test]
+    fn the_badge_counts_and_colours_what_is_unread() {
+        let mut front = healthy();
+        let rows = render(&mut front, W, H);
+        let (y, x) = bell(&rows);
+        assert_eq!(front.model.unread(), 0);
+        front.apply_fleet(100, &bus(1, "@sched", "info", "one"));
+        front.apply_fleet(100, &bus(2, "@sched", "info", "two"));
+        // A replayed frame is not a new message.
+        front.apply_fleet(100, &bus(2, "@sched", "info", "two"));
+        assert_eq!(front.model.unread_max_level(), Level::Info);
+        let rows = render(&mut front, W, H);
+        assert!(rows[y].chars().skip(x).collect::<String>().contains(" 2 "));
+        front.apply_fleet(100, &bus(3, "@fx", "alert", "three"));
+        assert_eq!(front.model.unread_max_level(), Level::Crit);
+        let rows = render(&mut front, W, H);
+        assert!(rows[y].chars().skip(x).collect::<String>().contains(" 3 "));
+    }
+
+    #[test]
+    fn opening_the_bell_marks_all_read_and_keeps_the_new_ones_marked() {
+        let now = Instant::now();
+        let mut front = with_messages();
+        let rows = settle(&mut front, W, H);
+        click(&mut front, bell(&rows), now);
+        assert_eq!(raised(&front), Some(Subject::Notifs));
+        assert_eq!(front.model.unread(), 0);
+        let rows = settle(&mut front, W, H);
+        // Newest first, both new; the one with nowhere to go shows its text.
+        let alert = find(&rows, "@fx → @human: alert").0;
+        assert!(alert < find(&rows, "@sched → @human: info").0);
+        find(&rows, "window closed");
+        assert_eq!(rows.iter().filter(|r| r.contains("new · ")).count(), 2);
+        assert!(!rows.iter().any(|r| r.contains('⇱')), "not stageable");
+        press(&mut front, KeyCode::Esc);
+        assert_eq!(raised(&front), None);
+        settle(&mut front, W, H);
+        press(&mut front, KeyCode::Char('n'));
+        let rows = settle(&mut front, W, H);
+        find(&rows, "@sched → @human: info");
+        assert!(!rows.iter().any(|r| r.contains("new · ")));
+    }
+
+    #[test]
+    fn a_notification_about_something_drills_and_one_about_nothing_does_not() {
+        let now = Instant::now();
+        let mut front = with_messages();
+        settle(&mut front, W, H);
+        // Opened by finger, so the rows are the touch layout's from the start.
+        let rows = settle(&mut front, W, H);
+        click(&mut front, bell(&rows), now);
+        let rows = settle(&mut front, W, H);
+        // The subject-less one is not a row: two taps on it go nowhere.
+        let at = find(&rows, "@sched → @human: info");
+        let first = now + Duration::from_secs(1);
+        click(&mut front, at, first);
+        render(&mut front, W, H);
+        click(&mut front, at, first + Duration::from_millis(100));
+        assert_eq!(depth(&front), 1);
+        // The member's drills to the member, and back is one level each.
+        let rows = settle(&mut front, W, H);
+        let at = find(&rows, "@fx → @human: alert");
+        let later = now + Duration::from_secs(2);
+        click(&mut front, at, later);
+        render(&mut front, W, H);
+        click(&mut front, at, later + Duration::from_millis(100));
+        assert_eq!(depth(&front), 2);
+        assert!(matches!(raised(&front), Some(Subject::Agent(_))));
+        settle(&mut front, W, H);
+        press(&mut front, KeyCode::Esc);
+        assert_eq!(raised(&front), Some(Subject::Notifs));
+        settle(&mut front, W, H);
+        press(&mut front, KeyCode::Esc);
+        assert_eq!(raised(&front), None);
+    }
+
+    #[test]
+    fn a_failed_status_is_a_notification_and_the_list_is_never_a_tile() {
+        let mut front = healthy();
+        front.apply_reply(
+            100,
+            Reply {
+                id: 2,
+                tag: Tag::Status,
+                result: Err((softfig_protocol_keeperd::ErrorKind::Io, "boom".into())),
+            },
+        );
+        assert_eq!(front.model.unread_max_level(), Level::Warn);
+        press(&mut front, KeyCode::Char('n'));
+        let rows = settle(&mut front, W, H);
+        find(&rows, "status failed");
+        // Neither onto the stage nor onto the watch list.
+        press(&mut front, KeyCode::Char('o'));
+        assert_eq!(raised(&front), Some(Subject::Notifs));
+        assert_eq!(front.pane.subject, Subject::Overview);
+        front.watch_subject(Subject::Notifs);
+        assert!(!front.watch.holds(Subject::Notifs));
     }
 }
