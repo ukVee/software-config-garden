@@ -228,6 +228,8 @@ pub enum UiCmd {
     Solo,
     Sort,
     Notifs,
+    /// Give the sheet's subject the stage.
+    Stage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

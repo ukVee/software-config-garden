@@ -121,6 +121,10 @@ impl WatchList {
         ranked.into_iter().map(|(_, _, s)| s).collect()
     }
 
+    pub fn holds(&self, s: Subject) -> bool {
+        self.index(s).is_some()
+    }
+
     /// Add a tile for `s` and put the cursor on it. Returns `false` when there
     /// was one already, which then lights up.
     pub fn add(&mut self, s: Subject, m: &Model, now: i64) -> bool {

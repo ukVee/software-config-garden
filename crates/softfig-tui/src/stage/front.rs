@@ -24,6 +24,7 @@ use super::overlay::{Command, Out, Overlay, Palette};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
+use super::sheet::Sheet;
 use super::touch::{Dir, Gesture, Modality, Recognizer};
 use super::watch::{self, WatchList};
 use crate::ipc::{IpcClient, Reply, Tag};
@@ -39,6 +40,33 @@ const SHELF_ROWS: u16 = 3;
 /// judges it.
 fn same_spot((ax, ay): (u16, u16), (bx, by): (u16, u16)) -> bool {
     ax.abs_diff(bx) <= 2 && ay.abs_diff(by) <= 1
+}
+
+/// Move the selection to the row above or below, staying in its column when
+/// cards sit side by side. With nothing that way, scroll instead.
+fn move_row(pane: &mut Pane<Subject>, d: i32) {
+    let Some(&(y, _)) = pane.item_y.get(pane.cursor) else {
+        pane.scroll_by(d);
+        return;
+    };
+    let beyond = pane
+        .item_y
+        .iter()
+        .map(|&(iy, _)| iy)
+        .filter(|&iy| if d > 0 { iy > y } else { iy < y });
+    let Some(row) = (if d > 0 { beyond.min() } else { beyond.max() }) else {
+        pane.scroll_by(d);
+        return;
+    };
+    let column = pane.item_y[..pane.cursor]
+        .iter()
+        .filter(|&&(iy, _)| iy == y)
+        .count();
+    let in_row: Vec<usize> = (0..pane.item_y.len())
+        .filter(|&i| pane.item_y[i].0 == row)
+        .collect();
+    pane.cursor = in_row[column.min(in_row.len() - 1)];
+    pane.follow = true;
 }
 
 /// A press that is sliding, and where it went down.
@@ -58,6 +86,8 @@ enum DragKind {
     Tile(Subject, i32),
     /// A card or row on its way to the list, and where the pointer is.
     Toss(Subject, u16, u16),
+    /// The sheet's handle, taken at this height.
+    Sheet(f32),
 }
 
 /// The stage front: the model, the pointer state and the last frame's hit map.
@@ -71,9 +101,11 @@ pub struct StageFront {
     usage_path: Option<PathBuf>,
     /// Unix seconds as of the last [`Self::expire`].
     now: i64,
-    /// The stage column's view, and the ones drilled through to reach it.
+    /// The stage column's view, and the ones it displaced.
     pane: Pane<Subject>,
     back: Vec<Pane<Subject>>,
+    /// What is drilled into, over the stage column.
+    sheet: Option<Sheet>,
     /// What the pointer selected on this view; a second tap on it opens it.
     picked: Option<Subject>,
     /// Where a tap just acted: the double tap that may follow there is spent.
@@ -108,6 +140,7 @@ impl StageFront {
             now: 0,
             pane: Pane::new(Subject::Overview),
             back: Vec::new(),
+            sheet: None,
             picked: None,
             spent: None,
             tapped: None,
@@ -195,7 +228,7 @@ impl StageFront {
 
     pub fn key(&mut self, key: KeyEvent) {
         self.rec.key();
-        self.drag = None;
+        self.drop_drag();
         self.tapped = None;
         self.spent = None;
         // No chords: one must not pass for its letter.
@@ -236,23 +269,41 @@ impl StageFront {
             code if self.watch.active => self.watch_key(code),
             // Esc pops one level and never quits; at the root there is none.
             KeyCode::Esc | KeyCode::Backspace => {
-                self.pop();
+                self.back_one();
             }
-            KeyCode::Char('h') | KeyCode::Left => self.pane.move_cursor(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.pane.move_cursor(1),
-            KeyCode::Char('j') | KeyCode::Down => self.move_row(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_row(-1),
-            KeyCode::PageDown => self.pane.scroll_by(i32::from(self.pane.view_h / 2)),
-            KeyCode::PageUp => self.pane.scroll_by(-i32::from(self.pane.view_h / 2)),
+            KeyCode::Char('h') | KeyCode::Left => self.front_pane_mut().move_cursor(-1),
+            KeyCode::Char('l') | KeyCode::Right => self.front_pane_mut().move_cursor(1),
+            KeyCode::Char('j') | KeyCode::Down => move_row(self.front_pane_mut(), 1),
+            KeyCode::Char('k') | KeyCode::Up => move_row(self.front_pane_mut(), -1),
+            KeyCode::PageDown => {
+                let pane = self.front_pane_mut();
+                pane.scroll_by(i32::from(pane.view_h / 2));
+            }
+            KeyCode::PageUp => {
+                let pane = self.front_pane_mut();
+                pane.scroll_by(-i32::from(pane.view_h / 2));
+            }
             KeyCode::Enter => {
-                if let Some(s) = self.pane.current() {
-                    self.drill(s);
+                if let Some(s) = self.front_pane().current() {
+                    self.open(s);
                 }
             }
             // A view with no rows of its own stands for itself.
             KeyCode::Char('s') => {
-                let s = self.pane.current().unwrap_or(self.pane.subject);
+                let pane = self.front_pane();
+                let s = pane.current().unwrap_or(pane.subject);
                 self.watch_subject(s);
+            }
+            KeyCode::Char('o') => {
+                if let Some(sheet) = self.sheet_up() {
+                    let s = sheet.top().subject;
+                    self.promote(s);
+                }
+            }
+            KeyCode::Char('f') => {
+                if let Some(sheet) = self.sheet_up_mut() {
+                    sheet.toggle_tall();
+                }
             }
             _ => {}
         }
@@ -264,6 +315,11 @@ impl StageFront {
         match code {
             // The list is one level: Esc gives the keys back to the stage.
             KeyCode::Esc | KeyCode::Backspace => self.watch.active = false,
+            KeyCode::Char('o') => {
+                if let Some(s) = cursor {
+                    self.promote(s);
+                }
+            }
             KeyCode::Char('j' | 'l') | KeyCode::Down | KeyCode::Right => {
                 self.watch.move_cursor(1, &self.model, self.now);
             }
@@ -272,7 +328,7 @@ impl StageFront {
             }
             KeyCode::Enter => {
                 if let Some(s) = cursor {
-                    self.promote(s);
+                    self.open(s);
                 }
             }
             KeyCode::Char('x') => {
@@ -291,13 +347,17 @@ impl StageFront {
 
     // ─── acts and overlays ──────────────────────────────────────────
 
-    /// What the dock acts on: the tile or row that has the selection, else the
-    /// view itself. Touch selects only what was tapped.
+    /// What the dock acts on: the tile that has the keys, else the sheet's
+    /// subject, else the selected row or the view itself. Touch selects only
+    /// what was tapped.
     fn focused(&self) -> Subject {
         if self.watch.active
             && let Some(s) = self.watch.cursor()
         {
             return s;
+        }
+        if let Some(sheet) = self.sheet_up() {
+            return sheet.top().subject;
         }
         let selected = if self.rec.modality == Modality::Touch {
             self.picked
@@ -310,7 +370,7 @@ impl StageFront {
     /// Ask for `a`: one that changes something is confirmed first.
     fn act(&mut self, a: Act) {
         if a.mutating() {
-            self.drag = None;
+            self.drop_drag();
             self.overlay = Some(Overlay::Confirm(a));
         } else {
             self.refresh = true;
@@ -330,7 +390,7 @@ impl StageFront {
     }
 
     fn open_palette(&mut self) {
-        self.drag = None;
+        self.drop_drag();
         let ctx = self.focused();
         self.overlay = Some(Overlay::Palette(Palette::new(ctx)));
     }
@@ -344,7 +404,7 @@ impl StageFront {
             Out::Stay | Out::Close => {}
             Out::Confirm(a) => self.dispatch_act(a),
             Out::Run(Command::Act(a)) => self.act(a),
-            Out::Run(Command::Open(s)) => self.drill(s),
+            Out::Run(Command::Open(s)) => self.open(s),
             Out::Run(Command::Theme) => {
                 self.th = self.th.next();
                 self.toast.show(format!("theme · {}", self.th.name));
@@ -435,62 +495,103 @@ impl StageFront {
         self.toast.show(if pinned { "pinned" } else { "unpinned" });
     }
 
-    /// Give the tile of `s` the stage. A pinned tile stays on the list; any
-    /// other leaves it, and a drilled view it displaces takes its place.
+    /// Give `s` the stage, closing the sheet. A pinned tile stays on the list;
+    /// any other leaves it, and a drilled view it displaces takes its place.
     fn promote(&mut self, s: Subject) {
         self.watch.active = false;
+        if let Some(sheet) = &mut self.sheet {
+            sheet.close();
+        }
         let old = self.pane.subject;
         if s == old {
             return;
         }
         let pinned = self.model.habits.pinned(s);
-        if pinned || old == Subject::Overview {
-            if !pinned {
-                self.watch.remove(s, &self.model, self.now);
-            }
-            self.drill(s);
-            return;
+        let swaps = !pinned && old != Subject::Overview && self.watch.holds(s);
+        if swaps {
+            self.watch.swap(s, old, &self.model, self.now);
+        } else if !pinned {
+            self.watch.remove(s, &self.model, self.now);
         }
-        self.watch.swap(s, old, &self.model, self.now);
         if self.back.last().is_some_and(|below| below.subject == s) {
             self.pop();
-        } else {
+        } else if swaps {
             self.pane = Pane::new(s);
             self.picked = None;
+        } else {
+            self.drill(s);
+            return;
         }
         self.model.habits.opened(s);
     }
 
-    /// Move the selection to the row above or below, staying in its column
-    /// when cards sit side by side. With nothing that way, scroll instead.
-    fn move_row(&mut self, d: i32) {
-        let pane = &self.pane;
-        let Some(&(y, _)) = pane.item_y.get(pane.cursor) else {
-            self.pane.scroll_by(d);
-            return;
-        };
-        let beyond = pane
-            .item_y
-            .iter()
-            .map(|&(iy, _)| iy)
-            .filter(|&iy| if d > 0 { iy > y } else { iy < y });
-        let Some(row) = (if d > 0 { beyond.min() } else { beyond.max() }) else {
-            self.pane.scroll_by(d);
-            return;
-        };
-        let column = pane.item_y[..pane.cursor]
-            .iter()
-            .filter(|&&(iy, _)| iy == y)
-            .count();
-        let in_row: Vec<usize> = (0..pane.item_y.len())
-            .filter(|&i| pane.item_y[i].0 == row)
-            .collect();
-        let next = in_row[column.min(in_row.len() - 1)];
-        self.pane.cursor = next;
-        self.pane.follow = true;
+    // ─── the sheet ──────────────────────────────────────────────────
+
+    /// The sheet, unless it is on its way out.
+    fn sheet_up(&self) -> Option<&Sheet> {
+        self.sheet.as_ref().filter(|s| s.is_up())
     }
 
-    /// Open `s` in the stage column.
+    fn sheet_up_mut(&mut self) -> Option<&mut Sheet> {
+        self.sheet.as_mut().filter(|s| s.is_up())
+    }
+
+    /// The view the keys, the wheel and a drag act on: the sheet's, else the
+    /// stage's.
+    fn front_pane(&self) -> &Pane<Subject> {
+        match &self.sheet {
+            Some(sheet) if sheet.is_up() => sheet.top(),
+            _ => &self.pane,
+        }
+    }
+
+    fn front_pane_mut(&mut self) -> &mut Pane<Subject> {
+        match &mut self.sheet {
+            Some(sheet) if sheet.is_up() => sheet.top_mut(),
+            _ => &mut self.pane,
+        }
+    }
+
+    /// Drill into `s`: raise a sheet on it, or go a level further in the one
+    /// that is up.
+    fn open(&mut self, s: Subject) {
+        if s == Subject::Overview {
+            return;
+        }
+        self.watch.active = false;
+        match self.sheet_up_mut() {
+            Some(sheet) if sheet.top().subject == s => return,
+            Some(sheet) => sheet.push(s),
+            None => self.sheet = Some(Sheet::new(s)),
+        }
+        self.picked = None;
+        self.model.habits.opened(s);
+    }
+
+    /// One level back, in the sheet if one is up, else down the stage. Returns
+    /// whether there was one.
+    fn back_one(&mut self) -> bool {
+        let Some(sheet) = self.sheet_up_mut() else {
+            return self.pop();
+        };
+        sheet.back();
+        self.picked = None;
+        true
+    }
+
+    /// Break off a drag, leaving the sheet where it was taken.
+    fn drop_drag(&mut self) {
+        if let Some(Drag {
+            kind: DragKind::Sheet(from),
+            ..
+        }) = self.drag.take()
+            && let Some(sheet) = &mut self.sheet
+        {
+            sheet.settle_at(from);
+        }
+    }
+
+    /// Give `s` the stage column, over what is there.
     fn drill(&mut self, s: Subject) {
         if s == self.pane.subject {
             return;
@@ -564,6 +665,11 @@ impl StageFront {
         let (x, y) = origin;
         let sideways = dx.abs() >= dy.abs() * 2;
         let hits = self.hits.all_at(x, y);
+        if let Some(sheet) = self.sheet_up()
+            && hits.iter().any(|h| h.t == Target::Handle)
+        {
+            return Some(DragKind::Sheet(sheet.height()));
+        }
         let tile = hits.iter().find_map(|h| match h.t {
             Target::Slot | Target::SlotClose | Target::Pin(_) => self.watch.subject(h.slot),
             _ => None,
@@ -592,7 +698,7 @@ impl StageFront {
             Some(s) if sideways && dx > 0 => Some(DragKind::Toss(s, x, y)),
             _ => self
                 .over_pane(x, y)
-                .then_some(DragKind::Scroll(self.pane.scroll)),
+                .then_some(DragKind::Scroll(self.front_pane().scroll)),
         }
     }
 
@@ -608,12 +714,16 @@ impl StageFront {
         };
         let shelf = self.watch.shelf();
         let moved = match &mut drag.kind {
-            DragKind::Scroll(start) => self.scroll_to_by(*start - dy - self.pane.scroll),
+            DragKind::Scroll(start) => {
+                let d = *start - dy - self.front_pane().scroll;
+                self.scroll_to_by(d)
+            }
             DragKind::List(start) => self.watch.scroll_to(*start - if shelf { dx } else { dy }),
             DragKind::Tile(_, d) => {
                 let to = if shelf { dy } else { dx };
                 std::mem::replace(d, to) != to
             }
+            DragKind::Sheet(from) => self.sheet_up_mut().is_some_and(|s| s.drag_to(*from, dy)),
             DragKind::Toss(_, x, y) => {
                 *x = (i32::from(origin.0) + dx).clamp(0, i32::from(u16::MAX)) as u16;
                 *y = (i32::from(origin.1) + dy).clamp(0, i32::from(u16::MAX)) as u16;
@@ -647,6 +757,12 @@ impl StageFront {
                 }
                 true
             }
+            DragKind::Sheet(_) => {
+                if let Some(sheet) = self.sheet_up_mut() {
+                    sheet.release(swipe);
+                }
+                true
+            }
             DragKind::Scroll(_) | DragKind::List(_) => false,
         }
     }
@@ -659,15 +775,16 @@ impl StageFront {
     }
 
     fn scroll_to_by(&mut self, d: i32) -> bool {
-        let before = self.pane.scroll;
-        self.pane.scroll_by(d);
-        self.pane.scroll != before
+        let pane = self.front_pane_mut();
+        let before = pane.scroll;
+        pane.scroll_by(d);
+        pane.scroll != before
     }
 
     /// Tap selects; a double tap, or a tap on the selection, opens. A tile's
     /// ★ and ✕ act at once.
     fn press(&mut self, x: u16, y: u16, double: bool) -> bool {
-        self.drag = None;
+        self.drop_drag();
         let tapped = self.tapped.take();
         if self.take_spent(x, y, double) {
             return false;
@@ -676,7 +793,7 @@ impl StageFront {
             && let Some((at, s)) = tapped
             && same_spot(at, (x, y))
         {
-            self.promote(s);
+            self.open(s);
             return true;
         }
         let Some(hit) = self.hits.near(x, y, 1, 1) else {
@@ -685,12 +802,12 @@ impl StageFront {
         match hit.t {
             Target::Open(s) => {
                 let idx = usize::from(hit.slot);
-                let again = self.picked == Some(s) && self.pane.cursor == idx;
+                let again = self.picked == Some(s) && self.front_pane().cursor == idx;
                 self.watch.active = false;
-                self.pane.cursor = idx;
+                self.front_pane_mut().cursor = idx;
                 self.picked = Some(s);
                 if double || again {
-                    self.drill(s);
+                    self.open(s);
                     self.spent = (!double).then_some((x, y));
                 }
                 true
@@ -703,7 +820,7 @@ impl StageFront {
                 self.picked = None;
                 self.watch.select(s);
                 if double || again {
-                    self.promote(s);
+                    self.open(s);
                     self.spent = (!double).then_some((x, y));
                 } else {
                     self.tapped = Some(((x, y), s));
@@ -725,11 +842,36 @@ impl StageFront {
                 true
             }
             Target::Source(s) => {
-                self.watch.active = false;
-                self.drill(Subject::Source(s));
+                self.open(Subject::Source(s));
                 true
             }
-            Target::Back => self.pop(),
+            Target::Back => self.back_one(),
+            // What a tap here changes, the second tap of a double must not.
+            Target::Scrim => {
+                self.spent = (!double).then_some((x, y));
+                self.back_one()
+            }
+            Target::Close => {
+                self.spent = (!double).then_some((x, y));
+                if let Some(sheet) = self.sheet_up_mut() {
+                    sheet.close();
+                }
+                true
+            }
+            Target::Handle if double => {
+                if let Some(sheet) = self.sheet_up_mut() {
+                    sheet.toggle_tall();
+                }
+                true
+            }
+            Target::Ui(UiCmd::Stage) => {
+                self.spent = (!double).then_some((x, y));
+                if let Some(sheet) = self.sheet_up() {
+                    let s = sheet.top().subject;
+                    self.promote(s);
+                }
+                true
+            }
             Target::Act(a) => {
                 self.spent = (!double).then_some((x, y));
                 self.act(a);
@@ -750,7 +892,11 @@ impl StageFront {
 
     /// Advance animations by `dt` seconds. Returns whether anything moved.
     pub fn step(&mut self, dt: f32) -> bool {
-        self.toast.step(dt) | self.watch.step(&self.model, self.now, dt)
+        let sheet = self.sheet.as_mut().is_some_and(|s| s.step(dt));
+        if self.sheet.as_ref().is_some_and(Sheet::gone) {
+            self.sheet = None;
+        }
+        sheet | self.toast.step(dt) | self.watch.step(&self.model, self.now, dt)
     }
 
     // ─── draw ───────────────────────────────────────────────────────
@@ -797,7 +943,7 @@ impl StageFront {
         };
         if body.width >= WIDE {
             let sw = (f32::from(body.width) * 0.64).round() as u16;
-            self.draw_stage(buf, Rect { width: sw, ..body });
+            self.draw_column(buf, Rect { width: sw, ..body });
             vrule(buf, body.x + sw, body.y, body.height, fg(th.line), "│");
             let list = Rect {
                 x: body.x + sw + 1,
@@ -807,7 +953,7 @@ impl StageFront {
             self.draw_watch(buf, list, false);
         } else {
             let sh = SHELF_ROWS.min(body.height / 2);
-            self.draw_stage(
+            self.draw_column(
                 buf,
                 Rect {
                     height: body.height - sh,
@@ -845,10 +991,25 @@ impl StageFront {
         let mut items = if self.watch.active {
             vec![
                 hint("hjkl", "tap", "click", "select"),
-                hint("⏎", "tap twice", "double-click", "to stage"),
+                hint("⏎", "tap twice", "double-click", "open"),
+                hint("o", "", "", "to stage"),
                 hint("x", "✕ · slide", "✕ · drag", "dismiss"),
                 hint("p", "★", "click ★", "pin"),
                 hint("esc", "tap stage", "click stage", "stage"),
+            ]
+        } else if let Some(sheet) = self.sheet_up() {
+            let back = if sheet.depth() > 1 {
+                hint("esc", "tap ◂", "click ◂", "back")
+            } else {
+                hint("esc", "tap above", "click above", "close")
+            };
+            vec![
+                hint("hjkl", "tap", "click", "select"),
+                hint("⏎", "tap twice", "double-click", "open"),
+                back,
+                hint("f", "drag handle", "drag handle", "height"),
+                hint("o", "tap ⇱", "click ⇱", "to stage"),
+                hint("s", "hold + slide →", "drag →", "watch"),
             ]
         } else {
             let mut items = vec![
@@ -895,6 +1056,31 @@ impl StageFront {
         put(buf, left, top + 1, w, &label, fgb(f).bg(b));
     }
 
+    /// The stage, and the sheet over it.
+    fn draw_column(&mut self, buf: &mut Buffer, r: Rect) {
+        // What a sheet's scrim covers takes no input.
+        if self.sheet_up().is_some() {
+            let hits = std::mem::take(&mut self.hits);
+            self.draw_stage(buf, r);
+            self.hits = hits;
+        } else {
+            self.draw_stage(buf, r);
+        }
+        let Some(sheet) = &mut self.sheet else {
+            return;
+        };
+        let view = View {
+            model: &self.model,
+            th: &self.th,
+            now: self.now,
+            modality: self.rec.modality,
+            picked: self.picked,
+            active: !self.watch.active,
+            bg: self.th.raised,
+        };
+        sheet.draw(buf, r, &view, &mut self.hits);
+    }
+
     fn draw_stage(&mut self, buf: &mut Buffer, r: Rect) {
         if r.height == 0 {
             return;
@@ -939,11 +1125,7 @@ impl StageFront {
         }
         let room = (r.x + r.width).saturating_sub(x + 1);
         let subject = self.pane.subject;
-        let title = match (subject, self.model.source_of(subject)) {
-            (Subject::Overview, _) => "◆ OVERVIEW".to_string(),
-            (_, Some(s)) => format!("{} {}", s.icon(), self.model.title(subject)),
-            (_, None) => self.model.title(subject),
-        };
+        let title = overview::heading(&self.model, subject);
         put(buf, x, r.y, room, &title, fgb(th.text));
         if head > 2 {
             put(
@@ -971,6 +1153,7 @@ impl StageFront {
             modality,
             picked: self.picked,
             active: !self.watch.active,
+            bg: th.surface,
         };
         overview::draw(buf, body, &mut self.pane, &view, &mut self.hits);
     }
@@ -984,6 +1167,7 @@ impl StageFront {
             modality: self.rec.modality,
             picked: None,
             active: self.watch.active,
+            bg: th.surface,
         };
         let drag = match self.drag {
             Some(Drag {
@@ -1078,6 +1262,10 @@ mod tests {
             .show("status failed: a long message for a small screen");
         let mut drilled = alerting();
         drilled.drill(Subject::Source(Source::Keeperd));
+        let mut sheeted = alerting();
+        sheeted.open(source(Source::Keeperd));
+        sheeted.open(source(Source::Vault));
+        sheeted.step(10.0);
         let mut tossing = five_tiles();
         tossing.drag = Some(Drag {
             origin: (1, 1),
@@ -1088,6 +1276,7 @@ mod tests {
                 render(&mut front, w, h);
                 render(&mut alerting(), w, h);
                 render(&mut drilled, w, h);
+                render(&mut sheeted, w, h);
                 render(&mut tossing, w, h);
             }
         }
@@ -1100,6 +1289,11 @@ mod tests {
             row: y,
             modifiers: KeyModifiers::NONE,
         }
+    }
+
+    /// The subject of the sheet that is up.
+    fn raised(front: &StageFront) -> Option<Subject> {
+        front.sheet_up().map(|s| s.top().subject)
     }
 
     #[test]
@@ -1280,10 +1474,10 @@ mod tests {
             assert_eq!(front.pane.subject, Subject::Overview);
             render(&mut front, 200, 62);
             click(&mut front, at, t0 + Duration::from_millis(100));
-            assert_eq!(front.pane.subject, Subject::Source(s));
-            let rows = render(&mut front, 200, 62);
-            find(&rows, "◂ back");
+            assert_eq!(raised(&front), Some(Subject::Source(s)));
+            settle(&mut front, 200, 62);
             press(&mut front, KeyCode::Esc);
+            assert_eq!(raised(&front), None);
             assert_eq!(front.pane.subject, Subject::Overview);
             assert_eq!(front.pane.current(), Some(Subject::Source(s)), "kept");
         }
@@ -1299,11 +1493,11 @@ mod tests {
         // Too late to be a double tap.
         let t1 = t0 + Duration::from_secs(1);
         click(&mut front, at, t1);
-        assert_eq!(front.pane.subject, Subject::Source(Source::Fleet));
+        assert_eq!(raised(&front), Some(Subject::Source(Source::Fleet)));
         // The quick tap after it opens nothing on the new view.
         render(&mut front, 200, 62);
         click(&mut front, at, t1 + Duration::from_millis(100));
-        assert_eq!(front.back.len(), 1);
+        assert_eq!(front.sheet_up().map(Sheet::depth), Some(1));
     }
 
     #[test]
@@ -1313,8 +1507,11 @@ mod tests {
         let pill = find(&rows, Source::Usage.name());
         assert_eq!(pill.0, 0);
         click(&mut front, pill, Instant::now());
-        assert_eq!(front.pane.subject, Subject::Source(Source::Usage));
-        let rows = render(&mut front, 200, 62);
+        assert_eq!(raised(&front), Some(source(Source::Usage)));
+        // A view put on the stage goes back with the stage's own button.
+        press(&mut front, KeyCode::Char('o'));
+        assert_eq!(front.pane.subject, source(Source::Usage));
+        let rows = settle(&mut front, 200, 62);
         click(&mut front, find(&rows, "back"), Instant::now());
         assert_eq!(front.pane.subject, Subject::Overview);
     }
@@ -1341,13 +1538,15 @@ mod tests {
         press(&mut front, KeyCode::Char('j'));
         press(&mut front, KeyCode::Char('l'));
         press(&mut front, KeyCode::Enter);
-        assert_eq!(front.pane.subject, Subject::Source(Source::Growlightd));
+        assert_eq!(raised(&front), Some(source(Source::Growlightd)));
         render(&mut front, 200, 62);
+        settle(&mut front, 200, 62);
         press(&mut front, KeyCode::Enter);
-        assert!(matches!(front.pane.subject, Subject::Metric(_)));
+        assert!(matches!(raised(&front), Some(Subject::Metric(_))));
         press(&mut front, KeyCode::Esc);
-        assert_eq!(front.pane.subject, Subject::Source(Source::Growlightd));
+        assert_eq!(raised(&front), Some(source(Source::Growlightd)));
         press(&mut front, KeyCode::Esc);
+        assert_eq!(raised(&front), None);
         press(&mut front, KeyCode::Esc);
         assert_eq!(front.pane.subject, Subject::Overview);
         assert!(!front.should_quit);
@@ -1519,6 +1718,8 @@ mod tests {
         assert_eq!(front.pane.subject, Subject::Overview, "one tap selects");
         settle(&mut front, W, H);
         click(&mut front, at, secs(5) + Duration::from_millis(100));
+        let rows = settle(&mut front, W, H);
+        click(&mut front, find(&rows, "⇱ stage"), secs(6));
         assert_eq!(front.modality(), Modality::Touch);
         assert_eq!(watched(&front), expected());
     }
@@ -1558,6 +1759,9 @@ mod tests {
         let (y, x) = in_list(&rows, "growlightd");
         let right = MouseEventKind::Down(MouseButton::Right);
         front.mouse(mouse(right, x as u16, y as u16), secs(5));
+        hover(&mut front, secs(6));
+        let rows = settle(&mut front, W, H);
+        click(&mut front, find(&rows, "⇱ stage"), secs(6));
         assert_eq!(front.modality(), Modality::Mouse);
         assert_eq!(watched(&front), expected());
     }
@@ -1581,6 +1785,8 @@ mod tests {
         press(&mut front, KeyCode::Char('s'));
         press(&mut front, KeyCode::Tab);
         press(&mut front, KeyCode::Enter);
+        assert_eq!(raised(&front), Some(source(Source::Growlightd)));
+        press(&mut front, KeyCode::Char('o'));
         assert_eq!(watched(&front), expected());
         assert!(!front.watch.active);
         press(&mut front, KeyCode::Esc);
@@ -1709,7 +1915,7 @@ mod tests {
         assert_ne!(in_list(&rows, "task-9"), at, "it moved");
         click(&mut front, at, later + Duration::from_millis(100));
         let held = Subject::Held(front.model.intern("task-9"));
-        assert_eq!(front.pane.subject, held);
+        assert_eq!(raised(&front), Some(held));
     }
 
     #[test]
@@ -1813,6 +2019,272 @@ mod tests {
         in_list(&rows, "usage");
     }
 
+    // ─── sheets ─────────────────────────────────────────────────────
+
+    /// The handle of the sheet in the last frame: its grab line's row.
+    fn handle(front: &StageFront) -> (usize, usize) {
+        let r = front.hits.rect_of(|h| h.t == Target::Handle).unwrap();
+        (usize::from(r.y) + 1, usize::from(r.width / 2))
+    }
+
+    fn sheet_height(front: &StageFront) -> f32 {
+        front.sheet_up().map_or(0.0, Sheet::height)
+    }
+
+    fn depth(front: &StageFront) -> usize {
+        front.sheet_up().map_or(0, Sheet::depth)
+    }
+
+    /// A sheet on the keeperd card, raised by a double tap and at rest.
+    fn tapped_open(front: &mut StageFront, now: Instant) -> Vec<String> {
+        let rows = settle(front, W, H);
+        let at = card_title(&rows, Source::Keeperd);
+        click(front, at, now);
+        render(front, W, H);
+        click(front, at, now + Duration::from_millis(100));
+        assert_eq!(raised(front), Some(source(Source::Keeperd)));
+        settle(front, W, H)
+    }
+
+    #[test]
+    fn a_sheet_is_dragged_and_dismissed_by_finger() {
+        let mut front = healthy();
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        tapped_open(&mut front, t);
+        let rest = sheet_height(&front);
+
+        // Up to full height, where no scrim is left.
+        let (y, x) = handle(&front);
+        slide(&mut front, (y, x), (4, x), secs(1));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), 1.0);
+        // A short way down it settles back.
+        let (y, x) = handle(&front);
+        slide(&mut front, (y, x), (y + 14, x), secs(2));
+        assert_eq!(raised(&front), None, "a flick down dismisses");
+        settle(&mut front, W, H);
+        assert!(front.sheet.is_none(), "slid out");
+
+        tapped_open(&mut front, secs(3));
+        assert_eq!(sheet_height(&front), rest);
+        let (y, x) = handle(&front);
+        slide(&mut front, (y, x), (y + 2, x), secs(4));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), rest, "not far enough");
+        let (y, x) = handle(&front);
+        slide(&mut front, (y, x), (55, x), secs(5));
+        assert_eq!(raised(&front), None);
+        assert_eq!(front.pane.subject, Subject::Overview);
+        assert_eq!(front.modality(), Modality::Touch);
+    }
+
+    #[test]
+    fn a_finger_drills_inside_a_sheet_and_comes_back_a_level_at_a_time() {
+        let mut front = healthy();
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        let rows = tapped_open(&mut front, t);
+        let below = find(&rows, "METRICS").0;
+        let row = (below + 1, find(&rows[below + 1..below + 2], "●").1);
+        click(&mut front, row, secs(1));
+        assert_eq!(depth(&front), 1, "one tap selects");
+        render(&mut front, W, H);
+        click(&mut front, row, secs(1) + Duration::from_millis(100));
+        assert_eq!(depth(&front), 2);
+        let rows = settle(&mut front, W, H);
+        click(&mut front, find(&rows, "◂ back"), secs(2));
+        assert_eq!(depth(&front), 1);
+
+        render(&mut front, W, H);
+        click(&mut front, row, secs(3));
+        click(&mut front, row, secs(5));
+        assert_eq!(depth(&front), 2, "a tap on the selection opens it too");
+        // The scrim pops one level per tap, a double tap included.
+        render(&mut front, W, H);
+        click(&mut front, (8, 40), secs(6));
+        render(&mut front, W, H);
+        click(&mut front, (8, 40), secs(6) + Duration::from_millis(100));
+        assert_eq!(depth(&front), 1);
+        click(&mut front, (8, 40), secs(8));
+        assert_eq!(depth(&front), 0);
+        // The second tap of that one finds the stage again and does nothing.
+        render(&mut front, W, H);
+        click(&mut front, (8, 40), secs(8) + Duration::from_millis(100));
+        assert_eq!((depth(&front), front.picked), (0, None));
+    }
+
+    #[test]
+    fn a_sheet_works_by_mouse() {
+        let mut front = healthy();
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        let right = MouseEventKind::Down(MouseButton::Right);
+        let right_click = |front: &mut StageFront, (y, x): (usize, usize), now| {
+            front.mouse(mouse(right, x as u16, y as u16), now);
+        };
+        hover(&mut front, t);
+        let rows = settle(&mut front, W, H);
+        right_click(&mut front, card_title(&rows, Source::Fleet), t);
+        assert_eq!(raised(&front), Some(source(Source::Fleet)));
+        settle(&mut front, W, H);
+        let rest = sheet_height(&front);
+        let at = handle(&front);
+        right_click(&mut front, at, secs(1));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), 1.0);
+        let at = handle(&front);
+        right_click(&mut front, at, secs(2));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), rest);
+        let (y, x) = handle(&front);
+        slide(&mut front, (y, x), (4, x), secs(3));
+        let rows = settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), 1.0, "dragged up");
+        click(&mut front, find(&rows, "✕"), secs(4));
+        assert_eq!(raised(&front), None);
+
+        hover(&mut front, secs(5));
+        let rows = settle(&mut front, W, H);
+        right_click(&mut front, card_title(&rows, Source::Usage), secs(5));
+        settle(&mut front, W, H);
+        hover(&mut front, secs(6));
+        click(&mut front, (8, 40), secs(6));
+        assert_eq!(raised(&front), None);
+        assert_eq!(front.modality(), Modality::Mouse);
+    }
+
+    #[test]
+    fn a_sheet_works_by_keys_and_esc_closes_one_level_only() {
+        let mut front = healthy();
+        front.watch_subject(source(Source::Usage));
+        select_card(&mut front, Source::Fleet);
+        press(&mut front, KeyCode::Enter);
+        settle(&mut front, W, H);
+        let rest = sheet_height(&front);
+        press(&mut front, KeyCode::Char('f'));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), 1.0);
+        press(&mut front, KeyCode::Char('f'));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), rest);
+        press(&mut front, KeyCode::Enter);
+        assert_eq!(depth(&front), 2);
+        // Out of the list first, then one level per press.
+        press(&mut front, KeyCode::Tab);
+        assert!(front.watch.active);
+        for (list, left) in [(false, 2), (false, 1), (false, 0), (false, 0)] {
+            press(&mut front, KeyCode::Esc);
+            assert_eq!((front.watch.active, depth(&front)), (list, left));
+        }
+        assert!(!front.should_quit);
+        assert_eq!(front.pane.subject, Subject::Overview);
+    }
+
+    #[test]
+    fn the_rail_and_watch_list_stay_live_behind_a_sheet() {
+        let mut front = healthy();
+        front.watch_subject(source(Source::Usage));
+        front.watch_subject(source(Source::Fleet));
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        let rows = tapped_open(&mut front, t);
+        let tile = in_list(&rows, "usage");
+        click(&mut front, tile, secs(1));
+        assert_eq!(front.watch.cursor(), Some(source(Source::Usage)));
+        assert_eq!(depth(&front), 1, "one tap selects");
+        settle(&mut front, W, H);
+        click(&mut front, tile, secs(1) + Duration::from_millis(100));
+        assert_eq!(raised(&front), Some(source(Source::Usage)));
+        assert_eq!(depth(&front), 2);
+
+        let rows = settle(&mut front, W, H);
+        click(&mut front, find(&rows, Source::Growlightd.name()), secs(2));
+        assert_eq!(raised(&front), Some(source(Source::Growlightd)));
+        assert_eq!(depth(&front), 3);
+
+        let rows = settle(&mut front, W, H);
+        click(&mut front, on_tile(&rows, "fleet", '✕'), secs(3));
+        assert_eq!(front.watch.len(), 1);
+        assert_eq!(depth(&front), 3);
+    }
+
+    #[test]
+    fn a_covered_stage_hears_nothing_and_the_dock_follows_the_sheet() {
+        let mut front = with_fleet("unlocked", true, false);
+        let rows = settle(&mut front, W, H);
+        let usage = card_title(&rows, Source::Usage);
+        front.open(source(Source::Keeperd));
+        let rows = settle(&mut front, W, H);
+        let dock = rows[58..61].join("\n");
+        assert!(dock.contains("cycle daemon"), "{dock}");
+        assert!(!dock.contains("pause fleet"), "{dock}");
+        assert!(
+            !front
+                .hits
+                .all_at(usage.1 as u16, usage.0 as u16)
+                .iter()
+                .any(|h| h.t == Target::Open(source(Source::Usage))),
+            "the card under the sheet"
+        );
+    }
+
+    #[test]
+    fn a_broken_off_handle_drag_leaves_the_sheet_where_it_was() {
+        let mut front = healthy();
+        let t = Instant::now();
+        tapped_open(&mut front, t);
+        let rest = sheet_height(&front);
+        let (y, x) = handle(&front);
+        let (x, y) = (x as u16, y as u16);
+        let later = t + Duration::from_secs(1);
+        front.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y), later);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        front.mouse(mouse(drag, x, y + 3), later + Duration::from_millis(300));
+        front.mouse(mouse(drag, x, y + 9), later + Duration::from_millis(300));
+        assert!(sheet_height(&front) < rest);
+        press(&mut front, KeyCode::Char('?'));
+        settle(&mut front, W, H);
+        assert_eq!(sheet_height(&front), rest);
+    }
+
+    #[test]
+    fn an_open_sheet_at_full_size() {
+        let mut front = healthy();
+        front.open(source(Source::Keeperd));
+        let rows = settle(&mut front, W, H);
+        let column: Vec<String> = rows[24..40]
+            .iter()
+            .map(|r| {
+                r.chars()
+                    .take(LIST - 1)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(column, SHEET_TOP, "\n{}", column.join("\n"));
+    }
+
+    const SHEET_TOP: [&str; 16] = [
+        "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+        "                                                             ━━━━━━",
+        "  ◆ keeperd                                                                                                   ⇱ stage      ✕",
+        "",
+        " unlocked · tip 0123456",
+        " as of <1m",
+        " state       unlocked",
+        " tip         0123456",
+        " garden      /g",
+        " protocol    v1",
+        " relock      off",
+        "",
+        " METRICS ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        " ● key split                                                                                              0 →                ▂",
+        "",
+        "",
+    ];
+
     // ─── dock and overlays ──────────────────────────────────────────
 
     /// One way to leave a confirm sheet.
@@ -1910,7 +2382,9 @@ mod tests {
 
     #[test]
     fn the_keys_of_the_acts_offered_together_are_distinct() {
-        let taken = ['q', 's', 'x', 'p', 'h', 'j', 'k', 'l', 'n', ':', '?'];
+        let taken = [
+            'q', 's', 'x', 'p', 'o', 'f', 'h', 'j', 'k', 'l', 'n', ':', '?',
+        ];
         for front in every_state() {
             let keys: Vec<char> = Act::all(&front.model).iter().map(|a| a.key()).collect();
             let distinct: std::collections::HashSet<_> = keys.iter().collect();
@@ -2096,7 +2570,7 @@ mod tests {
         }
         press(&mut front, KeyCode::Enter);
         assert!(front.overlay.is_none());
-        assert_eq!(front.pane.subject, Subject::Source(Source::Keeperd));
+        assert_eq!(raised(&front), Some(source(Source::Keeperd)));
     }
 
     #[test]

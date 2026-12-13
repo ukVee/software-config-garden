@@ -143,23 +143,33 @@ softfig-tui
 is the default. `stage` is the touch-first redesign and is still being built: so
 far it shows a status rail fed by keeperd and growlightd, the notification
 badge, an Overview with what needs you and a card per system, and a live watch
-list beside it (under it below 110 columns). Tap or `hjkl` selects a card; tap
-it again or press `Enter` to open it; `Esc` goes back. To watch a card or row,
-hold it and slide it right (drag with a mouse, `s` with keys). On a watched
-tile, a double tap or `Enter` gives it the stage, `★`/`p` pins it to the top,
-and `✕`, a sideways slide or `x` drops it; `Tab` moves the keys between the
-stage and the list. Pins and the list are not saved yet. Quit with `q` or the
-dock's quit button.
+list beside it (under it below 110 columns).
 
-The stage's bottom row is a dock of the acts for what is selected: `a` arm,
+Tap or `hjkl` selects a card; tap it again or press `Enter` to drill into it.
+That raises a sheet over the dimmed stage with the view and its metrics; a row
+in a sheet drills further. Tapping a rail pill, or `Enter` or a double tap on a
+watched tile, opens a sheet too. The rail and the watch list stay live beside
+it. `◂ back`, a tap on the dimmed area or `Esc` goes back one level, closing
+the sheet at the first. Drag the handle up for full height and down to dismiss
+(`f`, or a double click on the handle, toggles the height), or use `✕`. The
+`⇱ stage` button (`o`) gives the sheet's subject the stage itself; `o` on a
+watched tile does the same.
+
+To watch a card or row, hold it and slide it right (drag with a mouse, `s` with
+keys). On a watched tile, `★`/`p` pins it to the top, and `✕`, a sideways slide
+or `x` drops it; `Tab` moves the keys to the list and back. Pins and the list
+are not saved yet. Quit with `q` or the dock's quit button.
+
+The stage's bottom row is a dock of the acts for what is selected (with a sheet
+up, for the sheet's subject): `a` arm,
 `z` pause/resume, `e` stop after the slice, `d` disarm, `c` cycle the daemon,
 `u` lock/unlock, `g` run the gate, `r` refresh. Refresh asks keeperd for its
 state again. Every other act opens a confirm sheet, and confirming it **sends
 nothing yet**: the grants it needs do not exist. The stage has no unlock form,
 so unlock from `--front classic`. `☰ more` or `:` opens a palette of every act
 and view (type to filter), and `?` (or the palette's help row) lists each
-gesture and key. `Esc` closes a sheet, the palette or help first, then goes
-back.
+gesture and key. `Esc` closes a confirm sheet, the palette or help first, then
+goes back.
 
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·

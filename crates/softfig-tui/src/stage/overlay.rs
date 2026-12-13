@@ -10,17 +10,16 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::kit::{
-    Hint, Hit, Hits, Target, Theme, bg_only, button, clear, fg, fgb, hint, hrule, on, put, put_c,
-    put_r, shorten, tint, vrule,
+    Hint, Hit, Hits, Target, Theme, button, clear, fg, fgb, hint, on, put, put_r, shorten, tint,
+    vrule,
 };
 use super::model::{Act, Model, Subject};
 use super::registry::{REGISTRY, Source};
+use super::sheet::chrome;
 use super::touch::{Dir, Modality};
 
 /// Rows of a full sheet: header, two lines, a gap, the buttons, the margin.
 const CONFIRM_H: u16 = 13;
-/// From this height a sheet has a grab handle and a close button.
-const HEADED: u16 = 8;
 /// From this height a sheet keeps the dock's rows empty.
 const MARGINED: u16 = 12;
 const MARGIN: u16 = 3;
@@ -32,7 +31,25 @@ const HELP: &[[&str; 4]] = &[
     ["back one level", "◂ back", "click ◂", "esc"],
     ["watch it", "hold + slide →", "drag →", "s"],
     ["go to the list", "tap a tile", "click a tile", "tab"],
-    ["tile to stage", "tap tile twice", "double-click", "enter"],
+    [
+        "drill in a sheet",
+        "tap again / twice",
+        "double-click",
+        "enter",
+    ],
+    [
+        "close the sheet",
+        "✕ / drag it down",
+        "✕ / click above",
+        "esc",
+    ],
+    [
+        "taller sheet",
+        "drag the handle",
+        "double-click handle",
+        "f",
+    ],
+    ["put on the stage", "⇱ in its sheet", "⇱ in its sheet", "o"],
     ["dismiss a tile", "✕ / slide it out", "✕ / drag it out", "x"],
     ["pin a tile", "★", "click ★", "p"],
     ["scroll", "drag / flick", "wheel", "pgup pgdn"],
@@ -299,8 +316,8 @@ fn hit(t: Target<Subject>) -> Hit<Subject> {
     Hit { slot: 0, t }
 }
 
-/// The bottom `h` rows of `area` as a sheet over a scrim. Returns the rows for
-/// its content, above the margin.
+/// A sheet of a fixed height with its title. Returns the rows for its content,
+/// above the margin.
 fn sheet(
     buf: &mut Buffer,
     area: Rect,
@@ -310,57 +327,13 @@ fn sheet(
     m: Modality,
     hits: &mut Hits<Subject>,
 ) -> Rect {
-    let h = h.min(area.height);
-    let r = Rect {
-        y: area.y + area.height - h,
-        height: h,
-        ..area
-    };
-    let scrim = Rect {
-        height: area.height - h,
-        ..area
-    };
-    tint(buf, scrim, th.dim, th.bg);
-    hits.push(scrim, hit(Target::Scrim));
-    clear(buf, r, th.raised);
-    hits.push(r, hit(Target::Pane));
-
-    let headed = h >= HEADED;
-    let top = if headed { 4 } else { 1.min(h) };
-    if headed {
-        let edge = Rect { height: 1, ..r };
-        hrule(buf, r.x, r.y, r.width, th.line, "▁");
-        bg_only(buf, edge, th.bg);
-        put_c(buf, r, r.y + 1, "━━━━━━", fg(th.sub));
-        hits.push(Rect { height: top, ..r }, hit(Target::Handle));
-        let w = 8.min(r.width);
-        let close = Rect {
-            x: r.x + r.width - w,
-            y: r.y + 1,
-            width: w,
-            height: 3,
-        };
-        button(buf, close, "✕", "", Some("esc"), th.body, th.sel, m, th);
-        hits.push(close, hit(Target::Close));
-        let room = r.width.saturating_sub(w + 3);
-        put(
-            buf,
-            r.x + 2,
-            r.y + 2,
-            room,
-            &shorten(title, room.into()),
-            fgb(th.text),
-        );
-    } else {
-        let room = r.width.saturating_sub(2);
-        put(buf, r.x + 1, r.y, room, title, fgb(th.text));
+    let (head, mut body) = chrome(buf, area, h, Some("esc"), th, m, hits);
+    let name = shorten(title, head.width.into());
+    put(buf, head.x, head.y, head.width, &name, fgb(th.text));
+    if h.min(area.height) >= MARGINED {
+        body.height -= MARGIN;
     }
-    let margin = if h >= MARGINED { MARGIN } else { 0 };
-    Rect {
-        y: r.y + top,
-        height: h - top - margin,
-        ..r
-    }
+    body
 }
 
 fn confirm(

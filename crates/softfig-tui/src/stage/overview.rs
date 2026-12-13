@@ -7,6 +7,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 use super::kit::{
     Hit, Hits, Pane, Target, Theme, bg_only, blit_xy, chip, clear, fg, fgb, hrule, on, put, put_r,
@@ -32,6 +33,17 @@ pub struct View<'a> {
     pub picked: Option<Subject>,
     /// Whether the keys are on the stage; its selection shows only then.
     pub active: bool,
+    /// The ground the view lies on: the stage's, or a sheet's.
+    pub bg: Color,
+}
+
+/// What a view of `s` is headed.
+pub fn heading(m: &Model, s: Subject) -> String {
+    match (s, m.source_of(s)) {
+        (Subject::Overview, _) => "◆ OVERVIEW".to_string(),
+        (_, Some(source)) => format!("{} {}", source.icon(), m.title(s)),
+        (_, None) => m.title(s),
+    }
 }
 
 /// The keeperd card's "as of" text, coarse so that an idle stage redraws at
@@ -249,11 +261,11 @@ pub fn draw(
 
     let area = Rect::new(r.x, 0, r.width, st.y.max(r.height));
     let mut content = Buffer::empty(area);
-    clear(&mut content, area, th.surface);
+    clear(&mut content, area, v.bg);
     let mut zones: Hits<Subject> = Hits::default();
     let mut item = 0;
     for b in &st.blocks {
-        let mut bg = th.surface;
+        let mut bg = v.bg;
         if let Some(s) = b.kind.subject() {
             let selected = v.active
                 && item == pane.cursor
@@ -262,7 +274,7 @@ pub fn draw(
                 _ if selected => th.sel,
                 Kind::Card(_) => th.raised,
                 Kind::Need(..) if b.r.height > 1 => th.raised,
-                _ => th.surface,
+                _ => v.bg,
             };
             bg_only(&mut content, b.r, bg);
             if selected {
@@ -306,7 +318,7 @@ fn scrollbar(buf: &mut Buffer, r: Rect, pane: &Pane<Subject>, th: &Theme) {
     vrule(buf, x, r.y + top as u16, thumb as u16, fg(th.accent), "┃");
 }
 
-fn paint(buf: &mut Buffer, b: &Block, v: &View, bg: ratatui::style::Color) {
+fn paint(buf: &mut Buffer, b: &Block, v: &View, bg: Color) {
     let (r, th) = (b.r, v.th);
     let color = |l: Level| {
         if l >= Level::Warn {
@@ -338,7 +350,7 @@ fn paint(buf: &mut Buffer, b: &Block, v: &View, bg: ratatui::style::Color) {
     }
 }
 
-fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: ratatui::style::Color) {
+fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: Color) {
     let (m, th) = (v.model, v.th);
     let detail = match s {
         Subject::Metric(i) => m.full(i),
