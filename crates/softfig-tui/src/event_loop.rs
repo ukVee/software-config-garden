@@ -8,15 +8,17 @@
 //! fleet, draw if dirty, then block on input.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use crossterm::event::{Event, KeyEventKind};
 
 use crate::app::App;
 use crate::fleet_stream::FleetStream;
+use softfig_growlightd_client::ClientEvent;
 use crate::ipc::IpcClient;
 use crate::redraw::RedrawGate;
+use crate::stage::front::StageFront;
 
 /// How long one iteration waits for input. It is also how often the reply
 /// channels and the fleet stream are drained, so it bounds the time from a
@@ -26,6 +28,47 @@ pub const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Starts the growlightd subscription when the Growlight tab becomes active.
 /// Production dials the socket; tests hand back a detached stream.
 type StreamFactory = Box<dyn FnMut() -> FleetStream>;
+
+/// Which front the binary runs, picked by `--front`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrontKind {
+    #[default]
+    Classic,
+    Stage,
+}
+
+impl FrontKind {
+    /// Read `--front stage|classic` (or `--front=…`) from the arguments after
+    /// the program name. The last one wins.
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self> {
+        let mut kind = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let value = match arg.strip_prefix("--front") {
+                Some("") => args.next().unwrap_or_default(),
+                Some(rest) => match rest.strip_prefix('=') {
+                    Some(v) => v.to_string(),
+                    None => continue,
+                },
+                None => continue,
+            };
+            kind = match value.as_str() {
+                "classic" => Self::Classic,
+                "stage" => Self::Stage,
+                other => bail!("--front takes `stage` or `classic`, not `{other}`"),
+            };
+        }
+        Ok(kind)
+    }
+}
+
+/// The front the loop drives.
+pub enum Front {
+    /// The tab UI, stepped by [`EventLoop::step`].
+    Classic(Box<App>),
+    /// The stage redesign, stepped by [`EventLoop::step_stage`].
+    Stage(Box<StageFront>),
+}
 
 /// The loop's own state: the redraw gate and the growlightd stream.
 #[derive(Default)]
@@ -38,6 +81,8 @@ pub struct EventLoop {
     /// re-entering the tab is instant because the first frame is a snapshot.
     fleet: Option<FleetStream>,
     start_fleet: Option<StreamFactory>,
+    /// When the stage front last advanced its animations.
+    last_tick: Option<Instant>,
 }
 
 impl EventLoop {
@@ -115,6 +160,86 @@ impl EventLoop {
         Ok(!app.should_quit)
     }
 
+    /// [`EventLoop::step`] for the stage front. It has no growlightd request
+    /// channel: everything it shows of the fleet comes over the stream.
+    pub fn step_stage(
+        &mut self,
+        stage: &mut StageFront,
+        ipc: &mut IpcClient,
+        mut draw: impl FnMut(&mut StageFront) -> Result<()>,
+        next_event: impl FnOnce() -> Result<Option<Event>>,
+    ) -> Result<bool> {
+        let at = unix_now();
+        let replies = ipc.drain();
+        self.gate.on_replies(replies.len());
+        for reply in replies {
+            stage.apply_reply(at, reply);
+        }
+        self.fold_stage_stream(stage, at);
+        if stage.expire(at) {
+            self.gate.mark();
+        }
+        // The input tick is the stage's only timer: a held press fires here.
+        let now = Instant::now();
+        if stage.poll(now) {
+            self.gate.mark();
+        }
+        let dt = self
+            .last_tick
+            .replace(now)
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.25));
+        if stage.step(dt) {
+            self.gate.mark();
+        }
+
+        if self.gate.take() {
+            draw(stage)?;
+        }
+
+        if let Some(ev) = next_event()? {
+            self.gate.on_event(&ev);
+            let relit = match ev {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    stage.key(key);
+                    false
+                }
+                Event::Mouse(me) => stage.mouse(me, Instant::now()),
+                _ => false,
+            };
+            // A hover is invisible to the gate, but it can relight the
+            // stage's hint bar.
+            if relit {
+                self.gate.mark();
+            }
+        }
+
+        Ok(!stage.should_quit)
+    }
+
+    /// The stage holds the stream whenever keeperd says growlight is on. Usage
+    /// is re-read when a frame arrives, so an idle fleet causes no reads.
+    fn fold_stage_stream(&mut self, stage: &mut StageFront, at: i64) {
+        if !stage.should_stream_fleet() {
+            self.fleet = None;
+            return;
+        }
+        if self.fleet.is_none() {
+            self.fleet = self.start_fleet.as_mut().map(|f| f());
+        }
+        let Some(stream) = &self.fleet else { return };
+        let (mut changed, mut heard) = (false, false);
+        for ev in stream.drain() {
+            heard |= matches!(ev, ClientEvent::Event(_));
+            changed |= stage.apply_fleet(at, &ev);
+        }
+        if heard {
+            changed |= stage.refresh_usage(at);
+        }
+        if changed {
+            self.gate.mark();
+        }
+    }
+
     /// The growlightd polls. `tui-split-subscribe` retires this: frames replace
     /// the poll, so everything fleet-shaped is kept in here.
     /// Hold the stream while the tab wants it, fold its frames, and mark the
@@ -149,13 +274,18 @@ impl EventLoop {
     }
 }
 
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{FleetHeader, View};
     use crate::ipc::{Reply, SentOps, Tag};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use softfig_growlightd_client::ClientEvent;
     use softfig_protocol_growlightd::{AgentDeltaKind, Event as GrowlightEvent, FleetStatusReply};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -453,5 +583,147 @@ mod tests {
         h.frame(ClientEvent::Connected);
         h.step();
         assert!(!h.app.growlight_bus_stale, "the re-tail was sent");
+    }
+
+    // ─── the stage front ────────────────────────────────────────────
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use softfig_protocol_keeperd::{PROTOCOL_VERSION, StatusReply};
+
+    struct StageHarness {
+        stage: StageFront,
+        ipc: IpcClient,
+        stream: Rc<RefCell<Option<Sender<ClientEvent>>>>,
+        event_loop: EventLoop,
+        term: Terminal<TestBackend>,
+        draws: usize,
+    }
+
+    impl StageHarness {
+        /// An unlocked, growlight-enabled garden, stepped until the loop holds
+        /// a stream and has painted.
+        fn new() -> Self {
+            let (ipc, keeperd) = IpcClient::detached();
+            let stream = Rc::new(RefCell::new(None));
+            let slot = stream.clone();
+            let event_loop = EventLoop::with_fleet_factory(move || {
+                let (s, tx) = FleetStream::detached();
+                *slot.borrow_mut() = Some(tx);
+                s
+            });
+            let status = StatusReply {
+                state: "unlocked".into(),
+                tip: None,
+                garden_root: "/g".into(),
+                protocol_version: PROTOCOL_VERSION,
+                relock_pending: false,
+                relock_expires_at: None,
+                relock_enabled: false,
+                growlight_enabled: true,
+                shared_key_divergence: None,
+                axes: None,
+                exe: None,
+            };
+            keeperd
+                .send(Reply {
+                    id: 1,
+                    tag: Tag::Status,
+                    result: Ok(serde_json::to_value(status).unwrap()),
+                })
+                .unwrap();
+            let mut h = Self {
+                stage: StageFront::new(),
+                ipc,
+                stream,
+                event_loop,
+                term: Terminal::new(TestBackend::new(100, 40)).unwrap(),
+                draws: 0,
+            };
+            h.step();
+            h
+        }
+
+        fn frame(&self, ev: ClientEvent) -> bool {
+            self.stream
+                .borrow()
+                .as_ref()
+                .is_some_and(|tx| tx.send(ev).is_ok())
+        }
+
+        fn step(&mut self) {
+            self.step_with(None);
+        }
+
+        fn step_with(&mut self, ev: Option<Event>) -> bool {
+            let (term, draws) = (&mut self.term, &mut self.draws);
+            self.event_loop
+                .step_stage(
+                    &mut self.stage,
+                    &mut self.ipc,
+                    |stage| {
+                        *draws += 1;
+                        term.draw(|f| {
+                            let area = f.area();
+                            stage.draw(f.buffer_mut(), area);
+                        })?;
+                        Ok(())
+                    },
+                    || Ok(ev),
+                )
+                .unwrap()
+        }
+
+        fn row(&self, y: u16) -> String {
+            let buf = self.term.backend().buffer();
+            (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+        }
+    }
+
+    #[test]
+    fn a_fleet_snapshot_changes_a_rail_pill() {
+        let mut h = StageHarness::new();
+        assert!(!h.row(1).contains("disarmed"));
+        assert!(h.frame(snapshot("running")), "the stage subscribes");
+        h.step();
+        // The fixture's snapshot leaves the fleet disarmed.
+        assert!(h.row(1).contains("disarmed"), "{}", h.row(1));
+    }
+
+    #[test]
+    fn a_bus_message_bumps_the_badge() {
+        let mut h = StageHarness::new();
+        assert!(!h.row(1).contains(" 1 "));
+        h.frame(ClientEvent::Event(GrowlightEvent::BusMessage {
+            from: "@a".into(),
+            to: "@human".into(),
+            kind: "note".into(),
+            body: "hello".into(),
+            number: Some(1),
+        }));
+        h.step();
+        assert!(h.row(1).contains(" 1 "), "{}", h.row(1));
+    }
+
+    #[test]
+    fn an_idle_stage_draws_nothing_and_q_quits() {
+        let mut h = StageHarness::new();
+        let painted = h.draws;
+        for _ in 0..50 {
+            h.step();
+        }
+        assert_eq!(h.draws, painted);
+        assert!(!h.step_with(Some(press('q'))));
+    }
+
+    #[test]
+    fn front_flag_parses_and_classic_is_the_default() {
+        let parse = |args: &[&str]| FrontKind::from_args(args.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&[]).unwrap(), FrontKind::Classic);
+        assert_eq!(parse(&["--front", "stage"]).unwrap(), FrontKind::Stage);
+        assert_eq!(parse(&["--front=stage"]).unwrap(), FrontKind::Stage);
+        assert_eq!(parse(&["--front=classic"]).unwrap(), FrontKind::Classic);
+        assert!(parse(&["--front", "tabs"]).is_err());
+        assert!(parse(&["--front"]).is_err());
     }
 }

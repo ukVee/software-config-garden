@@ -7,9 +7,10 @@
 //! plaintext.
 
 use std::io::{self, Stdout};
+use std::path::PathBuf;
 
 use anyhow::Result;
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -18,8 +19,9 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use softfig_tui::app::App;
-use softfig_tui::event_loop::{EventLoop, INPUT_POLL_INTERVAL};
+use softfig_tui::event_loop::{EventLoop, Front, FrontKind, INPUT_POLL_INTERVAL};
 use softfig_tui::ipc::IpcClient;
+use softfig_tui::stage::front::StageFront;
 use softfig_tui::ui;
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -29,6 +31,7 @@ fn main() -> Result<()> {
         println!("softfig-tui {}", softfig_client::compat::binary_version());
         return Ok(());
     }
+    let kind = FrontKind::from_args(std::env::args().skip(1))?;
     let socket = softfig_client::runtime_socket_path()?;
     // release-pipeline slice 002: refuse to start against a daemon of another
     // build, before the terminal is taken over, so the message stays readable.
@@ -38,32 +41,60 @@ fn main() -> Result<()> {
         anyhow::bail!("{mismatch}");
     }
     let mut ipc = IpcClient::spawn(socket);
-    // growlightd's own socket, kept apart from the keeperd garden reads:
-    // process-state is the one permanent growlightd read. The fleet header,
-    // runtime baton and live bus frames ride its `subscribe` stream, held by
-    // the event loop while the Growlight tab is active. This second request
-    // channel carries only the one-shot `queue_show`. An unreachable socket
-    // soft-fails in the header.
+    // growlightd's runtime baton, fleet header and live bus frames ride its
+    // `subscribe` stream, held by the event loop.
     let growlightd_socket = softfig_client::growlightd_runtime_socket_path()?;
-    let mut growlightd = IpcClient::spawn(growlightd_socket.clone());
-    let mut app = App::new();
-    // Interface preferences (menu-button position, last editor view) are
-    // best-effort and live outside the garden; load once, persist on exit.
-    app.load_prefs();
-    app.bootstrap(&mut ipc);
+    let mut front = match kind {
+        FrontKind::Classic => {
+            let mut app = App::new();
+            // Interface preferences (menu-button position, last editor view)
+            // are best-effort and live outside the garden; load once, persist
+            // on exit.
+            app.load_prefs();
+            app.bootstrap(&mut ipc);
+            Front::Classic(Box::new(app))
+        }
+        FrontKind::Stage => {
+            let mut stage = StageFront::new();
+            if let Some(path) = usage_path() {
+                stage = stage.with_usage_path(path);
+            }
+            stage.bootstrap(&mut ipc);
+            Front::Stage(Box::new(stage))
+        }
+    };
 
     install_panic_hook();
     let mut terminal = setup_terminal()?;
-    let res = run(
-        &mut terminal,
-        &mut app,
-        &mut ipc,
-        &mut growlightd,
-        growlightd_socket,
-    );
-    app.save_prefs();
+    let res = match &mut front {
+        Front::Classic(app) => {
+            // A second request channel to growlightd, kept apart from the
+            // keeperd garden reads: it carries only the one-shot `queue_show`.
+            // An unreachable socket soft-fails in the header.
+            let mut growlightd = IpcClient::spawn(growlightd_socket.clone());
+            let res = run(
+                &mut terminal,
+                app,
+                &mut ipc,
+                &mut growlightd,
+                growlightd_socket,
+            );
+            app.save_prefs();
+            res
+        }
+        Front::Stage(stage) => run_stage(&mut terminal, stage, &mut ipc, growlightd_socket),
+    };
     restore_terminal(&mut terminal)?;
     res
+}
+
+/// `$XDG_CONFIG_HOME/softfig/growlight/usage.json`, when the environment gives
+/// us a home.
+fn usage_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("softfig/growlight/usage.json"))
 }
 
 fn setup_terminal() -> Result<Term> {
@@ -103,7 +134,7 @@ fn run(
     app: &mut App,
     ipc: &mut IpcClient,
     growlightd: &mut IpcClient,
-    growlightd_socket: std::path::PathBuf,
+    growlightd_socket: PathBuf,
 ) -> Result<()> {
     let mut event_loop = EventLoop::with_fleet_socket(growlightd_socket);
     while event_loop.step(
@@ -114,13 +145,37 @@ fn run(
             terminal.draw(|f| ui::render(f, app))?;
             Ok(())
         },
-        || {
-            Ok(if event::poll(INPUT_POLL_INTERVAL)? {
-                Some(event::read()?)
-            } else {
-                None
-            })
-        },
+        next_event,
     )? {}
     Ok(())
+}
+
+fn run_stage(
+    terminal: &mut Term,
+    stage: &mut StageFront,
+    ipc: &mut IpcClient,
+    growlightd_socket: PathBuf,
+) -> Result<()> {
+    let mut event_loop = EventLoop::with_fleet_socket(growlightd_socket);
+    while event_loop.step_stage(
+        stage,
+        ipc,
+        |stage| {
+            terminal.draw(|f| {
+                let area = f.area();
+                stage.draw(f.buffer_mut(), area);
+            })?;
+            Ok(())
+        },
+        next_event,
+    )? {}
+    Ok(())
+}
+
+fn next_event() -> Result<Option<Event>> {
+    Ok(if event::poll(INPUT_POLL_INTERVAL)? {
+        Some(event::read()?)
+    } else {
+        None
+    })
 }

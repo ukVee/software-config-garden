@@ -139,6 +139,12 @@ also unlock in-app).
 softfig-tui
 ```
 
+`--front classic|stage` picks the front; `classic`, the tab UI described here,
+is the default. `stage` is the touch-first redesign and is still being built: so
+far it shows a status rail fed by keeperd and growlightd, the notification
+badge and empty stage and watch columns. Quit it with `q` or the dock's quit
+button.
+
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·
 scroll the preview (right pane) vim-style: `^e`/`^y` line, `^d`/`^u`

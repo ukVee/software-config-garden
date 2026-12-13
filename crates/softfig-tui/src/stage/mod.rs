@@ -6,8 +6,12 @@
 //! - [`kit`]: theme, draw primitives, hit vocabulary, panes, flow, easing.
 //! - [`registry`]: every metric the front shows and the feed that fills it.
 //! - [`model`]: what those feeds have said, and when; no timers and no IO.
+//! - [`front`]: the front's state, input and frame; the event loop drives it.
+//! - [`rail`]: the source pills and the notification bell.
 
+pub mod front;
 pub mod kit;
 pub mod model;
+pub mod rail;
 pub mod registry;
 pub mod touch;
