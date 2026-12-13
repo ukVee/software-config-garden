@@ -569,6 +569,7 @@ impl WireServer {
     /// dir. Every `git` call runs inside a `softfig-sandbox` profile
     /// ([`crate::source_step`]), never as a child of runnerd itself (pre-merge
     /// review M1); runnerd only moves the bundle's bytes to a file.
+    #[allow(clippy::too_many_arguments)]
     fn prepare_source(
         &self,
         session: &mut softfig_net::NoiseSession<TcpStream>,
@@ -770,6 +771,7 @@ impl WireServer {
     /// error after the offer was accepted ends in a terminal `JobEvent{Lost}`
     /// carrying the reason (B2), so the requester reads "the runner lost the
     /// job" instead of a bare closed connection.
+    #[allow(clippy::too_many_arguments)]
     fn serve_source(
         &self,
         mut session: softfig_net::NoiseSession<TcpStream>,
