@@ -1853,10 +1853,10 @@ fn render_queue_drop(
 /// "unreachable" line, but the garden baton-log headline still shows, so the
 /// header is useful even with growlightd down.
 ///
-/// v1 shows no *live* budget % — that per-agent reading only arrives over the
-/// `subscribe` event stream, which is out of scope for this milestone (no
-/// streaming); the header surfaces the policy budget THRESHOLDS the `status`
-/// poll does carry.
+/// The header comes from growlightd's `subscribe` stream (`FleetStatus` frames).
+/// It still shows no *live* budget %: that per-agent reading rides the
+/// `BudgetChanged` deltas, which the TUI does not fold yet. The header surfaces
+/// the policy budget THRESHOLDS the status frame carries.
 fn render_growlight_header(f: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     match &app.fleet {
@@ -3419,6 +3419,7 @@ mod tests {
             kind: kind.into(),
             body: body.into(),
             is_alert: kind == "alert",
+            number: None,
         }
     }
 

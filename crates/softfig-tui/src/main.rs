@@ -38,13 +38,14 @@ fn main() -> Result<()> {
         anyhow::bail!("{mismatch}");
     }
     let mut ipc = IpcClient::spawn(socket);
-    // A SECOND, independent IPC channel — growlightd's own socket — for the live
-    // fleet header (its `status` poll). Kept distinct from the keeperd garden
-    // reads on purpose: process-state is the one permanent growlightd read and
-    // never migrates to the future garden mount. Its worker idles until the
-    // Growlight tab is active; an unreachable socket soft-fails in the header.
+    // growlightd's own socket, kept apart from the keeperd garden reads:
+    // process-state is the one permanent growlightd read. The fleet header,
+    // runtime baton and live bus frames ride its `subscribe` stream, held by
+    // the event loop while the Growlight tab is active. This second request
+    // channel carries only the one-shot `queue_show`. An unreachable socket
+    // soft-fails in the header.
     let growlightd_socket = softfig_client::growlightd_runtime_socket_path()?;
-    let mut growlightd = IpcClient::spawn(growlightd_socket);
+    let mut growlightd = IpcClient::spawn(growlightd_socket.clone());
     let mut app = App::new();
     // Interface preferences (menu-button position, last editor view) are
     // best-effort and live outside the garden; load once, persist on exit.
@@ -53,7 +54,13 @@ fn main() -> Result<()> {
 
     install_panic_hook();
     let mut terminal = setup_terminal()?;
-    let res = run(&mut terminal, &mut app, &mut ipc, &mut growlightd);
+    let res = run(
+        &mut terminal,
+        &mut app,
+        &mut ipc,
+        &mut growlightd,
+        growlightd_socket,
+    );
     app.save_prefs();
     restore_terminal(&mut terminal)?;
     res
@@ -96,8 +103,9 @@ fn run(
     app: &mut App,
     ipc: &mut IpcClient,
     growlightd: &mut IpcClient,
+    growlightd_socket: std::path::PathBuf,
 ) -> Result<()> {
-    let mut event_loop = EventLoop::new();
+    let mut event_loop = EventLoop::with_fleet_socket(growlightd_socket);
     while event_loop.step(
         app,
         ipc,

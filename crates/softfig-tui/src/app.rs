@@ -15,7 +15,10 @@ use softfig_client_core::command::{Command, parse_command};
 use softfig_client_core::forms::ActionKind;
 use softfig_client_core::growlight_source::{GrowlightArtifact, GrowlightRead, GrowlightSource};
 use softfig_client_core::slice_index::{derive_slice_status, parse_slice_index};
-use softfig_protocol_growlightd::{BatonReply, FleetStatusReply, QueueShowReply};
+use softfig_growlightd_client::ClientEvent;
+use softfig_protocol_growlightd::{
+    BatonReply, Event as GrowlightEvent, FleetStatusReply, QueueShowReply,
+};
 use softfig_protocol_keeperd::{
     ChainDivergenceInfo, ChatMessage, CoordinationStatusReply, DeployAction, DeployApplyReply,
     DeployPlanEntry, DeployPlanReply, DiscoverListReply, DiscoveredDevice, ErrorKind,
@@ -142,14 +145,16 @@ pub enum CoordRow {
 /// never gated on growlightd.
 #[derive(Debug, Clone, Default)]
 pub enum FleetHeader {
-    /// Not polled yet (before the first `status` reply after entering the tab).
+    /// No snapshot yet (before the stream's first `FleetStatus` frame after
+    /// entering the tab).
     #[default]
     Unknown,
     /// A decoded live growlightd `status` reply. Boxed: the reply dwarfs the
     /// other variants.
     Live(Box<FleetStatusReply>),
-    /// The last poll couldn't reach growlightd — render one dim line, keep the
-    /// garden-only page fully functional.
+    /// The stream is down, still dialing, or growlightd refused it (an
+    /// undecodable first frame) — render one dim line, keep the garden-only
+    /// page fully functional.
     Unreachable,
 }
 
@@ -536,17 +541,16 @@ pub struct App {
     /// `read_file`) — too much to refire for a tab nobody is viewing. Marked
     /// stale here, lazily re-fetched on entry (020 slice 006, like `deploy_stale`).
     pub growlight_stale: bool,
-    /// Live growlightd process-state for the fleet header, from the second
-    /// (growlightd-only) IPC channel's `status` poll — repolled on a ~1.5s
-    /// cadence WHILE the Growlight tab is active (see `App::should_poll_fleet` /
-    /// `poll_fleet_status`), and soft-failing to `Unreachable` when growlightd is
-    /// down/disarmed. Distinct from the garden reads: process-state is not a file
-    /// and stays a dedicated growlightd read forever (`## Forward-compat`).
+    /// Live growlightd process-state for the fleet header, from the `FleetStatus`
+    /// frames of the growlightd `subscribe` stream the event loop holds while the
+    /// Growlight tab is active (see [`App::apply_fleet_event`]). Soft-fails to
+    /// `Unreachable` when growlightd is down/disarmed. Distinct from the garden
+    /// reads: process-state is not a file and stays a growlightd read forever.
     pub fleet: FleetHeader,
-    /// The LIVE runtime baton (slice 004), polled on the growlightd channel via the
-    /// `baton` verb on the same cadence as `fleet` while the Growlight tab is
-    /// active. `Some` when growlightd answered (even an empty baton — `text` empty);
-    /// `None` when unreachable/disarmed/malformed (the soft-fail), which is when the
+    /// The LIVE runtime baton, from the stream's `Baton` frames (the snapshot
+    /// sends one first, then one per change) while the Growlight tab is
+    /// active. `Some` when growlightd sent one (even an empty baton — `text` empty);
+    /// `None` when the stream is down or refused (the soft-fail), which is when the
     /// header falls back to the garden baton-LOG headline. Feeds both the header
     /// baton-headline and the live-baton tree node. Out-of-garden today, so it is
     /// the one node NOT read through keeperd — retires on the runtime FUSE mount.
@@ -581,6 +585,18 @@ pub struct App {
     /// `growlight_stale` but rides the growlightd channel, so it is drained by
     /// the run loop (which owns that channel) rather than `load_growlight`.
     pub growlight_v2_stale: bool,
+    /// The bus history must be re-tailed from keeperd: set when the fleet
+    /// stream (re)connects, because the stream has no history and the hub may
+    /// have dropped frames while it was down (D9/D10). The event loop sends the
+    /// `tail_bus` and clears it.
+    pub growlight_bus_stale: bool,
+    /// The highest bus message number in the last keeperd tail. A live stream
+    /// frame numbered at or below it is already in [`Self::growlight_bus`].
+    pub growlight_bus_high: Option<u32>,
+    /// Set on a stream `Connected`, cleared by its first `FleetStatus` frame:
+    /// an `Undecodable` frame while set is what a version-skew refusal looks
+    /// like, so it reads as down.
+    fleet_awaiting_snapshot: bool,
     /// Per-frame pointer/touch geometry, recorded by the renderer and consumed
     /// by [`Self::handle_mouse`]. Rebuilt on every draw; empty before the first
     /// frame (taps then fall through to no-ops / the preview-scroll default).
@@ -690,6 +706,9 @@ impl App {
             growlight_v2: QueueV2View::new(),
             growlight_v2_pending: HashMap::new(),
             growlight_v2_stale: false,
+            growlight_bus_stale: false,
+            growlight_bus_high: None,
+            fleet_awaiting_snapshot: false,
             hits: HitMap::new(),
             drag: None,
             fab_drag: None,
@@ -833,25 +852,94 @@ impl App {
     /// discipline (`refresh_view`) — the run loop must never hammer growlightd
     /// from another tab. Kept as a predicate so the gating is unit-testable
     /// without a live socket.
-    pub fn should_poll_fleet(&self) -> bool {
+    pub fn should_stream_fleet(&self) -> bool {
         self.view == View::Growlight && self.growlight_enabled == Some(true)
     }
 
-    /// Issue one one-shot growlightd `status` poll on the dedicated growlightd
-    /// channel (NOT the keeperd `ipc`), tagged [`Tag::FleetStatus`]. The reply
-    /// feeds `apply_reply`, whose `FleetStatus` arm decodes it into the live
-    /// header or soft-fails an unreachable socket to the dim line.
-    pub fn poll_fleet_status(&self, growlightd: &mut IpcClient) {
-        growlightd.send("status", json!({}), Tag::FleetStatus);
+    /// Fold one growlightd stream observation into the page (slice 003, D6/D9/D10).
+    /// Returns true only when something the Growlight page renders changed, so
+    /// a busy fleet's deltas never cause a redraw. Soft-fail as the old poll
+    /// did: a down daemon is one dim header line, never a status splat, and the
+    /// garden-sourced tree and body are never touched.
+    pub fn apply_fleet_event(&mut self, ev: ClientEvent) -> bool {
+        match ev {
+            ClientEvent::Event(GrowlightEvent::FleetStatus { status }) => {
+                self.fleet_awaiting_snapshot = false;
+                if matches!(&self.fleet, FleetHeader::Live(cur) if **cur == *status) {
+                    return false;
+                }
+                self.fleet = FleetHeader::Live(status);
+                true
+            }
+            ClientEvent::Event(GrowlightEvent::Baton { baton }) => {
+                if self.growlight_runtime_baton.as_ref() == Some(&baton) {
+                    return false;
+                }
+                self.growlight_runtime_baton = Some(baton);
+                self.apply_active_slice();
+                true
+            }
+            ClientEvent::Event(GrowlightEvent::BusMessage {
+                from,
+                to,
+                kind,
+                body,
+                number,
+            }) => {
+                if let (Some(n), Some(high)) = (number, self.growlight_bus_high)
+                    && n <= high
+                {
+                    return false;
+                }
+                if let Some(n) = number {
+                    self.growlight_bus_high = Some(self.growlight_bus_high.map_or(n, |h| h.max(n)));
+                }
+                self.growlight_bus.insert(
+                    0,
+                    BusRow {
+                        from: bus_addr_from_event(&from),
+                        to: bus_addr_from_event(&to),
+                        is_alert: kind == "alert",
+                        kind,
+                        body,
+                        number,
+                    },
+                );
+                true
+            }
+            ClientEvent::Event(_) => false,
+            ClientEvent::Connected => {
+                self.mark_growlight_v2_stale();
+                self.growlight_bus_stale = true;
+                self.fleet_awaiting_snapshot = true;
+                false
+            }
+            ClientEvent::Undecodable(_) if !self.fleet_awaiting_snapshot => false,
+            ClientEvent::Disconnected
+            | ClientEvent::Reconnecting { .. }
+            | ClientEvent::GaveUp
+            | ClientEvent::Undecodable(_) => {
+                self.fleet_awaiting_snapshot = false;
+                let changed = !matches!(self.fleet, FleetHeader::Unreachable)
+                    || self.growlight_runtime_baton.is_some()
+                    || self.growlight_v2_view
+                    || self.growlight_queue_v2.is_some();
+                self.fleet = FleetHeader::Unreachable;
+                self.growlight_runtime_baton = None;
+                self.apply_active_slice();
+                self.leave_growlight_v2();
+                changed
+            }
+        }
     }
 
-    /// Poll the LIVE runtime baton on the growlightd channel via the `baton` verb
-    /// (slice 004), same gating + cadence as [`Self::poll_fleet_status`]. No
-    /// `agent` → the fleet/legacy single-agent runtime baton. The reply feeds
-    /// `apply_reply`'s [`Tag::GrowlightRuntimeBaton`] arm; any error soft-fails to
-    /// `None` (header falls back to the garden baton-log), never a status splat.
-    pub fn poll_runtime_baton(&self, growlightd: &mut IpcClient) {
-        growlightd.send("baton", json!({}), Tag::GrowlightRuntimeBaton);
+    /// Re-tail the bus on the keeperd channel if a stream (re)connect marked it
+    /// stale. The reply lands in the existing `GrowlightBus` arm.
+    pub fn retail_bus_if_stale(&mut self, ipc: &mut IpcClient) {
+        if self.growlight_bus_stale {
+            self.growlight_bus_stale = false;
+            ipc.send("tail_bus", json!({ "since": 0 }), Tag::GrowlightBus);
+        }
     }
 
     /// Whether the queue-v2 snapshot should be (re)fetched this tick: on the
@@ -1787,54 +1875,16 @@ impl App {
                 },
                 Err((_, m)) => self.status = format!("growlight baton: {m}"),
             },
-            Tag::FleetStatus => match reply.result {
-                // Live process-state → the header. A version-skewed / malformed
-                // reply degrades to the dim line rather than a splat.
-                Ok(v) => {
-                    // growlightd came back: the v2 snapshot went with it, so
-                    // fetch it again or `v` stays inert until the tab is left.
-                    if matches!(self.fleet, FleetHeader::Unreachable) {
-                        self.mark_growlight_v2_stale();
-                    }
-                    self.fleet = match serde_json::from_value::<FleetStatusReply>(v) {
-                        Ok(reply) => FleetHeader::Live(Box::new(reply)),
-                        Err(_) => FleetHeader::Unreachable,
-                    };
-                }
-                // Soft-fail (load-bearing): growlightd down / disarmed → the
-                // connect errors on the worker. One dim header line — deliberately
-                // NEVER `self.status` (no status splat) and never touching the
-                // garden-sourced tree/preview, so the page keeps working. The
-                // v2 view is growlightd-sourced, so it falls back to that tree.
-                Err(_) => {
-                    self.fleet = FleetHeader::Unreachable;
-                    self.leave_growlight_v2();
-                }
-            },
-            Tag::GrowlightRuntimeBaton => {
-                match reply.result {
-                    // Live runtime baton → the header baton-headline + the live-baton
-                    // node. Decode into `Some` (even an empty baton is a valid answer);
-                    // a malformed reply is treated like unreachable (`None`).
-                    Ok(v) => {
-                        self.growlight_runtime_baton = serde_json::from_value::<BatonReply>(v).ok()
-                    }
-                    // Soft-fail (load-bearing), same discipline as `FleetStatus`:
-                    // growlightd down/disarmed → `None`, so the header falls back to the
-                    // garden baton-LOG headline. Never `self.status` (no splat), never
-                    // touches the garden-sourced tree/preview.
-                    Err(_) => self.growlight_runtime_baton = None,
-                }
-                // The baton just changed → refresh which slice the tree paints `active`.
-                self.apply_active_slice();
-            }
             Tag::GrowlightBus => match reply.result {
                 // The coordination-bus history → parsed newest-first into rows. A
                 // keeperd garden read like the rest of the page, so an error goes to
                 // `self.status` (not a soft-fail to a dim line — that discipline is
                 // only for the growlightd-sourced header/baton).
                 Ok(v) => match serde_json::from_value::<TailBusReply>(v) {
-                    Ok(r) => self.growlight_bus = bus_rows(&r.messages),
+                    Ok(r) => {
+                        self.growlight_bus_high = r.messages.iter().map(|m| m.number).max();
+                        self.growlight_bus = bus_rows(&r.messages);
+                    }
                     Err(e) => self.status = format!("growlight bus: malformed reply: {e}"),
                 },
                 Err((_, m)) => self.status = format!("growlight bus: {m}"),
@@ -4728,6 +4778,9 @@ pub struct BusRow {
     pub kind: String,
     pub body: String,
     pub is_alert: bool,
+    /// The keeperd bus message number. A live stream frame carries it too, so
+    /// a frame already tailed is skipped; `None` for growlightd's own alerts.
+    pub number: Option<u32>,
 }
 
 /// Parse a `tail_bus` reply's messages into history rows, **newest first**. The
@@ -4744,8 +4797,19 @@ pub fn bus_rows(messages: &[ChatMessage]) -> Vec<BusRow> {
             kind: m.kind.clone(),
             body: m.body.clone(),
             is_alert: m.kind == "alert",
+            number: Some(m.number),
         })
         .collect()
+}
+
+/// A stream frame's bus address in the form keeperd's tail uses: growlightd
+/// strips the `@` from `@all` and `@human`, so it goes back on here and live
+/// rows render like tailed ones. Agent ids pass through.
+pub fn bus_addr_from_event(addr: &str) -> String {
+    match addr {
+        "all" | "human" => format!("@{addr}"),
+        other => other.to_string(),
+    }
 }
 
 /// The highest-numbered `NNN-*.md` baton-log entry (the latest handoff) from a
@@ -6964,33 +7028,67 @@ mod tests {
 
     // ---- slice 003: live fleet header (growlightd status poll) ----
 
+    /// The old poll's reply as a stream observation, so the poll-era tests keep
+    /// their assertions: `Ok` decodes into the frame growlightd sends; a decode
+    /// failure is an undecodable frame right after a connect (a version-skewed
+    /// daemon); `Err` is a dropped stream.
+    fn stream_frame(
+        app: &mut App,
+        result: Result<serde_json::Value, (softfig_protocol_keeperd::ErrorKind, String)>,
+        frame: impl FnOnce(serde_json::Value) -> Result<GrowlightEvent, serde_json::Error>,
+    ) -> bool {
+        match result.map(frame) {
+            Ok(Ok(ev)) => app.apply_fleet_event(ClientEvent::Event(ev)),
+            Ok(Err(e)) => {
+                app.apply_fleet_event(ClientEvent::Connected);
+                app.apply_fleet_event(ClientEvent::Undecodable(e.to_string()))
+            }
+            Err(_) => app.apply_fleet_event(ClientEvent::Disconnected),
+        }
+    }
+
+    fn fleet_frame(
+        app: &mut App,
+        result: Result<serde_json::Value, (softfig_protocol_keeperd::ErrorKind, String)>,
+    ) -> bool {
+        stream_frame(app, result, |v| {
+            serde_json::from_value::<FleetStatusReply>(v).map(|s| GrowlightEvent::FleetStatus {
+                status: Box::new(s),
+            })
+        })
+    }
+
+    fn baton_frame(
+        app: &mut App,
+        result: Result<serde_json::Value, (softfig_protocol_keeperd::ErrorKind, String)>,
+    ) -> bool {
+        stream_frame(app, result, |v| {
+            serde_json::from_value::<BatonReply>(v).map(|baton| GrowlightEvent::Baton { baton })
+        })
+    }
+
     /// A scripted growlightd `status` reply decodes into the live header.
     #[test]
     fn fleet_status_reply_decodes_into_live_header() {
         let mut app = App::new();
-        let mut ipc = dummy_ipc();
-        app.apply_reply(
-            Reply {
-                id: 1,
-                tag: Tag::FleetStatus,
-                result: Ok(json!({
-                    "state": "running",
-                    "garden_root": "/g",
-                    "protocol_version": 1,
-                    "policy": {
-                        "max_concurrent_agents": 2,
-                        "ctx_roll_pct": 50,
-                        "ctx_handoff_pct": 60,
-                        "session_5h_halt_pct": 85,
-                        "session_7d_halt_pct": 90
-                    },
-                    "fleet_enabled": true,
-                    "paused": false,
-                    "agents": [{ "id": "a", "status": "running" }],
-                    "roster": [{ "agent": "a" }]
-                })),
-            },
-            &mut ipc,
+        fleet_frame(
+            &mut app,
+            Ok(json!({
+                "state": "running",
+                "garden_root": "/g",
+                "protocol_version": 1,
+                "policy": {
+                    "max_concurrent_agents": 2,
+                    "ctx_roll_pct": 50,
+                    "ctx_handoff_pct": 60,
+                    "session_5h_halt_pct": 85,
+                    "session_7d_halt_pct": 90
+                },
+                "fleet_enabled": true,
+                "paused": false,
+                "agents": [{ "id": "a", "status": "running" }],
+                "roster": [{ "agent": "a" }]
+            })),
         );
         match &app.fleet {
             FleetHeader::Live(s) => {
@@ -7011,24 +7109,24 @@ mod tests {
     fn fleet_poll_gated_to_active_enabled_growlight_view() {
         let mut app = App::new();
         // Default view is Browse, gate unknown → no poll.
-        assert!(!app.should_poll_fleet());
+        assert!(!app.should_stream_fleet());
 
         // Growlight view but gate not yet known → still no poll.
         app.view = View::Growlight;
-        assert!(!app.should_poll_fleet());
+        assert!(!app.should_stream_fleet());
 
         // Growlight view + enabled → poll.
         app.growlight_enabled = Some(true);
-        assert!(app.should_poll_fleet());
+        assert!(app.should_stream_fleet());
 
         // Enabled but the user is on another tab → no poll (don't hammer growlightd).
         app.view = View::Browse;
-        assert!(!app.should_poll_fleet());
+        assert!(!app.should_stream_fleet());
 
         // Explicitly disabled while on the (now-stranded) view → no poll.
         app.view = View::Growlight;
         app.growlight_enabled = Some(false);
-        assert!(!app.should_poll_fleet());
+        assert!(!app.should_stream_fleet());
     }
 
     /// Soft-fail (load-bearing): an unreachable growlightd socket degrades the
@@ -7042,17 +7140,12 @@ mod tests {
         app.growlight_preview = "## Mission\nbody".into();
         app.fleet = FleetHeader::Unknown;
 
-        let mut ipc = dummy_ipc();
-        app.apply_reply(
-            Reply {
-                id: 1,
-                tag: Tag::FleetStatus,
-                result: Err((
-                    softfig_protocol_keeperd::ErrorKind::Io,
-                    "connect: no such file".into(),
-                )),
-            },
-            &mut ipc,
+        fleet_frame(
+            &mut app,
+            Err((
+                softfig_protocol_keeperd::ErrorKind::Io,
+                "connect: no such file".into(),
+            )),
         );
 
         assert!(matches!(app.fleet, FleetHeader::Unreachable));
@@ -7068,17 +7161,10 @@ mod tests {
     fn malformed_fleet_status_reply_degrades_to_unreachable() {
         let mut app = App::new();
         app.status = "ready".into();
-        let mut ipc = dummy_ipc();
-        app.apply_reply(
-            Reply {
-                id: 1,
-                tag: Tag::FleetStatus,
-                // Missing the required `policy` object → decode fails.
-                result: Ok(
-                    json!({ "state": "running", "garden_root": "/g", "protocol_version": 1 }),
-                ),
-            },
-            &mut ipc,
+        // Missing the required `policy` object → decode fails.
+        fleet_frame(
+            &mut app,
+            Ok(json!({ "state": "running", "garden_root": "/g", "protocol_version": 1 })),
         );
         assert!(matches!(app.fleet, FleetHeader::Unreachable));
         assert_eq!(
@@ -7184,16 +7270,11 @@ mod tests {
         let mut app = App::new();
         app.status = "ready".into();
         app.growlight_preview = "## Mission\nbody".into();
-        let mut ipc = dummy_ipc();
 
         // Ok → Some(reply).
-        app.apply_reply(
-            Reply {
-                id: 1,
-                tag: Tag::GrowlightRuntimeBaton,
-                result: Ok(json!({ "path": "/x/baton.md", "text": SAMPLE_BATON })),
-            },
-            &mut ipc,
+        baton_frame(
+            &mut app,
+            Ok(json!({ "path": "/x/baton.md", "text": SAMPLE_BATON })),
         );
         assert_eq!(
             app.growlight_runtime_baton
@@ -7203,16 +7284,12 @@ mod tests {
         );
 
         // Err → None (soft-fail), and NO status splat / no preview disturbance.
-        app.apply_reply(
-            Reply {
-                id: 2,
-                tag: Tag::GrowlightRuntimeBaton,
-                result: Err((
-                    softfig_protocol_keeperd::ErrorKind::Io,
-                    "connect: no such file".into(),
-                )),
-            },
-            &mut ipc,
+        baton_frame(
+            &mut app,
+            Err((
+                softfig_protocol_keeperd::ErrorKind::Io,
+                "connect: no such file".into(),
+            )),
         );
         assert!(app.growlight_runtime_baton.is_none(), "unreachable → None");
         assert_eq!(app.status, "ready", "no status splat");
@@ -7223,14 +7300,7 @@ mod tests {
 
         // A malformed Ok (missing `path`) also degrades to None, not a splat.
         app.growlight_runtime_baton = Some(BatonReply::default());
-        app.apply_reply(
-            Reply {
-                id: 3,
-                tag: Tag::GrowlightRuntimeBaton,
-                result: Ok(json!({ "text": "no path field" })),
-            },
-            &mut ipc,
-        );
+        baton_frame(&mut app, Ok(json!({ "text": "no path field" })));
         assert!(app.growlight_runtime_baton.is_none(), "malformed → None");
         assert_eq!(app.status, "ready");
     }
@@ -7305,16 +7375,12 @@ mod tests {
         assert_eq!(app.growlight_tree.visible()[2].status, "queued");
 
         // An IN_PROGRESS baton on m/002 → slice 002 overlays `active`; 001 unchanged.
-        app.apply_reply(
-            Reply {
-                id: 4,
-                tag: Tag::GrowlightRuntimeBaton,
-                result: Ok(json!({
-                    "path": "/x/baton.md",
-                    "text": "---\nstatus: IN_PROGRESS\nitem: m\nslice: 002\n---\n# NEXT ACTION\ngo",
-                })),
-            },
-            &mut ipc,
+        baton_frame(
+            &mut app,
+            Ok(json!({
+                "path": "/x/baton.md",
+                "text": "---\nstatus: IN_PROGRESS\nitem: m\nslice: 002\n---\n# NEXT ACTION\ngo",
+            })),
         );
         assert_eq!(
             app.growlight_tree.visible()[1].status,
@@ -7328,16 +7394,12 @@ mod tests {
         );
 
         // Baton moves to a boundary (deferred) → the overlay clears, base returns.
-        app.apply_reply(
-            Reply {
-                id: 5,
-                tag: Tag::GrowlightRuntimeBaton,
-                result: Ok(json!({
-                    "path": "/x/baton.md",
-                    "text": "---\nstatus: ITEM_DEFERRED\nitem: m\nslice: 002\n---\n# NEXT ACTION\ndone",
-                })),
-            },
-            &mut ipc,
+        baton_frame(
+            &mut app,
+            Ok(json!({
+                "path": "/x/baton.md",
+                "text": "---\nstatus: ITEM_DEFERRED\nitem: m\nslice: 002\n---\n# NEXT ACTION\ndone",
+            })),
         );
         assert_eq!(
             app.growlight_tree.visible()[2].status,
@@ -7421,6 +7483,162 @@ mod tests {
         assert_eq!(rows[1].from, "b");
         assert_eq!(rows[1].to, "@all");
         assert_eq!(rows[1].kind, "alert");
+    }
+
+    // ---- tui-split-subscribe slice 003: fleet state from the stream ----
+
+    fn status_json(state: &str) -> serde_json::Value {
+        json!({
+            "state": state,
+            "garden_root": "/g",
+            "protocol_version": 1,
+            "policy": {
+                "max_concurrent_agents": 2, "ctx_roll_pct": 50, "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85, "session_7d_halt_pct": 90
+            },
+            "fleet_enabled": true,
+            "agents": [{ "id": "a", "status": "running" }]
+        })
+    }
+
+    fn bus_frame(from: &str, to: &str, body: &str, number: Option<u32>) -> ClientEvent {
+        ClientEvent::Event(GrowlightEvent::BusMessage {
+            from: from.into(),
+            to: to.into(),
+            kind: "info".into(),
+            body: body.into(),
+            number,
+        })
+    }
+
+    /// A live app: snapshot and baton received on a connected stream.
+    fn streamed_app() -> App {
+        let mut app = App::new();
+        app.apply_fleet_event(ClientEvent::Connected);
+        assert!(fleet_frame(&mut app, Ok(status_json("running"))));
+        assert!(baton_frame(
+            &mut app,
+            Ok(json!({ "path": "/r/baton.md", "text": SAMPLE_BATON }))
+        ));
+        app
+    }
+
+    #[test]
+    fn stream_disconnect_reads_as_unreachable_and_drops_the_baton() {
+        let mut app = streamed_app();
+        app.status = "ready".into();
+        assert!(
+            app.apply_fleet_event(ClientEvent::Disconnected),
+            "a visible change"
+        );
+        assert!(matches!(app.fleet, FleetHeader::Unreachable));
+        assert!(app.growlight_runtime_baton.is_none());
+        assert_eq!(app.status, "ready", "no status splat");
+        assert!(
+            !app.apply_fleet_event(ClientEvent::Reconnecting {
+                attempt: 1,
+                backoff: std::time::Duration::from_millis(200),
+            }),
+            "a retry while already down changes nothing"
+        );
+    }
+
+    #[test]
+    fn first_dial_failure_reads_as_down() {
+        let mut app = App::new();
+        assert!(matches!(app.fleet, FleetHeader::Unknown));
+        // The first dial failing emits Reconnecting with no Disconnected.
+        assert!(app.apply_fleet_event(ClientEvent::Reconnecting {
+            attempt: 1,
+            backoff: std::time::Duration::from_millis(200),
+        }));
+        assert!(matches!(app.fleet, FleetHeader::Unreachable));
+    }
+
+    #[test]
+    fn reconnect_marks_v2_and_bus_stale_and_snapshot_restores_live() {
+        let mut app = streamed_app();
+        app.apply_fleet_event(ClientEvent::Disconnected);
+        app.growlight_v2_stale = false;
+        app.growlight_bus_stale = false;
+        assert!(
+            !app.apply_fleet_event(ClientEvent::Connected),
+            "header waits for the snapshot"
+        );
+        assert!(app.growlight_v2_stale && app.growlight_bus_stale);
+        assert!(matches!(app.fleet, FleetHeader::Unreachable));
+        assert!(fleet_frame(&mut app, Ok(status_json("running"))));
+        assert!(matches!(app.fleet, FleetHeader::Live(_)));
+    }
+
+    #[test]
+    fn undecodable_before_the_snapshot_reads_as_down() {
+        let mut app = App::new();
+        app.apply_fleet_event(ClientEvent::Connected);
+        assert!(app.apply_fleet_event(ClientEvent::Undecodable("refused".into())));
+        assert!(matches!(app.fleet, FleetHeader::Unreachable));
+        // After a snapshot, an unknown frame is forward-compat noise.
+        let mut app = streamed_app();
+        assert!(!app.apply_fleet_event(ClientEvent::Undecodable("new variant".into())));
+        assert!(matches!(app.fleet, FleetHeader::Live(_)));
+    }
+
+    #[test]
+    fn an_equal_snapshot_or_a_delta_changes_nothing() {
+        let mut app = streamed_app();
+        assert!(!fleet_frame(&mut app, Ok(status_json("running"))));
+        assert!(fleet_frame(&mut app, Ok(status_json("draining"))));
+        let delta = GrowlightEvent::agent_delta(
+            "a",
+            softfig_protocol_growlightd::AgentDeltaKind::Assistant,
+            "hi",
+        );
+        assert!(!app.apply_fleet_event(ClientEvent::Event(delta)));
+    }
+
+    #[test]
+    fn bus_frame_prepends_and_skips_a_number_already_tailed() {
+        let mut app = App::new();
+        let messages = vec![
+            chat_msg(1, "a", "@all", "info", "one"),
+            chat_msg(2, "b", "@all", "info", "two"),
+        ];
+        app.apply_reply(
+            Reply {
+                id: 1,
+                tag: Tag::GrowlightBus,
+                result: Ok(json!({ "messages": messages })),
+            },
+            &mut dummy_ipc(),
+        );
+        assert_eq!(app.growlight_bus_high, Some(2));
+        assert!(
+            !app.apply_fleet_event(bus_frame("b", "all", "two", Some(2))),
+            "already tailed"
+        );
+        assert!(app.apply_fleet_event(bus_frame("a", "b", "three", Some(3))));
+        assert!(app.apply_fleet_event(bus_frame("growlightd", "human", "alert", None)));
+        assert_eq!(
+            app.growlight_bus
+                .iter()
+                .map(|r| r.body.as_str())
+                .collect::<Vec<_>>(),
+            ["alert", "three", "two", "one"],
+        );
+        assert!(
+            !app.apply_fleet_event(bus_frame("a", "b", "three", Some(3))),
+            "a repeat"
+        );
+    }
+
+    #[test]
+    fn stream_bus_addresses_render_like_tailed_ones() {
+        let tailed = bus_rows(&[chat_msg(5, "a", "@all", "info", "x")]).remove(0);
+        let mut app = App::new();
+        app.apply_fleet_event(bus_frame("a", "all", "x", Some(5)));
+        assert_eq!(app.growlight_bus[0], tailed);
+        assert_eq!(bus_addr_from_event("human"), "@human");
+        assert_eq!(bus_addr_from_event("agent-b"), "agent-b");
     }
 
     #[test]
@@ -8532,30 +8750,18 @@ mod tests {
     fn growlightd_going_down_leaves_the_v2_view_and_coming_back_refetches_it() {
         let mut app = v2_app_cursor_on_b();
         app.growlight_v2_stale = false;
-        let mut ipc = dummy_ipc();
-        app.apply_reply(
-            Reply {
-                id: 1,
-                tag: Tag::FleetStatus,
-                result: Err((
-                    softfig_protocol_keeperd::ErrorKind::Io,
-                    "connect: no such file".into(),
-                )),
-            },
-            &mut ipc,
+        fleet_frame(
+            &mut app,
+            Err((
+                softfig_protocol_keeperd::ErrorKind::Io,
+                "connect: no such file".into(),
+            )),
         );
         assert!(!app.growlight_v2_view);
         assert!(app.growlight_queue_v2.is_none());
         assert!(!app.growlight_v2_stale);
 
-        app.apply_reply(
-            Reply {
-                id: 2,
-                tag: Tag::FleetStatus,
-                result: Ok(json!({})),
-            },
-            &mut ipc,
-        );
+        fleet_frame(&mut app, Ok(json!({})));
         assert!(app.growlight_v2_stale, "the snapshot must be fetched again");
     }
 

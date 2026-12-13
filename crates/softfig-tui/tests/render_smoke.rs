@@ -909,6 +909,7 @@ fn selecting_the_bus_node_renders_history_newest_first_with_alerts_loud() {
             kind: "alert".into(),
             body: "wifi down".into(),
             is_alert: true,
+            number: None,
         },
         BusRow {
             from: "a".into(),
@@ -916,6 +917,7 @@ fn selecting_the_bus_node_renders_history_newest_first_with_alerts_loud() {
             kind: "info".into(),
             body: "rebased ok".into(),
             is_alert: false,
+            number: None,
         },
     ];
     // Select the bus node (it closes the tree).

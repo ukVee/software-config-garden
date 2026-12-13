@@ -107,28 +107,10 @@ pub enum Tag {
     GrowlightBaton {
         path: String,
     },
-    /// growlight: a one-shot growlightd `status` poll for the live fleet header
-    /// (slice 003). Rides the SECOND, growlightd-only [`IpcClient`] channel, not
-    /// the keeperd one — process-state is the one permanent growlightd read and
-    /// never migrates to the garden mount. `Ok` carries a
-    /// `softfig_protocol_growlightd::FleetStatusReply`; ANY `Err` (growlightd down /
-    /// fleet disarmed / a version-skew malformed reply) soft-fails to the
-    /// header's dim "unreachable" line — never a status splat, never blanking the
-    /// garden-only tree/body.
-    FleetStatus,
-    /// growlight: the LIVE runtime baton, polled on the SECOND (growlightd-only)
-    /// [`IpcClient`] channel via the `baton` verb (slice 004) — the loop's carried
-    /// state, which lives OUTSIDE the garden today. `Ok` carries a
-    /// `softfig_protocol_growlightd::BatonReply`; ANY `Err` (growlightd down / disarmed
-    /// / a malformed reply) soft-fails to `None` — the header then falls back to the
-    /// garden baton-LOG headline — never a status splat, never blanking the page.
-    /// Transitional: retires when the runtime is a mounted garden chain, when the
-    /// baton becomes a garden `read_file` like the other nodes (`## Forward-compat`).
-    GrowlightRuntimeBaton,
     /// growlight: the coordination-bus history (slice 005), read via the keeperd
     /// `tail_bus` verb on the FIRST (keeperd `ipc`) channel — the bus is GARDEN
-    /// state, like `GrowlightNodeFile`, NOT the growlightd channel (contrast
-    /// `FleetStatus`/`GrowlightRuntimeBaton`). Eagerly loaded on tab entry (and on
+    /// state, like `GrowlightNodeFile`, NOT the growlightd
+    /// subscribe stream that now carries the fleet header and runtime baton. Eagerly loaded on tab entry (and on
     /// the stale-refresh path), not per-select. `Ok` carries a
     /// `softfig_protocol_keeperd::TailBusReply` (messages ascending); the app parses it into
     /// newest-first rows. An `Err` surfaces on `self.status` like the other garden
@@ -218,6 +200,30 @@ impl IpcClient {
                 next_id: 1,
             },
             rep_tx,
+        )
+    }
+
+    /// [`Self::detached`] that also reports the op of every request sent, so a
+    /// test can prove which verbs went out (no reply is ever produced).
+    pub fn detached_logged() -> (Self, Sender<Reply>, Receiver<String>) {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Command>();
+        let (rep_tx, rep_rx) = std::sync::mpsc::channel::<Reply>();
+        let (op_tx, op_rx) = std::sync::mpsc::channel::<String>();
+        thread::spawn(move || {
+            for cmd in cmd_rx {
+                if op_tx.send(cmd.op).is_err() {
+                    break;
+                }
+            }
+        });
+        (
+            Self {
+                tx: cmd_tx,
+                rx: rep_rx,
+                next_id: 1,
+            },
+            rep_tx,
+            op_rx,
         )
     }
 

@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 softfig-protocol-keeperd.workspace = true
 softfig-protocol-growlightd.workspace = true
+softfig-growlightd-client.workspace = true
 softfig-client.workspace = true
 softfig-client-core.workspace = true
 
