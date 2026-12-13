@@ -142,8 +142,14 @@ softfig-tui
 `--front classic|stage` picks the front; `classic`, the tab UI described here,
 is the default. `stage` is the touch-first redesign and is still being built: so
 far it shows a status rail fed by keeperd and growlightd, the notification
-badge and empty stage and watch columns. Quit it with `q` or the dock's quit
-button.
+badge, an Overview with what needs you and a card per system, and a live watch
+list beside it (under it below 110 columns). Tap or `hjkl` selects a card; tap
+it again or press `Enter` to open it; `Esc` goes back. To watch a card or row,
+hold it and slide it right (drag with a mouse, `s` with keys). On a watched
+tile, a double tap or `Enter` gives it the stage, `★`/`p` pins it to the top,
+and `✕`, a sideways slide or `x` drops it; `Tab` moves the keys between the
+stage and the list. Pins and the list are not saved yet. Quit with `q` or the
+dock's quit button.
 
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·

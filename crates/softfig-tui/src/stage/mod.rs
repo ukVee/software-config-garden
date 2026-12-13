@@ -9,6 +9,7 @@
 //! - [`front`]: the front's state, input and frame; the event loop drives it.
 //! - [`rail`]: the source pills and the notification bell.
 //! - [`overview`]: the stage column's body: NEEDS YOU, the cards, drilled views.
+//! - [`watch`]: the watch list's live tiles, beside the stage or under it.
 
 pub mod front;
 pub mod kit;
@@ -17,3 +18,4 @@ pub mod overview;
 pub mod rail;
 pub mod registry;
 pub mod touch;
+pub mod watch;

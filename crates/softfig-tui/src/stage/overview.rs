@@ -30,6 +30,8 @@ pub struct View<'a> {
     pub modality: Modality,
     /// What the pointer selected. Touch shows no selection of its own.
     pub picked: Option<Subject>,
+    /// Whether the keys are on the stage; its selection shows only then.
+    pub active: bool,
 }
 
 /// The keeperd card's "as of" text, coarse so that an idle stage redraws at
@@ -253,8 +255,9 @@ pub fn draw(
     for b in &st.blocks {
         let mut bg = th.surface;
         if let Some(s) = b.kind.subject() {
-            let selected =
-                item == pane.cursor && (v.modality != Modality::Touch || v.picked == Some(s));
+            let selected = v.active
+                && item == pane.cursor
+                && (v.modality != Modality::Touch || v.picked == Some(s));
             bg = match b.kind {
                 _ if selected => th.sel,
                 Kind::Card(_) => th.raised,
@@ -407,7 +410,7 @@ fn card(buf: &mut Buffer, r: Rect, v: &View, s: Source) {
 }
 
 /// `● label        value ↗ ▁▂▅▇`
-fn metric_row(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
+pub(super) fn metric_row(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
     let (m, th) = (v.model, v.th);
     let d = &REGISTRY[i];
     let known = m.val(i).is_some();
