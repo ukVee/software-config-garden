@@ -37,7 +37,8 @@ pub struct ServeConfig {
     pub time_max: String,
     /// Scratch space bound ("20G").
     pub scratch_max: String,
-    /// LRU cache bound across repo keys ("60G").
+    /// LRU bound on the target caches, source mirrors and cargo homes together
+    /// ("60G").
     pub cache_max: String,
     /// "allow" | "refuse" — on battery, lower caps kick in.
     pub on_battery: String,

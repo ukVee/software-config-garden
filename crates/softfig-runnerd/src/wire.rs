@@ -967,18 +967,18 @@ impl WireServer {
         };
         let finished_at = now_unix();
 
-        // Enforce `cache_max`: the run step may have grown the shared target
-        // cache (spec §7.3). Best-effort — a job that already ran must not be
-        // lost because an eviction failed (it is reported to the runner log).
-        if offer.cache != "fresh" {
-            match executor::parse_size(&serve.cache_max) {
-                Ok(max_bytes) => {
-                    if let Err(e) = cache::evict(&self.root.cache_dir(), max_bytes) {
-                        eprintln!("softfig-runnerd: cache eviction failed: {e}");
-                    }
+        // Enforce `cache_max`: this job may have grown the target cache, its
+        // mirror and its cargo home (spec §7.3). Best-effort — a job that
+        // already ran must not be lost because an eviction failed (it is
+        // reported to the runner log).
+        match executor::parse_size(&serve.cache_max) {
+            Ok(max_bytes) => {
+                let in_use = self.jobs.busy_requesters(&key);
+                if let Err(e) = cache::evict(&self.root, max_bytes, &in_use) {
+                    eprintln!("softfig-runnerd: cache eviction failed: {e}");
                 }
-                Err(e) => eprintln!("softfig-runnerd: cache_max unparsed, skipping eviction: {e}"),
             }
+            Err(e) => eprintln!("softfig-runnerd: cache_max unparsed, skipping eviction: {e}"),
         }
 
         // Mark the job done and join the drain before sending the result.

@@ -123,6 +123,13 @@ is cut off and the job reads as lost. The whole transfer is also limited to 30
 minutes (a compiled-in default, not a `[serve]` key), so a requester that
 trickles bytes cannot hold an admission slot indefinitely.
 
+`cache_max` is one budget for what the runner keeps between jobs: the target
+caches (`cache/`), the source mirrors (`repos/`) and the cargo homes
+(`cargo/`). When a job ends and the total is over, the least-recently-used
+entries are removed until it fits; the next job that needs one rebuilds it (a
+mirror by sending the full source again). A requester with another job under way
+keeps its entries.
+
 ## Hardening (provisional)
 
 `packaging/systemd/softfig-runnerd.service` carries a **provisional** hardening

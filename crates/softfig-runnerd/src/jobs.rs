@@ -143,6 +143,18 @@ impl JobTable {
         self.inner.lock().unwrap().remove(key)
     }
 
+    /// The requesters (device hex) with a job other than `except` that has not
+    /// finished.
+    pub fn busy_requesters(&self, except: &JobKey) -> std::collections::HashSet<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, job)| *key != except && job.finished_at.lock().unwrap().is_none())
+            .map(|(key, _)| hex::encode(key.device_id))
+            .collect()
+    }
+
     /// Remove every finished job whose `finished_at` is at least `ttl_secs`
     /// ago, returning their keys (the caller removes their scratch dirs).
     pub fn sweep(&self, ttl_secs: i64) -> Vec<JobKey> {
