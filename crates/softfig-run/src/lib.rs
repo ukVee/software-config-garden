@@ -25,7 +25,7 @@ use softfig_ipc::{
 };
 use softfig_net::proto::{EnvEntry, JobLog, JobOffer};
 use softfig_net::{
-    run_remote_attach, run_remote_cancel, run_remote_collecting_stream, run_remote_start,
+    job_attest, run_remote_attach, run_remote_cancel, run_remote_collecting_stream, run_remote_start,
     runner_cache_path, strip_control_sequences, LocalDevice, REQUESTER_LOG_RING_BYTES,
     ResolvedRun, RunFailure, RunnerCache, RunnerConfig, Target, Timeouts,
 };
@@ -268,6 +268,11 @@ pub fn attach_job(socket: &Path, job_id: &str) -> std::result::Result<CompletedR
     );
     save_runner_cache(&cache, &cache_path);
     let (outcome, logs, _events) = result?;
+    if let JobOutcome::Accepted(result) = &outcome {
+        job_attest::verify_requested(result, &requested_of(&row)?)
+            .map_err(RunFailure::Attestation)
+            .map_err(AttemptFailure::Runner)?;
+    }
 
     record_attach_terminal(socket, &row.job_id, &outcome, &logs, row.started_at);
 
@@ -275,6 +280,20 @@ pub fn attach_job(socket: &Path, job_id: &str) -> std::result::Result<CompletedR
         job_id: row.job_id,
         outcome,
         logs,
+    })
+}
+
+/// The job as its row records it, for holding an attached result against.
+fn requested_of(row: &RunnerJobShowReply) -> Result<job_attest::Requested> {
+    let unhex = |field: &str, v: &str| hex::decode(v).map_err(|e| anyhow!("job row {field}: {e}"));
+    Ok(job_attest::Requested {
+        source_id: unhex("source_id", &row.source_id)?,
+        snapshot_commit: unhex("snapshot_commit", &row.snapshot_commit)?,
+        repo_key: unhex("repo_key", &row.repo_key)?,
+        profile: row.profile.clone(),
+        cmd: row.cmd.clone(),
+        env_names: row.env_names.clone(),
+        cache: row.cache.clone(),
     })
 }
 

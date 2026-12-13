@@ -1135,8 +1135,13 @@ where
     bind_and_sign(offer, &cert, sign)?;
     let offer = &*offer;
 
-    let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle, on_log)
-        .map_err(|e| e.into_failure(&offer.job_id))?;
+    let mut digest = job_attest::LogDigest::default();
+    let mut on_log = on_log;
+    let (_caps, outcome, logs, events) = run_job_inner(&mut session, offer, make_bundle, |l| {
+        digest.push(l);
+        on_log(l);
+    })
+    .map_err(|e| e.into_failure(&offer.job_id))?;
 
     match outcome {
         JobOutcome::Rejected(reason) => Err(RunFailure::Rejected(reason)),
@@ -1144,7 +1149,11 @@ where
             // The runner is trusted for nothing it does not sign: refuse a
             // result whose attestation does not verify or does not describe
             // this offer (review 041 M2). Never a fallback.
-            job_attest::verify_result(&result, offer, &cert).map_err(RunFailure::Attestation)?;
+            let log = digest.complete().ok_or_else(|| {
+                RunFailure::Attestation("the runner skipped part of the log".into())
+            })?;
+            job_attest::verify_result(&result, offer, &cert, &local.device_id, log)
+                .map_err(RunFailure::Attestation)?;
             Ok((JobOutcome::Accepted(result), logs, events))
         }
     }
@@ -1211,6 +1220,7 @@ pub fn run_remote_attach(
         detail,
     };
     let mut logs = RequesterLogRing::new(REQUESTER_LOG_RING_BYTES);
+    let mut digest = job_attest::LogDigest::default();
     let mut events = Vec::new();
     let outcome = loop {
         match session.recv_frame().map_err(|e| lost(e.to_string()))?.kind {
@@ -1220,7 +1230,10 @@ pub fn run_remote_attach(
                     .ok_or_else(|| lost("runner sent an unknown reject reason".into()))?;
                 break JobOutcome::Rejected(reason);
             }
-            Some(frame::Kind::JobLog(l)) => logs.push(l),
+            Some(frame::Kind::JobLog(l)) => {
+                digest.push(&l);
+                logs.push(l);
+            }
             Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
                 return Err(lost(e.detail));
             }
@@ -1233,9 +1246,12 @@ pub fn run_remote_attach(
         }
     };
     // An attach has no offer in hand, so it checks what it can: the signature
-    // under the verified cert, the job id, the cert and the exit code.
+    // under the verified cert, the job id, the cert, the requester, the exit
+    // code, and the log when the runner still held all of it. The caller holds
+    // the rest against its job row ([`job_attest::verify_requested`]).
     if let JobOutcome::Accepted(result) = &outcome {
-        job_attest::verify_result_identity(result, job_id, &cert).map_err(RunFailure::Attestation)?;
+        job_attest::verify_result_identity(result, job_id, &cert, &local.device_id, digest.complete())
+            .map_err(RunFailure::Attestation)?;
     }
     Ok((outcome, logs.into_vec(), events))
 }

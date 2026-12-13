@@ -1871,7 +1871,11 @@ struct Forge {
 /// A fake runner that accepts, swallows the source bundle, and returns a
 /// `JobResult` whose attestation describes the offer faithfully (signed by the
 /// fixture's real attest key) after `forge` has had its way with it.
-fn attesting_fake_runner(fx: &RunnerFixture, forge: impl FnOnce(&mut Forge) + Send + 'static) -> String {
+fn attesting_fake_runner(
+    fx: &RunnerFixture,
+    requester: [u8; 32],
+    forge: impl FnOnce(&mut Forge) + Send + 'static,
+) -> String {
     let keys = RunnerKeys::load(&fx.root.keys_dir()).unwrap();
     let cert = fx.cert.clone();
     fake_runner(fx, move |mut session, offer| {
@@ -1904,7 +1908,7 @@ fn attesting_fake_runner(fx: &RunnerFixture, forge: impl FnOnce(&mut Forge) + Se
         env.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let attestation = softfig_runnerd::JobAttestation {
             job_id: hex::encode(&offer.job_id),
-            requester_device: "aa".repeat(32),
+            requester_device: hex::encode(requester),
             runner_device: hex::encode(cert.device_id),
             runner_cert_serial: hex::encode(cert.serial),
             source: softfig_runnerd::SourceRef {
@@ -1924,7 +1928,8 @@ fn attesting_fake_runner(fx: &RunnerFixture, forge: impl FnOnce(&mut Forge) + Se
             started_at: NOW,
             finished_at: NOW + 1,
             artifacts: vec![],
-            log_blake3: "00".repeat(32),
+            // This runner streams no log.
+            log_blake3: blake3::hash(b"").to_hex().to_string(),
         };
         let mut forged = Forge { attestation, exit_code: 0, flip_signature: false };
         forge(&mut forged);
@@ -1953,7 +1958,7 @@ fn run_against_forged(
 ) -> Result<JobOutcome, RunFailure> {
     let req = Requester::new(seed, seed + 1);
     let fx = RunnerFixture::new([seed; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS);
-    let addr = attesting_fake_runner(&fx, forge);
+    let addr = attesting_fake_runner(&fx, req.device_id, forge);
     let snap = SnapshotFixture::new([seed; 32]);
     let mut offer = snap.offer();
     run_remote(
@@ -1975,6 +1980,22 @@ fn a_faithful_attestation_is_accepted() {
     match run_against_forged(120, |_| {}) {
         Ok(JobOutcome::Accepted(r)) => assert_eq!(r.exit_code, 0),
         other => panic!("expected Accepted, got {other:?}"),
+    }
+}
+
+/// M2: a correctly signed attestation for another requester, or for a log other
+/// than the one streamed, is refused.
+#[test]
+fn an_attestation_for_another_requester_or_log_is_refused() {
+    let cases: [(u8, fn(&mut Forge), &str); 2] = [
+        (126, |f| f.attestation.requester_device = "aa".repeat(32), "different requester"),
+        (128, |f| f.attestation.log_blake3 = "00".repeat(32), "log received"),
+    ];
+    for (seed, forge, want) in cases {
+        match run_against_forged(seed, forge).unwrap_err() {
+            RunFailure::Attestation(d) => assert!(d.contains(want), "{d}"),
+            other => panic!("got {other:?}"),
+        }
     }
 }
 

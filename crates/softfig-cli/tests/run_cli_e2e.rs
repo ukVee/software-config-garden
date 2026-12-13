@@ -485,6 +485,55 @@ fn run_wait_retry_streams_and_cancels_the_attempt_in_flight() {
     assert!(stdout(&out).contains("retry-marker"), "stdout: {}", stdout(&out));
 }
 
+/// M2: `attach` holds the attestation against the job row, so a result that
+/// describes something else than what was started is refused.
+#[test]
+fn attach_refuses_a_result_that_is_not_the_recorded_job() {
+    if execution_skip() {
+        return;
+    }
+    let fx = boot(true, true);
+    let runner = Arc::clone(&fx.runner);
+    std::thread::spawn(move || {
+        let _ = runner.run();
+    });
+    let out = run_on(&fx, &fx.addr, &["--detach", "--", "sh", "-c", "echo m2"]);
+    assert_eq!(code(&out), Some(0), "stderr: {}", stderr(&out));
+    let id = stdout(&out).trim().to_string();
+    let socket = fx.xdg.join("softfig-keeperd.sock");
+    let attach = || {
+        Command::new(env!("CARGO_BIN_EXE_softfig"))
+            .args(["run", "attach", &id])
+            .env("XDG_RUNTIME_DIR", &fx.xdg)
+            .output()
+            .expect("softfig runs")
+    };
+
+    // The row as recorded, then the same row claiming another command (the
+    // table upserts by id, so it is dropped and written again).
+    let row = rpc(&socket, op::RUNNER_JOB_SHOW, json!({ "job_id": id }));
+    let mut forged = row.clone();
+    forged["cmd"] = json!(["sh", "-c", "exit 0"]);
+    let record = |v: &serde_json::Value| {
+        rpc(&socket, op::RUNNER_JOB_RECORD, v.clone());
+    };
+    record(&json!({ "job_id": id, "started_at": 0, "discard": true }));
+    record(&forged);
+    let out = attach();
+    assert_eq!(code(&out), Some(254), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("does not match the recorded job: cmd"),
+        "stderr: {}",
+        stderr(&out)
+    );
+
+    record(&json!({ "job_id": id, "started_at": 0, "discard": true }));
+    record(&row);
+    let out = attach();
+    assert_eq!(code(&out), Some(0), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("m2"), "stdout: {}", stdout(&out));
+}
+
 /// The decided `local` fallback (spec §9): a `no-runner` trigger runs the same
 /// command locally in the repo, prints a loud `ran LOCALLY: <reason>` line, and
 /// propagates the local command's own exit code.

@@ -213,16 +213,95 @@ impl SignedAttestation {
     }
 }
 
+/// The BLAKE3 of the log as the requester received it, to hold against the
+/// attested `log_blake3`. Feed it every live frame in arrival order.
+#[derive(Debug, Default)]
+pub struct LogDigest {
+    hasher: blake3::Hasher,
+    next_seq: u64,
+    gap: bool,
+}
+
+impl LogDigest {
+    pub fn push(&mut self, frame: &crate::proto::JobLog) {
+        self.gap |= frame.seq != self.next_seq;
+        self.next_seq = frame.seq.saturating_add(1);
+        self.hasher.update(&frame.bytes);
+    }
+
+    /// The digest, or `None` when the frames were not the whole log from its
+    /// first byte (an attach whose head the runner's ring had already dropped).
+    pub fn complete(&self) -> Option<[u8; 32]> {
+        (!self.gap).then(|| *self.hasher.finalize().as_bytes())
+    }
+}
+
+/// What the requester asked for, as far as an attach can know it: the fields
+/// keeperd's job row keeps (values of the environment are not among them).
+#[derive(Debug, Clone, Default)]
+pub struct Requested {
+    pub source_id: Vec<u8>,
+    pub snapshot_commit: Vec<u8>,
+    pub repo_key: Vec<u8>,
+    pub profile: String,
+    pub cmd: Vec<String>,
+    pub env_names: Vec<String>,
+    pub cache: String,
+}
+
+/// The fields of `a` that do not describe the requested job.
+fn describes_mismatch(a: &JobAttestation, want: &Requested) -> Vec<&'static str> {
+    let source = softfig_source::SourceId::decode(&want.source_id);
+    let mut env_names: Vec<&str> = want.env_names.iter().map(String::as_str).collect();
+    env_names.sort_unstable();
+    [
+        (
+            "source",
+            source.is_some_and(|id| {
+                a.source.format == id.format.as_str()
+                    && a.source.root == id.hex()
+                    && a.source.commit == hex::encode(&want.snapshot_commit)
+            }),
+        ),
+        ("repo_key", a.repo_key == hex::encode(&want.repo_key)),
+        ("profile", a.profile == want.profile),
+        ("cmd", a.cmd == want.cmd),
+        ("env", a.env.iter().map(|e| e.name.as_str()).collect::<Vec<_>>() == env_names),
+        ("cache", a.cache == want.cache),
+    ]
+    .into_iter()
+    .filter_map(|(field, ok)| (!ok).then_some(field))
+    .collect()
+}
+
+/// Hold an attached job's (already identity-verified) attestation against the
+/// row recorded when it was started.
+pub fn verify_requested(result: &JobResult, want: &Requested) -> std::result::Result<(), String> {
+    let signed = SignedAttestation::from_bytes(&result.attestation)
+        .map_err(|e| format!("malformed attestation: {e}"))?;
+    let mismatch = describes_mismatch(&signed.attestation, want);
+    if !mismatch.is_empty() {
+        return Err(format!(
+            "attestation does not match the recorded job: {}",
+            mismatch.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// Verify the parts of a runner's `JobResult` that need no offer (review 041
 /// M2): the attestation must carry a valid signature under the verified cert's
-/// `runner_attest_pubkey`, name this `job_id`, this cert's serial and device,
-/// and be the only source of the exit code (the unsigned `JobResult.exit_code`
-/// must agree with it). This is all an attach can check, since it has no offer
-/// in hand. Returns the signed attestation and its exit code.
+/// `runner_attest_pubkey`, name this `job_id`, this requester, this cert's
+/// serial and device, attest the log that was received (`log_blake3`, when the
+/// whole log was), and be the only source of the exit code (the unsigned
+/// `JobResult.exit_code` must agree with it). Returns the signed attestation and
+/// its exit code.
 pub fn verify_result_identity(
     result: &JobResult,
     job_id: &[u8],
     cert: &RunnerCert,
+    requester_device: &[u8; 32],
+    log_blake3: Option<[u8; 32]>,
 ) -> std::result::Result<(JobAttestation, i32), String> {
     if result.attestation.is_empty() {
         return Err("the runner returned no attestation".into());
@@ -240,6 +319,12 @@ pub fn verify_result_identity(
     {
         return Err("attestation names a different runner certificate".into());
     }
+    if a.requester_device != hex::encode(requester_device) {
+        return Err("attestation names a different requester".into());
+    }
+    if log_blake3.is_some_and(|got| a.log_blake3 != hex::encode(got)) {
+        return Err("the log received is not the log the attestation describes".into());
+    }
     let exit = a
         .exit
         .wire_exit_code()
@@ -254,43 +339,55 @@ pub fn verify_result_identity(
 }
 
 /// [`verify_result_identity`], plus: the attestation must describe exactly the
-/// job that was offered (source, repo key, profile, cmd, env, network, cache).
-/// Returns the attested exit code, or the reason the result is not to be
-/// believed.
+/// job that was offered (source, repo key, profile, cmd, env, network, cache)
+/// and list only artifacts that could have come from it. The artifact bytes
+/// themselves are not fetched yet (report #057), so their digests cannot be
+/// checked here. Returns the attested exit code, or the reason the result is not
+/// to be believed.
 pub fn verify_result(
     result: &JobResult,
     offer: &JobOffer,
     cert: &RunnerCert,
+    requester_device: &[u8; 32],
+    log_blake3: [u8; 32],
 ) -> std::result::Result<i32, String> {
-    let (a, exit) = verify_result_identity(result, &offer.job_id, cert)?;
+    // A synchronous run receives the log from its first byte, so there is no
+    // partial case: the digest of what arrived must be the attested one.
+    let (a, exit) =
+        verify_result_identity(result, &offer.job_id, cert, requester_device, Some(log_blake3))?;
 
-    let mut mismatch = Vec::new();
-    let mut check = |field: &str, ok: bool| {
-        if !ok {
-            mismatch.push(field.to_string());
-        }
+    let want = Requested {
+        source_id: offer.source_id.clone(),
+        snapshot_commit: offer.snapshot_commit.clone(),
+        repo_key: offer.repo_key.clone(),
+        profile: offer.profile.clone(),
+        cmd: offer.cmd.clone(),
+        env_names: offer.env.iter().map(|e| e.name.clone()).collect(),
+        cache: offer.cache.clone(),
     };
-    let source = softfig_source::SourceId::decode(&offer.source_id);
-    check(
-        "source",
-        source.is_some_and(|id| {
-            a.source.format == id.format.as_str()
-                && a.source.root == id.hex()
-                && a.source.commit == hex::encode(&offer.snapshot_commit)
-        }),
-    );
-    check("repo_key", a.repo_key == hex::encode(&offer.repo_key));
-    check("profile", a.profile == offer.profile);
-    check("cmd", a.cmd == offer.cmd);
+    let mut mismatch = describes_mismatch(&a, &want);
     let mut env: Vec<EnvBinding> = offer
         .env
         .iter()
         .map(|e| EnvBinding { name: e.name.clone(), value: e.value.clone() })
         .collect();
     env.sort_unstable_by(|x, y| x.name.cmp(&y.name));
-    check("env", a.env == env);
-    check("network", a.network == offer.network);
-    check("cache", a.cache == offer.cache);
+    if a.env != env && !mismatch.contains(&"env") {
+        mismatch.push("env");
+    }
+    if a.network != offer.network {
+        mismatch.push("network");
+    }
+    let plausible = |x: &ArtifactEntry| {
+        std::path::Path::new(&x.path)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            && x.blake3.len() == 64
+            && x.blake3.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if (offer.artifacts.is_empty() && !a.artifacts.is_empty()) || !a.artifacts.iter().all(plausible) {
+        mismatch.push("artifacts");
+    }
     if !mismatch.is_empty() {
         return Err(format!("attestation does not match the offer: {}", mismatch.join(", ")));
     }
@@ -470,6 +567,8 @@ mod tests {
         a.runner_device = hex::encode([0x31u8; 32]);
         a.runner_cert_serial = hex::encode([0x33u8; 16]);
         a.repo_key = hex::encode(vec![0xcc; 32]);
+        // `offer()` asks for no artifacts.
+        a.artifacts.clear();
         // The runner sorts env by name (the canonical form).
         a.env.sort_unstable_by(|x, y| x.name.cmp(&y.name));
         a
@@ -487,14 +586,109 @@ mod tests {
         }
     }
 
+    /// What `attestation()` says about the requester and the log.
+    const REQUESTER: [u8; 32] = [0xcd; 32];
+    const LOG: [u8; 32] = [0xff; 32];
+
+    fn verified(r: &JobResult) -> std::result::Result<i32, String> {
+        verify_result(r, &offer(), &cert(), &REQUESTER, LOG)
+    }
+
+    fn identity(
+        r: &JobResult,
+        job_id: &[u8],
+    ) -> std::result::Result<(JobAttestation, i32), String> {
+        verify_result_identity(r, job_id, &cert(), &REQUESTER, None)
+    }
+
+    #[test]
+    fn a_result_for_another_requester_or_log_is_refused() {
+        let mut a = faithful();
+        a.requester_device = "00".repeat(32);
+        assert!(verified(&result_for(&a, 0)).unwrap_err().contains("requester"));
+        assert!(identity(&result_for(&a, 0), &[0xab; 16]).unwrap_err().contains("requester"));
+
+        let mut a = faithful();
+        a.log_blake3 = "00".repeat(32);
+        let r = result_for(&a, 0);
+        assert!(verified(&r).unwrap_err().contains("log received"));
+        let attached = verify_result_identity(&r, &[0xab; 16], &cert(), &REQUESTER, Some(LOG));
+        assert!(attached.unwrap_err().contains("log received"));
+        // An attach that did not get the whole log cannot compare it.
+        assert!(identity(&r, &[0xab; 16]).is_ok());
+    }
+
+    #[test]
+    fn artifacts_must_be_asked_for_and_stay_inside_the_job() {
+        let refused = |r: JobResult, offer: &JobOffer| {
+            let e = verify_result(&r, offer, &cert(), &REQUESTER, LOG).unwrap_err();
+            assert!(e.contains("artifacts"), "{e}");
+        };
+        // `offer()` asks for none, and `attestation()` lists one.
+        let mut a = faithful();
+        a.artifacts = attestation().artifacts;
+        refused(result_for(&a, 0), &offer());
+
+        let mut asked = offer();
+        asked.artifacts = vec!["target/**".into()];
+        assert_eq!(verify_result(&result_for(&a, 0), &asked, &cert(), &REQUESTER, LOG), Ok(0));
+        for path in ["/etc/passwd", "../x", "a/../../x"] {
+            a.artifacts[0].path = path.into();
+            refused(result_for(&a, 0), &asked);
+        }
+        a.artifacts[0].path = "ok".into();
+        a.artifacts[0].blake3 = "zz".into();
+        refused(result_for(&a, 0), &asked);
+    }
+
+    #[test]
+    fn an_attached_result_is_held_against_the_recorded_job() {
+        let want = Requested {
+            source_id: offer().source_id,
+            snapshot_commit: offer().snapshot_commit,
+            repo_key: offer().repo_key,
+            profile: "gate".into(),
+            cmd: offer().cmd,
+            env_names: vec!["B".into(), "A".into()],
+            cache: "shared".into(),
+        };
+        let r = result_for(&faithful(), 0);
+        assert_eq!(verify_requested(&r, &want), Ok(()));
+        let mut other = want.clone();
+        other.cmd = vec!["true".into()];
+        other.env_names = vec!["A".into()];
+        let e = verify_requested(&r, &other).unwrap_err();
+        assert!(e.ends_with("cmd, env"), "{e}");
+    }
+
+    #[test]
+    fn log_digest_is_none_unless_the_log_is_whole() {
+        let frame = |seq, b: &[u8]| crate::proto::JobLog {
+            job_id: vec![],
+            seq,
+            stream: 0,
+            bytes: b.to_vec(),
+        };
+        let mut d = LogDigest::default();
+        assert_eq!(d.complete(), Some(*blake3::hash(b"").as_bytes()));
+        d.push(&frame(0, b"ab"));
+        d.push(&frame(1, b"c"));
+        assert_eq!(d.complete(), Some(*blake3::hash(b"abc").as_bytes()));
+        d.push(&frame(3, b"d"));
+        assert_eq!(d.complete(), None);
+        let mut headless = LogDigest::default();
+        headless.push(&frame(5, b"x"));
+        assert_eq!(headless.complete(), None);
+    }
+
     #[test]
     fn a_faithful_signed_result_verifies_and_yields_the_attested_exit() {
-        assert_eq!(verify_result(&result_for(&faithful(), 0), &offer(), &cert()), Ok(0));
+        assert_eq!(verified(&result_for(&faithful(), 0)), Ok(0));
         let mut a = faithful();
         a.exit = ExitInfo::signal(9);
-        assert_eq!(verify_result(&result_for(&a, 137), &offer(), &cert()), Ok(137));
+        assert_eq!(verified(&result_for(&a, 137)), Ok(137));
         a.exit = ExitInfo::reason("time");
-        assert_eq!(verify_result(&result_for(&a, 124), &offer(), &cert()), Ok(124));
+        assert_eq!(verified(&result_for(&a, 124)), Ok(124));
     }
 
     #[test]
@@ -504,7 +698,7 @@ mod tests {
         let other = SigningKey::from_bytes(&[22; 32]);
         signed.signature = hex::encode(signed.attestation.sign(&other).unwrap());
         r.attestation = signed.to_bytes().unwrap();
-        let e = verify_result(&r, &offer(), &cert()).unwrap_err();
+        let e = verified(&r).unwrap_err();
         assert!(e.contains("signature"), "{e}");
     }
 
@@ -514,7 +708,7 @@ mod tests {
         let mut signed = SignedAttestation::from_bytes(&r.attestation).unwrap();
         signed.attestation.log_blake3 = "00".repeat(32);
         r.attestation = signed.to_bytes().unwrap();
-        let e = verify_result(&r, &offer(), &cert()).unwrap_err();
+        let e = verified(&r).unwrap_err();
         assert!(e.contains("signature"), "{e}");
     }
 
@@ -522,9 +716,9 @@ mod tests {
     fn an_empty_or_garbled_attestation_is_refused() {
         let mut r = result_for(&faithful(), 0);
         r.attestation.clear();
-        assert!(verify_result(&r, &offer(), &cert()).is_err());
+        assert!(verified(&r).is_err());
         r.attestation = b"not json".to_vec();
-        assert!(verify_result(&r, &offer(), &cert()).is_err());
+        assert!(verified(&r).is_err());
     }
 
     #[test]
@@ -545,7 +739,7 @@ mod tests {
         for (field, mutate) in cases {
             let mut a = faithful();
             mutate(&mut a);
-            let e = verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err();
+            let e = verified(&result_for(&a, 0)).unwrap_err();
             assert!(e.contains("does not match the offer") && e.contains(field), "{field}: {e}");
         }
     }
@@ -554,24 +748,24 @@ mod tests {
     fn a_result_for_another_job_cert_or_exit_is_refused() {
         let mut a = faithful();
         a.job_id = hex::encode(vec![0x01; 16]);
-        assert!(verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err().contains("different job"));
+        assert!(verified(&result_for(&a, 0)).unwrap_err().contains("different job"));
         let mut a = faithful();
         a.runner_cert_serial = hex::encode([0x44u8; 16]);
-        assert!(verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err().contains("certificate"));
+        assert!(verified(&result_for(&a, 0)).unwrap_err().contains("certificate"));
         // The unsigned wire exit must agree with the signed one.
-        let e = verify_result(&result_for(&faithful(), 3), &offer(), &cert()).unwrap_err();
+        let e = verified(&result_for(&faithful(), 3)).unwrap_err();
         assert!(e.contains("disagrees"), "{e}");
         // A malformed exit (both a code and a signal) is not guessed at.
         let mut a = faithful();
         a.exit = ExitInfo { code: Some(0), signal: Some(9), reason: None };
-        assert!(verify_result(&result_for(&a, 0), &offer(), &cert()).unwrap_err().contains("malformed exit"));
+        assert!(verified(&result_for(&a, 0)).unwrap_err().contains("malformed exit"));
     }
 
     #[test]
     fn identity_check_alone_needs_no_offer() {
         let (a, exit) =
-            verify_result_identity(&result_for(&faithful(), 0), &[0xab; 16], &cert()).unwrap();
+            identity(&result_for(&faithful(), 0), &[0xab; 16]).unwrap();
         assert_eq!((a.profile.as_str(), exit), ("gate", 0));
-        assert!(verify_result_identity(&result_for(&faithful(), 0), &[0x01; 16], &cert()).is_err());
+        assert!(identity(&result_for(&faithful(), 0), &[0x01; 16]).is_err());
     }
 }
