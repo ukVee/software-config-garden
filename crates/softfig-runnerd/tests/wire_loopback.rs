@@ -2564,6 +2564,148 @@ fn a_stalled_bundle_transfer_is_cut_off_at_the_total_deadline() {
     assert_eq!(fx.server.active_jobs(), 0, "the stalled job's slot must be released");
 }
 
+// --- D5: the requester hears the runner while it waits -------------------------
+
+/// Occupy the runner's only slot: a job that is accepted and then holds back its
+/// bundle. It gives the slot up when the returned sender is dropped.
+fn hold_the_slot(req: &Requester, fx: &RunnerFixture, seed: u8) -> std::sync::mpsc::Sender<()> {
+    fx.serve_one();
+    let (mut session, _cert) = connect(req, fx, None, &[]);
+    let snap = SnapshotFixture::new([seed; 32]);
+    let mut offer = snap.offer();
+    offer.job_id = vec![0xA1; 16];
+    req.sign_offer(&mut offer, fx);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (holding, held) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _ = softfig_net::run_job(&mut session, &offer, |_haves| -> softfig_source::Result<Vec<u8>> {
+            holding.send(()).unwrap();
+            let _ = released.recv();
+            Ok(Vec::new())
+        });
+    });
+    held.recv_timeout(Duration::from_secs(20)).expect("the first job takes the slot");
+    release
+}
+
+/// An offer queued for longer than the requester's read timeout is still heard
+/// from, and ends as the `busy-timeout` reject rather than as a lost job.
+#[test]
+fn a_queued_offer_outlives_the_read_timeout_and_reads_busy_timeout() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(0x80, 0x81);
+    let fx = RunnerFixture::new_tweaked([0x80; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
+        s.set_heartbeat_interval(Duration::from_millis(100));
+        s.set_busy_timeout(Duration::from_millis(1500));
+    });
+    fx.grant(&req);
+    let _release = hold_the_slot(&req, &fx, 0x80);
+
+    fx.serve_one();
+    let snap = SnapshotFixture::new([0x81; 32]);
+    let mut offer = snap.offer();
+    let outcome = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), short_read(600)),
+        &mut RunnerCache::default(),
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
+        no_bundle,
+        NOW,
+    );
+    let err = outcome.expect_err("the queued offer is refused");
+    assert_eq!(err, RunFailure::Rejected(JobRejectReason::BusyTimeout));
+    assert!(softfig_net::is_fallback_trigger(&err), "busy-timeout falls back");
+}
+
+/// A cancel ends a queued offer's wait at once, not at the busy timeout.
+#[test]
+fn a_cancel_ends_a_queued_offers_wait() {
+    if source_skip() {
+        return;
+    }
+    let req = Requester::new(0x82, 0x83);
+    let fx = RunnerFixture::new_tweaked([0x82; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
+        s.set_heartbeat_interval(Duration::from_millis(100));
+    });
+    fx.grant(&req);
+    let _release = hold_the_slot(&req, &fx, 0x82);
+
+    fx.serve_one();
+    let (mut session, _cert) = connect(&req, &fx, None, &[]);
+    let snap = SnapshotFixture::new([0x83; 32]);
+    let mut offer = snap.offer();
+    req.sign_offer(&mut offer, &fx);
+    let job_id = offer.job_id.clone();
+    let (done, queued) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(softfig_net::run_job(&mut session, &offer, no_bundle).map(|(_, o)| o));
+    });
+    assert!(
+        queued.recv_timeout(Duration::from_millis(600)).is_err(),
+        "the offer must be waiting in the queue"
+    );
+
+    fx.serve_one();
+    let (mut canceller, _cert) = connect(&req, &fx, None, &[]);
+    assert!(matches!(canceller.recv_frame().unwrap().kind, Some(frame::Kind::RunnerCaps(_))));
+    canceller.send_frame(&Frame::job_cancel(JobCancel { job_id })).unwrap();
+    match canceller.recv_frame().unwrap().kind {
+        Some(frame::Kind::JobEvent(e)) => assert_eq!(e.state, JobState::Cancelled as u32, "{e:?}"),
+        other => panic!("expected the Cancelled event, got {other:?}"),
+    }
+
+    let outcome = queued
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the queued offer's wait must end on cancel");
+    let err = outcome.expect_err("a cancelled job has no result").to_string();
+    assert!(err.contains("cancelled before it started"), "{err}");
+}
+
+/// The source steps are quiet. With each one made slower than the requester's
+/// read timeout, the job still completes.
+#[test]
+fn a_source_step_slower_than_the_read_timeout_does_not_lose_the_job() {
+    use std::os::unix::fs::PermissionsExt;
+    if source_skip() {
+        return;
+    }
+    // A sandbox shim that dawdles, then runs the command unconfined (only the
+    // timing is under test). Its arguments are `--policy <json> -- <cmd…>`.
+    let tools = tempfile::tempdir().unwrap();
+    let real = sandbox_bins();
+    let slow_init = tools.path().join("slow-init");
+    std::fs::write(&slow_init, "#!/bin/sh\nsleep 2\nshift 3\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&slow_init, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let req = Requester::new(0x84, 0x85);
+    let bins = SandboxBinaries { init: slow_init, ..real };
+    let fx = RunnerFixture::new_tweaked([0x84; 16], NOW + softfig_net::RUNNER_MAX_LIFETIME_SECS, |s| {
+        s.set_heartbeat_interval(Duration::from_millis(100));
+        s.set_sandbox_bins(bins);
+    });
+    fx.grant(&req);
+    fx.serve_one();
+    let snap = SnapshotFixture::new([0x84; 32]);
+    let mut offer = snap.offer();
+    let started = Instant::now();
+    let outcome = run_remote(
+        &req.local(),
+        &fx.ring_identity(),
+        &Target::new(&fx.addr(), short_read(1000)),
+        &mut RunnerCache::default(),
+        &mut offer,
+        |o| Ok(req.sign_bytes(o)),
+        |haves| snap.make_bundle(haves),
+        NOW,
+    );
+    assert!(matches!(outcome, Ok(JobOutcome::Accepted(_))), "got {outcome:?}");
+    assert!(started.elapsed() > Duration::from_secs(4), "both source steps must have been slow");
+}
+
 // --- M3: revocation reaches requesters; a re-keyed runner is re-learned -------
 
 impl RunnerFixture {

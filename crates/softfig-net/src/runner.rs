@@ -836,7 +836,7 @@ enum TransferOutcome {
 /// Send the signed [`JobOffer`], read the [`RunnerCaps`]/[`JobAccept`]/
 /// [`JobReject`], and — on accept — stream the have/want bundle (produced by
 /// `make_bundle`) as [`SourceChunk`]s. Returns after the source transfer, or on
-/// an immediate reject (before `SourceHave`). Shared by the collecting, start
+/// a reject before `SourceHave` (at once, or when a queued offer times out). Shared by the collecting, start
 /// and attach paths.
 fn transfer_source<S, F, E>(
     session: &mut RunnerSession<S>,
@@ -863,15 +863,29 @@ where
         .map_err(PreAccept)?;
     match session.recv_frame().map_err(PreAccept)?.kind {
         Some(frame::Kind::JobAccept(_)) => {
-            let haves = match session.recv_frame().map_err(PostAccept)?.kind {
-                Some(frame::Kind::SourceHave(h)) => h,
-                Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
-                    return Err(JobError::Lost(e.detail));
-                }
-                _ => {
-                    return Err(PostAccept(NetError::Protocol(
-                        "expected SourceHave after JobAccept",
-                    )))
+            // A queued offer hears heartbeats until a slot frees, and a
+            // `busy-timeout` reject if none does.
+            let haves = loop {
+                match session.recv_frame().map_err(PostAccept)?.kind {
+                    Some(frame::Kind::SourceHave(h)) => break h,
+                    Some(frame::Kind::JobReject(r)) => {
+                        let reason = JobRejectReason::from_u32(r.reason).ok_or(PostAccept(
+                            NetError::Protocol("runner sent an unknown reject reason"),
+                        ))?;
+                        return Ok((caps, TransferOutcome::Rejected(reason)));
+                    }
+                    Some(frame::Kind::JobEvent(e)) if e.state == JobState::Lost as u32 => {
+                        return Err(JobError::Lost(e.detail));
+                    }
+                    Some(frame::Kind::JobEvent(e)) if e.state == JobState::Cancelled as u32 => {
+                        return Err(JobError::Lost(CANCELLED_DETAIL.into()));
+                    }
+                    Some(frame::Kind::JobEvent(e)) if e.detail == HEARTBEAT_DETAIL => {}
+                    _ => {
+                        return Err(PostAccept(NetError::Protocol(
+                            "expected SourceHave after JobAccept",
+                        )))
+                    }
                 }
             };
             let mut have_list: Vec<Vec<u8>> = Vec::new();

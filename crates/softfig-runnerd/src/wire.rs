@@ -30,7 +30,7 @@ use softfig_net::proto::{
 use softfig_net::{JobState, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL};
 use softfig_sandbox::JobContext;
 
-use crate::admission::Admission;
+use crate::admission::{Admission, Waited};
 use crate::attestation::{
     ArtifactEntry, EnvBinding, ExitInfo, JobAttestation, SignedAttestation, SourceRef,
     ToolchainInfo,
@@ -216,6 +216,10 @@ impl WireServer {
     }
 
     /// Set the queued-offer wait bound (tests). Default [`BUSY_TIMEOUT`] (5 m).
+    pub fn set_sandbox_bins(&mut self, bins: SandboxBinaries) {
+        self.sandbox_bins = bins;
+    }
+
     pub fn set_busy_timeout(&mut self, timeout: Duration) {
         self.busy_timeout = timeout;
     }
@@ -420,9 +424,32 @@ impl WireServer {
                                     // dropping `waiting` gives its place up.
                                     return Ok(());
                                 }
-                                match waiting.wait(serve.max_jobs, self.busy_timeout) {
-                                    Some(slot) => slot,
-                                    None => {
+                                // The requester hears a heartbeat while it is
+                                // queued (D5); a failed one means it has left.
+                                let waited = waiting.wait(
+                                    serve.max_jobs,
+                                    self.busy_timeout,
+                                    self.heartbeat_interval,
+                                    || {
+                                        !job.is_cancelled()
+                                            && session
+                                                .send_frame(&heartbeat_frame(&offer.job_id))
+                                                .is_ok()
+                                    },
+                                );
+                                match waited {
+                                    Waited::Started(slot) => slot,
+                                    Waited::Abandoned => {
+                                        let end = if job.is_cancelled() {
+                                            JobEnd::Cancelled
+                                        } else {
+                                            JobEnd::Lost("the requester left while the job was queued".into())
+                                        };
+                                        job.finish(end.clone());
+                                        let _ = session.send_frame(&end_frame(&offer.job_id, &end));
+                                        return Ok(());
+                                    }
+                                    Waited::TimedOut => {
                                         self.jobs.remove(&job.key);
                                         job.finish(JobEnd::Reject(softfig_net::JobRejectReason::BusyTimeout));
                                         let _ = session.send_frame(&Frame::job_reject(JobReject {
@@ -642,7 +669,10 @@ impl WireServer {
             bundle_dir: None,
         };
 
-        let have = self.run_source(spec(SourceStep::Negotiate), serve, on_battery, key, &job_dir, job)?;
+        let negotiate = spec(SourceStep::Negotiate);
+        let have = self.heartbeating(session, &offer.job_id, || {
+            self.run_source(negotiate, serve, on_battery, key, &job_dir, job)
+        })?;
         if job.is_cancelled() {
             return Ok(SourceOutcome::Cancelled);
         }
@@ -695,7 +725,9 @@ impl WireServer {
 
         let mut ingest = spec(SourceStep::Ingest);
         ingest.bundle_dir = Some(bundle_dir.clone());
-        let done = self.run_source(ingest, serve, on_battery, key, &job_dir, job)?;
+        let done = self.heartbeating(session, &offer.job_id, || {
+            self.run_source(ingest, serve, on_battery, key, &job_dir, job)
+        })?;
         // The bundle has served its purpose; do not carry it into the run.
         let _ = std::fs::remove_dir_all(&bundle_dir);
         if job.is_cancelled() {
@@ -712,6 +744,32 @@ impl WireServer {
             }
             Some(fail) => Err(source_error(fail)),
         }
+    }
+
+    /// Run `step` on another thread and heartbeat the requester until it ends
+    /// (D5): the source steps are quiet and can outlast its read timeout. A
+    /// failed send is ignored, because a detached requester leaves once it has
+    /// sent the source and the job runs on without it.
+    fn heartbeating<T: Send>(
+        &self,
+        session: &mut softfig_net::NoiseSession<TcpStream>,
+        job_id: &[u8],
+        step: impl FnOnce() -> T + Send,
+    ) -> T {
+        std::thread::scope(|scope| {
+            // Dropped when the step ends, by return or by panic.
+            let (running, ended) = std::sync::mpsc::channel::<()>();
+            let worker = scope.spawn(move || {
+                let _running = running;
+                step()
+            });
+            while let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(self.heartbeat_interval) {
+                let _ = session.send_frame(&heartbeat_frame(job_id));
+            }
+            worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
     }
 
     /// Run one source step in a sandbox: in-process for the `Direct` test seam

@@ -53,17 +53,36 @@ pub struct Waiting {
     position: usize,
 }
 
+/// How a queued offer's wait ended.
+#[derive(Debug)]
+pub enum Waited {
+    /// A slot freed and is now held.
+    Started(Slot),
+    /// The wait outlasted its bound (the caller rejects `busy-timeout`).
+    TimedOut,
+    /// The caller's check said nobody wants the job any more.
+    Abandoned,
+}
+
 impl Waiting {
     /// The place in line at the time of the offer, 1 for the next to run.
     pub fn position(&self) -> usize {
         self.position
     }
 
-    /// Block until this offer is first in line and a slot is free. `None` means
-    /// the wait outlasted `timeout` (the caller rejects `busy-timeout`).
-    pub fn wait(self, max_jobs: u32, timeout: Duration) -> Option<Slot> {
+    /// Block until this offer is first in line and a slot is free, or the wait
+    /// outlasts `timeout`. Every `tick` of waiting calls `still_wanted`
+    /// (without the lock), and `false` ends the wait.
+    pub fn wait(
+        self,
+        max_jobs: u32,
+        timeout: Duration,
+        tick: Duration,
+        mut still_wanted: impl FnMut() -> bool,
+    ) -> Waited {
         let max = max_jobs.max(1) as usize;
         let deadline = Instant::now() + timeout;
+        let mut next_tick = Instant::now() + tick;
         let mut st = self.admission.lock();
         loop {
             // Looked at before the deadline, so a slot that frees as the wait
@@ -74,14 +93,24 @@ impl Waiting {
                 drop(st);
                 // More than one slot may be free (`max_jobs` was raised).
                 self.admission.cv.notify_all();
-                return Some(Slot(Arc::clone(&self.admission)));
+                return Waited::Started(Slot(Arc::clone(&self.admission)));
             }
             let now = Instant::now();
             if now >= deadline {
                 drop(st);
-                return None;
+                return Waited::TimedOut;
             }
-            st = self.admission.cv.wait_timeout(st, deadline - now).unwrap().0;
+            if now >= next_tick {
+                drop(st);
+                if !still_wanted() {
+                    return Waited::Abandoned;
+                }
+                next_tick = Instant::now() + tick;
+                st = self.admission.lock();
+                continue;
+            }
+            let wake = deadline.min(next_tick);
+            st = self.admission.cv.wait_timeout(st, wake - now).unwrap().0;
         }
     }
 }
@@ -155,6 +184,14 @@ impl Default for Admission {
 mod tests {
     use super::*;
 
+    /// Wait without a tick check: `Some` when a slot was taken.
+    fn wait(w: Waiting, max_jobs: u32, timeout: Duration) -> Option<Slot> {
+        match w.wait(max_jobs, timeout, timeout, || true) {
+            Waited::Started(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
     #[test]
     fn holds_at_most_max_jobs_and_queues_the_rest() {
         let a = Arc::new(Admission::new());
@@ -175,7 +212,7 @@ mod tests {
         let _j1 = a.offer(1).unwrap(); // max_jobs = 1 is now full
         let w = a.offer(1).unwrap_err();
         // No slot has freed: the wait times out (the caller rejects busy-timeout).
-        assert!(w.wait(1, Duration::from_millis(20)).is_none());
+        assert!(wait(w, 1, Duration::from_millis(20)).is_none());
         // The timed-out offer no longer holds a place.
         assert_eq!(a.offer(1).unwrap_err().position(), 1);
     }
@@ -192,7 +229,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(40));
             drop(j1);
         });
-        let slot = w.wait(1, Duration::from_secs(5)).expect("a slot freed");
+        let slot = wait(w, 1, Duration::from_secs(5)).expect("a slot freed");
         assert_eq!(a.active(), 1, "the new slot is held while it runs");
         drop(slot);
         dropper.join().unwrap();
@@ -208,7 +245,7 @@ mod tests {
         drop(j1);
         let late = a.offer(1).expect_err("the queued offer is first");
         assert_eq!(late.position(), 2);
-        assert!(w1.wait(1, Duration::ZERO).is_some());
+        assert!(wait(w1, 1, Duration::ZERO).is_some());
     }
 
     #[test]
@@ -219,10 +256,10 @@ mod tests {
         let w2 = a.offer(1).unwrap_err();
         drop(j1);
         assert!(
-            w2.wait(1, Duration::from_millis(20)).is_none(),
+            wait(w2, 1, Duration::from_millis(20)).is_none(),
             "the second in line must not overtake the first"
         );
-        assert!(w1.wait(1, Duration::ZERO).is_some());
+        assert!(wait(w1, 1, Duration::ZERO).is_some());
     }
 
     #[test]
@@ -245,7 +282,22 @@ mod tests {
         // Giving up a place does not free a slot.
         assert_eq!(a.active(), 1);
         drop(j1);
-        assert!(w2.wait(1, Duration::ZERO).is_some());
+        assert!(wait(w2, 1, Duration::ZERO).is_some());
+    }
+
+    #[test]
+    fn a_wait_nobody_wants_ends_and_gives_up_its_place() {
+        let a = Arc::new(Admission::new());
+        let _j1 = a.offer(1).unwrap();
+        let w = a.offer(1).unwrap_err();
+        let mut ticks = 0;
+        let waited = w.wait(1, Duration::from_secs(5), Duration::from_millis(5), || {
+            ticks += 1;
+            ticks < 3
+        });
+        assert!(matches!(waited, Waited::Abandoned), "got {waited:?}");
+        assert_eq!(ticks, 3, "checked once per tick until it said no");
+        assert_eq!(a.offer(1).unwrap_err().position(), 1);
     }
 
     #[test]
