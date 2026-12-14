@@ -2025,12 +2025,47 @@ fn loop_close(args: &LoopCloseArgs) -> Result<()> {
         && let Some(item) = l.claim()
     {
         println!(
-            "released its claim on {item} ({}); the queue entry keeps its status, \
-             check it with `softfig growlight queue show`",
+            "released its claim on {item} ({})",
             l.status.as_deref().unwrap_or("-")
+        );
+        let socket = runtime_socket_path()?;
+        println!(
+            "{}",
+            release_entry(&socket, softfig_ipc::semi_loop::entry_of(item))
         );
     }
     Ok(())
+}
+
+/// After [`loop_close`]'s archive, the entry the closed loop held goes back to
+/// `queued` through keeperd's daemon op (report 203, slice 2e-2b): a semi
+/// entry is `active` while its loop holds it (ruling 9), and nothing else
+/// would requeue it before the next growlightd boot. The archive runs first,
+/// so a failed release leaves an `active` entry no loop claims, which that
+/// boot's reconcile requeues; the other order could hand the fleet an entry a
+/// loop still claims. `queue_v2_set_status` moves only an `active` entry, so a
+/// blocked or hand-set status stands, and a pending change the owner recorded
+/// on the row wins over `queued`. Returns the line to print.
+fn release_entry(socket: &Path, entry: &str) -> String {
+    let wire = serde_json::json!({ "entry": entry, "new": "queued" });
+    match try_daemon_call(socket, op::QUEUE_V2_SET_STATUS, wire) {
+        Ok(Some(v)) => format!(
+            "entry {entry} released: active → {}",
+            v.get("status").and_then(|s| s.as_str()).unwrap_or("queued")
+        ),
+        Ok(None) => format!(
+            "entry {entry} not released: no daemon at {}. If it is `active`, the next \
+             growlightd boot requeues it",
+            socket.display()
+        ),
+        Err(ClientError::Daemon { message, .. }) => {
+            format!("entry {entry} keeps its status: {message}")
+        }
+        Err(e) => format!(
+            "entry {entry} not released: {e}. If it is `active`, the next growlightd boot \
+             requeues it"
+        ),
+    }
 }
 
 /// The archive move behind [`loop_close`]. Returns where the dir went and the
@@ -4322,6 +4357,7 @@ fn queue_add(socket: &Path, args: QueueAddArgs) -> Result<()> {
 fn queue_move(socket: &Path, args: QueueMoveArgs) -> Result<()> {
     let (to, ref_id) = placement(args.to, args.ref_id)?;
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: Some(QueueMoveSpec { to, ref_id }),
@@ -4344,6 +4380,7 @@ fn queue_move(socket: &Path, args: QueueMoveArgs) -> Result<()> {
 
 fn queue_lane(socket: &Path, args: QueueLaneArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: Some(match args.lane {
             LaneArg::Urgent => QueueLane::Urgent,
@@ -4369,6 +4406,7 @@ fn queue_lane(socket: &Path, args: QueueLaneArgs) -> Result<()> {
 
 fn queue_after(socket: &Path, args: QueueAfterArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: None,
@@ -4391,6 +4429,7 @@ fn queue_after(socket: &Path, args: QueueAfterArgs) -> Result<()> {
 
 fn queue_status(socket: &Path, args: QueueStatusArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: None,
@@ -4418,6 +4457,7 @@ fn queue_status(socket: &Path, args: QueueStatusArgs) -> Result<()> {
 
 fn queue_fleet(socket: &Path, args: QueueFleetArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: None,
@@ -4440,6 +4480,7 @@ fn queue_fleet(socket: &Path, args: QueueFleetArgs) -> Result<()> {
 
 fn queue_auto_restack(socket: &Path, args: QueueAutoRestackArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: None,
@@ -4462,6 +4503,7 @@ fn queue_auto_restack(socket: &Path, args: QueueAutoRestackArgs) -> Result<()> {
 
 fn queue_not_before(socket: &Path, args: QueueNotBeforeArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: None,
@@ -4484,6 +4526,7 @@ fn queue_not_before(socket: &Path, args: QueueNotBeforeArgs) -> Result<()> {
 
 fn queue_repair(socket: &Path, args: QueueRepairArgs) -> Result<()> {
     let wire = softfig_ipc::verbs::QueueUpdateEntryArgs {
+        slice: None,
         id: args.id,
         lane: None,
         move_spec: None,
@@ -4945,6 +4988,14 @@ mod tests {
         );
         assert!(!s.contains("done-one") && !s.contains("mine"), "{s}");
         assert!(s.contains("Pick another queued item"), "{s}");
+    }
+
+    #[test]
+    fn a_release_with_no_daemon_says_so_and_names_the_boot_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = release_entry(&dir.path().join("absent.sock"), "acv-m2");
+        assert!(line.starts_with("entry acv-m2 not released"), "{line}");
+        assert!(line.contains("growlightd boot requeues it"), "{line}");
     }
 
     #[test]

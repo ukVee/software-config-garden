@@ -58,13 +58,13 @@ pub use growlight::{
     HolderStore, add_backlog_item, add_queue, add_slice, file_report,
     growlight_add_follow_up_session, growlight_add_sub_milestone, growlight_block,
     growlight_complete_entry, growlight_complete_slice, growlight_init, growlight_set_resources,
-    is_semi_roll_verb, list_reports, log_baton, member_slice_insert, member_slice_update,
-    post_message, queue_add_entry, queue_add_project, queue_drop, queue_set_project_repo,
-    queue_update_entry, queue_v2_add_sub, queue_v2_claim, queue_v2_deferred,
-    queue_v2_enqueue_restack, queue_v2_follow_ups, queue_v2_migrate_apply,
+    is_semi_pick, is_semi_roll_verb, list_reports, log_baton, member_slice_insert,
+    member_slice_update, post_message, queue_add_entry, queue_add_project, queue_drop,
+    queue_set_project_repo, queue_update_entry, queue_v2_add_sub, queue_v2_claim,
+    queue_v2_deferred, queue_v2_enqueue_restack, queue_v2_follow_ups, queue_v2_migrate_apply,
     queue_v2_re_record_bases, queue_v2_session_log, queue_v2_set_status, read_inbox, release_lease,
-    reorder_backlog_item, request_lease, semi_roll, set_item_status, slice_insert, slice_update,
-    tail_bus, update_report,
+    reorder_backlog_item, request_lease, semi_pick, semi_roll, set_item_status, slice_insert,
+    slice_update, tail_bus, update_report,
 };
 // Crate-internal helpers behind the `growlight_queue` read verb (020 slice 002):
 // the queue-grammar parser + the backlog-doc path. `pub(crate)`, so they can't

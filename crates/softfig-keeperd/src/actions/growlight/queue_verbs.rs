@@ -1331,6 +1331,15 @@ pub fn queue_update_entry(daemon: &Daemon, args: serde_json::Value) -> HandlerRe
     if args.id.trim().is_empty() {
         return Err((ErrorKind::BadArgs, "id must be non-empty".to_string()));
     }
+    // `slice` belongs to a semi loop's pick, which keeperd serves before this
+    // handler (`semi_roll::semi_pick`); a human edit has no loop baton.
+    if args.slice.is_some() {
+        return Err((
+            ErrorKind::BadArgs,
+            "queue_update_entry: `slice` is only for a semi loop's pick (`status = active`)"
+                .to_string(),
+        ));
+    }
     // The move's shape (the position keyword + its ref rule) checks before
     // the lock, like the add verbs'.
     let move_pos = match &args.move_spec {

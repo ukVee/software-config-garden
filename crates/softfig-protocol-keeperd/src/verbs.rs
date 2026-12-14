@@ -2586,6 +2586,12 @@ pub struct QueueUpdateEntryArgs {
     /// `fleet`; refused for a restack row, which has no branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_restack: Option<bool>,
+    /// A semi loop's pick only (report 203, ruling 10): the slice the loop
+    /// starts on, written to its baton's `slice:` so its first
+    /// `growlight_complete_slice` knows what it closes. Needs `status =
+    /// active` and a semi-stamped call; the human path refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
     /// Repairs the row's `branch` (report 171): the branch the entry's work
     /// lives on, which a migrated row names wrongly. A valid git branch name
     /// (`bad_name` otherwise) drawn from `[A-Za-z0-9._/-]`, and never the project's

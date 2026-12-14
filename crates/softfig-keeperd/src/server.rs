@@ -333,6 +333,16 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
         op::QUEUE_ADD_PROJECT => crate::actions::queue_add_project(daemon, req.args),
         op::QUEUE_SET_PROJECT_REPO => crate::actions::queue_set_project_repo(daemon, req.args),
         op::QUEUE_ADD_ENTRY => crate::actions::queue_add_entry(daemon, req.args),
+        // Report 203, ruling 10: a semi loop's pick (`status = active`, no
+        // member, a loop stamp) is served against its loop baton.
+        op::QUEUE_UPDATE_ENTRY
+            if member.is_none()
+                && req.semi_loop.is_some()
+                && crate::actions::is_semi_pick(&req.args) =>
+        {
+            let stamp = req.semi_loop.as_deref().unwrap_or_default();
+            crate::actions::semi_pick(daemon, stamp, req.args)
+        }
         op::QUEUE_UPDATE_ENTRY => crate::actions::queue_update_entry(daemon, req.args),
         // A member's slice verbs are held to its own current entry, which only
         // growlightd knows: relayed there, and growlightd issues the human verb

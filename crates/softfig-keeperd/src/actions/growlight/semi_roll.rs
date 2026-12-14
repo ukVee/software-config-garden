@@ -347,6 +347,222 @@ pub(crate) fn answer_at(
     ))
 }
 
+/// Whether a `queue_update_entry` call is a semi loop's pick (ruling 10):
+/// `status = active`, which the human path refuses `daemon_owned`.
+pub fn is_semi_pick(args: &serde_json::Value) -> bool {
+    args.get("status").and_then(serde_json::Value::as_str) == Some("active")
+}
+
+/// Serve a semi loop's pick for the loop `stamp` (report 203, ruling 10): a
+/// semi-stamped `queue_update_entry <entry> active [slice]`.
+pub fn semi_pick(daemon: &Daemon, stamp: &str, args: serde_json::Value) -> HandlerResult {
+    let runtime = daemon.growlight_runtime_dir().ok_or_else(|| {
+        (
+            ErrorKind::Io,
+            "no growlight runtime dir: neither XDG_CONFIG_HOME nor HOME is set".to_string(),
+        )
+    })?;
+    pick_at(&runtime, &DaemonQueue(daemon), stamp, args)
+}
+
+fn pick_refused(code: &str, message: impl Into<String>) -> (ErrorKind, String) {
+    (
+        ErrorKind::BadArgs,
+        format!(
+            "{code}: {} Nothing was written; this session keeps running.",
+            message.into()
+        ),
+    )
+}
+
+/// The pick against an explicit runtime dir and queue (the testable seam).
+///
+/// A loop marks its entry `active` as soon as it picks it, so the entry never
+/// reads `queued` to the fleet while the loop works it. The checks, in order:
+/// the call carries only `id`, `status` and `slice`; the stamp names an open
+/// loop (`not_a_semi_loop`); the loop claims no other item (`bad_baton`); no
+/// other open loop claims the entry (`entry_claimed_by_semi`); and the entry
+/// is `queued` (`not_queued`), since an `active` one may be a fleet member's.
+/// A re-pick of the entry the loop already claims skips the last check: that
+/// `active` is the loop's own.
+///
+/// Then `queue_v2_claim`, and then the loop baton's frontmatter takes `item:`,
+/// `slice:` and `status: IN_PROGRESS` (tmp + rename, the commit point). Every
+/// claim reader reads the claim from the baton, so a pick that only claimed
+/// would leave an `active` entry nothing holds. If the baton write fails after
+/// the claim, the entry is `active` with no claim, and the next boot
+/// reconcile requeues it: the safe failure. The other order would leave a
+/// claimed item `queued`.
+pub(crate) fn pick_at(
+    runtime: &Path,
+    queue: &dyn SemiQueue,
+    stamp: &str,
+    args: serde_json::Value,
+) -> HandlerResult {
+    let a: softfig_ipc::verbs::QueueUpdateEntryArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("queue_update_entry args: {e}")))?;
+    let entry = a.id.trim().to_string();
+    if entry.is_empty() || entry.contains('/') {
+        return Err((
+            ErrorKind::BadArgs,
+            "a semi pick's `id` is a queue entry id (no `/`)".to_string(),
+        ));
+    }
+    let extra = a.lane.is_some()
+        || a.move_spec.is_some()
+        || a.after.is_some()
+        || a.fleet.is_some()
+        || a.not_before.is_some()
+        || a.auto_restack.is_some()
+        || a.branch.is_some()
+        || a.base.is_some()
+        || a.project.is_some()
+        || a.dry_run;
+    if extra {
+        return Err((
+            ErrorKind::BadArgs,
+            "a semi pick (`status = active`) takes only `id` and `slice`; edit the other \
+             fields in a separate call"
+                .to_string(),
+        ));
+    }
+    let slice = match a.slice.as_deref().map(str::trim) {
+        Some("") => {
+            return Err((ErrorKind::BadArgs, "`slice` must be non-empty".to_string()));
+        }
+        s => s.map(str::to_string),
+    };
+
+    let current =
+        semi_loop::authorize(runtime, stamp).map_err(|r| pick_refused(r.code(), r.to_string()))?;
+    let own = match current.claim() {
+        Some(held) if semi_loop::entry_of(held) == entry => true,
+        Some(held) => {
+            return Err(pick_refused(
+                "bad_baton",
+                format!(
+                    "this loop still holds `{held}`; close it out with growlight_complete_entry \
+                     or growlight_block before picking `{entry}`."
+                ),
+            ));
+        }
+        None => false,
+    };
+    if let Some((_, holder)) = semi_loop::claimed_entries(runtime)
+        .into_iter()
+        .find(|(e, id)| *e == entry && id != stamp)
+    {
+        return Err(pick_refused(
+            "entry_claimed_by_semi",
+            format!("semi loop {holder} claims `{entry}`; pick another entry."),
+        ));
+    }
+    match queue.entry_status(&entry) {
+        Ok(Some(s)) if s == "queued" || (own && s == "active") => {}
+        Ok(Some(s)) => {
+            return Err(pick_refused(
+                "not_queued",
+                format!(
+                    "entry `{entry}` is `{s}`; a semi pick takes only a `queued` entry (an \
+                     `active` one may be a fleet member's)."
+                ),
+            ));
+        }
+        Ok(None) => {
+            return Err(pick_refused(
+                "unknown_entry",
+                format!("there is no live queue entry `{entry}`."),
+            ));
+        }
+        Err((kind, msg)) => {
+            return Err((
+                kind,
+                format!("reading entry `{entry}`'s status failed, so nothing was written: {msg}"),
+            ));
+        }
+    }
+
+    let path = semi_loop::loop_baton(runtime, stamp);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| (ErrorKind::Io, format!("reading {}: {e}", path.display())))?;
+    let Some(picked) = pick_baton(&text, &entry, slice.as_deref()) else {
+        return Err(pick_refused(
+            "bad_baton",
+            format!("{} has no closed frontmatter.", path.display()),
+        ));
+    };
+    let op = SemiOp::Claim {
+        entry: entry.clone(),
+        unit: slice.clone(),
+        from_blocked: false,
+    };
+    queue.apply(&op).map_err(|(kind, msg)| {
+        (
+            kind,
+            format!("queue_v2_claim `{entry}` refused: {msg}. The loop baton is unchanged."),
+        )
+    })?;
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, &picked)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| {
+            (
+                ErrorKind::Io,
+                format!(
+                    "`{entry}` is claimed `active`, but writing {} failed: {e}. The next \
+                     growlightd boot requeues it; call the pick again to retry.",
+                    path.display()
+                ),
+            )
+        })?;
+    Ok(json!({
+        "id": entry,
+        "status": "active",
+        "loop": stamp,
+        "slice": slice,
+        "note": format!("{stamp} picked `{entry}`: entry active, loop baton IN_PROGRESS"),
+    }))
+}
+
+/// `baton` with its frontmatter's `status:`, `item:` and `slice:` replaced by
+/// a pick of `item` (and `slice`, dropped when `None`). The other frontmatter
+/// lines and the body stay. `None` without a closed frontmatter.
+pub(crate) fn pick_baton(baton: &str, item: &str, slice: Option<&str>) -> Option<String> {
+    let mut lines = baton.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim() != "---" {
+        return None;
+    }
+    let mut out = String::with_capacity(baton.len() + 64);
+    out.push_str(first);
+    let mut closed = false;
+    for line in lines.by_ref() {
+        let t = line.trim_start();
+        if line.trim() == "---" {
+            out.push_str("status: IN_PROGRESS\n");
+            out.push_str(&format!("item: {item}\n"));
+            if let Some(s) = slice {
+                out.push_str(&format!("slice: {s}\n"));
+            }
+            out.push_str(line);
+            closed = true;
+            break;
+        }
+        if ["status:", "item:", "slice:"]
+            .iter()
+            .any(|k| t.starts_with(k))
+        {
+            continue;
+        }
+        out.push_str(line);
+    }
+    if !closed {
+        return None;
+    }
+    out.extend(lines);
+    Some(out)
+}
+
 /// What a roll closes, read from its args before any check.
 enum Roll {
     FollowUp,
@@ -1087,5 +1303,133 @@ mod tests {
         assert!(note.contains("entry `acv-m2` left `deferred`"), "{note}");
         assert!(q.ops.borrow().is_empty());
         assert!(read().contains("status: IN_PROGRESS\n"));
+    }
+
+    fn pick(id: &str, slice: Option<&str>) -> serde_json::Value {
+        let mut a = json!({ "id": id, "status": "active" });
+        if let Some(s) = slice {
+            a["slice"] = json!(s);
+        }
+        a
+    }
+
+    fn pick_code(r: &HandlerResult) -> String {
+        let (_, msg) = r.as_ref().unwrap_err();
+        msg.split(':').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_pick_claims_then_writes_the_baton_claim() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        seed(rt, A, &baton(A, "ITEM_COMPLETE", "old-entry"));
+        let q = Rec {
+            status: Some("queued"),
+            ..Rec::default()
+        };
+        assert!(is_semi_pick(&pick("acv-m2", None)));
+        assert!(!is_semi_pick(
+            &json!({ "id": "acv-m2", "status": "queued" })
+        ));
+        let r = pick_at(rt, &q, A, pick("acv-m2", Some("003"))).unwrap();
+        assert_eq!(r["status"], "active");
+        assert_eq!(
+            *q.ops.borrow(),
+            vec![SemiOp::Claim {
+                entry: "acv-m2".into(),
+                unit: Some("003".into()),
+                from_blocked: false,
+            }]
+        );
+        let l = semi_loop::read_loop(rt, A).unwrap();
+        assert_eq!(l.claim(), Some("acv-m2"));
+        assert_eq!(l.slice.as_deref(), Some("003"));
+        assert_eq!(l.status.as_deref(), Some("IN_PROGRESS"));
+        let text = std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
+        assert!(text.contains("iteration: 1\n") && text.ends_with("# NEXT ACTION\ngo\n"));
+        assert_eq!(
+            semi_loop::claimed_entries(rt),
+            vec![("acv-m2".into(), A.into())]
+        );
+        // Without a slice, a stale `slice:` is dropped, not carried over.
+        let b = baton(A, "QUEUE_EMPTY", "null");
+        assert_eq!(
+            pick_baton(&b, "x", None).unwrap().matches("slice:").count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_pick_refuses_before_any_write() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        seed(rt, A, &baton(A, "QUEUE_EMPTY", "null"));
+        seed(rt, B, &baton(B, "BLOCKED_ON_HUMAN", "held-by-b"));
+        let queued = Rec {
+            status: Some("queued"),
+            ..Rec::default()
+        };
+        let before = std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
+        // No open loop behind the stamp.
+        let gone = "semi-2f8e2c4a-1b2c-4d3e-8f9a-0123456789ab";
+        let r = pick_at(rt, &queued, gone, pick("e", None));
+        assert_eq!(pick_code(&r), "not_a_semi_loop");
+        // Another loop claims the entry.
+        let r = pick_at(rt, &queued, A, pick("held-by-b", None));
+        assert_eq!(pick_code(&r), "entry_claimed_by_semi");
+        // An `active` entry may be a fleet member's; a blocked one is the owner's.
+        for s in ["active", "blocked"] {
+            let q = Rec {
+                status: Some(s),
+                ..Rec::default()
+            };
+            assert_eq!(
+                pick_code(&pick_at(rt, &q, A, pick("e", None))),
+                "not_queued"
+            );
+        }
+        let none = Rec::default();
+        assert_eq!(
+            pick_code(&pick_at(rt, &none, A, pick("e", None))),
+            "unknown_entry"
+        );
+        // A failed status read and a refused claim fail closed.
+        let bad = Rec {
+            fail: Some("entry_status"),
+            ..Rec::default()
+        };
+        assert!(pick_at(rt, &bad, A, pick("e", None)).is_err());
+        let refused = Rec {
+            fail: Some("queue_v2_claim"),
+            status: Some("queued"),
+            ..Rec::default()
+        };
+        assert!(pick_at(rt, &refused, A, pick("e", None)).is_err());
+        // Other fields ride a separate call; a sub id is not an entry.
+        let mut extra = pick("e", None);
+        extra["fleet"] = json!(false);
+        assert!(pick_at(rt, &queued, A, extra).is_err());
+        assert!(pick_at(rt, &queued, A, pick("e/sub", None)).is_err());
+        assert!(queued.ops.borrow().is_empty() && none.ops.borrow().is_empty());
+        let after = std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_loop_holding_an_item_picks_only_that_item_again() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        seed(rt, A, &baton(A, "IN_PROGRESS", "mine"));
+        let active = Rec {
+            status: Some("active"),
+            ..Rec::default()
+        };
+        let r = pick_at(rt, &active, A, pick("other", None));
+        assert_eq!(pick_code(&r), "bad_baton");
+        // Its own `active` entry: a re-pick claims idempotently and keeps the claim.
+        pick_at(rt, &active, A, pick("mine", Some("004"))).unwrap();
+        assert_eq!(active.ops.borrow().len(), 1);
+        let l = semi_loop::read_loop(rt, A).unwrap();
+        assert_eq!((l.claim(), l.slice.as_deref()), (Some("mine"), Some("004")));
     }
 }
