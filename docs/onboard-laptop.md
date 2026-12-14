@@ -139,14 +139,20 @@ also unlock in-app).
 softfig-tui
 ```
 
-`--front classic|stage` picks the front for one run; `classic`, the tab UI
-described here, is the default. Add `--remember` to save that choice, so that
-later runs start it without the flag (`softfig-tui --front stage --remember`);
-`--front` still wins for a single run.
-`stage` is the touch-first redesign and is still being built: so
-far it shows a status rail fed by keeperd and growlightd, the notification
-badge, an Overview with what needs you and a card per system, and a live watch
-list beside it (under it below 110 columns).
+The TUI has two fronts. `stage`, the touch-first design, is the default.
+`classic` is the older tab UI, which still holds what the stage does not have:
+Browse, History, the editor, the write forms, and the Vault, Peers, Backup,
+Deploy, Shares and Growlight tabs. `softfig-tui --front classic` picks it for one
+run. Add `--remember` to save the choice, so that later runs start it without the
+flag (`softfig-tui --front classic --remember`); `--front` still wins for a
+single run.
+
+### The stage front
+
+A status rail fed by keeperd and growlightd, the notification badge, an Overview
+with what needs you and a card per system, a live watch list beside it (under it
+below 110 columns), and a dock along the bottom. Every control works by touch,
+mouse and keys. No key uses Ctrl or Alt, and `Esc` goes back one level at a time.
 
 Below 110 columns the stage takes the full width and the watch list is a
 three-row shelf under it: each tile is a chip, the wheel or a sideways drag
@@ -212,6 +218,10 @@ is masked, and every printable key goes into it, `q` included. `Enter` or the
 form's `unlock` button sends it; `Esc`, `cancel` or a tap above closes the form
 and discards what was typed. If keeperd refuses, the form stays with its error
 and an empty field.
+
+### The classic front
+
+`softfig-tui --front classic`. The rest of this section describes it.
 
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·

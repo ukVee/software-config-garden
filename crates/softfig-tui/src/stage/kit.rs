@@ -200,21 +200,15 @@ pub enum Target<S> {
     Pin(S),
     /// A source's rail pill or card.
     Source(Source),
-    Page(u16),
-    PagePrev,
-    PageNext,
     /// Front-defined region (column, tile, page, sheet) — see `Hit::slot`.
     Slot,
-    SlotHead,
     SlotClose,
-    SlotGrow,
     Pane,
     Handle,
     Scrim,
     Close,
     Back,
     Menu,
-    Help,
     Cmd(u16),
     Confirm,
     Cancel,
@@ -224,14 +218,8 @@ pub enum Target<S> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiCmd {
-    Theme,
-    Density,
-    Help,
     Quit,
-    Home,
     Watch,
-    Solo,
-    Sort,
     Notifs,
     /// Give the sheet's subject the stage.
     Stage,
@@ -1167,14 +1155,14 @@ mod tests {
             Rect::new(0, 0, 2, 1),
             Hit {
                 slot: 1,
-                t: Target::Ui(UiCmd::Help),
+                t: Target::Ui(UiCmd::Watch),
             },
         );
         assert_eq!(
             h.at(1, 0),
             Some(Hit {
                 slot: 1,
-                t: Target::Ui(UiCmd::Help)
+                t: Target::Ui(UiCmd::Watch)
             })
         );
         assert_eq!(h.at(3, 0).map(|x| x.t), Some(Target::Open(7)));

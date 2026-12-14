@@ -1490,6 +1490,8 @@ impl StageFront {
 
 #[cfg(test)]
 mod tests {
+    mod audit;
+
     use super::*;
     use crate::stage::registry::{Level, metrics_of};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};

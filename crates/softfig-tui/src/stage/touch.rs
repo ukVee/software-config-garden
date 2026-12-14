@@ -356,6 +356,11 @@ impl<T: Copy> HitMap<T> {
             .map(|(_, t)| *t)
             .collect()
     }
+    /// What was recorded, covered zones included.
+    #[cfg(test)]
+    pub fn zones(&self) -> impl Iterator<Item = (Rect, T)> {
+        self.zones.iter().copied()
+    }
     pub fn rect_of(&self, mut f: impl FnMut(&T) -> bool) -> Option<Rect> {
         self.zones.iter().rev().find(|(_, t)| f(t)).map(|(r, _)| *r)
     }

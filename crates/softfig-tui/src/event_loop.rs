@@ -32,8 +32,9 @@ type StreamFactory = Box<dyn FnMut() -> FleetStream>;
 /// Which front the binary runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrontKind {
-    #[default]
+    /// The tab UI, kept while the stage lacks Browse, History and the editor.
     Classic,
+    #[default]
     Stage,
 }
 
@@ -767,8 +768,8 @@ mod tests {
         assert!(parse(&["--front=stage", "--remember"]).unwrap().remember);
 
         let none = FrontArgs::default();
-        assert_eq!(none.resolve(None), FrontKind::Classic);
-        assert_eq!(none.resolve(Some(FrontKind::Stage)), FrontKind::Stage);
+        assert_eq!(none.resolve(None), FrontKind::Stage);
+        assert_eq!(none.resolve(Some(FrontKind::Classic)), FrontKind::Classic);
         let classic = parse(&["--front=classic"]).unwrap();
         assert_eq!(classic.resolve(Some(FrontKind::Stage)), FrontKind::Classic);
     }
