@@ -1,10 +1,11 @@
 //! The metric registry: every number the stage front can show, and the feed
 //! that fills it.
 //!
-//! Adding a metric is one [`REGISTRY`] entry plus, when its feed kind is new,
-//! one arm in the matching `Model` applier. Every surface (rail, cards, watch
-//! tiles, sheets) picks it up by `source` + `key`. A metric whose feed does not
-//! exist is not registered: there is no simulated data.
+//! Adding a metric is one [`REGISTRY`] entry, which puts it on every surface
+//! (rail, cards, watch tiles, sheets) by `source` + `key`, plus the line in its
+//! feed's `Model` applier that reads the value. A test fails for a registered
+//! metric its feed does not fill. A metric whose feed does not exist is not
+//! registered: there is no simulated data.
 
 // ─── sources ─────────────────────────────────────────────────────────
 

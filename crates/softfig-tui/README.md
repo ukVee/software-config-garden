@@ -28,8 +28,9 @@ redraw gate, and drives one `Front`:
 - **Metric registry.** `stage/registry.rs`: one `MetricDef` per number, naming
   its `Source`, unit, thresholds and `Feed`. The rail, the cards, the watch tiles
   and the sheets find metrics by `source` and `key`, so adding one is a
-  `REGISTRY` entry, plus an arm in the `Model` applier when the feed is new.
-  A metric whose feed does not exist is not registered.
+  `REGISTRY` entry plus the line in its feed's `Model` applier that reads the
+  value (a test fails without it). A metric whose feed does not exist is not
+  registered.
 - **Input.** `stage/touch.rs` turns mouse events into gestures. Every frame
   records its targets (`kit::Target`), so a press lands on what was drawn.
 - **Acts.** Every act but refresh and unlock opens a confirm sheet, and
