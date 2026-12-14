@@ -10,9 +10,10 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde_json::json;
+use serde_json::{Value, json};
 use softfig_client::usage::UsageSnapshot;
 use softfig_growlightd_client::ClientEvent;
+use softfig_protocol_keeperd::ErrorKind;
 
 use super::dock;
 use super::kit::{
@@ -20,7 +21,7 @@ use super::kit::{
     shorten, vrule,
 };
 use super::model::{Act, Listing, Model, Subject};
-use super::overlay::{Command, Out, Overlay, Palette};
+use super::overlay::{Command, Out, Overlay, Palette, Unlock};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
@@ -128,6 +129,11 @@ pub struct StageFront {
     /// Likewise the listings a sheet asks for as it opens.
     ask_sealed: bool,
     ask_peers: bool,
+    /// A submitted passphrase on its way to [`Self::send_requests`].
+    passphrase: Option<String>,
+    /// An `unlock` has no reply yet. No second one goes out meanwhile, even
+    /// from a form closed and opened again.
+    unlocking: bool,
     pub should_quit: bool,
     /// `Some(true)` = always compact, `Some(false)` = always finger-sized;
     /// `None` follows the input in use.
@@ -165,6 +171,8 @@ impl StageFront {
             refresh: false,
             ask_sealed: false,
             ask_peers: false,
+            passphrase: None,
+            unlocking: false,
             should_quit: false,
             dense: None,
             prefs: None,
@@ -261,6 +269,10 @@ impl StageFront {
         if std::mem::take(&mut self.ask_peers) {
             ipc.send("pair_list", json!({}), Tag::PairList);
         }
+        if let Some(passphrase) = self.passphrase.take() {
+            let args = json!({ "passphrase": passphrase });
+            ipc.send("unlock", args, Tag::Unlock);
+        }
     }
 
     /// Whether the event loop should hold the growlightd subscription: keeperd
@@ -293,7 +305,32 @@ impl StageFront {
                 }
             }
             (Tag::PairList, Err((_, m))) => self.model.peers_failed(m),
+            (Tag::Unlock, result) => self.unlock_replied(result),
             _ => {}
+        }
+    }
+
+    /// Success closes the form and asks keeperd again; failure leaves it up
+    /// for another try.
+    fn unlock_replied(&mut self, result: Result<Value, (ErrorKind, String)>) {
+        self.unlocking = false;
+        match result {
+            Ok(_) => {
+                if matches!(self.overlay, Some(Overlay::Unlock(_))) {
+                    self.overlay = None;
+                }
+                self.toast.show("garden unlocked");
+                self.refresh = true;
+                // A listing in view could not be read while locked.
+                let sheet = self.sheet_up().map(|s| s.top().subject);
+                for s in [Some(self.pane.subject), sheet].into_iter().flatten() {
+                    self.ask(s);
+                }
+            }
+            Err((_, m)) => match &mut self.overlay {
+                Some(Overlay::Unlock(form)) => form.failed(m),
+                _ => self.toast.show(format!("unlock failed: {m}")),
+            },
         }
     }
 
@@ -495,11 +532,15 @@ impl StageFront {
         selected.unwrap_or(self.pane.subject)
     }
 
-    /// Ask for `a`: one that changes something is confirmed first.
+    /// Ask for `a`: unlocking takes a passphrase, and anything else that
+    /// changes something is confirmed first.
     fn act(&mut self, a: Act) {
         if a.mutating() {
             self.drop_drag();
-            self.overlay = Some(Overlay::Confirm(a));
+            self.overlay = Some(match a {
+                Act::Unlock => Overlay::Unlock(Unlock::new(self.unlocking)),
+                _ => Overlay::Confirm(a),
+            });
         } else {
             self.refresh = true;
             self.toast.show("refreshing keeperd status");
@@ -507,14 +548,20 @@ impl StageFront {
     }
 
     /// The only way a confirmed act leaves the front. It sends nothing until
-    /// directord's grant model exists.
+    /// directord's grant model exists; unlocking needs no grant and has its
+    /// own form.
     fn dispatch_act(&mut self, a: Act) {
-        let why = if a == Act::Unlock {
-            "no unlock form here yet, use --front classic"
-        } else {
-            "needs directord grants (stubbed)"
-        };
+        let why = "needs directord grants (stubbed)";
         self.toast.show(format!("{} · {why}", a.label()));
+    }
+
+    fn submit_unlock(&mut self) {
+        if let Some(Overlay::Unlock(form)) = &mut self.overlay
+            && !self.unlocking
+        {
+            self.passphrase = Some(form.submit());
+            self.unlocking = true;
+        }
     }
 
     fn open_palette(&mut self) {
@@ -524,12 +571,13 @@ impl StageFront {
     }
 
     fn overlay_did(&mut self, out: Out) {
-        if out == Out::Stay {
-            return;
-        }
-        self.overlay = None;
         match out {
-            Out::Stay | Out::Close => {}
+            Out::Stay => return,
+            Out::Submit => return self.submit_unlock(),
+            _ => self.overlay = None,
+        }
+        match out {
+            Out::Stay | Out::Submit | Out::Close => {}
             Out::Confirm(a) => self.dispatch_act(a),
             Out::Run(Command::Act(a)) => self.act(a),
             Out::Run(Command::Open(s)) => self.open(s),
@@ -2462,10 +2510,14 @@ mod tests {
         let mut sheeted = crowded();
         sheeted.open(source(Source::Keeperd));
         sheeted.step(10.0);
-        sheeted.overlay = Some(Overlay::Confirm(Act::Disarm));
         let mut listing = crowded();
         for (w, h) in sizes {
-            draw(&mut sheeted, w, h);
+            let mut form = Unlock::default();
+            form.failed("no".repeat(60));
+            for over in [Overlay::Confirm(Act::Disarm), Overlay::Unlock(form)] {
+                sheeted.overlay = Some(over);
+                draw(&mut sheeted, w, h);
+            }
             if w < SHELF_FITS.0 || h < SHELF_FITS.1 {
                 listing.watch.focus(&listing.model, listing.now);
                 draw(&mut listing, w, h);
@@ -2890,7 +2942,12 @@ mod tests {
         ]
     }
 
-    const MUTATING: usize = 9;
+    /// Every mutating act but Unlock, which takes a passphrase instead.
+    const CONFIRMED: usize = 8;
+
+    fn confirmed(a: Act) -> bool {
+        a.mutating() && a != Act::Unlock
+    }
 
     fn confirming(front: &StageFront) -> Option<Act> {
         match front.overlay {
@@ -2921,7 +2978,7 @@ mod tests {
             front.drill(Subject::Source(Source::Usage));
             let now = Instant::now();
             for (k, a) in Act::all(&front.model).into_iter().enumerate() {
-                if !a.mutating() {
+                if !confirmed(a) {
                     continue;
                 }
                 seen.insert(a);
@@ -2950,7 +3007,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), MUTATING, "{seen:?}");
+        assert_eq!(seen.len(), CONFIRMED, "{seen:?}");
     }
 
     #[test]
@@ -3008,7 +3065,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for mut front in every_state() {
             for a in Act::all(&front.model) {
-                if !a.mutating() {
+                if !confirmed(a) {
                     continue;
                 }
                 seen.insert(a);
@@ -3038,7 +3095,7 @@ mod tests {
                 assert_eq!(sent.take(), Vec::<String>::new(), "{}", a.label());
             }
         }
-        assert_eq!(seen.len(), MUTATING);
+        assert_eq!(seen.len(), CONFIRMED);
     }
 
     #[test]
@@ -3484,5 +3541,234 @@ mod tests {
         press(&mut front, KeyCode::Char('j'));
         press(&mut front, KeyCode::Esc);
         assert!(!file.0.exists());
+    }
+
+    // ─── unlock ─────────────────────────────────────────────────────
+
+    /// Holds keys that mean something anywhere else.
+    const PASS: &str = "q:n?u xq";
+
+    fn form(front: &StageFront) -> Option<&Unlock> {
+        match &front.overlay {
+            Some(Overlay::Unlock(u)) => Some(u),
+            _ => None,
+        }
+    }
+
+    fn type_in(front: &mut StageFront, text: &str) {
+        for c in text.chars() {
+            press(front, KeyCode::Char(c));
+        }
+    }
+
+    /// A locked front with the form up and `PASS` typed.
+    fn filled() -> StageFront {
+        let mut front = with_fleet("locked", true, false);
+        press(&mut front, KeyCode::Char('u'));
+        type_in(&mut front, PASS);
+        front
+    }
+
+    fn unlock_reply(result: Result<Value, (ErrorKind, String)>) -> Reply {
+        Reply {
+            id: 1,
+            tag: Tag::Unlock,
+            result,
+        }
+    }
+
+    fn refused() -> Reply {
+        unlock_reply(Err((ErrorKind::Io, "wrong passphrase".into())))
+    }
+
+    /// A button of the form, looked for below the title so the hint bar and
+    /// the title can't match.
+    fn form_button(front: &mut StageFront, label: &str) -> (usize, usize) {
+        let rows = render(front, 200, 62);
+        let top = find(&rows, "passphrase ").0;
+        let (y, x) = find(&rows[top..rows.len() - 1], label);
+        (top + y, x)
+    }
+
+    #[test]
+    fn unlock_opens_the_form_by_tap_click_key_and_palette() {
+        let mut front = with_fleet("locked", true, false);
+        let now = Instant::now();
+        let at = dock_button(&mut front, Act::Unlock);
+        click(&mut front, at, now);
+        assert!(form(&front).is_some(), "tap");
+        press(&mut front, KeyCode::Esc);
+
+        let later = now + Duration::from_secs(5);
+        let at = dock_button(&mut front, Act::Unlock);
+        hover(&mut front, later);
+        click(&mut front, at, later);
+        assert!(form(&front).is_some(), "click");
+        press(&mut front, KeyCode::Esc);
+
+        press(&mut front, KeyCode::Char('u'));
+        assert!(form(&front).is_some(), "key");
+        press(&mut front, KeyCode::Esc);
+
+        command(&mut front, "unlock garden");
+        assert!(form(&front).is_some(), "palette");
+    }
+
+    #[test]
+    fn a_small_locked_garden_reaches_unlock_from_needs_you() {
+        let (w, h) = (36, 30);
+        let mut front = with_fleet("locked", true, false);
+        let now = Instant::now();
+        let rows = render(&mut front, w, h);
+        let needs = find(&rows, "NEEDS YOU").0;
+        let (y, x) = find(&rows[needs..], "keeperd");
+        click(&mut front, (needs + y, x), now);
+        render(&mut front, w, h);
+        click(&mut front, (needs + y, x), now + Duration::from_secs(2));
+        let rows = settle(&mut front, w, h);
+        let at = find(&rows, "unlock garden");
+        click(&mut front, at, now + Duration::from_secs(4));
+        assert!(form(&front).is_some(), "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn typing_is_masked_and_every_printable_key_goes_to_the_field() {
+        let mut front = filled();
+        assert!(!front.should_quit);
+        assert_eq!(form(&front).unwrap().typed(), PASS);
+        let rows = render(&mut front, 200, 62);
+        find(&rows, &format!("passphrase {}▏", "*".repeat(PASS.len())));
+        assert!(!rows.join("\n").contains(PASS));
+        assert!(!format!("{:?}", front.overlay).contains(PASS));
+        press(&mut front, KeyCode::Backspace);
+        assert_eq!(form(&front).unwrap().typed(), &PASS[..PASS.len() - 1]);
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            front.key(KeyEvent::new(KeyCode::Char('z'), m));
+        }
+        assert_eq!(form(&front).unwrap().typed(), &PASS[..PASS.len() - 1]);
+    }
+
+    #[test]
+    fn enter_sends_one_unlock_and_nothing_while_it_is_pending() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let mut front = filled();
+        press(&mut front, KeyCode::Enter);
+        front.send_requests(&mut ipc);
+        let want = ("unlock".to_string(), json!({ "passphrase": PASS }));
+        assert_eq!(sent.take_args(), [want]);
+        assert_eq!(form(&front).unwrap().typed(), "", "cleared on send");
+
+        type_in(&mut front, "more");
+        press(&mut front, KeyCode::Enter);
+        front.send_requests(&mut ipc);
+        let rows = render(&mut front, 200, 62);
+        find(&rows, "unlocking…");
+
+        // Nor from a form closed and opened again.
+        press(&mut front, KeyCode::Esc);
+        press(&mut front, KeyCode::Char('u'));
+        type_in(&mut front, "again");
+        press(&mut front, KeyCode::Enter);
+        front.send_requests(&mut ipc);
+        assert_eq!(sent.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn closing_the_form_sends_nothing_and_drops_what_was_typed() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let ways: [Way; 4] = [
+            &|f, _| press(f, KeyCode::Esc),
+            // Above the sheet is the scrim.
+            &|f, at| click(f, (5, 40), at),
+            &|f, at| {
+                let cancel = form_button(f, "cancel");
+                click(f, cancel, at);
+            },
+            &|f, at| {
+                let rows = render(f, 200, 62);
+                let from = find(&rows, "▢ unlock garden");
+                slide(f, from, (from.0 + 12, from.1), at);
+            },
+        ];
+        for (k, way) in ways.into_iter().enumerate() {
+            let mut front = filled();
+            front.drill(Subject::Source(Source::Keeperd));
+            render(&mut front, 200, 62);
+            way(&mut front, Instant::now() + Duration::from_secs(k as u64));
+            assert!(front.overlay.is_none(), "way {k}");
+            assert_eq!(front.back.len(), 1, "way {k} popped the stage");
+            press(&mut front, KeyCode::Char('u'));
+            assert_eq!(form(&front).unwrap().typed(), "", "way {k}");
+            front.send_requests(&mut ipc);
+            assert_eq!(sent.take(), Vec::<String>::new(), "way {k}");
+        }
+    }
+
+    #[test]
+    fn the_field_keeps_the_form_and_the_buttons_are_a_finger_tall() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let mut front = with_fleet("locked", true, false);
+        let now = Instant::now();
+        let at = dock_button(&mut front, Act::Unlock);
+        click(&mut front, at, now);
+        let field = form_button(&mut front, "passphrase ");
+        click(&mut front, field, now + Duration::from_secs(2));
+        assert!(form(&front).is_some());
+
+        for t in [Target::Cancel, Target::Confirm] {
+            assert_eq!(front.hits.rect_of(|h| h.t == t).unwrap().height, 3);
+        }
+        let ok = front.hits.rect_of(|h| h.t == Target::Confirm).unwrap();
+        let at = (usize::from(ok.y), usize::from(ok.x + ok.width / 2));
+        click(&mut front, at, now + Duration::from_secs(4));
+        front.send_requests(&mut ipc);
+        assert_eq!(sent.take(), ["unlock"]);
+    }
+
+    #[test]
+    fn a_refused_passphrase_keeps_the_form_for_another_try() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let mut front = filled();
+        press(&mut front, KeyCode::Enter);
+        front.send_requests(&mut ipc);
+        front.apply_reply(101, refused());
+        assert_eq!(form(&front).unwrap().typed(), "");
+        let rows = render(&mut front, 200, 62);
+        find(&rows, "error: wrong passphrase");
+
+        type_in(&mut front, "second");
+        press(&mut front, KeyCode::Enter);
+        front.send_requests(&mut ipc);
+        assert_eq!(sent.take(), ["unlock", "unlock"]);
+    }
+
+    #[test]
+    fn an_unlock_closes_the_form_and_asks_keeperd_again() {
+        let (mut ipc, _replies, sent) = IpcClient::detached_logged();
+        let mut front = with_fleet("locked", true, false);
+        front.open(Subject::Source(Source::Vault));
+        front.send_requests(&mut ipc);
+        sent.take();
+        press(&mut front, KeyCode::Char('u'));
+        type_in(&mut front, PASS);
+        press(&mut front, KeyCode::Enter);
+        front.send_requests(&mut ipc);
+        sent.take();
+
+        front.apply_reply(101, unlock_reply(Ok(json!({}))));
+        assert!(front.overlay.is_none());
+        assert_eq!(front.toast.msg, "garden unlocked");
+        front.send_requests(&mut ipc);
+        assert_eq!(sent.take(), ["status", "vault_list_sealed"]);
+    }
+
+    #[test]
+    fn a_refusal_after_the_form_closed_is_a_toast() {
+        let mut front = filled();
+        press(&mut front, KeyCode::Enter);
+        press(&mut front, KeyCode::Esc);
+        front.apply_reply(101, refused());
+        assert!(front.overlay.is_none());
+        assert_eq!(front.toast.msg, "unlock failed: wrong passphrase");
     }
 }

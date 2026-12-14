@@ -376,7 +376,7 @@ impl Act {
                 let mut v = vec![Act::Cycle];
                 v.extend(Act::lock(m));
                 v.push(Act::Refresh);
-                v
+                Act::unlock_leads(v)
             }
             Subject::Source(Source::Build) => vec![Act::Gate],
             _ => Act::all(m),
@@ -388,6 +388,12 @@ impl Act {
         let mut v = Act::fleet(m);
         v.extend([Act::Refresh, Act::Gate, Act::Cycle]);
         v.extend(Act::lock(m));
+        Act::unlock_leads(v)
+    }
+
+    /// A locked garden offers Unlock first: a narrow row drops its last acts.
+    fn unlock_leads(mut v: Vec<Act>) -> Vec<Act> {
+        v.sort_by_key(|a| *a != Act::Unlock);
         v
     }
 }

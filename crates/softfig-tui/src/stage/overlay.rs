@@ -1,17 +1,20 @@
 //! What lies over the whole stage: the confirm sheet of a mutating act, the
-//! gesture and key help, and the `:` palette. An overlay takes all input until
-//! it closes.
+//! passphrase form that unlocks the garden, the gesture and key help, and the
+//! `:` palette. An overlay takes all input until it closes.
 //!
 //! The sheets keep their bottom rows empty. They cover the dock there, so a
 //! second tap on the button that raised a sheet lands on nothing.
 
+use std::fmt;
+
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 use super::kit::{
     Hint, Hit, Hits, Target, Theme, button, clear, fg, fgb, hint, on, put, put_r, shorten, tint,
-    vrule,
+    vrule, wrap,
 };
 use super::model::{Act, Model, Subject};
 use super::overview::View;
@@ -168,9 +171,57 @@ impl Palette {
     }
 }
 
+/// The passphrase form, masked as the classic front's is.
+#[derive(Default)]
+pub struct Unlock {
+    buf: String,
+    /// What keeperd said to the last try.
+    error: Option<String>,
+    /// A request is in flight: the field takes nothing until its reply.
+    pending: bool,
+}
+
+impl Unlock {
+    pub fn new(pending: bool) -> Self {
+        Unlock {
+            pending,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn typed(&self) -> &str {
+        &self.buf
+    }
+
+    /// Hand over what was typed, leaving the field empty.
+    pub fn submit(&mut self) -> String {
+        self.error = None;
+        self.pending = true;
+        std::mem::take(&mut self.buf)
+    }
+
+    pub fn failed(&mut self, why: String) {
+        self.buf.clear();
+        self.error = Some(why);
+        self.pending = false;
+    }
+}
+
+/// The passphrase never reaches a log line.
+impl fmt::Debug for Unlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Unlock")
+            .field("error", &self.error)
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum Overlay {
     Confirm(Act),
+    Unlock(Unlock),
     Help,
     Palette(Palette),
 }
@@ -180,6 +231,8 @@ pub enum Overlay {
 pub enum Out {
     Stay,
     Close,
+    /// Stay up, and send the passphrase.
+    Submit,
     /// Close, and dispatch the confirmed act.
     Confirm(Act),
     /// Close, and run the command.
@@ -193,6 +246,20 @@ impl Overlay {
                 KeyCode::Enter | KeyCode::Char('y') => Out::Confirm(*a),
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('n') => Out::Close,
                 KeyCode::Char('q') => Out::Run(Command::Quit),
+                _ => Out::Stay,
+            },
+            // Every printable key is the passphrase's, `q` and `:` included.
+            Overlay::Unlock(u) => match code {
+                KeyCode::Esc => Out::Close,
+                KeyCode::Enter => Out::Submit,
+                KeyCode::Backspace if !u.pending => {
+                    u.buf.pop();
+                    Out::Stay
+                }
+                KeyCode::Char(c) if !u.pending => {
+                    u.buf.push(c);
+                    Out::Stay
+                }
                 _ => Out::Stay,
             },
             Overlay::Help => match code {
@@ -232,9 +299,11 @@ impl Overlay {
         match (self, t) {
             (Overlay::Help, _) => Out::Close,
             (Overlay::Confirm(a), Some(Target::Confirm)) => Out::Confirm(*a),
-            (Overlay::Confirm(_), Some(Target::Cancel | Target::Close | Target::Scrim)) => {
-                Out::Close
-            }
+            (Overlay::Unlock(_), Some(Target::Confirm)) => Out::Submit,
+            (
+                Overlay::Confirm(_) | Overlay::Unlock(_),
+                Some(Target::Cancel | Target::Close | Target::Scrim),
+            ) => Out::Close,
             (Overlay::Palette(_), Some(Target::Close | Target::Scrim)) => Out::Close,
             (Overlay::Palette(p), Some(Target::Cmd(i))) => p
                 .items(m)
@@ -299,6 +368,10 @@ impl Overlay {
                 hint("esc", "tap above", "click above", "cancel"),
                 quit,
             ],
+            Overlay::Unlock(_) => vec![
+                hint("⏎", "tap unlock", "click unlock", "unlock"),
+                hint("esc", "tap above", "click above", "cancel"),
+            ],
             Overlay::Help => vec![hint("esc", "tap", "click", "close"), quit],
             Overlay::Palette(_) => vec![
                 hint("↑↓", "drag", "wheel", "move"),
@@ -313,6 +386,7 @@ impl Overlay {
         let (th, m) = (v.th, v.modality);
         match self {
             Overlay::Confirm(a) => confirm(buf, area, *a, th, m, hits),
+            Overlay::Unlock(u) => unlock(buf, area, u, th, m, hits),
             Overlay::Help => help(buf, area, th, m, hits),
             Overlay::Palette(p) => palette(buf, area, p, v, hits),
         }
@@ -358,12 +432,8 @@ fn confirm(
     }
     let bh = if inner.height >= 3 { 3 } else { 1 };
     let by = inner.y + inner.height - bh;
-    let stub = if a == Act::Unlock {
-        "the stage has no unlock form yet: use --front classic"
-    } else {
-        "sends nothing yet: needs directord grants (stubbed)"
-    };
     let goes = format!("goes to {}", a.daemon());
+    let stub = "sends nothing yet: needs directord grants (stubbed)";
     let room = inner.width.saturating_sub(4);
     for (k, (line, color)) in [(goes.as_str(), th.body), (stub, th.sub)]
         .into_iter()
@@ -375,6 +445,78 @@ fn confirm(
         }
     }
 
+    let fill = if a.destructive() { th.crit } else { th.accent };
+    let ok = (a.glyph(), a.label(), fill);
+    answers(buf, inner, bh, ok, th, m, hits);
+}
+
+fn unlock(
+    buf: &mut Buffer,
+    area: Rect,
+    u: &Unlock,
+    th: &Theme,
+    m: Modality,
+    hits: &mut Hits<Subject>,
+) {
+    let a = Act::Unlock;
+    let title = format!("{} {}", a.glyph(), a.label());
+    let inner = sheet(buf, area, CONFIRM_H, &title, th, m, hits);
+    if inner.height == 0 {
+        return;
+    }
+    // The field comes first: a frame too short for both drops the buttons.
+    let bh = match inner.height {
+        4.. => 3,
+        2.. => 1,
+        _ => 0,
+    };
+    let by = inner.y + inner.height - bh;
+    let room = inner.width.saturating_sub(4);
+    let label = "passphrase ";
+    put(buf, inner.x + 2, inner.y, room, label, fg(th.sub));
+    // A long one shows its end, where the typing is.
+    let room_masked = room.saturating_sub(label.len() as u16 + 1);
+    let shown = u.buf.chars().count().min(room_masked.into());
+    let masked = format!("{}▏", "*".repeat(shown));
+    let x = inner.x + 2 + label.len() as u16;
+    put(buf, x, inner.y, shown as u16 + 1, &masked, fgb(th.text));
+
+    let (note, color) = match &u.error {
+        Some(e) => (format!("error: {e}"), th.crit),
+        None if u.pending => ("unlocking…".into(), th.body),
+        None => (format!("goes to {}", a.daemon()), th.sub),
+    };
+    for (k, line) in wrap(&note, room.into()).into_iter().take(2).enumerate() {
+        let y = inner.y + 1 + k as u16;
+        if y < by {
+            put(buf, inner.x + 2, y, room, &line, fg(color));
+        }
+    }
+
+    if bh > 0 {
+        answers(
+            buf,
+            inner,
+            bh,
+            (a.glyph(), "unlock", th.accent),
+            th,
+            m,
+            hits,
+        );
+    }
+}
+
+/// Cancel and the button that goes ahead, `bh` rows at the foot of `inner`.
+fn answers(
+    buf: &mut Buffer,
+    inner: Rect,
+    bh: u16,
+    (glyph, label, fill): (&str, &str, Color),
+    th: &Theme,
+    m: Modality,
+    hits: &mut Hits<Subject>,
+) {
+    let by = inner.y + inner.height - bh;
     let w = (inner.width.saturating_sub(6) / 2).min(30);
     let mid = inner.x + inner.width / 2;
     let cancel = Rect::new(mid.saturating_sub(w + 1), by, w, bh);
@@ -390,18 +532,7 @@ fn confirm(
         m,
         th,
     );
-    let fill = if a.destructive() { th.crit } else { th.accent };
-    button(
-        buf,
-        ok,
-        a.glyph(),
-        a.label(),
-        Some("⏎"),
-        th.ink,
-        fill,
-        m,
-        th,
-    );
+    button(buf, ok, glyph, label, Some("⏎"), th.ink, fill, m, th);
     hits.push(cancel, hit(Target::Cancel));
     hits.push(ok, hit(Target::Confirm));
 }

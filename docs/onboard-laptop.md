@@ -142,7 +142,7 @@ softfig-tui
 `--front classic|stage` picks the front for one run; `classic`, the tab UI
 described here, is the default. Add `--remember` to save that choice, so that
 later runs start it without the flag (`softfig-tui --front stage --remember`);
-`--front` still wins for a single run, say to reach the classic unlock form.
+`--front` still wins for a single run.
 `stage` is the touch-first redesign and is still being built: so
 far it shows a status rail fed by keeperd and growlightd, the notification
 badge, an Overview with what needs you and a card per system, and a live watch
@@ -200,12 +200,18 @@ whose subject has acts shows them in a row at its own foot, and the dock leaves
 them to it. The acts are `a` arm,
 `z` pause/resume, `e` stop after the slice, `d` disarm, `c` cycle the daemon,
 `u` lock/unlock, `g` run the gate, `r` refresh. Refresh asks keeperd for its
-state again. Every other act opens a confirm sheet, and confirming it **sends
-nothing yet**: the grants it needs do not exist. The stage has no unlock form,
-so unlock from `--front classic`. `☰ more` or `:` opens a palette of every act
-and view (type to filter), and `?` (or the palette's help row) lists each
-gesture and key. `Esc` closes a confirm sheet, the palette or help first, then
-goes back.
+state again. Unlock opens a passphrase form. Every other act opens a confirm
+sheet, and confirming it **sends nothing yet**: the grants it needs do not
+exist. `☰ more` or `:` opens a palette of every act and view (type to filter),
+and `?` (or the palette's help row) lists each gesture and key. `Esc` closes a
+confirm sheet, the passphrase form, the palette or help first, then goes back.
+
+To unlock, press `u` or use the unlock button: in the dock, in the keeperd
+sheet (from its card or its `NEEDS YOU` row) or in the palette. The passphrase
+is masked, and every printable key goes into it, `q` included. `Enter` or the
+form's `unlock` button sends it; `Esc`, `cancel` or a tap above closes the form
+and discards what was typed. If keeperd refuses, the form stays with its error
+and an empty field.
 
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·
