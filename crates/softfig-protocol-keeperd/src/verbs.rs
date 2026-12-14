@@ -2810,6 +2810,14 @@ pub struct QueueV2ClaimArgs {
     /// claim only; omitted when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub existing: bool,
+    /// Also take `blocked → active` in one write (report 203 ruling 11). Only
+    /// keeperd's semi answer hook sets it: the owner's answer unblocks a loop
+    /// that still holds the entry, and a `blocked → queued → active` pair of
+    /// writes would let an armed fleet claim it in between. A fleet claim
+    /// leaves it false, so a member never takes a blocked entry. Omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_blocked: bool,
 }
 
 fn is_false(b: &bool) -> bool {

@@ -15,16 +15,20 @@
 //!    so a loop closes one entry out before it takes another;
 //! 4. no other open loop claims the baton's item (`entry_claimed_by_semi`).
 //!
-//! Then the queue effects run (slice 2b), through the human v2 verbs a semi
-//! session would otherwise call itself. The unit a roll closes is the one the
-//! loop's **on-disk** baton holds: the handed-on baton names what runs next,
-//! not what finished.
+//! Then the queue effects run (slice 2b), through the daemon ops growlightd
+//! uses for members (slice 2e-2): a semi-held entry is `active` (ruling 9),
+//! and the human verbs would only record a pending change on it or refuse it
+//! `running`. The unit a roll closes is the one the loop's **on-disk** baton
+//! holds: the handed-on baton names what runs next, not what finished. An
+//! entry still `queued` is first claimed `active` (`queue_v2_claim`), on
+//! every roll, so the loop's entry never reads `queued` to the fleet.
 //!
-//! - `complete_slice`: `slice_update` the held slice `done`;
-//! - `complete_entry`: `queue_update_entry` `done` (archives the row), or the
-//!   `## Deferred verification` section from `deferred_tests` and then
+//! - `complete_slice`: `queue_v2_claim` with the held slice as `unit`, then
+//!   `queue_v2_set_status` that slice `done`;
+//! - `complete_entry`: `queue_v2_set_status` `done` (archives the row), or
+//!   the `## Deferred verification` section from `deferred_tests` and then
 //!   `deferred`;
-//! - `block`: `queue_update_entry` `blocked`, then the reason posted to
+//! - `block`: `queue_v2_set_status` `blocked`, then the reason posted to
 //!   `@human` on the bus from the loop id (slice 2c, ruling 3): a `question`
 //!   for `kind = human`, an `alert` for `stuck`;
 //! - `add_follow_up_session`: none (a semi loop keeps no follow-up count).
@@ -99,17 +103,29 @@ pub fn semi_roll(
 /// One queue write a semi roll makes before its baton write.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SemiOp {
-    /// `slice_update` the slice `done`. `milestone` is the identity the baton
-    /// names (`<entry>` or `<entry>/<sub>`).
-    SliceDone { milestone: String, slice: String },
+    /// `queue_v2_claim`: the entry to `active` (ruling 9), and the slice
+    /// `unit` with it when given. `entry` is the identity the baton names
+    /// (`<entry>` or `<entry>/<sub>`). `from_blocked` is the answer hook's
+    /// one-write `blocked → active` (ruling 11).
+    Claim {
+        entry: String,
+        unit: Option<String>,
+        from_blocked: bool,
+    },
+    /// `queue_v2_set_status`: the entry, or its slice `unit`, from `active`
+    /// to `status` (`done`, `deferred`, `blocked`). The daemon op has no
+    /// holder check, so it works on the `active` entry the loop holds, where
+    /// the human `queue_update_entry` would only record a pending change.
+    SetStatus {
+        entry: String,
+        unit: Option<String>,
+        status: &'static str,
+    },
     /// `queue_v2_deferred`: the entry doc's `## Deferred verification`.
     Deferred {
         entry: String,
         tests: Vec<DeferredTestSpec>,
     },
-    /// `queue_update_entry` to `status` (`done`, `deferred`, `blocked`, or
-    /// `queued` when the owner's answer unblocks).
-    EntryStatus { entry: String, status: &'static str },
     /// `post_message` to `@human` from the loop id.
     AskHuman {
         from: String,
@@ -121,9 +137,9 @@ pub(crate) enum SemiOp {
 impl SemiOp {
     fn name(&self) -> &'static str {
         match self {
-            SemiOp::SliceDone { .. } => "slice_update",
+            SemiOp::Claim { .. } => "queue_v2_claim",
+            SemiOp::SetStatus { .. } => "queue_v2_set_status",
             SemiOp::Deferred { .. } => "queue_v2_deferred",
-            SemiOp::EntryStatus { .. } => "queue_update_entry",
             SemiOp::AskHuman { .. } => "post_message",
         }
     }
@@ -145,15 +161,24 @@ impl SemiQueue for DaemonQueue<'_> {
     fn apply(&self, op: &SemiOp) -> Result<(), (ErrorKind, String)> {
         let d = self.0;
         match op {
-            SemiOp::SliceDone { milestone, slice } => super::slice_update(
+            SemiOp::Claim {
+                entry,
+                unit,
+                from_blocked,
+            } => super::queue_v2_claim(
                 d,
-                json!({ "milestone": milestone, "id": slice, "status": "done" }),
+                json!({ "entry": entry, "unit": unit, "from_blocked": from_blocked }),
+            ),
+            SemiOp::SetStatus {
+                entry,
+                unit,
+                status,
+            } => super::queue_v2_set_status(
+                d,
+                json!({ "entry": entry, "unit": unit, "new": status }),
             ),
             SemiOp::Deferred { entry, tests } => {
                 super::queue_v2_deferred(d, json!({ "entry": entry, "tests": tests }))
-            }
-            SemiOp::EntryStatus { entry, status } => {
-                super::queue_update_entry(d, json!({ "id": entry, "status": status }))
             }
             SemiOp::AskHuman { from, kind, body } => super::post_message(
                 d,
@@ -284,17 +309,21 @@ pub(crate) fn answer_at(
         let entry = item.split('/').next().unwrap_or(item).to_string();
         match queue.entry_status(&entry) {
             Ok(Some(s)) if s == "blocked" => {
-                let op = SemiOp::EntryStatus {
+                // Straight to `active`, one write (ruling 11): the loop still
+                // holds the entry, and a `queued` step would let an armed
+                // fleet take it.
+                let op = SemiOp::Claim {
                     entry: entry.clone(),
-                    status: "queued",
+                    unit: None,
+                    from_blocked: true,
                 };
                 if let Err((_, msg)) = queue.apply(&op) {
                     return Some(format!(
-                        "{id} stays blocked: queue_update_entry `{entry}` queued refused: {msg}. \
+                        "{id} stays blocked: queue_v2_claim `{entry}` refused: {msg}. \
                          Answer again to retry."
                     ));
                 }
-                entry_note = format!(", entry `{entry}` queued");
+                entry_note = format!(", entry `{entry}` active");
             }
             Ok(Some(s)) => entry_note = format!(", entry `{entry}` left `{s}`"),
             Ok(None) => entry_note = format!(", no live entry `{entry}`"),
@@ -462,9 +491,35 @@ pub(crate) fn roll_at(
     // The queue effects. A completion closes what the loop holds, so a loop
     // that holds nothing (fresh, or released) has nothing to complete; by
     // check 3 a held item is the handed-on `item`.
+    //
+    // Every roll leaves the entry `active` while the loop holds it (ruling
+    // 9), so one still `queued` is claimed first; the completions then run
+    // through `queue_v2_set_status`, which needs `active`. A status read
+    // that fails fails closed.
     let entry = item.split('/').next().unwrap_or(item).to_string();
     let held = current.claim().is_some();
-    let ops = match roll {
+    let queued = match queue.entry_status(&entry) {
+        Ok(s) => s.as_deref() == Some("queued"),
+        Err((kind, msg)) => {
+            return Err((
+                kind,
+                format!(
+                    "{verb}: reading entry `{entry}`'s status failed, so nothing was written: {msg}"
+                ),
+            ));
+        }
+    };
+    let claim = || SemiOp::Claim {
+        entry: entry.clone(),
+        unit: None,
+        from_blocked: false,
+    };
+    let set = |status| SemiOp::SetStatus {
+        entry: entry.clone(),
+        unit: None,
+        status,
+    };
+    let roll_ops = match roll {
         Roll::FollowUp => Vec::new(),
         Roll::Slice => {
             let slice = current
@@ -481,10 +536,21 @@ pub(crate) fn roll_at(
                      or hand on with growlight_add_follow_up_session.",
                 );
             };
-            vec![SemiOp::SliceDone {
-                milestone: item.to_string(),
-                slice: slice.to_string(),
-            }]
+            // The claim with `unit` marks the slice `active` (idempotent when
+            // it is), which `set_status` needs to take it to `done`.
+            let unit = Some(slice.to_string());
+            vec![
+                SemiOp::Claim {
+                    entry: item.to_string(),
+                    unit: unit.clone(),
+                    from_blocked: false,
+                },
+                SemiOp::SetStatus {
+                    entry: item.to_string(),
+                    unit,
+                    status: "done",
+                },
+            ]
         }
         Roll::Entry { .. } if !held => {
             return refuse(
@@ -499,10 +565,7 @@ pub(crate) fn roll_at(
         Roll::Entry {
             outcome: EntryOutcome::Done,
             ..
-        } => vec![SemiOp::EntryStatus {
-            entry: entry.clone(),
-            status: "done",
-        }],
+        } => vec![set("done")],
         Roll::Entry {
             outcome: EntryOutcome::Deferred,
             tests,
@@ -511,19 +574,16 @@ pub(crate) fn roll_at(
                 entry: entry.clone(),
                 tests,
             },
-            SemiOp::EntryStatus {
-                entry: entry.clone(),
-                status: "deferred",
-            },
+            set("deferred"),
         ],
-        Roll::Block { kind, reason } => vec![
-            SemiOp::EntryStatus {
-                entry: entry.clone(),
-                status: "blocked",
-            },
-            ask_human(stamp, item, kind, &reason),
-        ],
+        Roll::Block { kind, reason } => vec![set("blocked"), ask_human(stamp, item, kind, &reason)],
     };
+    // A slice roll's own claim (with its `unit`) already takes the entry.
+    let mut ops = Vec::new();
+    if queued && !matches!(roll_ops.first(), Some(SemiOp::Claim { .. })) {
+        ops.push(claim());
+    }
+    ops.extend(roll_ops);
     for (i, op) in ops.iter().enumerate() {
         if let Err((kind, msg)) = queue.apply(op) {
             let landed: Vec<&str> = ops[..i].iter().map(SemiOp::name).collect();
@@ -667,10 +727,18 @@ mod tests {
         assert_eq!(code(&r), None, "{r:?}");
         assert_eq!(
             *q.ops.borrow(),
-            vec![SemiOp::SliceDone {
-                milestone: "acv-m2".into(),
-                slice: "002".into()
-            }]
+            vec![
+                SemiOp::Claim {
+                    entry: "acv-m2".into(),
+                    unit: Some("002".into()),
+                    from_blocked: false,
+                },
+                SemiOp::SetStatus {
+                    entry: "acv-m2".into(),
+                    unit: Some("002".into()),
+                    status: "done",
+                },
+            ]
         );
         let logs = q.logs.borrow();
         assert_eq!(logs.len(), 2);
@@ -686,6 +754,71 @@ mod tests {
     }
 
     #[test]
+    fn a_roll_claims_a_queued_entry_before_its_writes_and_fails_closed_on_a_bad_read() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        let claim = |unit: Option<&str>| SemiOp::Claim {
+            entry: "acv-m2".into(),
+            unit: unit.map(str::to_string),
+            from_blocked: false,
+        };
+        let queued = || Rec {
+            status: Some("queued"),
+            ..Rec::default()
+        };
+        let held = baton(A, "IN_PROGRESS", "acv-m2");
+        // A follow-up on a queued entry marks it `active` (ruling 9).
+        seed(rt, A, &held);
+        let q = queued();
+        let r = roll_at(
+            rt,
+            &q,
+            A,
+            op::GROWLIGHT_ADD_FOLLOW_UP_SESSION,
+            follow_up(&held),
+        );
+        assert_eq!(code(&r), None, "{r:?}");
+        assert_eq!(*q.ops.borrow(), vec![claim(None)]);
+        // A completion claims first, since set_status needs `active`.
+        let q = queued();
+        let done = json!({ "args": { "outcome": "done", "summary": "s",
+            "baton": baton(A, "ITEM_COMPLETE", "acv-m2") } });
+        let r = roll_at(rt, &q, A, op::GROWLIGHT_COMPLETE_ENTRY, done);
+        assert_eq!(code(&r), None, "{r:?}");
+        let ops = q.ops.borrow();
+        assert_eq!(ops.len(), 2, "{ops:?}");
+        assert_eq!(ops[0], claim(None));
+        assert_eq!(ops[1].name(), "queue_v2_set_status");
+        drop(ops);
+        // A slice roll's own unit claim takes the entry; no second claim.
+        seed(rt, A, &held);
+        let q = queued();
+        let r = roll_at(rt, &q, A, op::GROWLIGHT_COMPLETE_SLICE, slice(&held));
+        assert_eq!(code(&r), None, "{r:?}");
+        assert_eq!(q.ops.borrow()[0], claim(Some("002")));
+        assert_eq!(q.ops.borrow().len(), 2);
+        // An unreadable status writes nothing and leaves the baton.
+        seed(rt, A, &held);
+        let q = Rec {
+            fail: Some("entry_status"),
+            ..Rec::default()
+        };
+        let r = roll_at(
+            rt,
+            &q,
+            A,
+            op::GROWLIGHT_ADD_FOLLOW_UP_SESSION,
+            follow_up(&held),
+        );
+        assert!(r.is_err(), "{r:?}");
+        assert!(q.ops.borrow().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap(),
+            held
+        );
+    }
+
+    #[test]
     fn each_close_out_maps_to_its_entry_writes() {
         let deferred = json!({ "args": { "outcome": "deferred", "summary": "s",
             "deferred_tests": [{ "what": "boot it", "expected": "it boots" }],
@@ -694,8 +827,9 @@ mod tests {
             "baton": baton(A, "ITEM_COMPLETE", "acv-m2/sub") } });
         let block = json!({ "args": { "kind": "human", "reason": "which?",
             "baton": baton(A, "BLOCKED_ON_HUMAN", "acv-m2/sub") } });
-        let status = |s| SemiOp::EntryStatus {
+        let status = |s| SemiOp::SetStatus {
             entry: "acv-m2".into(),
+            unit: None,
             status: s,
         };
         let cases = [
@@ -741,7 +875,7 @@ mod tests {
         let held = baton(A, "IN_PROGRESS", "acv-m2");
         seed(rt, A, &held);
         let q = Rec {
-            fail: Some("slice_update"),
+            fail: Some("queue_v2_set_status"),
             ..Rec::default()
         };
         let r = roll_at(rt, &q, A, op::GROWLIGHT_COMPLETE_SLICE, slice(&held));
@@ -879,7 +1013,7 @@ mod tests {
             "baton": baton(A, "BLOCKED_ON_HUMAN", "acv-m2") } });
         let (_, msg) = roll_at(rt, &q, A, op::GROWLIGHT_BLOCK, block).unwrap_err();
         assert!(
-            msg.contains("landed before it: queue_update_entry"),
+            msg.contains("landed before it: queue_v2_set_status"),
             "{msg}"
         );
         assert_eq!(
@@ -889,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_answer_requeues_a_blocked_entry_then_lifts_the_baton() {
+    fn an_owner_answer_reactivates_a_blocked_entry_in_one_write_then_lifts_the_baton() {
         let rt = tempfile::tempdir().unwrap();
         let rt = rt.path();
         let read = || std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
@@ -902,11 +1036,13 @@ mod tests {
         assert!(note.starts_with(&format!("unblocked {A}")), "{note}");
         assert_eq!(
             *q.ops.borrow(),
-            vec![SemiOp::EntryStatus {
+            vec![SemiOp::Claim {
                 entry: "acv-m2".into(),
-                status: "queued"
+                unit: None,
+                from_blocked: true,
             }]
         );
+        assert!(note.contains("entry `acv-m2` active"), "{note}");
         let now = read();
         assert!(now.contains("status: IN_PROGRESS\n"), "{now}");
         assert!(
@@ -931,7 +1067,7 @@ mod tests {
         let read = || std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
 
         // The entry write fails: nothing moves, and the note says so.
-        for fail in ["queue_update_entry", "entry_status"] {
+        for fail in ["queue_v2_claim", "entry_status"] {
             let q = Rec {
                 status: Some("blocked"),
                 fail: Some(fail),
