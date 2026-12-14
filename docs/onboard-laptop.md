@@ -145,11 +145,18 @@ far it shows a status rail fed by keeperd and growlightd, the notification
 badge, an Overview with what needs you and a card per system, and a live watch
 list beside it (under it below 110 columns).
 
+Below 110 columns the stage takes the full width and the watch list is a
+three-row shelf under it: each tile is a chip, the wheel or a sideways drag
+scrolls them, a tap selects, a double tap or `Enter` opens a sheet, and sliding
+a chip down drops it. A sheet then takes the full width and covers the shelf.
+In a frame narrower than 60 columns or shorter than 20 rows the shelf is hidden:
+the dock's `≡` button (or `Tab`) shows it, and hides it again.
+
 Tap or `hjkl` selects a card; tap it again or press `Enter` to drill into it.
 That raises a sheet over the dimmed stage with the view and its metrics; a row
 in a sheet drills further. Tapping a rail pill, or `Enter` or a double tap on a
-watched tile, opens a sheet too. The rail and the watch list stay live beside
-it. `◂ back`, a tap on the dimmed area or `Esc` goes back one level, closing
+watched tile, opens a sheet too. The rail stays live behind it, and so does the
+watch list beside it from 110 columns. `◂ back`, a tap on the dimmed area or `Esc` goes back one level, closing
 the sheet at the first. Drag the handle up for full height and down to dismiss
 (`f`, or a double click on the handle, toggles the height), or use `✕`. The
 `⇱ stage` button (`o`) gives the sheet's subject the stage itself; `o` on a

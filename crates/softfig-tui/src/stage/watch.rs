@@ -23,7 +23,10 @@ use super::touch::{Modality, contains};
 pub const PANE_SLOT: u16 = 1;
 
 /// A chip's width on the shelf.
-const CHIP_W: u16 = 30;
+const CHIP_W: u16 = 33;
+/// The shelf's label column, on a shelf at least [`LABELLED`] wide.
+const LABEL_W: u16 = 12;
+const LABELLED: u16 = 60;
 /// Tile heights: (at rest, with the keys or the pointer on it).
 const DENSE_H: (u16, u16) = (5, 10);
 const TOUCH_H: (u16, u16) = (7, 15);
@@ -228,7 +231,7 @@ impl WatchList {
     /// Half a screen of the list, for PageUp/PageDown.
     pub fn page(&self) -> i32 {
         let view = if self.shelf {
-            self.area.width
+            self.view()
         } else {
             self.area.height
         };
@@ -285,11 +288,12 @@ impl WatchList {
     /// Give every tile its slot.
     fn layout(&mut self, m: &Model, now: i64, dense: bool) {
         let view = i32::from(self.view());
+        let chip = CHIP_W.min(self.view());
         let mut at = 0;
         for s in self.order(m, now) {
             let focused = self.active && self.cursor == Some(s);
             let (rest, grown) = match (self.shelf, dense) {
-                (true, _) => (CHIP_W, CHIP_W),
+                (true, _) => (chip, chip),
                 (false, true) => DENSE_H,
                 (false, false) => TOUCH_H,
             };
@@ -350,8 +354,20 @@ impl WatchList {
             },
         );
         let title = format!("WATCHING {}", self.len());
-        let room = r.width.saturating_sub(2);
-        put(buf, r.x + 1, r.y, room, &title, fgb(th.accent));
+        // Over the column; beside the chips on the shelf, if there is room.
+        if !shelf {
+            put(
+                buf,
+                r.x + 1,
+                r.y,
+                r.width.saturating_sub(2),
+                &title,
+                fgb(th.accent),
+            );
+        } else if r.width >= LABELLED {
+            let y = r.y + r.height / 2;
+            put(buf, r.x + 1, y, LABEL_W - 1, &title, fgb(th.accent));
+        }
         if self.is_empty() {
             empty(buf, r, v);
             return;
@@ -370,7 +386,7 @@ impl WatchList {
             let at = t.pos.value().round() as i32 - self.scroll;
             let len = t.len.value().round().max(0.0) as u16;
             let (w, h) = if shelf {
-                (len, area.height.min(2))
+                (len, area.height.min(3))
             } else {
                 (area.width, len)
             };
@@ -402,10 +418,18 @@ impl WatchList {
     }
 }
 
-/// Where the tiles go in a list drawn into `r`: below the header, and in the
-/// column a blank row below it.
+/// Where the tiles go in a list drawn into `r`: right of the label on the
+/// shelf, two rows under the header in the column.
 fn tiles_area(r: Rect, shelf: bool) -> Rect {
-    let head = if shelf { 1 } else { 2 }.min(r.height);
+    if shelf {
+        let label = if r.width >= LABELLED { LABEL_W } else { 0 };
+        return Rect {
+            x: r.x + label,
+            width: r.width - label,
+            ..r
+        };
+    }
+    let head = 2.min(r.height);
     Rect {
         y: r.y + head,
         height: r.height - head,
@@ -518,9 +542,9 @@ impl TileView {
         };
         vrule(buf, r.x, r.y, r.height, on(stripe, bg), "▌");
 
-        // ★ and ✕: finger-sized in the column, a row on the shelf.
+        // ★ and ✕: finger-sized, narrower on the shelf.
         let (bw, bh) = if self.shelf {
-            (3, 1)
+            (3, r.height)
         } else {
             (5, 2.min(r.height))
         };
@@ -550,15 +574,13 @@ impl TileView {
             return;
         }
         if self.shelf {
-            let w = r.width.saturating_sub(3);
-            put(
-                buf,
-                r.x + 2,
-                r.y + 1,
-                w,
-                &brief(m, s),
-                body_style(th, level),
-            );
+            // Left of the buttons, which are as tall as the chip.
+            let w = r.width.saturating_sub(2 * bw + 4);
+            let style = body_style(th, level);
+            put(buf, r.x + 2, r.y + 1, w, &brief(m, s), style);
+            if r.height > 2 {
+                put(buf, r.x + 2, r.y + 2, w, &kind_line(m, s), fg(th.sub));
+            }
             return;
         }
         put(buf, r.x + 4, r.y + 1, tw, &kind_line(m, s), fg(th.sub));

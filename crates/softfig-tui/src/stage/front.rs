@@ -35,6 +35,9 @@ const WIDE: u16 = 110;
 /// From this height the rail and the touch dock take three rows.
 const ROOMY: u16 = 30;
 const SHELF_ROWS: u16 = 3;
+/// A narrow frame under this width or height keeps the shelf behind a dock
+/// button: it shows only while it has the keys.
+const SHELF_FITS: (u16, u16) = (60, 20);
 
 /// Whether two taps are near enough to be one double tap, as the recognizer
 /// judges it.
@@ -115,6 +118,8 @@ pub struct StageFront {
     tapped: Option<((u16, u16), Subject)>,
     drag: Option<Drag>,
     pub watch: WatchList,
+    /// The last frame was too small to show the shelf unasked.
+    tucked: bool,
     /// What lies over everything and takes all input.
     overlay: Option<Overlay>,
     /// Refresh was asked for; [`Self::send_requests`] sends it.
@@ -149,6 +154,7 @@ impl StageFront {
             tapped: None,
             drag: None,
             watch: WatchList::default(),
+            tucked: false,
             overlay: None,
             refresh: false,
             ask_sealed: false,
@@ -278,13 +284,7 @@ impl StageFront {
             KeyCode::Char(':') => self.open_palette(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Char('n') => self.open(Subject::Notifs),
-            KeyCode::Tab | KeyCode::BackTab => {
-                if self.watch.active {
-                    self.watch.active = false;
-                } else {
-                    self.watch.focus(&self.model, self.now);
-                }
-            }
+            KeyCode::Tab | KeyCode::BackTab => self.toggle_list(),
             KeyCode::PageDown if self.watch.active => {
                 self.watch.scroll_by(self.watch.page());
             }
@@ -334,6 +334,30 @@ impl StageFront {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether a sheet lies over the watch list: a narrow one takes the full
+    /// width, shelf and all.
+    fn list_covered(&self) -> bool {
+        self.watch.shelf() && self.sheet_up().is_some()
+    }
+
+    /// Whether a point is on the watch list and can reach it.
+    fn on_list(&self, x: u16, y: u16) -> bool {
+        !self.list_covered() && self.watch.covers(x, y)
+    }
+
+    /// Move the keys between the stage and the watch list, showing or hiding a
+    /// tucked shelf.
+    fn toggle_list(&mut self) {
+        if self.list_covered() {
+            return;
+        }
+        if self.watch.active {
+            self.watch.active = false;
+        } else if !self.watch.focus(&self.model, self.now) && self.tucked {
+            self.toast.show("nothing watched yet");
         }
     }
 
@@ -705,7 +729,7 @@ impl StageFront {
             Gesture::Tap { x, y } => self.press(x, y, false),
             Gesture::DoubleTap { x, y } => self.press(x, y, true),
             Gesture::Scroll { x, y, dx, dy } => {
-                if self.watch.covers(x, y) {
+                if self.on_list(x, y) {
                     self.watch.scroll_by(3 * if dx != 0 { dx } else { dy })
                 } else {
                     self.over_pane(x, y) && self.scroll_to_by(dy * 3)
@@ -755,7 +779,7 @@ impl StageFront {
                 DragKind::List(self.watch.scroll())
             });
         }
-        if self.watch.covers(x, y) {
+        if self.on_list(x, y) {
             return Some(DragKind::List(self.watch.scroll()));
         }
         let card = hits.iter().find_map(|h| match h.t {
@@ -820,7 +844,7 @@ impl StageFront {
                 true
             }
             DragKind::Toss(s, ..) => {
-                if dx >= 8 || self.watch.covers(x, y) {
+                if dx >= 8 || self.on_list(x, y) {
                     self.watch_subject(s);
                 }
                 true
@@ -954,6 +978,11 @@ impl StageFront {
                 self.act(a);
                 true
             }
+            Target::Ui(UiCmd::Watch) => {
+                self.spent = (!double).then_some((x, y));
+                self.toggle_list();
+                true
+            }
             Target::Menu => {
                 self.spent = (!double).then_some((x, y));
                 self.open_palette();
@@ -990,7 +1019,12 @@ impl StageFront {
         let m = self.rec.modality;
         let roomy = area.height >= ROOMY;
         let rail_h = if roomy { 3 } else { 1 };
-        let dock_h = if roomy && m == Modality::Touch { 3 } else { 1 };
+        let narrow = area.width < WIDE;
+        let fits = area.width >= SHELF_FITS.0 && area.height >= SHELF_FITS.1;
+        self.tucked = narrow && !fits;
+        // The narrow layout keeps a finger's dock for as long as it has room.
+        let tall = roomy || (narrow && area.height >= SHELF_FITS.1);
+        let dock_h = if tall && m == Modality::Touch { 3 } else { 1 };
         rail::draw(
             buf,
             Rect {
@@ -1018,9 +1052,11 @@ impl StageFront {
             height: dock_r.y.saturating_sub(top),
             ..area
         };
-        if body.width >= WIDE {
+        if !narrow {
             let sw = (f32::from(body.width) * 0.64).round() as u16;
-            self.draw_column(buf, Rect { width: sw, ..body });
+            let stage = Rect { width: sw, ..body };
+            self.draw_under(|front| front.draw_stage(buf, stage));
+            self.draw_sheet(buf, stage);
             vrule(buf, body.x + sw, body.y, body.height, fg(th.line), "│");
             let list = Rect {
                 x: body.x + sw + 1,
@@ -1029,20 +1065,29 @@ impl StageFront {
             };
             self.draw_watch(buf, list, false);
         } else {
-            let sh = SHELF_ROWS.min(body.height / 2);
-            self.draw_column(
-                buf,
-                Rect {
-                    height: body.height - sh,
-                    ..body
-                },
-            );
+            // A sheet takes the full width, so the keys cannot stay under it.
+            if self.sheet_up().is_some() {
+                self.watch.active = false;
+            }
+            let sh = match (self.tucked, self.watch.active) {
+                (false, _) => SHELF_ROWS.min(body.height / 2),
+                (true, true) => SHELF_ROWS.min(body.height),
+                (true, false) => 0,
+            };
+            let stage = Rect {
+                height: body.height - sh,
+                ..body
+            };
             let shelf = Rect {
-                y: body.y + body.height - sh,
+                y: stage.bottom(),
                 height: sh,
                 ..body
             };
-            self.draw_watch(buf, shelf, true);
+            self.draw_under(|front| {
+                front.draw_stage(buf, stage);
+                front.draw_watch(buf, shelf, true);
+            });
+            self.draw_sheet(buf, body);
         }
         self.draw_dock(buf, dock_r);
         self.draw_hints(buf, hint_r);
@@ -1065,6 +1110,15 @@ impl StageFront {
             hints(buf, r, &th, self.rec.modality, &items, th.name);
             return;
         }
+        // A tucked shelf is reached and left by its dock button.
+        let (to_list, to_click) = match self.tucked {
+            true => ("tap ≡", "click ≡"),
+            false => ("tap tile", "click tile"),
+        };
+        let (to_stage, stage_click) = match self.tucked {
+            true => ("tap ≡", "click ≡"),
+            false => ("tap stage", "click stage"),
+        };
         let mut items = if self.watch.active {
             vec![
                 hint("hjkl", "tap", "click", "select"),
@@ -1072,7 +1126,7 @@ impl StageFront {
                 hint("o", "", "", "to stage"),
                 hint("x", "✕ · slide", "✕ · drag", "dismiss"),
                 hint("p", "★", "click ★", "pin"),
-                hint("esc", "tap stage", "click stage", "stage"),
+                hint("esc", to_stage, stage_click, "stage"),
             ]
         } else if let Some(sheet) = self.sheet_up() {
             let back = if sheet.depth() > 1 {
@@ -1098,7 +1152,7 @@ impl StageFront {
                 hint("s", "hold + slide →", "drag →", "watch"),
             ];
             if !self.watch.is_empty() {
-                items.push(hint("tab", "tap tile", "click tile", "list"));
+                items.push(hint("tab", to_list, to_click, "list"));
             }
             if !self.back.is_empty() {
                 items.push(hint("esc", "tap ◂", "click ◂", "back"));
@@ -1127,7 +1181,7 @@ impl StageFront {
             .saturating_sub(w / 2)
             .clamp(area.x, area.x + area.width - w);
         let top = y.saturating_sub(1).clamp(area.y, area.y + area.height - 3);
-        let (f, b) = if self.watch.covers(x, y) {
+        let (f, b) = if self.on_list(x, y) {
             (th.ink, th.accent)
         } else {
             (th.text, th.sel)
@@ -1136,16 +1190,19 @@ impl StageFront {
         put(buf, left, top + 1, w, &label, fgb(f).bg(b));
     }
 
-    /// The stage, and the sheet over it.
-    fn draw_column(&mut self, buf: &mut Buffer, r: Rect) {
-        // What a sheet's scrim covers takes no input.
+    /// Draw what lies under the sheet: what its scrim covers takes no input.
+    fn draw_under(&mut self, draw: impl FnOnce(&mut Self)) {
         if self.sheet_up().is_some() {
             let hits = std::mem::take(&mut self.hits);
-            self.draw_stage(buf, r);
+            draw(self);
             self.hits = hits;
         } else {
-            self.draw_stage(buf, r);
+            draw(self);
         }
+    }
+
+    /// Draw the sheet, if there is one, over `column`.
+    fn draw_sheet(&mut self, buf: &mut Buffer, column: Rect) {
         let Some(sheet) = &mut self.sheet else {
             return;
         };
@@ -1158,7 +1215,7 @@ impl StageFront {
             active: !self.watch.active,
             bg: self.th.raised,
         };
-        sheet.draw(buf, r, &view, &mut self.hits);
+        sheet.draw(buf, column, &view, &mut self.hits);
     }
 
     fn draw_stage(&mut self, buf: &mut Buffer, r: Rect) {
@@ -1268,14 +1325,18 @@ impl StageFront {
             Act::for_subject(&self.model, self.focused())
         };
         let m = self.rec.modality;
-        dock::draw(buf, r, &acts, &self.th, m, &mut self.hits);
+        let list = (self.tucked && self.sheet_up().is_none()).then(|| dock::ListButton {
+            tiles: self.watch.len(),
+            open: self.watch.active,
+        });
+        dock::draw(buf, r, &acts, list, &self.th, m, &mut self.hits);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stage::registry::Level;
+    use crate::stage::registry::{Level, metrics_of};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1642,13 +1703,13 @@ mod tests {
     #[test]
     fn a_short_stage_scrolls_to_the_selection_and_by_wheel_and_drag() {
         let mut front = healthy();
-        let rows = render(&mut front, 100, 16);
+        let rows = render(&mut front, 100, 13);
         let usage = Source::Usage.name().to_uppercase();
         assert!(!rows.iter().any(|r| r.contains(&usage)));
         for _ in 0..3 {
             press(&mut front, KeyCode::Right);
         }
-        let rows = render(&mut front, 100, 16);
+        let rows = render(&mut front, 100, 13);
         find(&rows, &usage);
         assert!(front.pane.scroll > 0);
 
@@ -1659,7 +1720,7 @@ mod tests {
         assert!(front.pane.scroll < front.pane.content_h - i32::from(front.pane.view_h));
 
         front.pane.scroll = 0;
-        render(&mut front, 100, 16);
+        render(&mut front, 100, 13);
         let drag = MouseEventKind::Drag(MouseButton::Left);
         front.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 5, 8), now);
         let later = now + Duration::from_millis(300);
@@ -2068,11 +2129,12 @@ mod tests {
         front.watch_subject(source(Source::Usage));
         front.watch_subject(source(Source::Fleet));
         let rows = settle(&mut front, 100, 40);
-        let shelf = find(&rows, "WATCHING 2").0;
-        let fleet = find(&rows[shelf + 1..], "fleet");
-        let usage = find(&rows[shelf + 1..], "usage");
+        // The label sits beside the middle row of the three-row chips.
+        let shelf = find(&rows, "WATCHING 2").0 - 1;
+        let fleet = find(&rows[shelf..], "fleet");
+        let usage = find(&rows[shelf..], "usage");
         assert_eq!(fleet.0, usage.0, "side by side");
-        let from = (shelf + 1 + usage.0, usage.1);
+        let from = (shelf + usage.0, usage.1);
         slide(&mut front, from, (from.0 + 2, from.1), Instant::now());
         assert_eq!(watched(&front).1, [source(Source::Fleet)]);
     }
@@ -2104,6 +2166,217 @@ mod tests {
         }
         let rows = settle(&mut front, W, 20);
         in_list(&rows, "usage");
+    }
+
+    // ─── narrow layout ──────────────────────────────────────────────
+
+    /// Two tiles on the shelf of a healthy front.
+    fn shelved() -> StageFront {
+        let mut front = healthy();
+        front.watch_subject(source(Source::Usage));
+        front.watch_subject(source(Source::Fleet));
+        front
+    }
+
+    /// The last `n` rows, without their trailing blanks.
+    fn foot(rows: &[String], n: usize) -> Vec<&str> {
+        rows[rows.len() - n..]
+            .iter()
+            .map(|r| r.trim_end())
+            .collect()
+    }
+
+    fn hit_at(front: &StageFront, x: u16, y: u16, t: Target<Subject>) -> bool {
+        front.hits.all_at(x, y).iter().any(|h| h.t == t)
+    }
+
+    /// The shelf, the dock and the hints of each size; the stage above them
+    /// takes the whole width.
+    #[test]
+    fn narrow_snapshots() {
+        let want_109x40 = [
+            "            ▌ ◉ fleet                         ▌ ◔ usage",
+            " WATCHING 2 ▌ fx● · ctx —              ☆   ✕  ▌ 5h — · 7d —              ☆   ✕",
+            "            ▌ system                          ▌ system",
+            "",
+            "   ‖ pause fleet     ⇥ stop after slice     ■ disarm fleet     ↻ refresh                   ☰ more    ✕ quit",
+            "",
+            "  TOUCH   tap select · tap twice open · hold + slide → watch · tap tile list · ☰ more · tap ✕ quit   crimson",
+        ];
+        let want_100x60 = [
+            "            ▌ ◉ fleet                         ▌ ◔ usage",
+            " WATCHING 2 ▌ fx● · ctx —              ☆   ✕  ▌ 5h — · 7d —              ☆   ✕",
+            "            ▌ system                          ▌ system",
+            "",
+            "   ‖ pause fleet     ⇥ stop after slice     ■ disarm fleet     ↻ refresh          ☰ more    ✕ quit",
+            "",
+            "  TOUCH   tap select · tap twice open · hold + slide → watch · tap tile list · ☰ more       crimson",
+        ];
+        let want_80x24 = [
+            "            ▌ ◉ fleet                         ▌ ◔ usage",
+            " WATCHING 2 ▌ fx● · ctx —              ☆   ✕  ▌ 5h — · 7d —              ☆   ✕",
+            "            ▌ system                          ▌ system",
+            "",
+            "   ‖ pause fleet     ⇥ stop after slice                       ☰ more    ✕ quit",
+            "",
+            "  TOUCH   tap select · tap twice open · hold + slide → watch            crimson",
+        ];
+        for (w, h, want) in [
+            (109, 40, want_109x40),
+            (100, 60, want_100x60),
+            (80, 24, want_80x24),
+        ] {
+            let mut front = shelved();
+            let rows = settle(&mut front, w, h);
+            let got = foot(&rows, 7);
+            assert_eq!(got, want, "{w}x{h}\n{}", got.join("\n"));
+            let (title, _) = find(&rows, "OVERVIEW");
+            assert_eq!(rows[title + 1], "━".repeat(usize::from(w)), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_shelf_chip_is_a_finger_tall_and_taps_select_and_open() {
+        let mut front = shelved();
+        let rows = settle(&mut front, 100, 40);
+        let label = find(&rows, "WATCHING 2").0 as u16;
+        let (_, x) = find(&rows[usize::from(label - 1)..], "usage");
+        let x = x as u16;
+        for y in label - 1..=label + 1 {
+            assert!(hit_at(&front, x, y, Target::Slot), "row {y}");
+        }
+        let now = Instant::now();
+        click(&mut front, (usize::from(label), usize::from(x)), now);
+        assert!(front.watch.active);
+        assert_eq!(front.watch.cursor(), Some(source(Source::Usage)));
+        assert!(front.sheet.is_none(), "a tap only selects");
+        render(&mut front, 100, 40);
+        click(
+            &mut front,
+            (usize::from(label), usize::from(x)),
+            now + Duration::from_secs(1),
+        );
+        assert_eq!(raised(&front), Some(source(Source::Usage)));
+    }
+
+    #[test]
+    fn a_narrow_sheet_takes_the_full_width_and_covers_the_shelf() {
+        let mut front = shelved();
+        let rows = settle(&mut front, 100, 40);
+        let label = find(&rows, "WATCHING 2").0 as u16;
+        front.open(source(Source::Keeperd));
+        let rows = settle(&mut front, 100, 40);
+        assert!(find(&rows, "✕").1 > 90, "close at the right edge");
+        assert!(!rows.iter().any(|r| r.contains("WATCHING")));
+        assert!(!hit_at(&front, 20, label, Target::Slot));
+        assert!(front.list_covered());
+        assert!(!front.on_list(20, label));
+        press(&mut front, KeyCode::Tab);
+        assert!(!front.watch.active, "no keys on a list out of sight");
+        press(&mut front, KeyCode::Esc);
+        settle(&mut front, 100, 40);
+        press(&mut front, KeyCode::Tab);
+        assert!(front.watch.active);
+    }
+
+    #[test]
+    fn the_shelf_is_tucked_behind_a_dock_button_on_a_small_frame() {
+        // (size, whether it has the button, whether tiles show unasked)
+        for (w, h, button, tiles) in [
+            (59, 40, true, false),
+            (80, 19, true, false),
+            (60, 20, false, true),
+            (109, 20, false, true),
+            // Wide frames have the column, however short.
+            (110, 19, false, true),
+        ] {
+            let rows = settle(&mut shelved(), w, h);
+            let seen = |s: &str| rows.iter().any(|r| r.contains(s));
+            let frame = rows.join("\n");
+            assert_eq!(seen("≡ watch 2"), button, "{w}x{h}\n{frame}");
+            assert_eq!(seen("☆"), tiles, "{w}x{h}\n{frame}");
+        }
+        let mut front = shelved();
+        let now = Instant::now();
+        let rows = settle(&mut front, 59, 24);
+        assert!(!front.watch.active);
+        let button = find(&rows, "≡ watch 2");
+        assert!(!rows.iter().any(|r| r.contains("☆")), "no tiles yet");
+        click(&mut front, button, now);
+        let rows = settle(&mut front, 59, 24);
+        assert!(front.watch.active);
+        find(&rows, "☆");
+        click(&mut front, button, now + Duration::from_secs(1));
+        let rows = settle(&mut front, 59, 24);
+        assert!(!front.watch.active);
+        assert!(!rows.iter().any(|r| r.contains("☆")));
+        press(&mut front, KeyCode::Tab);
+        find(&settle(&mut front, 59, 24), "☆");
+        press(&mut front, KeyCode::Esc);
+        assert!(!front.watch.active);
+    }
+
+    #[test]
+    fn an_empty_tucked_list_says_so_and_every_dock_button_fits() {
+        let mut front = healthy();
+        let rows = settle(&mut front, 59, 24);
+        click(&mut front, find(&rows, "≡ watch 0"), Instant::now());
+        // A toast, which a long step would have expired.
+        find(&render(&mut front, 59, 24), "nothing watched yet");
+        // At the narrowest all three are still there to be tapped.
+        settle(&mut front, 20, 6);
+        for t in [
+            Target::Ui(UiCmd::Watch),
+            Target::Menu,
+            Target::Ui(UiCmd::Quit),
+        ] {
+            assert!((0..20).any(|x| hit_at(&front, x, 4, t)), "{t:?}");
+        }
+    }
+
+    /// Draw each size with a sheet, an overlay and a long watch list up; where
+    /// the shelf is tucked, also with the keys on the list, which shows it.
+    fn sweep(sizes: impl Iterator<Item = (u16, u16)>) {
+        fn crowded() -> StageFront {
+            let mut front = five_tiles();
+            for s in Source::ALL {
+                front.watch_subject(source(s));
+                for i in metrics_of(s) {
+                    front.watch_subject(Subject::Metric(i));
+                }
+            }
+            front
+        }
+        // Straight into a buffer: a terminal per size costs far more.
+        fn draw(front: &mut StageFront, w: u16, h: u16) {
+            let area = Rect::new(0, 0, w, h);
+            front.draw(&mut Buffer::empty(area), area);
+        }
+        let mut sheeted = crowded();
+        sheeted.open(source(Source::Keeperd));
+        sheeted.step(10.0);
+        sheeted.overlay = Some(Overlay::Confirm(Act::Disarm));
+        let mut listing = crowded();
+        for (w, h) in sizes {
+            draw(&mut sheeted, w, h);
+            if w < SHELF_FITS.0 || h < SHELF_FITS.1 {
+                listing.watch.focus(&listing.model, listing.now);
+                draw(&mut listing, w, h);
+            }
+        }
+    }
+
+    #[test]
+    fn every_width_and_height_draws_without_panicking() {
+        let wide = (20..=250).flat_map(|w| [6, 20, 40].map(|h| (w, h)));
+        let tall = (6..=70).flat_map(|h| [20, 59, 60, 109, 110, 250].map(|w| (w, h)));
+        sweep(wide.chain(tall));
+    }
+
+    #[test]
+    #[ignore = "15k draws take over ten minutes in a debug build"]
+    fn every_size_from_20x6_to_250x70_draws_without_panicking() {
+        sweep((20..=250).flat_map(|w| (6..=70).map(move |h| (w, h))));
     }
 
     // ─── sheets ─────────────────────────────────────────────────────
