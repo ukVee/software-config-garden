@@ -7,7 +7,6 @@ use super::kit::RANGES;
 use super::model::{HIST, Model, NameId, Subject};
 use super::overview::{Kind, Stack, View, age};
 use super::registry::{Level, REGISTRY, Source, metric_index, metrics_of};
-use super::touch::Modality;
 
 /// Events listed under a system or a member.
 const EVENTS_SHOWN: usize = 8;
@@ -40,7 +39,7 @@ pub(super) fn build(st: &mut Stack, v: &View, subject: Subject, range: u8) {
 
 /// A finger needs three rows to hit a row that drills.
 fn row_h(v: &View) -> u16 {
-    if v.modality == Modality::Touch { 3 } else { 1 }
+    if v.finger { 3 } else { 1 }
 }
 
 /// How long before `now` something happened.
@@ -411,6 +410,7 @@ mod tests {
     use super::super::kit::{Hits, Pane, Theme};
     use super::super::overview;
     use super::*;
+    use crate::stage::touch::Modality;
 
     const NOW: i64 = 100_000;
     const WIDTH: u16 = 60;
@@ -423,6 +423,7 @@ mod tests {
             th: &th,
             now: NOW,
             modality: Modality::Mouse,
+            finger: false,
             picked: None,
             active: false,
             bg: th.raised,

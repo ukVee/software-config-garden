@@ -141,6 +141,17 @@ impl WatchList {
         true
     }
 
+    /// Bring back a tile of an earlier run: unlit, and the cursor stays.
+    pub fn restore(&mut self, s: Subject, m: &Model) {
+        if self.index(s).is_none() {
+            let tile = Tile {
+                flash: 0.0,
+                ..Self::tile(s, m, 0)
+            };
+            self.tiles.push(tile);
+        }
+    }
+
     fn tile(s: Subject, m: &Model, now: i64) -> Tile {
         Tile {
             subject: s,
@@ -372,8 +383,7 @@ impl WatchList {
             empty(buf, r, v);
             return;
         }
-        let dense = v.modality != Modality::Touch;
-        self.layout(v.model, v.now, dense);
+        self.layout(v.model, v.now, !v.finger);
         let area = tiles_area(r, shelf);
         if area.height == 0 {
             return;

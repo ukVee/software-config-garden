@@ -23,6 +23,8 @@ use super::registry::{
     metric_index, metrics_of,
 };
 
+/// Subjects whose open count is kept.
+const HABITS_CAP: usize = 64;
 /// Samples kept per series.
 pub const HIST: usize = 360;
 /// Events kept for the bell and the sheets.
@@ -234,10 +236,20 @@ pub struct Habits {
 
 impl Habits {
     pub fn opened(&mut self, s: Subject) {
-        if matches!(s, Subject::Overview | Subject::Notifs) {
+        // An event doesn't outlive the run, so there is no habit to form.
+        if matches!(s, Subject::Overview | Subject::Notifs | Subject::Event(_)) {
             return;
         }
-        *self.opens.entry(s).or_insert(0) += 1;
+        let n = self.opens.entry(s).or_insert(0);
+        *n = n.saturating_add(1);
+        // The one just opened stays, so that a new habit can take hold.
+        while self.opens.len() > HABITS_CAP {
+            let least = self.opens.iter().filter(|(k, _)| **k != s);
+            let Some((&least, _)) = least.min_by_key(|(_, n)| **n) else {
+                break;
+            };
+            self.opens.remove(&least);
+        }
         self.recent.retain(|r| *r != s);
         self.recent.insert(0, s);
         self.recent.truncate(8);
@@ -1471,6 +1483,22 @@ mod tests {
             ts: 0.0,
             ..UsageSnapshot::default()
         }
+    }
+
+    #[test]
+    fn open_counts_are_capped_and_a_new_one_still_gets_in() {
+        let mut m = Model::new();
+        for i in 0..HABITS_CAP {
+            let s = Subject::Agent(m.intern(&format!("a{i}")));
+            m.habits.opened(s);
+            m.habits.opened(s);
+        }
+        let late = Subject::Agent(m.intern("late"));
+        m.habits.opened(late);
+        assert_eq!(m.habits.opens.len(), HABITS_CAP);
+        assert_eq!(m.habits.opens.get(&late), Some(&1));
+        m.habits.opened(Subject::Event(1));
+        assert_eq!(m.habits.opens.len(), HABITS_CAP);
     }
 
     #[test]

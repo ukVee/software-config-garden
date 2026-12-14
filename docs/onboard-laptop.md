@@ -139,8 +139,11 @@ also unlock in-app).
 softfig-tui
 ```
 
-`--front classic|stage` picks the front; `classic`, the tab UI described here,
-is the default. `stage` is the touch-first redesign and is still being built: so
+`--front classic|stage` picks the front for one run; `classic`, the tab UI
+described here, is the default. Add `--remember` to save that choice, so that
+later runs start it without the flag (`softfig-tui --front stage --remember`);
+`--front` still wins for a single run, say to reach the classic unlock form.
+`stage` is the touch-first redesign and is still being built: so
 far it shows a status rail fed by keeperd and growlightd, the notification
 badge, an Overview with what needs you and a card per system, and a live watch
 list beside it (under it below 110 columns).
@@ -172,15 +175,25 @@ ask keeperd for their listing once each time they are opened.
 
 To watch a card or row, hold it and slide it right (drag with a mouse, `s` with
 keys). On a watched tile, `★`/`p` pins it to the top, and `✕`, a sideways slide
-or `x` drops it; `Tab` moves the keys to the list and back. Pins and the list
-are not saved yet. Quit with `q` or the dock's quit button.
+or `x` drops it; `Tab` moves the keys to the list and back. Quit with `q` or the
+dock's quit button.
 
 The bell on the rail counts unread notifications, coloured by the most severe of
 them. Tap or click it, or press `n`, to open the list: growlightd bus messages
 and failed status requests, newest first. Opening it marks everything read; what
 was unread says `new`. A row about a member or a system drills into its sheet. A
 message about neither shows the start of its text and does not drill. The 100
-newest are listed. The read mark is not saved yet.
+newest are listed.
+
+The stage saves what you shape by hand as you change it: the theme ("cycle
+theme" in the palette), the density, the pinned tiles, how often you open each
+thing, and which bus messages the bell has marked read. The density ("cycle
+density" in the palette) is `auto` by default, which draws finger-sized targets
+in touch and compact ones for mouse and keys; `compact` and `roomy` hold one size
+whatever the input. Pinned tiles are back on the watch list at the next start;
+tiles that are not pinned are not. All of it is per device, in
+`$XDG_STATE_HOME/softfig/tui-ui.json` (`~/.local/state/…` if unset), never in
+the garden.
 
 The stage's bottom row is a dock of the acts for what is selected. A sheet
 whose subject has acts shows them in a row at its own foot, and the dock leaves
@@ -222,7 +235,7 @@ A floating **☰ menu button** replaces the old footer action chips. Tap it to
 open a large checklist of the current view's actions (tap a row to run it; tap
 outside or Esc closes), and press-and-move it to reposition it — the spot
 persists across runs in `$XDG_STATE_HOME/softfig/tui-ui.json` (interface
-geometry only; never garden content). Dialogs carry `[y confirm]` /
+preferences only; never garden content). Dialogs carry `[y confirm]` /
 `[n cancel]` / `[Enter …]` chips, forms focus the field you tap, and the
 palette's command rows are tappable (and scrollable), so every feature is
 reachable without a keyboard — text entry still needs the on-screen keyboard.

@@ -33,6 +33,8 @@ pub struct View<'a> {
     pub th: &'a Theme,
     pub now: i64,
     pub modality: Modality,
+    /// Whether targets are a finger's size.
+    pub finger: bool,
     /// What the pointer selected. Touch shows no selection of its own.
     pub picked: Option<Subject>,
     /// Whether the keys are on the stage; its selection shows only then.
@@ -154,7 +156,7 @@ impl Stack {
 
 pub(super) fn overview(st: &mut Stack, v: &View) {
     let m = v.model;
-    let row = if v.modality == Modality::Touch { 3 } else { 1 };
+    let row = if v.finger { 3 } else { 1 };
     let needs = m.needs_you(v.now);
     st.heading("NEEDS YOU", needs.len().to_string());
     if needs.is_empty() {

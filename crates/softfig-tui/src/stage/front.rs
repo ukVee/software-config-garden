@@ -28,6 +28,7 @@ use super::sheet::Sheet;
 use super::touch::{Dir, Gesture, Modality, Recognizer};
 use super::watch::{self, WatchList};
 use crate::ipc::{IpcClient, Reply, Tag};
+use crate::prefs::{self, StagePrefs};
 
 /// From this width the watch list is a column beside the stage; below it, a
 /// shelf under the stage.
@@ -128,6 +129,11 @@ pub struct StageFront {
     ask_sealed: bool,
     ask_peers: bool,
     pub should_quit: bool,
+    /// `Some(true)` = always compact, `Some(false)` = always finger-sized;
+    /// `None` follows the input in use.
+    dense: Option<bool>,
+    /// Where the preferences persist, and what is known to be there.
+    prefs: Option<(PathBuf, StagePrefs)>,
 }
 
 impl Default for StageFront {
@@ -160,12 +166,77 @@ impl StageFront {
             ask_sealed: false,
             ask_peers: false,
             should_quit: false,
+            dense: None,
+            prefs: None,
         }
     }
 
     pub fn with_usage_path(mut self, path: PathBuf) -> Self {
         self.usage_path = Some(path);
         self
+    }
+
+    /// Take up what an earlier run left in `path`, and save changes there.
+    /// A subject this build can't name is dropped.
+    pub fn with_prefs_path(mut self, path: PathBuf) -> Self {
+        let saved = prefs::load_from(&path).stage;
+        if let Some(th) = saved.theme.as_deref().and_then(Theme::by_name) {
+            self.th = th;
+        }
+        self.dense = saved.dense;
+        self.model.set_seen_bus(saved.seen);
+        for (key, n) in &saved.habits {
+            if let Some(s) = self.model.subject_for(key) {
+                self.model.habits.opens.insert(s, *n);
+            }
+        }
+        for key in &saved.pins {
+            match self.model.subject_for(key) {
+                Some(Subject::Overview) | None => {}
+                Some(s) if self.model.habits.pinned(s) => {}
+                Some(s) => {
+                    self.model.habits.pins.push(s);
+                    self.watch.restore(s, &self.model);
+                }
+            }
+        }
+        self.prefs = Some((path, self.stage_prefs()));
+        self
+    }
+
+    /// The preferences as they stand.
+    fn stage_prefs(&self) -> StagePrefs {
+        let m = &self.model;
+        StagePrefs {
+            theme: Some(self.th.name.to_string()),
+            dense: self.dense,
+            pins: m.habits.pins.iter().filter_map(|s| m.key(*s)).collect(),
+            habits: m
+                .habits
+                .opens
+                .iter()
+                .filter_map(|(s, n)| Some((m.key(*s)?, *n)))
+                .collect(),
+            seen: m.seen_bus(),
+        }
+    }
+
+    /// Save the preferences if the last input changed one.
+    fn save_prefs(&mut self) {
+        let now = self.stage_prefs();
+        let Some((path, saved)) = &mut self.prefs else {
+            return;
+        };
+        if *saved != now {
+            prefs::update_at(path, |p| p.stage = now.clone());
+            *saved = now;
+        }
+    }
+
+    /// Whether targets are drawn a finger's size.
+    fn finger(&self) -> bool {
+        self.dense
+            .map_or(self.rec.modality == Modality::Touch, |dense| !dense)
     }
 
     pub fn modality(&self) -> Modality {
@@ -257,6 +328,11 @@ impl StageFront {
     // ─── input ──────────────────────────────────────────────────────
 
     pub fn key(&mut self, key: KeyEvent) {
+        self.on_key(key);
+        self.save_prefs();
+    }
+
+    fn on_key(&mut self, key: KeyEvent) {
         self.rec.key();
         self.drop_drag();
         self.tapped = None;
@@ -460,6 +536,15 @@ impl StageFront {
             Out::Run(Command::Theme) => {
                 self.th = self.th.next();
                 self.toast.show(format!("theme · {}", self.th.name));
+            }
+            Out::Run(Command::Density) => {
+                let (dense, name) = match self.dense {
+                    None => (Some(true), "compact"),
+                    Some(true) => (Some(false), "roomy"),
+                    Some(false) => (None, "auto"),
+                };
+                self.dense = dense;
+                self.toast.show(format!("density · {name}"));
             }
             Out::Run(Command::Help) => self.overlay = Some(Overlay::Help),
             Out::Run(Command::Quit) => self.should_quit = true,
@@ -712,13 +797,19 @@ impl StageFront {
         let mut changed = false;
         for g in self.rec.mouse(ev, now) {
             changed |= self.gesture(g);
+            self.save_prefs();
         }
         changed || self.rec.modality != before
     }
 
     /// Fire the timer-driven gestures. Returns whether to redraw.
     pub fn poll(&mut self, now: Instant) -> bool {
-        self.rec.poll(now).is_some_and(|g| self.gesture(g))
+        let Some(g) = self.rec.poll(now) else {
+            return false;
+        };
+        let changed = self.gesture(g);
+        self.save_prefs();
+        changed
     }
 
     fn gesture(&mut self, g: Gesture) -> bool {
@@ -1024,7 +1115,8 @@ impl StageFront {
         self.tucked = narrow && !fits;
         // The narrow layout keeps a finger's dock for as long as it has room.
         let tall = roomy || (narrow && area.height >= SHELF_FITS.1);
-        let dock_h = if tall && m == Modality::Touch { 3 } else { 1 };
+        let finger = self.finger();
+        let dock_h = if tall && finger { 3 } else { 1 };
         rail::draw(
             buf,
             Rect {
@@ -1097,7 +1189,17 @@ impl StageFront {
                 height: hint_r.y - area.y,
                 ..area
             };
-            overlay.draw(buf, over, &self.model, &th, m, &mut self.hits);
+            let view = View {
+                model: &self.model,
+                th: &th,
+                now: self.now,
+                modality: m,
+                finger,
+                picked: None,
+                active: true,
+                bg: th.raised,
+            };
+            overlay.draw(buf, over, &view, &mut self.hits);
         }
         self.toast.draw(buf, area, &th);
     }
@@ -1203,6 +1305,7 @@ impl StageFront {
 
     /// Draw the sheet, if there is one, over `column`.
     fn draw_sheet(&mut self, buf: &mut Buffer, column: Rect) {
+        let finger = self.finger();
         let Some(sheet) = &mut self.sheet else {
             return;
         };
@@ -1211,6 +1314,7 @@ impl StageFront {
             th: &self.th,
             now: self.now,
             modality: self.rec.modality,
+            finger,
             picked: self.picked,
             active: !self.watch.active,
             bg: self.th.raised,
@@ -1227,7 +1331,8 @@ impl StageFront {
         clear(buf, r, th.surface);
         // A drilled view in touch needs a back button a finger can hit.
         let drilled = !self.back.is_empty();
-        let head = if drilled && modality == Modality::Touch && r.height >= 6 {
+        let finger = self.finger();
+        let head = if drilled && finger && r.height >= 6 {
             3
         } else {
             2
@@ -1288,6 +1393,7 @@ impl StageFront {
             th: &th,
             now: self.now,
             modality,
+            finger,
             picked: self.picked,
             active: !self.watch.active,
             bg: th.surface,
@@ -1302,6 +1408,7 @@ impl StageFront {
             th: &th,
             now: self.now,
             modality: self.rec.modality,
+            finger: self.finger(),
             picked: None,
             active: self.watch.active,
             bg: th.surface,
@@ -3241,5 +3348,141 @@ mod tests {
         assert_eq!(front.pane.subject, Subject::Overview);
         front.watch_subject(Subject::Notifs);
         assert!(!front.watch.holds(Subject::Notifs));
+    }
+
+    // ─── preferences ────────────────────────────────────────────────
+
+    /// A preferences file of this test's own, removed when it ends.
+    struct PrefsFile(PathBuf);
+
+    impl PrefsFile {
+        fn new(tag: &str) -> Self {
+            let pid = std::process::id();
+            let p = std::env::temp_dir().join(format!("softfig-stage-{tag}-{pid}.json"));
+            let _ = std::fs::remove_file(&p);
+            Self(p)
+        }
+
+        /// A front that starts on what the file holds.
+        fn front(&self) -> StageFront {
+            StageFront::new().with_prefs_path(self.0.clone())
+        }
+
+        fn saved(&self) -> StagePrefs {
+            prefs::load_from(&self.0).stage
+        }
+    }
+
+    impl Drop for PrefsFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Run the palette command that `query` narrows to.
+    fn command(front: &mut StageFront, query: &str) {
+        press(front, KeyCode::Char(':'));
+        for c in query.chars() {
+            press(front, KeyCode::Char(c));
+        }
+        press(front, KeyCode::Enter);
+    }
+
+    #[test]
+    fn the_theme_and_density_picked_come_back() {
+        let file = PrefsFile::new("theme");
+        let mut front = file.front();
+        command(&mut front, "cycle theme");
+        command(&mut front, "density");
+        assert_eq!((front.th.name, front.dense), ("tokyo", Some(true)));
+
+        let mut again = file.front();
+        assert_eq!((again.th.name, again.dense), ("tokyo", Some(true)));
+        command(&mut again, "density");
+        command(&mut again, "density");
+        assert_eq!(file.saved().dense, None, "compact, roomy, then auto again");
+    }
+
+    #[test]
+    fn the_density_picked_beats_the_input_in_use() {
+        let mut front = shelved();
+        assert_eq!(front.modality(), Modality::Touch);
+        let auto = settle(&mut front, 120, 40);
+        front.dense = Some(true);
+        assert!(!front.finger());
+        assert_ne!(settle(&mut front, 120, 40), auto);
+        front.dense = Some(false);
+        press(&mut front, KeyCode::Char('j'));
+        assert!(front.finger(), "keys, but the person asked for roomy");
+    }
+
+    #[test]
+    fn pins_habits_and_the_seen_mark_come_back() {
+        let file = PrefsFile::new("pins");
+        let fleet = source(Source::Fleet);
+        let usage = source(Source::Usage);
+        let mut front = file.front();
+        front.watch_subject(usage);
+        front.watch_subject(fleet);
+        press(&mut front, KeyCode::Tab);
+        front.watch.select(usage);
+        press(&mut front, KeyCode::Char('p'));
+        front.watch.select(fleet);
+        press(&mut front, KeyCode::Char('p'));
+        press(&mut front, KeyCode::Enter);
+        front.apply_fleet(5, &bus(6, "growlightd", "alert", "hot"));
+        press(&mut front, KeyCode::Char('n'));
+        let saved = file.saved();
+        assert_eq!(saved.pins, ["source:usage", "source:fleet"]);
+        assert_eq!(saved.seen, 6);
+        assert_eq!(saved.habits.get("source:fleet"), Some(&2));
+
+        let mut again = file.front();
+        assert_eq!(again.model.habits.pins, [usage, fleet]);
+        assert_eq!(again.watch.order(&again.model, 9), [usage, fleet]);
+        assert!(!again.watch.active);
+        assert_eq!(again.model.habits.opens.get(&fleet), Some(&2));
+        // The bus replays: what was read stays read.
+        again.apply_fleet(9, &bus(6, "growlightd", "alert", "hot"));
+        again.apply_fleet(9, &bus(7, "growlightd", "alert", "hot"));
+        assert_eq!(again.model.unread(), 1);
+    }
+
+    #[test]
+    fn a_subject_this_build_cannot_name_is_dropped() {
+        let file = PrefsFile::new("gone");
+        let stale = [
+            "metric:gone.away",
+            "source:fleet",
+            "nonsense",
+            "overview",
+            "source:fleet",
+            "agent:gone",
+        ];
+        prefs::update_at(&file.0, |p| {
+            p.stage.pins = stale.map(String::from).to_vec();
+            p.stage.habits.insert("metric:gone.away".into(), 4);
+            p.stage.theme = Some("sepia".into());
+        });
+        let mut front = file.front();
+        assert_eq!(front.th.name, "crimson", "an unknown theme is the default");
+        assert_eq!(front.watch.len(), 2, "fleet, and a member that may return");
+        assert!(front.model.habits.opens.is_empty());
+        // Loading alone writes nothing; the next change drops them.
+        assert_eq!(file.saved().pins.len(), stale.len());
+        settle(&mut front, 120, 40);
+        command(&mut front, "cycle theme");
+        assert_eq!(file.saved().pins, ["source:fleet", "agent:gone"]);
+        assert!(file.saved().habits.is_empty());
+    }
+
+    #[test]
+    fn input_that_changes_no_preference_writes_no_file() {
+        let file = PrefsFile::new("quiet");
+        let mut front = file.front();
+        render(&mut front, 120, 40);
+        press(&mut front, KeyCode::Char('j'));
+        press(&mut front, KeyCode::Esc);
+        assert!(!file.0.exists());
     }
 }

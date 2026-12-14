@@ -254,7 +254,7 @@ impl Sheet {
         // The action row takes the foot of the sheet, under the thumb.
         let foot = match body.height {
             _ if acts.is_empty() => 0,
-            10.. if m == Modality::Touch => 3,
+            10.. if v.finger => 3,
             5.. => 1,
             _ => 0,
         };

@@ -14,6 +14,7 @@ use super::kit::{
     vrule,
 };
 use super::model::{Act, Model, Subject};
+use super::overview::View;
 use super::registry::{REGISTRY, Source};
 use super::sheet::chrome;
 use super::touch::{Dir, Modality};
@@ -74,6 +75,7 @@ pub enum Command {
     Act(Act),
     Open(Subject),
     Theme,
+    Density,
     Help,
     Quit,
 }
@@ -84,6 +86,7 @@ impl Command {
             Command::Act(a) => a.label().into(),
             Command::Open(s) => format!("open {}", m.title(s)),
             Command::Theme => "cycle theme".into(),
+            Command::Density => "cycle density: auto, compact, roomy".into(),
             Command::Help => "help: gestures + keys".into(),
             Command::Quit => "quit".into(),
         }
@@ -96,7 +99,7 @@ impl Command {
             Command::Open(Subject::Source(_)) => "system",
             Command::Open(Subject::Notifs) => "view",
             Command::Open(s) => m.source_of(s).map_or("", Source::name),
-            Command::Theme | Command::Help | Command::Quit => "view",
+            Command::Theme | Command::Density | Command::Help | Command::Quit => "view",
         }
     }
 }
@@ -145,7 +148,12 @@ impl Palette {
         v.extend([Source::Vault, Source::Net].map(|s| Command::Open(Subject::Source(s))));
         v.push(Command::Open(Subject::Notifs));
         v.extend((0..REGISTRY.len()).map(|i| Command::Open(Subject::Metric(i))));
-        v.extend([Command::Theme, Command::Help, Command::Quit]);
+        v.extend([
+            Command::Theme,
+            Command::Density,
+            Command::Help,
+            Command::Quit,
+        ]);
         let q = self.query.to_lowercase();
         v.retain(|c| c.label(m).to_lowercase().contains(&q) || c.note(m).contains(&q));
         v
@@ -301,19 +309,12 @@ impl Overlay {
     }
 
     /// Draw over `area` and record the hits.
-    pub fn draw(
-        &mut self,
-        buf: &mut Buffer,
-        area: Rect,
-        model: &Model,
-        th: &Theme,
-        m: Modality,
-        hits: &mut Hits<Subject>,
-    ) {
+    pub fn draw(&mut self, buf: &mut Buffer, area: Rect, v: &View, hits: &mut Hits<Subject>) {
+        let (th, m) = (v.th, v.modality);
         match self {
             Overlay::Confirm(a) => confirm(buf, area, *a, th, m, hits),
             Overlay::Help => help(buf, area, th, m, hits),
-            Overlay::Palette(p) => palette(buf, area, p, model, th, m, hits),
+            Overlay::Palette(p) => palette(buf, area, p, v, hits),
         }
     }
 }
@@ -405,15 +406,8 @@ fn confirm(
     hits.push(ok, hit(Target::Confirm));
 }
 
-fn palette(
-    buf: &mut Buffer,
-    area: Rect,
-    p: &mut Palette,
-    model: &Model,
-    th: &Theme,
-    m: Modality,
-    hits: &mut Hits<Subject>,
-) {
+fn palette(buf: &mut Buffer, area: Rect, p: &mut Palette, v: &View, hits: &mut Hits<Subject>) {
+    let (model, th, m) = (v.model, v.th, v.modality);
     let h = (area.height * 7 / 10).max(MARGINED);
     let title = if p.query.is_empty() {
         "commands · type to filter".to_string()
@@ -421,11 +415,7 @@ fn palette(
         format!("› {}▏", p.query)
     };
     let list = sheet(buf, area, h, &title, th, m, hits);
-    p.row_h = if m == Modality::Touch && list.height >= 3 {
-        3
-    } else {
-        1
-    };
+    p.row_h = if v.finger && list.height >= 3 { 3 } else { 1 };
     let items = p.items(model);
     p.cursor = p.cursor.min(items.len().saturating_sub(1));
     let vis = usize::from(list.height / p.row_h);
@@ -456,7 +446,7 @@ fn palette(
             Command::Open(s) => model
                 .source_of(s)
                 .map_or(("◇", th.sub), |s| (s.icon(), th.source(s))),
-            Command::Theme | Command::Help | Command::Quit => ("·", th.sub),
+            Command::Theme | Command::Density | Command::Help | Command::Quit => ("·", th.sub),
         };
         put(buf, r.x + 2, ty, 2, glyph, fgb(color));
         let note = c.note(model);

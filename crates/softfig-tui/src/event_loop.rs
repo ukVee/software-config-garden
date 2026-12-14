@@ -29,7 +29,7 @@ pub const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Production dials the socket; tests hand back a detached stream.
 type StreamFactory = Box<dyn FnMut() -> FleetStream>;
 
-/// Which front the binary runs, picked by `--front`.
+/// Which front the binary runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrontKind {
     #[default]
@@ -38,12 +38,41 @@ pub enum FrontKind {
 }
 
 impl FrontKind {
-    /// Read `--front stage|classic` (or `--front=…`) from the arguments after
-    /// the program name. The last one wins.
-    pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self> {
-        let mut kind = Self::default();
+    /// The word `--front` and the preferences file use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Stage => "stage",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Classic, Self::Stage]
+            .into_iter()
+            .find(|k| k.name() == name)
+    }
+}
+
+/// What the command line says about the front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrontArgs {
+    /// `--front stage|classic`, for this run.
+    pub front: Option<FrontKind>,
+    /// `--remember`: also save it as the front to start from now on.
+    pub remember: bool,
+}
+
+impl FrontArgs {
+    /// Read `--front stage|classic` (or `--front=…`) and `--remember` from the
+    /// arguments after the program name. The last `--front` wins.
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
+        let mut out = Self::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
+            if arg == "--remember" {
+                out.remember = true;
+                continue;
+            }
             let value = match arg.strip_prefix("--front") {
                 Some("") => args.next().unwrap_or_default(),
                 Some(rest) => match rest.strip_prefix('=') {
@@ -52,13 +81,20 @@ impl FrontKind {
                 },
                 None => continue,
             };
-            kind = match value.as_str() {
-                "classic" => Self::Classic,
-                "stage" => Self::Stage,
-                other => bail!("--front takes `stage` or `classic`, not `{other}`"),
+            let Some(kind) = FrontKind::from_name(&value) else {
+                bail!("--front takes `stage` or `classic`, not `{value}`");
             };
+            out.front = Some(kind);
         }
-        Ok(kind)
+        if out.remember && out.front.is_none() {
+            bail!("--remember saves the `--front` given with it; give one");
+        }
+        Ok(out)
+    }
+
+    /// The front to run: the flag's, else the saved one, else the default.
+    pub fn resolve(self, saved: Option<FrontKind>) -> FrontKind {
+        self.front.or(saved).unwrap_or_default()
     }
 }
 
@@ -718,13 +754,22 @@ mod tests {
     }
 
     #[test]
-    fn front_flag_parses_and_classic_is_the_default() {
-        let parse = |args: &[&str]| FrontKind::from_args(args.iter().map(|s| s.to_string()));
-        assert_eq!(parse(&[]).unwrap(), FrontKind::Classic);
-        assert_eq!(parse(&["--front", "stage"]).unwrap(), FrontKind::Stage);
-        assert_eq!(parse(&["--front=stage"]).unwrap(), FrontKind::Stage);
-        assert_eq!(parse(&["--front=classic"]).unwrap(), FrontKind::Classic);
+    fn the_front_flag_wins_over_the_saved_front() {
+        let parse = |args: &[&str]| FrontArgs::parse(args.iter().map(|a| a.to_string()));
+        let front = |args: &[&str]| parse(args).unwrap().front;
+        assert_eq!(front(&[]), None);
+        assert_eq!(front(&["--front", "stage"]), Some(FrontKind::Stage));
+        assert_eq!(front(&["--front=stage"]), Some(FrontKind::Stage));
+        assert_eq!(front(&["--front=classic"]), Some(FrontKind::Classic));
         assert!(parse(&["--front", "tabs"]).is_err());
         assert!(parse(&["--front"]).is_err());
+        assert!(parse(&["--remember"]).is_err());
+        assert!(parse(&["--front=stage", "--remember"]).unwrap().remember);
+
+        let none = FrontArgs::default();
+        assert_eq!(none.resolve(None), FrontKind::Classic);
+        assert_eq!(none.resolve(Some(FrontKind::Stage)), FrontKind::Stage);
+        let classic = parse(&["--front=classic"]).unwrap();
+        assert_eq!(classic.resolve(Some(FrontKind::Stage)), FrontKind::Classic);
     }
 }

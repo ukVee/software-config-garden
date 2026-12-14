@@ -19,10 +19,10 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use softfig_tui::app::App;
-use softfig_tui::event_loop::{EventLoop, Front, FrontKind, INPUT_POLL_INTERVAL};
+use softfig_tui::event_loop::{EventLoop, Front, FrontArgs, FrontKind, INPUT_POLL_INTERVAL};
 use softfig_tui::ipc::IpcClient;
 use softfig_tui::stage::front::StageFront;
-use softfig_tui::ui;
+use softfig_tui::{prefs, ui};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -31,7 +31,10 @@ fn main() -> Result<()> {
         println!("softfig-tui {}", softfig_client::compat::binary_version());
         return Ok(());
     }
-    let kind = FrontKind::from_args(std::env::args().skip(1))?;
+    let args = FrontArgs::parse(std::env::args().skip(1))?;
+    let prefs_path = prefs::path();
+    let saved = prefs_path.as_deref().and_then(|p| prefs::load_from(p).front);
+    let kind = args.resolve(saved);
     let socket = softfig_client::runtime_socket_path()?;
     // release-pipeline slice 002: refuse to start against a daemon of another
     // build, before the terminal is taken over, so the message stays readable.
@@ -39,6 +42,12 @@ fn main() -> Result<()> {
     // and reports it as before.
     if let Some(mismatch) = softfig_client::compat::daemon_mismatch(&socket) {
         anyhow::bail!("{mismatch}");
+    }
+    // Saved only once the daemon check has let this run start.
+    if args.remember
+        && let Some(path) = &prefs_path
+    {
+        prefs::update_at(path, |p| p.front = args.front);
     }
     let mut ipc = IpcClient::spawn(socket);
     // growlightd's runtime baton, fleet header and live bus frames ride its
@@ -49,7 +58,7 @@ fn main() -> Result<()> {
             let mut app = App::new();
             // Interface preferences (menu-button position, last editor view)
             // are best-effort and live outside the garden; load once, persist
-            // on exit.
+            // on change and on exit.
             app.load_prefs();
             app.bootstrap(&mut ipc);
             Front::Classic(Box::new(app))
@@ -58,6 +67,9 @@ fn main() -> Result<()> {
             let mut stage = StageFront::new();
             if let Some(path) = usage_path() {
                 stage = stage.with_usage_path(path);
+            }
+            if let Some(path) = &prefs_path {
+                stage = stage.with_prefs_path(path.clone());
             }
             stage.bootstrap(&mut ipc);
             Front::Stage(Box::new(stage))

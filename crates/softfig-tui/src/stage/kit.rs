@@ -143,6 +143,11 @@ impl Theme {
             ],
         }
     }
+    pub fn by_name(name: &str) -> Option<Self> {
+        [Theme::folio(), Theme::crimson(), Theme::tokyo()]
+            .into_iter()
+            .find(|t| t.name == name)
+    }
     pub fn next(&self) -> Self {
         match self.name {
             "folio" => Theme::crimson(),
