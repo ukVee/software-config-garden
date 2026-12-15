@@ -139,6 +139,90 @@ also unlock in-app).
 softfig-tui
 ```
 
+The TUI has two fronts. `stage`, the touch-first design, is the default.
+`classic` is the older tab UI, which still holds what the stage does not have:
+Browse, History, the editor, the write forms, and the Vault, Peers, Backup,
+Deploy, Shares and Growlight tabs. `softfig-tui --front classic` picks it for one
+run. Add `--remember` to save the choice, so that later runs start it without the
+flag (`softfig-tui --front classic --remember`); `--front` still wins for a
+single run.
+
+### The stage front
+
+A status rail fed by keeperd and growlightd, the notification badge, an Overview
+with what needs you and a card per system, a live watch list beside it (under it
+below 110 columns), and a dock along the bottom. Every control works by touch,
+mouse and keys. No key uses Ctrl or Alt, and `Esc` goes back one level at a time.
+
+Below 110 columns the stage takes the full width and the watch list is a
+three-row shelf under it: each tile is a chip, the wheel or a sideways drag
+scrolls them, a tap selects, a double tap or `Enter` opens a sheet, and sliding
+a chip down drops it. A sheet then takes the full width and covers the shelf.
+In a frame narrower than 60 columns or shorter than 20 rows the shelf is hidden:
+the dock's `≡` button (or `Tab`) shows it, and hides it again.
+
+Tap or `hjkl` selects a card; tap it again or press `Enter` to drill into it.
+That raises a sheet over the dimmed stage with the view and its metrics; a row
+in a sheet drills further. Tapping a rail pill, or `Enter` or a double tap on a
+watched tile, opens a sheet too. The rail stays live behind it, and so does the
+watch list beside it from 110 columns. `◂ back`, a tap on the dimmed area or `Esc` goes back one level, closing
+the sheet at the first. Drag the handle up for full height and down to dismiss
+(`f`, or a double click on the handle, toggles the height), or use `✕`. The
+`⇱ stage` button (`o`) gives the sheet's subject the stage itself; `o` on a
+watched tile does the same.
+
+What a sheet holds depends on its subject. A system shows its facts, a chart per
+metric and its recent events. A metric shows its value in big digits, the chart
+and its thresholds. The fleet sheet lists members, leases and the budget; a
+member shows its context history and last activity. Chart windows are 30m, 2h
+(the default) and 6h: tap or click a range button, or press `1`/`2`/`3`. The
+keeperd sheet leads to the vault and peers sheets (also in the palette), which
+ask keeperd for their listing once each time they are opened.
+
+To watch a card or row, hold it and slide it right (drag with a mouse, `s` with
+keys). On a watched tile, `★`/`p` pins it to the top, and `✕`, a sideways slide
+or `x` drops it; `Tab` moves the keys to the list and back. Quit with `q` or the
+dock's quit button.
+
+The bell on the rail counts unread notifications, coloured by the most severe of
+them. Tap or click it, or press `n`, to open the list: growlightd bus messages
+and failed status requests, newest first. Opening it marks everything read; what
+was unread says `new`. A row about a member or a system drills into its sheet. A
+message about neither shows the start of its text and does not drill. The 100
+newest are listed.
+
+The stage saves what you shape by hand as you change it: the theme ("cycle
+theme" in the palette), the density, the pinned tiles, how often you open each
+thing, and which bus messages the bell has marked read. The density ("cycle
+density" in the palette) is `auto` by default, which draws finger-sized targets
+in touch and compact ones for mouse and keys; `compact` and `roomy` hold one size
+whatever the input. Pinned tiles are back on the watch list at the next start;
+tiles that are not pinned are not. All of it is per device, in
+`$XDG_STATE_HOME/softfig/tui-ui.json` (`~/.local/state/…` if unset), never in
+the garden.
+
+The stage's bottom row is a dock of the acts for what is selected. A sheet
+whose subject has acts shows them in a row at its own foot, and the dock leaves
+them to it. The acts are `a` arm,
+`z` pause/resume, `e` stop after the slice, `d` disarm, `c` cycle the daemon,
+`u` lock/unlock, `g` run the gate, `r` refresh. Refresh asks keeperd for its
+state again. Unlock opens a passphrase form. Every other act opens a confirm
+sheet, and confirming it **sends nothing yet**: the grants it needs do not
+exist. `☰ more` or `:` opens a palette of every act and view (type to filter),
+and `?` (or the palette's help row) lists each gesture and key. `Esc` closes a
+confirm sheet, the passphrase form, the palette or help first, then goes back.
+
+To unlock, press `u` or use the unlock button: in the dock, in the keeperd
+sheet (from its card or its `NEEDS YOU` row) or in the palette. The passphrase
+is masked, and every printable key goes into it, `q` included. `Enter` or the
+form's `unlock` button sends it; `Esc`, `cancel` or a tap above closes the form
+and discards what was typed. If keeperd refuses, the form stays with its error
+and an empty field.
+
+### The classic front
+
+`softfig-tui --front classic`. The rest of this section describes it.
+
 Keys: `1`/`2`/`3` switch Browse / History / Vault · `j k ↑ ↓` move ·
 `Enter`/`l`/`→` open file / expand dir / reveal (Vault) · `h`/`←` collapse ·
 scroll the preview (right pane) vim-style: `^e`/`^y` line, `^d`/`^u`
@@ -167,7 +251,7 @@ A floating **☰ menu button** replaces the old footer action chips. Tap it to
 open a large checklist of the current view's actions (tap a row to run it; tap
 outside or Esc closes), and press-and-move it to reposition it — the spot
 persists across runs in `$XDG_STATE_HOME/softfig/tui-ui.json` (interface
-geometry only; never garden content). Dialogs carry `[y confirm]` /
+preferences only; never garden content). Dialogs carry `[y confirm]` /
 `[n cancel]` / `[Enter …]` chips, forms focus the field you tap, and the
 palette's command rows are tappable (and scrollable), so every feature is
 reachable without a keyboard — text entry still needs the on-screen keyboard.

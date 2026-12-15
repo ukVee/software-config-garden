@@ -1,10 +1,10 @@
 //! growlightd configuration: the bound socket, the garden root (derived from
 //! keeperd — never a literal), and the per-device [`Policy`].
 //!
-//! Slice 001 loads policy from defaults only; a `[growlight]`-style on-disk
-//! override arrives with the scheduler/admission milestones (spec §7). Keeping
-//! the defaults in one typed place now means later slices add fields without
-//! reshaping callers.
+//! The policy starts from the compiled defaults. `config/growlight.toml`
+//! `[policy]` ([`PolicyOverrides`], report 159) layers on top at boot, then the
+//! `--max-concurrent-agents` flag. A live `set_policy` replaces it until the
+//! next restart.
 
 use std::path::PathBuf;
 
@@ -315,6 +315,47 @@ impl BuildCaps {
             merged.cpu_weight = Some(weight);
         }
         Ok(merged)
+    }
+}
+
+/// `[policy]` in `config/growlight.toml`: the per-device overrides of [`Policy`]
+/// (report 159). Without it, a live `set_policy` was lost on every growlightd
+/// restart and the compiled 85/90 budget halts came back. Every key is
+/// optional; an absent key keeps the compiled default. An unknown key is a
+/// parse error, so a typo can't silently leave the default in force.
+/// Out-of-range values are refused by the rails `set_policy` uses
+/// ([`Policy::from_summary`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyOverrides {
+    pub max_concurrent_agents: Option<u32>,
+    pub ctx_roll_pct: Option<u8>,
+    pub ctx_handoff_pct: Option<u8>,
+    pub session_5h_halt_pct: Option<u8>,
+    pub session_7d_halt_pct: Option<u8>,
+}
+
+impl PolicyOverrides {
+    /// Layer these overrides onto `base` and validate the result. `Err` names
+    /// the offending key and its range.
+    pub fn apply(self, base: Policy) -> Result<Policy, String> {
+        let mut s = base.summary();
+        if let Some(v) = self.max_concurrent_agents {
+            s.max_concurrent_agents = v;
+        }
+        if let Some(v) = self.ctx_roll_pct {
+            s.ctx_roll_pct = v;
+        }
+        if let Some(v) = self.ctx_handoff_pct {
+            s.ctx_handoff_pct = v;
+        }
+        if let Some(v) = self.session_5h_halt_pct {
+            s.session_5h_halt_pct = v;
+        }
+        if let Some(v) = self.session_7d_halt_pct {
+            s.session_7d_halt_pct = v;
+        }
+        Policy::from_summary(s)
     }
 }
 
@@ -697,6 +738,61 @@ mod tests {
         assert_eq!(s.max_concurrent_agents, p.max_concurrent_agents);
         assert_eq!(s.ctx_roll_pct, p.ctx_roll_pct);
         assert_eq!(s.session_5h_halt_pct, p.session_5h_halt_pct);
+    }
+
+    #[test]
+    fn policy_overrides_layer_only_the_keys_given() {
+        // Absent table ⇒ exactly the compiled defaults.
+        assert_eq!(
+            PolicyOverrides::default().apply(Policy::default()).unwrap(),
+            Policy::default()
+        );
+        // The owner's 2026-11-24 setting: both budget halts at 98 %. Every other
+        // field keeps its default.
+        let o = PolicyOverrides {
+            session_5h_halt_pct: Some(98),
+            session_7d_halt_pct: Some(98),
+            ..PolicyOverrides::default()
+        };
+        let p = o.apply(Policy::default()).unwrap();
+        let d = Policy::default();
+        assert_eq!((p.session_5h_halt_pct, p.session_7d_halt_pct), (98, 98));
+        assert_eq!(p.max_concurrent_agents, d.max_concurrent_agents);
+        assert_eq!(p.ctx_roll_pct, d.ctx_roll_pct);
+        assert_eq!(p.ctx_handoff_pct, d.ctx_handoff_pct);
+    }
+
+    #[test]
+    fn policy_overrides_refuse_what_set_policy_refuses() {
+        // A 0 cap admits nothing; a 0 or >100 rail is meaningless. Refused, not
+        // clamped, and the error names the key.
+        let cases = [
+            (
+                PolicyOverrides {
+                    max_concurrent_agents: Some(0),
+                    ..Default::default()
+                },
+                "max_concurrent_agents",
+            ),
+            (
+                PolicyOverrides {
+                    session_7d_halt_pct: Some(0),
+                    ..Default::default()
+                },
+                "session_7d_halt_pct",
+            ),
+            (
+                PolicyOverrides {
+                    session_5h_halt_pct: Some(101),
+                    ..Default::default()
+                },
+                "session_5h_halt_pct",
+            ),
+        ];
+        for (o, key) in cases {
+            let err = o.apply(Policy::default()).unwrap_err();
+            assert!(err.contains(key), "the error names {key}: {err}");
+        }
     }
 
     #[test]

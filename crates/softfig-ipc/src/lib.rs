@@ -15,14 +15,15 @@
 //!   hold_annotation}` with the IO-free `queue_v2::migrate::{Answers,
 //!   BatonMove, CallClass}`.
 //! - `softfig-protocol-growlightd` — the growlightd wire types (`growlightd`).
-//! - `softfig-client` — `client`, `socket`, the reconnecting call, and
-//!   `compat` (the build stamp and version handshake, release-pipeline).
+//! - `softfig-client` — `client`, `socket`, the reconnecting call, `compat`
+//!   (the build stamp and version handshake, release-pipeline) and `usage`
+//!   (the `usage.json` budget file).
 //! - `softfig-client-core` — `baton` (`feat/tui-split-core`), the pure baton
 //!   head parse and classification every client shares.
 //!
 //! What is left here is the daemon-shared garden code: `backlog_doc`,
 //! `agents` (the shared harness-config renderer), `claude_profiles`, `item_meta`, `item_repo`, `member`, `model_choice`,
-//! `opencode`, `slot_name`, `testing`, `tz`, `usage`, the `queue_v2` state-file
+//! `opencode`, `slot_name`, `testing`, `tz`, the `queue_v2` state-file
 //! half (`validate`, and the IO-bound `migrate` plan) and the `fleet` item-doc
 //! scanner.
 //!
@@ -48,7 +49,6 @@ pub mod semi_loop;
 pub mod slot_name;
 pub mod testing;
 pub mod tz;
-pub mod usage;
 
 pub use baton::{BatonDisposition, BatonView, classify_status, parse_baton};
 pub use fleet::fleet_marker;
@@ -74,7 +74,7 @@ pub use softfig_client::{
 pub use softfig_client::{
     NoRuntimeDir, growlightd_runtime_socket_path, runtime_dir, runtime_socket_path,
 };
-pub use softfig_client::{client, compat, socket};
+pub use softfig_client::{client, compat, socket, usage};
 pub use softfig_client_core::baton;
 pub use softfig_protocol_growlightd::growlightd;
 pub use softfig_protocol_keeperd::proto::{ErrorKind, Request, Response};
