@@ -559,6 +559,11 @@ pub struct FleetConfig {
     /// validated against the members. `None` when the table is absent: no
     /// schedule gate. The drive loop evaluates it every tick.
     pub schedule: Option<crate::schedule::ScheduleConfig>,
+    /// `[policy]` — the per-device overrides of the compiled
+    /// [`Policy`](crate::config::Policy) (report 159), already range-checked at
+    /// parse. `main` layers them onto the defaults at boot, under the
+    /// `--max-concurrent-agents` flag.
+    pub policy: crate::config::PolicyOverrides,
 }
 
 /// §6.3 step 4's default grace between a member's handshake and growlightd
@@ -580,6 +585,7 @@ impl FleetConfig {
             queue: QueueMode::Legacy,
             roll_grace_secs: DEFAULT_ROLL_GRACE_SECS,
             schedule: None,
+            policy: crate::config::PolicyOverrides::default(),
         }
     }
 
@@ -610,9 +616,19 @@ impl FleetConfig {
             /// `[schedule]`. Absent ⇒ `None`; an unknown key inside it is a
             /// TOML parse error (fail-closed at the loader).
             schedule: Option<crate::schedule::ScheduleDoc>,
+            /// `[policy]` (report 159). Absent ⇒ every compiled default; an
+            /// unknown key inside it is a TOML parse error (fail-closed).
+            #[serde(default)]
+            policy: crate::config::PolicyOverrides,
         }
         let doc: Doc =
             toml::from_str(s).map_err(|e| format!("parse {}: {e}", ipc::GROWLIGHT_CONFIG_FILE))?;
+        // Refuse an out-of-range `[policy]` here, with the `set_policy` rails, so
+        // the loader disables the fleet with the reason instead of booting on a
+        // policy that admits nothing (a 0 cap) or never halts (a 0 % rail).
+        doc.policy
+            .apply(crate::config::Policy::default())
+            .map_err(|e| format!("[policy] {e}"))?;
         // Reject-not-clamp at the config boundary (hardening slice 005): the agent id
         // becomes the systemd scope unit (`growlight-agent-<id>`) and the key into
         // every per-agent map, but it comes straight from the user-edited
@@ -681,6 +697,7 @@ impl FleetConfig {
             queue: doc.queue,
             roll_grace_secs: doc.roll_grace_secs.unwrap_or(DEFAULT_ROLL_GRACE_SECS),
             schedule,
+            policy: doc.policy,
         })
     }
 
@@ -1780,6 +1797,47 @@ agent = "reviewer"
         assert!(
             err.contains("max_iterations"),
             "the error names the offending key: {err}"
+        );
+    }
+
+    #[test]
+    fn policy_table_parses_and_defaults_when_absent() {
+        // Absent ⇒ no overrides, so the compiled defaults stand (and so do the
+        // disabled fleet's).
+        let none = crate::config::PolicyOverrides::default();
+        let cfg = FleetConfig::from_growlight_toml("fleet_enabled = true\n").unwrap();
+        assert_eq!(cfg.policy, none);
+        assert_eq!(FleetConfig::disabled().policy, none);
+
+        // Present ⇒ only the keys given are carried.
+        let cfg = FleetConfig::from_growlight_toml(
+            "fleet_enabled = true\n[policy]\nsession_5h_halt_pct = 98\nsession_7d_halt_pct = 98\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.policy.session_5h_halt_pct, Some(98));
+        assert_eq!(cfg.policy.session_7d_halt_pct, Some(98));
+        assert_eq!(cfg.policy.max_concurrent_agents, None);
+    }
+
+    #[test]
+    fn policy_table_typo_or_bad_value_is_refused_fail_closed() {
+        // An unknown key would otherwise leave the default in force silently.
+        let err = FleetConfig::from_growlight_toml(
+            "fleet_enabled = true\n[policy]\nsession_7d_halt = 98\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("session_7d_halt"),
+            "names the unknown key: {err}"
+        );
+        // An out-of-range value is refused with the `set_policy` rails.
+        let err = FleetConfig::from_growlight_toml(
+            "fleet_enabled = true\n[policy]\nmax_concurrent_agents = 0\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("[policy]") && err.contains("max_concurrent_agents"),
+            "{err}"
         );
     }
 
