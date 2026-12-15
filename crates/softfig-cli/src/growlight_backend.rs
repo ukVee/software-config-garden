@@ -237,6 +237,10 @@ pub fn opencode_context(garden_root: &Path, claude_projects: &Path) -> Result<St
 /// Borrows throughout (the caller owns the paths); pure data, no I/O.
 #[derive(Clone, Copy)]
 pub struct OpencodeConfigInputs<'a> {
+    /// The semi-auto loop this session belongs to (report 203): written into
+    /// the softfig-mcp server's `environment` as `SOFTFIG_SEMI_LOOP`, so every
+    /// keeperd request it sends is stamped with the loop.
+    pub semi_loop: Option<&'a str>,
     /// The generated agent's name — opencode's `agent.<name>`, and what the
     /// launch passes to `--agent`.
     pub agent_name: &'a str,
@@ -280,6 +284,16 @@ pub struct OpencodeConfigInputs<'a> {
 /// ([`softfig_ipc::agents`]); re-exported so this module's call sites and tests
 /// keep their name.
 pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
+
+/// softfig-mcp's opencode server block for an interactive session: the shared
+/// block, plus `SOFTFIG_SEMI_LOOP` when the session belongs to a semi loop.
+fn semi_mcp_server(mcp_bin: &Path, semi_loop: Option<&str>, switches: &Switches) -> Value {
+    let mut server = agents::softfig_mcp_server(mcp_bin, None, switches);
+    if let (Some(id), Some(env)) = (semi_loop, server.get_mut("environment")) {
+        env[softfig_ipc::SEMI_LOOP_ENV] = Value::from(id);
+    }
+    server
+}
 
 /// Generate the opencode-native equivalent of claude's `loop.json` + `mcp.json`:
 /// an `opencode.json` (loaded via `OPENCODE_CONFIG=<path>` — opencode's analog of
@@ -343,6 +357,7 @@ pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
 /// `{file:}` cannot carry, is an error, and no config is written.
 pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
     let OpencodeConfigInputs {
+        semi_loop,
         agent_name,
         protocol,
         baton,
@@ -412,7 +427,7 @@ pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
         "permissions": permissions,
         "mcp": {
             "servers": {
-                (agents::MCP_SERVER): agents::softfig_mcp_server(mcp_bin, None, switches),
+                (agents::MCP_SERVER): semi_mcp_server(mcp_bin, semi_loop, switches),
             }
         },
         "agents": Value::Object(agent_blocks),
@@ -637,6 +652,7 @@ mod tests {
             Switches::defaults_for(softfig_ipc::depth::Harness::Opencode)
         });
         OpencodeConfigInputs {
+            semi_loop: None,
             agent_name: "softfig-loop",
             protocol: Path::new("/g/growlight/protocol.md"),
             baton: Path::new("/rt/baton.md"),
@@ -727,6 +743,27 @@ mod tests {
         assert_eq!(mcp["command"][0], "/usr/bin/softfig-mcp");
     }
 
+    /// Report 203, slice 3: the depth plugin's `auto_roll` opens the next
+    /// session inside the same `--standalone` opencode server, so that session
+    /// talks to the same softfig-mcp process. The loop id therefore reaches it
+    /// through the server's `environment`, which this pins; the plugin carries
+    /// nothing itself. Without the id, every roll verb would be `not_a_member`.
+    #[test]
+    fn a_semi_loop_session_stamps_its_loop_on_the_softfig_mcp_environment() {
+        let mut semi = opencode_inputs(DEEPSEEK_FLASH, None);
+        semi.semi_loop = Some("semi-0f3c");
+        let v: Value = serde_json::from_str(&opencode_config(&semi).unwrap()).unwrap();
+        let env = &v["mcp"]["servers"]["softfig-mcp"]["environment"];
+        assert_eq!(env[softfig_ipc::SEMI_LOOP_ENV], "semi-0f3c");
+
+        // A session outside a semi loop carries no stamp.
+        let plain: Value =
+            serde_json::from_str(&opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).unwrap())
+                .unwrap();
+        let env = &plain["mcp"]["servers"]["softfig-mcp"]["environment"];
+        assert!(env.is_object() && env.get(softfig_ipc::SEMI_LOOP_ENV).is_none());
+    }
+
     #[test]
     fn opencode_config_carries_exactly_the_interactive_floor_at_top_level() {
         let cfg = opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).expect("generates");
@@ -786,6 +823,7 @@ mod tests {
         );
         // Without one there is no stop, so it stays on (review 064 D10).
         let unguarded = OpencodeConfigInputs {
+            semi_loop: None,
             guard_current: false,
             ..opencode_inputs(DEEPSEEK_FLASH, None)
         };

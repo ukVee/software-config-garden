@@ -53,10 +53,15 @@ pub struct IngestArgs {
     /// the running daemon; rows store null cost when neither answers).
     #[arg(long)]
     pub garden_root: Option<PathBuf>,
-    /// The growlight runtime dir holding the root `baton.md` whose `item:`
-    /// keys the rows (default `$XDG_CONFIG_HOME/softfig/growlight`).
+    /// The growlight runtime dir (default `$XDG_CONFIG_HOME/softfig/growlight`).
+    /// Without `--baton`, its root `baton.md` keys the rows.
     #[arg(long)]
     pub config_dir: Option<PathBuf>,
+    /// The baton whose `item:` keys the rows. A semi loop's SessionEnd hook
+    /// passes the loop's own `semi/<id>/baton.md` (report 203), since the
+    /// root baton is parked once loops have their own.
+    #[arg(long)]
+    pub baton: Option<PathBuf>,
 }
 
 pub fn run(cmd: TelemetryCmd) -> Result<()> {
@@ -98,9 +103,14 @@ fn ingest(args: IngestArgs, now: i64) -> Result<usize> {
             (path, hook.session_id)
         }
     };
-    let baton = cmd_growlight::runtime_dir(args.config_dir.clone())
-        .ok()
-        .and_then(|dir| std::fs::read_to_string(dir.join("baton.md")).ok())
+    let baton_path = match &args.baton {
+        Some(path) => Some(path.clone()),
+        None => cmd_growlight::runtime_dir(args.config_dir.clone())
+            .ok()
+            .map(|dir| dir.join("baton.md")),
+    };
+    let baton = baton_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|text| parse_baton(&text));
     let keys = TranscriptKeys {
         member: SEMI_AUTO_MEMBER.to_string(),
@@ -279,8 +289,16 @@ mod tests {
         std::fs::write(&transcript, TRANSCRIPT).unwrap();
         let cfg = dir.path().join("growlight");
         std::fs::create_dir_all(&cfg).unwrap();
+        // Report 203: the loop baton named by `--baton` keys the rows, not the
+        // root baton (parked once loops have their own; a decoy here).
         std::fs::write(
             cfg.join("baton.md"),
+            "---\nstatus: IN_PROGRESS\nitem: the-root-decoy\nslice: \"001\"\n---\n",
+        )
+        .unwrap();
+        let loop_baton = cfg.join("semi-loop-baton.md");
+        std::fs::write(
+            &loop_baton,
             "---\nstatus: IN_PROGRESS\nitem: token-telemetry-p1\nslice: \"005\"\n---\n",
         )
         .unwrap();
@@ -293,6 +311,7 @@ mod tests {
             db: Some(db.clone()),
             garden_root: Some(garden.clone()),
             config_dir: Some(cfg.clone()),
+            baton: Some(loop_baton.clone()),
         };
         // No pricing.toml: rows still land, unpriced.
         assert_eq!(ingest(args(), NOW).unwrap(), 3);
@@ -328,6 +347,7 @@ mod tests {
             db: Some(db.clone()),
             garden_root: Some(dir.path().to_path_buf()),
             config_dir: Some(dir.path().to_path_buf()),
+            baton: None,
         };
         // No flusher runs here, as on a disarmed device: the verb sweeps.
         let later = NOW + 100 * 86_400;
@@ -365,6 +385,7 @@ mod tests {
             db: Some(db.clone()),
             garden_root: Some(dir.path().to_path_buf()),
             config_dir: Some(dir.path().to_path_buf()),
+            baton: None,
         };
         assert_eq!(ingest(args(), NOW).unwrap(), 3);
         // Empty the table: a run that parsed the transcript again would put the
@@ -395,6 +416,7 @@ mod tests {
                 db: Some(dir.path().join("t.db")),
                 garden_root: Some(dir.path().to_path_buf()),
                 config_dir: Some(dir.path().to_path_buf()),
+                baton: None,
             },
             NOW,
         )

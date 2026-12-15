@@ -1388,7 +1388,7 @@ fn flag_for_headroom(hr: &softfig_growlightd::profile_budget::Headroom) -> &'sta
 
 /// A timestamp's age as a short string, or `never` for the epoch
 /// (default-constructed), which the picker also treats as "no reading".
-fn format_age(now: i64, ts: i64) -> String {
+pub(crate) fn format_age(now: i64, ts: i64) -> String {
     if ts <= 0 {
         return "never".into();
     }

@@ -226,6 +226,12 @@ pub(crate) trait V2Reaper: Send + Sync + fmt::Debug {
     /// Move one `active` entry to `queued`, or to its recorded `pending_status`
     /// (the op applies it). Returns the status that landed.
     fn requeue(&self, entry: &str) -> Result<String, String>;
+    /// `(entry, loop id)` for each entry an open semi loop claims now (report
+    /// 203, ruling 9): the loop baton's `item:` top segment, while its status
+    /// claims. Those `active` rows are a live semi session's, not orphans, so the
+    /// reap keeps them. An unreadable runtime dir reads as no claims, so the reap
+    /// resets as before and a crashed loop can't pin an entry.
+    fn semi_claims(&self) -> Vec<(String, String)>;
 }
 
 /// Production [`V2Reaper`]: the same fail-closed read the drive loop schedules
@@ -235,6 +241,8 @@ pub(crate) trait V2Reaper: Send + Sync + fmt::Debug {
 struct KeeperdV2Reaper {
     garden_root: PathBuf,
     keeperd_socket: PathBuf,
+    /// The growlight runtime dir whose `semi/<id>/` loops are read for claims.
+    runtime_dir: PathBuf,
 }
 
 impl V2Reaper for KeeperdV2Reaper {
@@ -274,6 +282,10 @@ impl V2Reaper for KeeperdV2Reaper {
             )),
         }
     }
+
+    fn semi_claims(&self) -> Vec<(String, String)> {
+        softfig_ipc::semi_loop::claimed_entries(&self.runtime_dir)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -300,6 +312,9 @@ pub struct ReconcileReport {
     pub v2_failures: Vec<(String, String)>,
     /// A failure to read the v2 files, which skipped the v2 reap.
     pub v2_read_error: Option<String>,
+    /// `(entry, loop id)` for each v2 `active` entry left `active` because an
+    /// open semi loop claims it (report 203, ruling 9).
+    pub v2_kept: Vec<(String, String)>,
 }
 
 /// Run the two-step boot reconcile over injected seams (the tested core): kill stray
@@ -342,7 +357,12 @@ fn reconcile(
     if let Some(v2) = v2 {
         match v2.active_entries() {
             Ok(entries) => {
+                let claims = v2.semi_claims();
                 for entry in entries {
+                    if let Some((_, id)) = claims.iter().find(|(e, _)| *e == entry) {
+                        report.v2_kept.push((entry, id.clone()));
+                        continue;
+                    }
                     match v2.requeue(&entry) {
                         Ok(status) => report.v2_reset.push((entry, status)),
                         Err(reason) => report.v2_failures.push((entry, reason)),
@@ -361,7 +381,12 @@ fn reconcile(
 /// synchronously (so it completes before the caller spawns the drive loop) and logs a
 /// one-line-per-effect summary. Best-effort — it never returns an error; a failure is
 /// logged and boot continues.
-pub fn reconcile_on_boot(keeperd_socket: &Path, garden_root: &Path, queue: QueueMode) {
+pub fn reconcile_on_boot(
+    keeperd_socket: &Path,
+    garden_root: &Path,
+    runtime_dir: &Path,
+    queue: QueueMode,
+) {
     let scopes = SystemctlScopeKiller;
     let reader = KeeperdBacklogReader::new(keeperd_socket.to_path_buf());
     let resetter = KeeperdStatusResetter {
@@ -370,6 +395,7 @@ pub fn reconcile_on_boot(keeperd_socket: &Path, garden_root: &Path, queue: Queue
     let v2_reaper = KeeperdV2Reaper {
         garden_root: garden_root.to_path_buf(),
         keeperd_socket: keeperd_socket.to_path_buf(),
+        runtime_dir: runtime_dir.to_path_buf(),
     };
     let v2 = (queue == QueueMode::V2).then_some(&v2_reaper as &dyn V2Reaper);
     log_report(&reconcile(&scopes, &reader, &resetter, v2));
@@ -400,6 +426,11 @@ fn log_report(report: &ReconcileReport) {
     }
     for (entry, reason) in &report.v2_failures {
         eprintln!("softfig-growlightd: boot reconcile FAILED to reset v2 entry {entry}: {reason}");
+    }
+    for (entry, id) in &report.v2_kept {
+        eprintln!(
+            "softfig-growlightd: boot reconcile kept v2 entry {entry} active (semi loop {id} claims it)"
+        );
     }
     if let Some(err) = &report.v2_read_error {
         eprintln!(
@@ -754,6 +785,8 @@ some-other.scope            loaded active running   unrelated
         /// `entry -> landed status`; absent means `queued`.
         pending: Vec<(String, String)>,
         refuse: Vec<String>,
+        /// `(entry, loop id)` semi claims.
+        claims: Vec<(String, String)>,
     }
     impl V2Reaper for FakeV2 {
         fn active_entries(&self) -> Result<Vec<String>, String> {
@@ -770,6 +803,9 @@ some-other.scope            loaded active running   unrelated
                 .find(|(e, _)| e == entry)
                 .map_or_else(|| "queued".to_string(), |(_, s)| s.clone()))
         }
+        fn semi_claims(&self) -> Vec<(String, String)> {
+            self.claims.clone()
+        }
     }
 
     fn v2_fixture(rec: &Arc<Recorder>, active: Result<Vec<&str>, &str>) -> FakeV2 {
@@ -780,6 +816,7 @@ some-other.scope            loaded active running   unrelated
                 .map_err(String::from),
             pending: vec![],
             refuse: vec![],
+            claims: vec![],
         }
     }
 
@@ -812,6 +849,60 @@ some-other.scope            loaded active running   unrelated
         );
         assert!(report.v2_failures.is_empty() && report.v2_read_error.is_none());
         assert_eq!(rec.events(), vec!["v2:109".to_string()]);
+    }
+
+    #[test]
+    fn an_active_entry_a_semi_loop_claims_survives_the_reap() {
+        // Report 203, ruling 9: a semi-held `active` row is a live session's.
+        let rec = Arc::new(Recorder::default());
+        let (scopes, reader, resetter) = quiet_legacy(&rec);
+        let mut v2 = v2_fixture(&rec, Ok(vec!["109", "110"]));
+        v2.claims = vec![("110".to_string(), "semi-a".to_string())];
+
+        let report = reconcile(&scopes, &reader, &resetter, Some(&v2));
+        assert_eq!(
+            report.v2_reset,
+            vec![("109".to_string(), "queued".to_string())]
+        );
+        assert_eq!(
+            report.v2_kept,
+            vec![("110".to_string(), "semi-a".to_string())]
+        );
+        assert_eq!(rec.events(), vec!["v2:109".to_string()]);
+    }
+
+    #[test]
+    fn the_production_v2_reaper_reads_claims_from_open_semi_loops() {
+        let root = std::env::temp_dir().join(format!("sf-reconcile-semi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let runtime = root.join("runtime");
+        let reaper = KeeperdV2Reaper {
+            garden_root: root.clone(),
+            keeperd_socket: root.join("no-keeperd.sock"),
+            runtime_dir: runtime.clone(),
+        };
+        // No runtime dir: no claims, so the reap resets as before.
+        assert!(reaper.semi_claims().is_empty());
+
+        let claiming = "semi-00000000-0000-4000-8000-000000000001";
+        let released = "semi-00000000-0000-4000-8000-000000000002";
+        for (id, status, item) in [
+            (claiming, "IN_PROGRESS", "acv-m2/011-ui"),
+            (released, "ITEM_COMPLETE", "other"),
+        ] {
+            let dir = softfig_ipc::semi_loop::loop_dir(&runtime, id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                softfig_ipc::semi_loop::loop_baton(&runtime, id),
+                format!("---\nsession: {id}\nstatus: {status}\nitem: {item}\n---\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            reaper.semi_claims(),
+            vec![("acv-m2".to_string(), claiming.to_string())]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -914,6 +1005,7 @@ some-other.scope            loaded active running   unrelated
         let reaper = KeeperdV2Reaper {
             garden_root: root.clone(),
             keeperd_socket: root.join("no-keeperd.sock"),
+            runtime_dir: root.join("runtime"),
         };
         assert_eq!(
             reaper.active_entries(),

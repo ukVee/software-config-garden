@@ -331,6 +331,8 @@ pub fn queue_v2_claim(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
     // resumable by any member — the slice doc's "queued → active" is the
     // first-claim case, the resume is the §2 case); `active` is an
     // idempotent re-claim; anything else is a protocol bug, refused loud.
+    // `blocked → active` is taken only under `from_blocked`, the semi answer
+    // hook's one-write unblock (report 203 ruling 11).
     //
     // §8 first claim (queue-v2-git slice 002): a never-claimed entry records
     // the `parent`/`base` growlightd computed from the stack, and keeperd (the
@@ -358,13 +360,17 @@ pub fn queue_v2_claim(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             }
             true
         }
+        EntryStatus::Blocked if args.from_blocked => {
+            queue.entries[eidx].status = EntryStatus::Active;
+            true
+        }
         EntryStatus::Active => false,
         s => {
             return Err((
                 ErrorKind::BadArgs,
                 format!(
                     "entry {:?} is {s}; the daemon claim requires queued, paused, \
-                     or active (a re-claim)",
+                     or active (a re-claim), or blocked with from_blocked",
                     queue.entries[eidx].id
                 ),
             ));
@@ -2147,6 +2153,50 @@ mod tests {
         .expect("human block");
         let err = claim(&daemon, "b", Some("001")).unwrap_err();
         assert!(err.1.contains("is blocked"), "{err:?}");
+    }
+
+    /// Report 203 ruling 11: the semi answer hook takes a blocked entry
+    /// straight to `active` in one write under `from_blocked`. Without the
+    /// flag (every fleet claim) a blocked entry is still refused.
+    #[test]
+    fn from_blocked_claims_a_blocked_entry_in_one_write() {
+        let garden = tempfile::tempdir().unwrap();
+        let daemon = unlocked(garden.path());
+        seed_queued_milestone(&daemon, "b");
+        queue_update_entry(
+            &daemon,
+            serde_json::json!({ "id": "b", "status": "blocked" }),
+        )
+        .expect("human block");
+        let err = queue_v2_claim(&daemon, serde_json::json!({ "entry": "b" })).unwrap_err();
+        assert!(err.1.contains("is blocked"), "{err:?}");
+
+        queue_v2_claim(
+            &daemon,
+            serde_json::json!({ "entry": "b", "from_blocked": true }),
+        )
+        .expect("the answer hook's claim");
+        let (queue, _) = loaded_queue(&daemon);
+        let row = queue.entries.iter().find(|e| e.id == "b").unwrap();
+        assert_eq!(row.status, EntryStatus::Active);
+        // Idempotent once active, with or without the flag.
+        queue_v2_claim(
+            &daemon,
+            serde_json::json!({ "entry": "b", "from_blocked": true }),
+        )
+        .expect("a re-claim");
+        // The flag does not open other statuses.
+        queue_v2_set_status(
+            &daemon,
+            serde_json::json!({ "entry": "b", "new": "deferred" }),
+        )
+        .expect("active -> deferred");
+        let err = queue_v2_claim(
+            &daemon,
+            serde_json::json!({ "entry": "b", "from_blocked": true }),
+        )
+        .unwrap_err();
+        assert!(err.1.contains("is deferred"), "{err:?}");
     }
 
     /// F2 + V8: a drop does not refuse for an active child. It re-parents the

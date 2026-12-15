@@ -32,6 +32,45 @@ pub const MEMBER_ENV: &str = "SOFTFIG_MEMBER";
 /// human's TUI and CLI connect to keeperd directly and send no such stamp.
 pub const AGENT_ENV: &str = "SOFTFIG_AGENT";
 
+/// The launch env naming the semi-auto loop a softfig-mcp serves (report 203).
+/// `softfig growlight start` writes it into the loop's own MCP config, the way
+/// growlightd writes [`MEMBER_ENV`] into a member's.
+pub const SEMI_LOOP_ENV: &str = "SOFTFIG_SEMI_LOOP";
+
+/// The prefix every semi-auto loop id carries: `semi-<uuid>`.
+pub const SEMI_LOOP_PREFIX: &str = "semi-";
+
+/// Whether `id` is a well-formed semi-auto loop id: `semi-` then a hyphenated
+/// lowercase UUID. The id names a directory under `growlight/semi/`, so the
+/// shape check is also the path-safety check.
+pub fn is_semi_loop_id(id: &str) -> bool {
+    let Some(uuid) = id.strip_prefix(SEMI_LOOP_PREFIX) else {
+        return false;
+    };
+    let groups: Vec<&str> = uuid.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The semi-auto loop id from the process env: `Ok(None)` when unset, an error
+/// naming the value when it is set but malformed (a session must not run with
+/// an identity it cannot use).
+pub fn semi_loop_from_env() -> Result<Option<String>, String> {
+    match std::env::var_os(SEMI_LOOP_ENV) {
+        None => Ok(None),
+        Some(raw) => match raw.to_str() {
+            Some(id) if is_semi_loop_id(id) => Ok(Some(id.to_string())),
+            Some(id) => Err(format!(
+                "{SEMI_LOOP_ENV}={id:?} is not a semi-<uuid> loop id"
+            )),
+            None => Err(format!("{SEMI_LOOP_ENV} is not valid UTF-8")),
+        },
+    }
+}
+
 /// Whether this process is an agent-stamped softfig-mcp: [`AGENT_ENV`] is set.
 /// Presence is the whole identity — there is no safe value to validate, and a
 /// wrong value (empty included) still names the process an agent.
@@ -147,6 +186,24 @@ impl fmt::Display for MemberIdentity {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_semi_loop_id_is_semi_then_a_lowercase_hyphenated_uuid() {
+        assert!(is_semi_loop_id("semi-0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"));
+        for bad in [
+            "",
+            "semi-",
+            "0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b",
+            "semi-0F8E2C1A-3B4D-4E5F-8A9B-0C1D2E3F4A5B",
+            "semi-0f8e2c1a3b4d4e5f8a9b0c1d2e3f4a5b",
+            "semi-../../etc",
+            "semi-0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b/x",
+            "fx",
+        ] {
+            assert!(!is_semi_loop_id(bad), "{bad:?} must be refused");
+        }
+    }
+
     use super::*;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;

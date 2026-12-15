@@ -29,6 +29,15 @@ pub struct Request {
     /// the wire stays what older peers send and accept.
     #[serde(default, skip_serializing_if = "is_false")]
     pub agent: bool,
+    /// The semi-auto loop this request came from (`semi-<uuid>`, report 203):
+    /// softfig-mcp reads it from `SOFTFIG_SEMI_LOOP` in its launch env, which
+    /// `softfig growlight start` writes into the loop's own MCP config. It is a
+    /// claim, not a credential: keeperd serves a roll verb on it only while a
+    /// live loop baton under `growlight/semi/<id>/` names the same session.
+    /// Absent on every member, human and daemon request. Optional and skipped
+    /// when absent, so the wire stays what older peers send and accept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semi_loop: Option<String>,
     /// The sender's build (`softfig_client::compat::binary_version`). A
     /// daemon refuses a request from another build before running the verb
     /// (`softfig_client::compat::check_request`). Absent means a client that
@@ -48,6 +57,7 @@ impl Request {
             args,
             member: None,
             agent: false,
+            semi_loop: None,
             binary_version: None,
         }
     }
@@ -61,6 +71,12 @@ impl Request {
     /// Stamp whether this request came from an agent session (review 064 D1).
     pub fn with_agent(mut self, agent: bool) -> Self {
         self.agent = agent;
+        self
+    }
+
+    /// Stamp the calling semi-auto loop (report 203; `None` leaves it unset).
+    pub fn with_semi_loop(mut self, semi_loop: Option<&str>) -> Self {
+        self.semi_loop = semi_loop.map(str::to_string);
         self
     }
 }
@@ -269,6 +285,20 @@ impl<'de> Deserialize<'de> for OkFalse {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn semi_loop_is_omitted_when_absent_and_round_trips_when_stamped() {
+        let bare = serde_json::to_value(Request::new("log_baton", serde_json::json!({}))).unwrap();
+        assert!(
+            bare.get("semi_loop").is_none(),
+            "older peers must see the old wire"
+        );
+        let id = "semi-0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
+        let req = Request::new("log_baton", serde_json::json!({})).with_semi_loop(Some(id));
+        let back: Request = serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap();
+        assert_eq!(back.semi_loop.as_deref(), Some(id));
+    }
+
     use super::*;
 
     #[test]

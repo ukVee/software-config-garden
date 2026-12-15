@@ -2586,6 +2586,12 @@ pub struct QueueUpdateEntryArgs {
     /// `fleet`; refused for a restack row, which has no branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_restack: Option<bool>,
+    /// A semi loop's pick only (report 203, ruling 10): the slice the loop
+    /// starts on, written to its baton's `slice:` so its first
+    /// `growlight_complete_slice` knows what it closes. Needs `status =
+    /// active` and a semi-stamped call; the human path refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
     /// Repairs the row's `branch` (report 171): the branch the entry's work
     /// lives on, which a migrated row names wrongly. A valid git branch name
     /// (`bad_name` otherwise) drawn from `[A-Za-z0-9._/-]`, and never the project's
@@ -2810,6 +2816,14 @@ pub struct QueueV2ClaimArgs {
     /// claim only; omitted when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub existing: bool,
+    /// Also take `blocked → active` in one write (report 203 ruling 11). Only
+    /// keeperd's semi answer hook sets it: the owner's answer unblocks a loop
+    /// that still holds the entry, and a `blocked → queued → active` pair of
+    /// writes would let an armed fleet claim it in between. A fleet claim
+    /// leaves it false, so a member never takes a blocked entry. Omitted when
+    /// false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_blocked: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -3186,7 +3200,8 @@ pub struct PostMessageArgs {
     /// Addressee: an agent slug, `@all` (every agent's lane), or `@human`.
     pub to: String,
     /// Message kind: `info | coord-request | lease-request | question | alert |
-    /// restart-request`. An unknown token is rejected.
+    /// restart-request | answer`. An unknown token is rejected. `answer` from
+    /// `@human` to a semi loop id unblocks that loop (report 203).
     pub kind: String,
     /// The message text (non-empty).
     pub body: String,
@@ -3199,6 +3214,10 @@ pub struct PostMessageReply {
     /// Garden-relative path the daemon wrote (`growlight/chat/messages/NNN-…`).
     pub path: String,
     pub hash: String,
+    /// What the post did to a blocked semi loop it answered (report 203,
+    /// ruling 7): only an `@human` message addressed to a semi loop id sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semi_unblock: Option<String>,
 }
 
 /// `read_inbox({agent}) -> {messages}`. The agent's unread lane messages since

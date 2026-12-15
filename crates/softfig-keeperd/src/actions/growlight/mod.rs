@@ -32,6 +32,7 @@ mod queue;
 mod queue_verbs;
 mod queues;
 pub(crate) mod reports;
+mod semi_roll;
 mod set_resources;
 mod v2;
 
@@ -47,6 +48,7 @@ pub use queue_verbs::{
     queue_v2_enqueue_restack, slice_insert, slice_update,
 };
 pub use reports::{file_report, list_reports, update_report};
+pub use semi_roll::{is_semi_pick, is_semi_roll_verb, semi_pick, semi_roll};
 pub use set_resources::growlight_set_resources;
 /// The unlocked Disk-mode test daemon, for the action tests outside this
 /// module (the worktree's §6.7 guard).
@@ -225,11 +227,24 @@ pub fn post_message(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let intent = Intent::new("chat_message_posted", payload)
         .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = commit_now(&mut inner, intent)?;
+    drop(inner);
+
+    // An owner answer to a blocked semi loop unblocks it (report 203, ruling
+    // 7). It runs after the commit, outside the lock its queue write takes.
+    let semi_unblock = semi_roll::answer(
+        daemon,
+        msg.number,
+        &msg.from,
+        &msg.to.to_wire(),
+        msg.kind.as_wire(),
+        &draft.body,
+    );
 
     Ok(serde_json::to_value(PostMessageReply {
         number: msg.number,
         path: note_rel,
         hash: hash.to_string(),
+        semi_unblock,
     })
     .unwrap())
 }

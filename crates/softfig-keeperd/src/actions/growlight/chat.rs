@@ -39,17 +39,21 @@ pub enum MessageKind {
     Question,
     Alert,
     RestartRequest,
+    /// The owner's answer to a blocked semi loop (report 203, ruling 7). Only
+    /// this kind, from `@human` to the loop id, unblocks the loop.
+    Answer,
 }
 
 impl MessageKind {
     /// Every kind, for validation and iteration.
-    pub const ALL: [MessageKind; 6] = [
+    pub const ALL: [MessageKind; 7] = [
         MessageKind::Info,
         MessageKind::CoordRequest,
         MessageKind::LeaseRequest,
         MessageKind::Question,
         MessageKind::Alert,
         MessageKind::RestartRequest,
+        MessageKind::Answer,
     ];
 
     /// The on-disk / wire token for this kind.
@@ -61,6 +65,7 @@ impl MessageKind {
             MessageKind::Question => "question",
             MessageKind::Alert => "alert",
             MessageKind::RestartRequest => "restart-request",
+            MessageKind::Answer => "answer",
         }
     }
 

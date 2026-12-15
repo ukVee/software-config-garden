@@ -430,6 +430,7 @@ pub fn entry_move(reply: &QueueShowReply, view: &QueueV2View, up: bool) -> Optio
         ("after".to_string(), Some(siblings[pos + 1].id.clone()))
     };
     Some(V2Action::EntryUpdate(QueueUpdateEntryArgs {
+        slice: None,
         id: row.entry_id.clone(),
         lane: None,
         move_spec: Some(QueueMoveSpec { to, ref_id }),
@@ -457,6 +458,7 @@ pub fn lane_toggle(reply: &QueueShowReply, view: &QueueV2View) -> Option<V2Actio
         Lane::Urgent
     };
     Some(V2Action::EntryUpdate(QueueUpdateEntryArgs {
+        slice: None,
         id: row.entry_id.clone(),
         lane: Some(lane),
         move_spec: None,
@@ -554,6 +556,7 @@ pub fn status_pick(reply: &QueueShowReply, view: &QueueV2View) -> Option<(Status
 pub fn status_action(target: &StatusTarget, status: HumanStatus) -> V2Action {
     match target {
         StatusTarget::Entry(id) => V2Action::EntryUpdate(QueueUpdateEntryArgs {
+            slice: None,
             id: id.clone(),
             lane: None,
             move_spec: None,
@@ -605,6 +608,7 @@ pub fn after_text(reply: &QueueShowReply, id: &str) -> Option<String> {
 pub fn entry_after(reply: &QueueShowReply, id: &str, after: Vec<String>) -> Option<V2Action> {
     live_entry(reply, id)?;
     Some(V2Action::EntryUpdate(QueueUpdateEntryArgs {
+        slice: None,
         id: id.to_string(),
         lane: None,
         move_spec: None,
