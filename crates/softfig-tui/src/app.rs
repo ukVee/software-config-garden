@@ -613,6 +613,8 @@ pub struct App {
     pub pointer: (u16, u16),
     /// Persisted interface preferences: menu-button position + editor view.
     pub prefs: UiPrefs,
+    /// Where [`Self::prefs`] persist; set by [`Self::load_prefs`].
+    prefs_path: Option<std::path::PathBuf>,
     /// First visible row of the palette's command list (wheel/drag scroll).
     /// Reset whenever the palette opens.
     pub palette_scroll: usize,
@@ -715,6 +717,7 @@ impl App {
             screen: Rect::new(0, 0, 0, 0),
             pointer: (0, 0),
             prefs: UiPrefs::default(),
+            prefs_path: None,
             palette_scroll: 0,
             growlight_injected_protocol: None,
             editor: None,
@@ -2279,15 +2282,29 @@ impl App {
         }
     }
 
-    /// Load persisted interface preferences (once, at startup).
+    /// Load persisted interface preferences (once, at startup) and save
+    /// changes to the same file from then on. An app that never calls this,
+    /// as in the tests, touches no file.
     pub fn load_prefs(&mut self) {
-        self.prefs = prefs::load();
+        let Some(path) = prefs::path() else {
+            return;
+        };
+        self.prefs = prefs::load_from(&path);
         self.preview_bionic = self.prefs.preview_bionic;
+        self.prefs_path = Some(path);
     }
 
-    /// Persist interface preferences (best-effort; called when they change).
+    /// Persist the classic front's preferences (best-effort; called when they
+    /// change).
     pub fn save_prefs(&self) {
-        prefs::save(&self.prefs);
+        let Some(path) = &self.prefs_path else {
+            return;
+        };
+        prefs::update_at(path, |p| {
+            p.fab = self.prefs.fab;
+            p.editor_bionic = self.prefs.editor_bionic;
+            p.preview_bionic = self.prefs.preview_bionic;
+        });
     }
 
     /// Open the floating action menu (the ☰ button / `m`).

@@ -160,6 +160,11 @@ impl SentOps {
     pub fn take(&self) -> Vec<String> {
         self.0.try_iter().map(|cmd| cmd.op).collect()
     }
+
+    /// Like [`Self::take`], with what each op was sent.
+    pub fn take_args(&self) -> Vec<(String, Value)> {
+        self.0.try_iter().map(|cmd| (cmd.op, cmd.args)).collect()
+    }
 }
 
 #[derive(Debug)]
