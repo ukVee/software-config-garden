@@ -1822,16 +1822,23 @@ agent = "reviewer"
     #[test]
     fn policy_table_typo_or_bad_value_is_refused_fail_closed() {
         // An unknown key would otherwise leave the default in force silently.
-        let err =
-            FleetConfig::from_growlight_toml("fleet_enabled = true\n[policy]\nsession_7d_halt = 98\n")
-                .unwrap_err();
-        assert!(err.contains("session_7d_halt"), "names the unknown key: {err}");
+        let err = FleetConfig::from_growlight_toml(
+            "fleet_enabled = true\n[policy]\nsession_7d_halt = 98\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("session_7d_halt"),
+            "names the unknown key: {err}"
+        );
         // An out-of-range value is refused with the `set_policy` rails.
         let err = FleetConfig::from_growlight_toml(
             "fleet_enabled = true\n[policy]\nmax_concurrent_agents = 0\n",
         )
         .unwrap_err();
-        assert!(err.contains("[policy]") && err.contains("max_concurrent_agents"), "{err}");
+        assert!(
+            err.contains("[policy]") && err.contains("max_concurrent_agents"),
+            "{err}"
+        );
     }
 
     #[test]
