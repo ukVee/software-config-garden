@@ -11,6 +11,17 @@ decision record or crate that owns it, rather than at every internal change.
 
 ### Added
 
+- **Semi-auto loops hand off through the roll verbs, and several can run at once.**
+  `softfig growlight start` opens a loop with its own id (`semi-<uuid>`), baton and
+  context gauge under `growlight/semi/<id>/`; `--loop <id>` resumes one. A loop
+  claims its queue entry when it picks it, and no other loop can take that entry.
+  A loop blocked on a question posts it to `@human`, and
+  `softfig growlight answer <id> "<answer>"` unblocks it. `softfig growlight loop
+  close <id>` archives a loop and requeues its entry. On the first `start` after the
+  upgrade, the old root `baton.md` is archived. An existing garden keeps its old
+  `growlight/protocol.md` until you replace it with the new template. growlightd does
+  not read a loop's claim when it picks, only the entry's `active` status.
+  (`softfig-keeperd` `semi_roll`, `softfig-ipc` `semi_loop`)
 - **Incremental model picker for `growlight start`.** On a TTY with no selector,
   the numbered `1/2/3/4` menu is replaced by a raw-mode picker: type to narrow, and
   a unique prefix selects without Enter. Candidates are the claude aliases and

@@ -13,7 +13,9 @@
 //!    `session: <id>` (`bad_baton`);
 //! 3. a loop that still claims an item hands on that same item (`bad_baton`),
 //!    so a loop closes one entry out before it takes another;
-//! 4. no other open loop claims the baton's item (`entry_claimed_by_semi`).
+//! 4. no other open loop claims the baton's item (`entry_claimed_by_semi`);
+//! 5. a loop that holds nothing takes only a `queued` entry, as a pick does
+//!    (`bad_baton`): an `active` one may be a fleet member's.
 //!
 //! Then the queue effects run (slice 2b), through the daemon ops growlightd
 //! uses for members (slice 2e-2): a semi-held entry is `active` (ruling 9),
@@ -714,8 +716,8 @@ pub(crate) fn roll_at(
     // that fails fails closed.
     let entry = item.split('/').next().unwrap_or(item).to_string();
     let held = current.claim().is_some();
-    let queued = match queue.entry_status(&entry) {
-        Ok(s) => s.as_deref() == Some("queued"),
+    let status = match queue.entry_status(&entry) {
+        Ok(s) => s,
         Err((kind, msg)) => {
             return Err((
                 kind,
@@ -725,6 +727,20 @@ pub(crate) fn roll_at(
             ));
         }
     };
+    let queued = status.as_deref() == Some("queued");
+    // A loop that holds nothing takes an entry here under the pick's rule:
+    // only a `queued` one. An `active` one may be a fleet member's, and
+    // `queue_v2_set_status` has no holder check to stop a block on it.
+    if !held && let Some(s) = status.as_deref().filter(|s| *s != "queued") {
+        return refuse(
+            verb,
+            RefusalCode::BadBaton,
+            format!(
+                "this loop holds no entry, and `{entry}` is `{s}`; a loop takes only a \
+                 `queued` entry. Pick one with queue_update_entry `status = active` first."
+            ),
+        );
+    }
     let claim = || SemiOp::Claim {
         entry: entry.clone(),
         unit: None,
@@ -1032,6 +1048,34 @@ mod tests {
             std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap(),
             held
         );
+    }
+
+    #[test]
+    fn a_loop_that_holds_nothing_cannot_roll_onto_an_entry_it_did_not_pick() {
+        let rt = tempfile::tempdir().unwrap();
+        let rt = rt.path();
+        let fresh = baton(A, "QUEUE_EMPTY", "null");
+        seed(rt, A, &fresh);
+        let next = baton(A, "IN_PROGRESS", "acv-m2");
+        let blocked = baton(A, "BLOCKED_ON_HUMAN", "acv-m2");
+        let block = json!({ "args": { "kind": "human", "reason": "q?", "baton": blocked } });
+        for status in ["active", "blocked", "deferred"] {
+            for (verb, args) in [
+                (op::GROWLIGHT_ADD_FOLLOW_UP_SESSION, follow_up(&next)),
+                (op::GROWLIGHT_BLOCK, block.clone()),
+            ] {
+                let q = Rec {
+                    status: Some(status),
+                    ..Rec::default()
+                };
+                let r = roll_at(rt, &q, A, verb, args);
+                assert_eq!(code(&r).as_deref(), Some("bad_baton"), "{status} {verb}");
+                assert!(q.ops.borrow().is_empty());
+                assert!(q.logs.borrow().is_empty());
+                let on_disk = std::fs::read_to_string(semi_loop::loop_baton(rt, A)).unwrap();
+                assert_eq!(on_disk, fresh);
+            }
+        }
     }
 
     #[test]
