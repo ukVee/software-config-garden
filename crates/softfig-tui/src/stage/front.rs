@@ -2527,8 +2527,28 @@ mod tests {
         }
     }
 
+    /// Either side of each layout boundary (`CARD_W` 36, `SHELF_FITS.0` 60,
+    /// `WIDE` 110, and the 20-column floor) plus a spread between and the
+    /// largest.
+    const SAMPLED_WIDTHS: [u16; 17] = [
+        20, 21, 29, 30, 35, 36, 37, 59, 60, 61, 85, 109, 110, 111, 150, 200, 250,
+    ];
+    /// Likewise for heights (`TOUCH_H` 15, `SHELF_FITS.1` 20, `ROOMY` 30, and
+    /// the 6-row floor).
+    const SAMPLED_HEIGHTS: [u16; 15] = [6, 7, 12, 13, 14, 15, 16, 19, 20, 21, 29, 30, 31, 45, 70];
+
     #[test]
     fn every_width_and_height_draws_without_panicking() {
+        let wide = SAMPLED_WIDTHS.into_iter().flat_map(|w| [6, 20, 40].map(|h| (w, h)));
+        let tall = SAMPLED_HEIGHTS
+            .into_iter()
+            .flat_map(|h| [20, 59, 60, 109, 110, 250].map(|w| (w, h)));
+        sweep(wide.chain(tall));
+    }
+
+    #[test]
+    #[ignore = "about 3 000 draws take minutes in a debug build; the sampled test covers each boundary"]
+    fn every_width_with_a_few_heights_draws_without_panicking() {
         let wide = (20..=250).flat_map(|w| [6, 20, 40].map(|h| (w, h)));
         let tall = (6..=70).flat_map(|h| [20, 59, 60, 109, 110, 250].map(|w| (w, h)));
         sweep(wide.chain(tall));
@@ -3265,8 +3285,8 @@ mod tests {
         assert!(front.overlay.is_none());
     }
 
-    #[test]
-    fn every_overlay_draws_at_any_size() {
+    /// Draw each overlay at every width and height given, in both modalities.
+    fn overlay_sweep(widths: &[u16], heights: impl Iterator<Item = u16> + Clone) {
         let states = [
             Overlay::Help,
             Overlay::Confirm(Act::Disarm),
@@ -3275,8 +3295,8 @@ mod tests {
         let mut front = alerting();
         for overlay in states {
             front.overlay = Some(overlay);
-            for w in [20, 21, 40, 60, 110, 250] {
-                for h in 6..=40 {
+            for &w in widths {
+                for h in heights.clone() {
                     for touch in [Modality::Touch, Modality::Keys] {
                         front.rec.modality = touch;
                         render(&mut front, w, h);
@@ -3289,6 +3309,20 @@ mod tests {
             front.overlay.is_none(),
             "an unseen sheet cannot be confirmed"
         );
+    }
+
+    #[test]
+    fn every_overlay_draws_at_any_size() {
+        // The smallest size, either side of the overlays' own breakpoints
+        // (`MARGINED` 12, `CONFIRM_H` 13, `SHELF_FITS` 20) and a few between.
+        let heights = [6, 7, 11, 12, 13, 14, 19, 20, 21, 30, 40];
+        overlay_sweep(&[20, 21, 40, 60, 110, 250], heights.into_iter());
+    }
+
+    #[test]
+    #[ignore = "1 260 overlay draws; the sampled test covers each breakpoint"]
+    fn every_overlay_draws_at_every_height() {
+        overlay_sweep(&[20, 21, 40, 60, 110, 250], 6..=40);
     }
 
     fn bus(number: u32, from: &str, kind: &str, body: &str) -> ClientEvent {
