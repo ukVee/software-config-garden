@@ -264,11 +264,14 @@ pub fn pillar_claude_stub() -> String {
          only via the launcher's generated settings.\n\n\
          ## Children\n\n\
          - `protocol.md` — the fixed operating contract, injected into every \
-         single-agent loop session (boot, budgets, work, handoff, stuck, queue). \
-         Don't edit casually.\n\
-         - `protocol-fleet.md` — the fleet-member variant of the protocol: identical \
-         through step 6, but step 7 does NOT self-pull (the orchestrator owns the \
-         queue and claims each member's next part). Injected into fleet members.\n\
+         semi-auto loop session (boot, budgets, work, handoff, stuck, pick). It \
+         shares steps 1–4 and 6 with `protocol-fleet-v2.md` and ends on the same \
+         roll verbs, served by keeperd against the loop's own baton. Don't edit \
+         casually.\n\
+         - `protocol-fleet.md` — the legacy fleet-member variant: identical to \
+         `protocol-fleet-v2.md` through step 2b; step 7 does NOT self-pull (the \
+         orchestrator owns the queue and claims each member's next part). Injected \
+         into fleet members under the legacy queue.\n\
          - `protocol-fleet-v2.md` — the queue-v2 fleet-member variant (queue-v2-git \
          slice 005): `protocol-fleet.md` plus the §10 v2 changes. Injected into fleet \
          members only when `queue = \"v2\"`; the legacy file stays unchanged.\n\

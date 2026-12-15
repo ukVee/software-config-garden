@@ -285,6 +285,16 @@ pub struct OpencodeConfigInputs<'a> {
 /// keep their name.
 pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
 
+/// softfig-mcp's opencode server block for an interactive session: the shared
+/// block, plus `SOFTFIG_SEMI_LOOP` when the session belongs to a semi loop.
+fn semi_mcp_server(mcp_bin: &Path, semi_loop: Option<&str>, switches: &Switches) -> Value {
+    let mut server = agents::softfig_mcp_server(mcp_bin, None, switches);
+    if let (Some(id), Some(env)) = (semi_loop, server.get_mut("environment")) {
+        env[softfig_ipc::SEMI_LOOP_ENV] = Value::from(id);
+    }
+    server
+}
+
 /// Generate the opencode-native equivalent of claude's `loop.json` + `mcp.json`:
 /// an `opencode.json` (loaded via `OPENCODE_CONFIG=<path>` — opencode's analog of
 /// claude's `--settings`) defining a `softfig-loop` **agent**. This carries the
@@ -345,16 +355,6 @@ pub use softfig_ipc::agents::OPENCODE_BUDGET_NOTE;
 /// **Fail-closed:** a floor directory the shared builder refuses (relative,
 /// non-UTF-8, a pattern metacharacter, or `/`), or a protocol path opencode's
 /// `{file:}` cannot carry, is an error, and no config is written.
-/// softfig-mcp's opencode server block for an interactive session: the shared
-/// block, plus `SOFTFIG_SEMI_LOOP` when the session belongs to a semi loop.
-fn semi_mcp_server(mcp_bin: &Path, semi_loop: Option<&str>, switches: &Switches) -> Value {
-    let mut server = agents::softfig_mcp_server(mcp_bin, None, switches);
-    if let (Some(id), Some(env)) = (semi_loop, server.get_mut("environment")) {
-        env[softfig_ipc::SEMI_LOOP_ENV] = Value::from(id);
-    }
-    server
-}
-
 pub fn opencode_config(cfg: &OpencodeConfigInputs<'_>) -> Result<String> {
     let OpencodeConfigInputs {
         semi_loop,
@@ -741,6 +741,27 @@ mod tests {
         let mcp = &v["mcp"]["servers"]["softfig-mcp"];
         assert_eq!(mcp["type"], "local");
         assert_eq!(mcp["command"][0], "/usr/bin/softfig-mcp");
+    }
+
+    /// Report 203, slice 3: the depth plugin's `auto_roll` opens the next
+    /// session inside the same `--standalone` opencode server, so that session
+    /// talks to the same softfig-mcp process. The loop id therefore reaches it
+    /// through the server's `environment`, which this pins; the plugin carries
+    /// nothing itself. Without the id, every roll verb would be `not_a_member`.
+    #[test]
+    fn a_semi_loop_session_stamps_its_loop_on_the_softfig_mcp_environment() {
+        let mut semi = opencode_inputs(DEEPSEEK_FLASH, None);
+        semi.semi_loop = Some("semi-0f3c");
+        let v: Value = serde_json::from_str(&opencode_config(&semi).unwrap()).unwrap();
+        let env = &v["mcp"]["servers"]["softfig-mcp"]["environment"];
+        assert_eq!(env[softfig_ipc::SEMI_LOOP_ENV], "semi-0f3c");
+
+        // A session outside a semi loop carries no stamp.
+        let plain: Value =
+            serde_json::from_str(&opencode_config(&opencode_inputs(DEEPSEEK_FLASH, None)).unwrap())
+                .unwrap();
+        let env = &plain["mcp"]["servers"]["softfig-mcp"]["environment"];
+        assert!(env.is_object() && env.get(softfig_ipc::SEMI_LOOP_ENV).is_none());
     }
 
     #[test]

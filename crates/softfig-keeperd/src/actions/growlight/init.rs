@@ -28,16 +28,18 @@ use crate::server::err_to_response;
 
 // ---- embedded templates (spec §11: "from embedded templates") ----------
 
-/// The fixed operating contract, injected into every single-agent loop session
-/// (spec §7).
+/// The fixed operating contract, injected into every semi-auto loop session
+/// (spec §7). It shares the intro through step 4, and step 6, byte for byte
+/// with [`PROTOCOL_FLEET_V2_MD`], and ends on the same roll verbs, which keeperd
+/// serves against the loop's own baton (report 203, ruling 4).
 const PROTOCOL_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../templates/growlight/protocol.md"
 ));
-/// The fleet-member variant of the contract — identical through step 6, step 7
-/// does NOT self-pull (the orchestrator owns the queue). growlightd injects this
-/// into every fleet member; the single-agent loop keeps [`PROTOCOL_MD`]
-/// (fleet-member-model slice 002).
+/// The legacy fleet-member variant of the contract — identical to
+/// [`PROTOCOL_FLEET_V2_MD`] through step 2b; step 7 does NOT self-pull (the
+/// orchestrator owns the queue). growlightd injects it under the legacy queue
+/// (fleet-member-model slice 002); it retires with the legacy backend (report 204).
 const PROTOCOL_FLEET_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../templates/growlight/protocol-fleet.md"
@@ -310,24 +312,84 @@ fn current_tip(inner: &DaemonInner) -> Result<String, (ErrorKind, String)> {
 mod template_tests {
     use super::{PROTOCOL_FLEET_MD, PROTOCOL_FLEET_V2_MD, PROTOCOL_MD};
 
-    /// The boundary between the shared steps (1–6) and the mode-specific
-    /// continuation (step 7). The two protocols are byte-identical before this
-    /// marker; only the continuation differs.
-    const STEP_7: &str = "7. QUEUE";
+    /// The text between `from` and `to` in `doc`; panics naming the marker that
+    /// is missing.
+    fn between<'a>(doc: &'a str, from: &str, to: &str) -> &'a str {
+        doc.split_once(from)
+            .unwrap_or_else(|| panic!("protocol has {from:?}"))
+            .1
+            .split_once(to)
+            .unwrap_or_else(|| panic!("{from:?} is followed by {to:?}"))
+            .0
+    }
+
+    /// Report 203, ruling 4: semi and fleet share the roll verbs, so the semi
+    /// protocol is the v2 fleet protocol up to the handoff. The intro through
+    /// step 4 is the SAME text; step 5 (handoff) differs, because keeperd writes
+    /// the loop baton and the human runs /clear, where growlightd stores the
+    /// entry's baton and picks for a member.
+    #[test]
+    fn semi_and_v2_protocols_share_the_intro_through_step_4() {
+        let head = |doc: &'static str| {
+            doc.split_once("\n5. HANDOFF.")
+                .expect("protocol has a step 5")
+                .0
+        };
+        assert_eq!(
+            head(PROTOCOL_MD),
+            head(PROTOCOL_FLEET_V2_MD),
+            "the shared semi/v2 prefix must stay byte-identical"
+        );
+    }
 
     #[test]
-    fn fleet_and_single_agent_protocols_share_steps_1_through_6() {
-        let s = PROTOCOL_MD
-            .split_once(STEP_7)
-            .expect("single-agent protocol has a step 7")
-            .0;
-        let f = PROTOCOL_FLEET_MD
-            .split_once(STEP_7)
-            .expect("fleet protocol has a step 7")
-            .0;
-        // The whole intro + steps 1–6 are the SAME text — the drift guard: if a
-        // shared step is edited in one file, this fails until both are synced.
-        assert_eq!(s, f, "the shared protocol prefix must stay byte-identical");
+    fn semi_and_v2_protocols_share_step_6() {
+        assert_eq!(
+            between(PROTOCOL_MD, "\n6. STUCK.", "\n7. DONE."),
+            between(PROTOCOL_FLEET_V2_MD, "\n6. STUCK.", "\n7. DONE."),
+            "step 6 must stay byte-identical between the semi and v2 protocols"
+        );
+    }
+
+    #[test]
+    fn semi_protocol_ends_on_the_roll_verbs_and_picks_through_keeperd() {
+        // Rewrapped prose: compare on single-spaced text.
+        let s = PROTOCOL_MD.split_whitespace().collect::<Vec<_>>().join(" ");
+        for verb in [
+            "`growlight_add_follow_up_session`",
+            "`growlight_complete_slice`",
+            "`growlight_complete_entry`",
+            "`growlight_block`",
+        ] {
+            assert!(s.contains(verb), "semi protocol must name {verb}");
+        }
+        // Ruling 10: the pick is a semi-stamped `queue_update_entry … active`.
+        let pick = between(PROTOCOL_MD, "\n7c. PICK.", "\n8. PLANNING.");
+        let pick = pick.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(pick.contains("`queue_update_entry`") && pick.contains("`status = active`"));
+        assert!(pick.contains("`slice = <its first open slice>`"));
+        for code in ["`entry_claimed_by_semi`", "`not_queued`", "`bad_baton`"] {
+            assert!(pick.contains(code), "step 7c must say what {code} means");
+        }
+        // The claims list boot-check injects (cmd_growlight `render_other_claims`).
+        assert!(pick.contains("OTHER SEMI LOOPS' CLAIMS (do not pick these)"));
+        // Rulings 3 and 7: a block asks @human, and the owner's answer unblocks.
+        assert!(s.contains("`softfig growlight answer <loop id> \"...\"`"));
+        // keeperd stamps the loop baton: the session keeps `session:` and `item:`.
+        assert!(s.contains("`session:` (your loop id; never change it)"));
+        // The legacy single-agent endings are gone: keeperd applies the queue
+        // change and logs the baton, and the root baton is not the loop's.
+        for legacy in [
+            "set_item_status <id> deferred",
+            "pull the next active backlog item",
+            "root `baton.md` IS your baton",
+            "7. QUEUE",
+        ] {
+            assert!(
+                !s.contains(legacy),
+                "semi protocol must not keep {legacy:?}"
+            );
+        }
     }
 
     /// The boundary between the shared steps (intro–2b) and the v2-specific
@@ -359,14 +421,6 @@ mod template_tests {
         // V9: v2 entry docs never declare a `## Branch policy` (the branch lives
         // in queue.toml), so the legacy "per its `## Branch policy` … main only
         // if it declares none" wording read as permission to commit on main.
-        fn between<'a>(doc: &'a str, from: &str, to: &str) -> &'a str {
-            doc.split_once(from)
-                .unwrap_or_else(|| panic!("v2 protocol has {from:?}"))
-                .1
-                .split_once(to)
-                .unwrap_or_else(|| panic!("{from:?} is followed by {to:?}"))
-                .0
-        }
         let v = PROTOCOL_FLEET_V2_MD;
         let work = between(v, "\n3. WORK.", "\n3b. DAEMON RESTART");
         let handoff = between(v, "\n5. HANDOFF.", "\n6. STUCK.");
@@ -533,17 +587,23 @@ mod template_tests {
     }
 
     #[test]
-    fn only_the_single_agent_step_7_self_pulls() {
-        let single_tail = &PROTOCOL_MD[PROTOCOL_MD.find(STEP_7).unwrap()..];
-        let fleet_tail = &PROTOCOL_FLEET_MD[PROTOCOL_FLEET_MD.find(STEP_7).unwrap()..];
-
-        // Single-agent (no orchestrator) self-pulls the next item.
+    fn only_the_semi_loop_picks_and_only_in_its_next_session() {
+        // Semi (no orchestrator): step 7 ends the session on the verb, and the
+        // loop's next session picks through keeperd (step 7c), never by hand.
+        let done = between(PROTOCOL_MD, "\n7. DONE.", "\n7b. DEFERRED VERIFICATION.");
+        let done = done.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            single_tail.contains("pull the next active backlog item"),
-            "single-agent step 7 self-pulls",
+            done.contains("the loop's next session picks (step 7c)"),
+            "semi step 7 hands the pick to the next session",
+        );
+        assert!(
+            !done.contains("pull the next"),
+            "semi step 7 must not self-pull"
         );
 
-        // Fleet member NEVER self-pulls — the orchestrator owns continuation.
+        // A legacy fleet member NEVER self-pulls — the orchestrator owns
+        // continuation.
+        let fleet_tail = &PROTOCOL_FLEET_MD[PROTOCOL_FLEET_MD.find("7. QUEUE").unwrap()..];
         assert!(
             !fleet_tail.contains("pull the next"),
             "fleet step 7 must NOT self-pull",
