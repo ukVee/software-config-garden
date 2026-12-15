@@ -53,7 +53,11 @@ fn repo() -> tempfile::TempDir {
 fn a_same_branch_commit_moves_a_watched_path() {
     let dir = repo();
     let paths = git_watch::watched_paths(dir.path());
-    let head = paths.iter().find(|p| p.ends_with("HEAD")).expect("HEAD is watched").clone();
+    let head = paths
+        .iter()
+        .find(|p| p.ends_with("HEAD"))
+        .expect("HEAD is watched")
+        .clone();
     let before = snapshot(&paths);
     let head_before = std::fs::read(&head).unwrap();
 
@@ -71,8 +75,16 @@ fn a_commit_on_a_packed_branch_moves_a_watched_path() {
     let paths = git_watch::watched_paths(dir.path());
     // The branch's loose ref is gone; it stays on the list (cargo re-runs on
     // a missing path) and packed-refs joins it.
-    assert!(paths.iter().any(|p| p.ends_with("refs/heads/main") && !p.exists()), "{paths:?}");
-    assert!(paths.iter().any(|p| p.ends_with("packed-refs")), "{paths:?}");
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.ends_with("refs/heads/main") && !p.exists()),
+        "{paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p.ends_with("packed-refs")),
+        "{paths:?}"
+    );
     let before = snapshot(&paths);
 
     commit(dir.path(), 2);

@@ -3,23 +3,23 @@
 //! the palette, unlock prompt, action forms, and help.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
-use ratatui::Frame;
+use softfig_client_core::command::command_menu;
 
 use crate::app::{
-    baton_headline, ceremony_state, runtime_baton_head, short_fp, App, BackupRow, BusRow,
-    CeremonyState, CoordRow, FleetHeader, Overlay, PairField, PeerRow, View,
+    App, BackupRow, BusRow, CeremonyState, CoordRow, FleetHeader, Overlay, PairField, PeerRow,
+    View, baton_headline, ceremony_state, runtime_baton_head, short_fp,
 };
-use crate::command::command_menu;
 use crate::editor::EditorMode;
-use crate::hit::{self, Hit, HitMap, ListId};
-use crate::tree::BacklogKind;
 use crate::forms::{ActionForm, FieldValue};
+use crate::hit::{self, Hit, HitMap, ListId};
 use crate::queue_v2_view::{HumanStatus, StatusTarget, V2Action, V2RowKind};
-use softfig_protocol_keeperd::{human_age_secs, DeployAction};
+use crate::tree::BacklogKind;
+use softfig_protocol_keeperd::{DeployAction, human_age_secs};
 
 /// One member's cell on the fleet panel's `agents ·` line: `id:status`, the
 /// backend serving it, and — only when that backend is metered — its model and
@@ -98,16 +98,22 @@ pub fn render(f: &mut Frame, app: &mut App) {
     match &app.overlay {
         Overlay::None => {}
         Overlay::Menu { selected } => render_menu(f, app, *selected, &mut hits, area),
-        Overlay::Palette(buf) => {
-            render_palette(f, buf, app.palette_scroll, &mut hits, area)
-        }
+        Overlay::Palette(buf) => render_palette(f, buf, app.palette_scroll, &mut hits, area),
         Overlay::Unlock { buf, error } => render_unlock(f, buf, error.as_deref(), &mut hits, area),
         Overlay::Reveal {
             path,
             buf,
             error,
             id,
-        } => render_reveal(f, path, id.as_deref(), buf, error.as_deref(), &mut hits, area),
+        } => render_reveal(
+            f,
+            path,
+            id.as_deref(),
+            buf,
+            error.as_deref(),
+            &mut hits,
+            area,
+        ),
         Overlay::RevealRegion {
             path,
             ids,
@@ -155,9 +161,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             &mut hits,
             area,
         ),
-        Overlay::DeployForce { error } => {
-            render_deploy_force(f, error.as_deref(), &mut hits, area)
-        }
+        Overlay::DeployForce { error } => render_deploy_force(f, error.as_deref(), &mut hits, area),
         Overlay::QueueConfirm {
             action,
             preview,
@@ -320,7 +324,12 @@ fn record_list_rows(
 /// A tappable overlay chip row: `[label] [label] …`, each bracketed span a hit
 /// zone replaying its key. Returns the composed line; `y` is the row the line
 /// will occupy, which the caller knows while assembling the overlay body.
-fn chip_line(hits: &mut HitMap, x: u16, y: u16, chips: &[(&'static str, KeyEvent)]) -> Line<'static> {
+fn chip_line(
+    hits: &mut HitMap,
+    x: u16,
+    y: u16,
+    chips: &[(&'static str, KeyEvent)],
+) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cx = x;
     for (label, key) in chips {
@@ -338,7 +347,13 @@ fn chip_line(hits: &mut HitMap, x: u16, y: u16, chips: &[(&'static str, KeyEvent
 
 /// The standard confirm pair — a destructive/irreversible y/n prompt gets the
 /// same two chips everywhere, so touch users learn one shape.
-fn yes_no_chips(hits: &mut HitMap, x: u16, y: u16, yes: &'static str, no: &'static str) -> Line<'static> {
+fn yes_no_chips(
+    hits: &mut HitMap,
+    x: u16,
+    y: u16,
+    yes: &'static str,
+    no: &'static str,
+) -> Line<'static> {
     chip_line(
         hits,
         x,
@@ -370,20 +385,18 @@ fn render_header(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
     // key, so touch switches views exactly the keyboard does (including the
     // growlight gate — an absent tab records nothing, so it can't be reached).
     let mut x = area.x + "softfig-tui ".len() as u16;
-    let mut record_tab = |spans: &mut Vec<Span<'static>>,
-                          label: &'static str,
-                          on: bool,
-                          digit: char| {
-        let text = format!(" {label} ");
-        let width = text.chars().count() as u16;
-        let style = if on { active } else { dim };
-        hits.push(
-            Rect::new(x, area.y, width, 1),
-            Hit::Key(hit::key(KeyCode::Char(digit))),
-        );
-        spans.push(Span::styled(text, style));
-        x += width;
-    };
+    let mut record_tab =
+        |spans: &mut Vec<Span<'static>>, label: &'static str, on: bool, digit: char| {
+            let text = format!(" {label} ");
+            let width = text.chars().count() as u16;
+            let style = if on { active } else { dim };
+            hits.push(
+                Rect::new(x, area.y, width, 1),
+                Hit::Key(hit::key(KeyCode::Char(digit))),
+            );
+            spans.push(Span::styled(text, style));
+            x += width;
+        };
     record_tab(&mut spans, "1:Browse", app.view == View::Browse, '1');
     record_tab(&mut spans, "2:History", app.view == View::History, '2');
     record_tab(&mut spans, "3:Vault", app.view == View::Vault, '3');
@@ -464,11 +477,7 @@ fn render_tree(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
         .map(|r| {
             let indent = "  ".repeat(r.depth);
             let marker = if r.is_dir {
-                if r.expanded {
-                    "- "
-                } else {
-                    "+ "
-                }
+                if r.expanded { "- " } else { "+ " }
             } else {
                 "  "
             };
@@ -538,7 +547,9 @@ fn render_history(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
 
 fn render_vault(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
     let items: Vec<ListItem> = if app.vault.items.is_empty() {
-        vec![ListItem::new("(no sealed files — :seal a pattern to start)")]
+        vec![ListItem::new(
+            "(no sealed files — :seal a pattern to start)",
+        )]
     } else {
         app.vault
             .items
@@ -577,7 +588,9 @@ fn render_vault_detail(f: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::styled(
         "sealed globs",
-        Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+        Style::default()
+            .add_modifier(Modifier::BOLD)
+            .fg(Color::Cyan),
     ));
     if app.vault_globs.is_empty() {
         lines.push(Line::raw("  (none)"));
@@ -591,11 +604,16 @@ fn render_vault_detail(f: &mut Frame, app: &App, area: Rect) {
     if let Some(info) = &app.reveal {
         lines.push(Line::styled(
             "last reveal",
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Green),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Green),
         ));
         lines.push(Line::raw(format!("  path:    {}", info.path)));
         lines.push(Line::raw(format!("  temp:    {}", info.temp_path)));
-        lines.push(Line::raw(format!("  re-auth: expires at {} (unix)", info.expires_at)));
+        lines.push(Line::raw(format!(
+            "  re-auth: expires at {} (unix)",
+            info.expires_at
+        )));
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             "  c copy value to clipboard · plaintext is never shown here",
@@ -646,7 +664,9 @@ fn render_peers(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
     };
     let mut st = ListState::default();
     if !app.peer_list.items.is_empty() {
-        st.select(Some(app.peer_list.selected.min(app.peer_list.items.len() - 1)));
+        st.select(Some(
+            app.peer_list.selected.min(app.peer_list.items.len() - 1),
+        ));
     }
     *st.offset_mut() = hit::list_window(
         app.peer_list.items.len(),
@@ -680,7 +700,9 @@ fn render_peers_detail(f: &mut Frame, app: &App, area: Rect) {
             let p = &app.peers[i];
             lines.push(Line::styled(
                 "ring member",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             lines.push(Line::raw(format!("  name:        {}", p.name)));
             lines.push(Line::raw(format!("  fingerprint: {}", p.fingerprint)));
@@ -702,14 +724,18 @@ fn render_peers_detail(f: &mut Frame, app: &App, area: Rect) {
             let p = &app.pending[i];
             lines.push(Line::styled(
                 "pending — awaiting SAS confirmation",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Yellow),
             ));
             lines.push(Line::raw(format!("  name:        {}", p.name)));
             lines.push(Line::raw(format!("  fingerprint: {}", p.fingerprint)));
             lines.push(Line::raw(""));
             lines.push(Line::styled(
                 format!("  SAS  {}", p.sas),
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Green),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Green),
             ));
             lines.push(Line::raw(""));
             lines.push(Line::styled(
@@ -721,7 +747,9 @@ fn render_peers_detail(f: &mut Frame, app: &App, area: Rect) {
             let d = &app.discovered[i];
             lines.push(Line::styled(
                 "discovered nearby — not yet paired",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             lines.push(Line::raw(format!(
                 "  name:        {}",
@@ -732,7 +760,10 @@ fn render_peers_detail(f: &mut Frame, app: &App, area: Rect) {
                 "  endpoint:    {}",
                 d.endpoint.as_deref().unwrap_or("(none)")
             )));
-            lines.push(Line::raw(format!("  last seen:   {}s ago", d.last_seen_secs)));
+            lines.push(Line::raw(format!(
+                "  last seen:   {}s ago",
+                d.last_seen_secs
+            )));
             lines.push(Line::raw(""));
             lines.push(Line::styled(
                 "  p / Enter to pair (then compare the SAS)",
@@ -742,7 +773,9 @@ fn render_peers_detail(f: &mut Frame, app: &App, area: Rect) {
         None => {
             lines.push(Line::styled(
                 "no devices",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             lines.push(Line::raw(""));
             lines.push(Line::styled(
@@ -765,7 +798,9 @@ fn render_peers_detail(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_backup(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
     let items: Vec<ListItem> = if app.backup.items.is_empty() {
-        vec![ListItem::new("(no backup grants — g to grant a paired host)")]
+        vec![ListItem::new(
+            "(no backup grants — g to grant a paired host)",
+        )]
     } else {
         app.backup
             .items
@@ -788,7 +823,10 @@ fn render_backup(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
                 }
                 BackupRow::Hosted(i) => {
                     let c = &app.hosted[*i];
-                    let label = c.name.as_deref().unwrap_or_else(|| short_fp(&c.fingerprint));
+                    let label = c
+                        .name
+                        .as_deref()
+                        .unwrap_or_else(|| short_fp(&c.fingerprint));
                     ListItem::new(Line::styled(
                         format!("⬇ {label}  I host  (h{}){}", c.height, stale_tag(c.stale)),
                         Style::default().fg(if c.stale { Color::Red } else { Color::Green }),
@@ -837,11 +875,7 @@ fn render_backup(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
 /// row-level marker, so a stopped backup is visible in the list itself (task
 /// `058`). The judgement is the daemon's; this only renders it.
 fn stale_tag(stale: bool) -> &'static str {
-    if stale {
-        "  ⚠ STALE"
-    } else {
-        ""
-    }
+    if stale { "  ⚠ STALE" } else { "" }
 }
 
 fn stale_style(stale: bool) -> Style {
@@ -884,7 +918,9 @@ fn render_backup_detail(f: &mut Frame, app: &App, area: Rect) {
             let fp = &t.fingerprint;
             lines.push(Line::styled(
                 "host — backs up my chain",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             if let Some(name) = t.name.as_deref().or_else(|| app.peer_name_for(fp)) {
                 lines.push(Line::raw(format!("  name:        {name}")));
@@ -917,7 +953,9 @@ fn render_backup_detail(f: &mut Frame, app: &App, area: Rect) {
             let c = &app.hosted[i];
             lines.push(Line::styled(
                 "hosted chain — opaque mirror",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Green),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Green),
             ));
             if let Some(name) = &c.name {
                 lines.push(Line::raw(format!("  owner:       {name}")));
@@ -941,16 +979,14 @@ fn render_backup_detail(f: &mut Frame, app: &App, area: Rect) {
         None => {
             lines.push(Line::styled(
                 "no backup grants",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             lines.push(Line::raw(""));
             lines.push(Line::raw(format!(
                 "  this device {} host peer chains",
-                if app.replica_host {
-                    "does"
-                } else {
-                    "does not"
-                },
+                if app.replica_host { "does" } else { "does not" },
             )));
             lines.push(Line::raw(""));
             lines.push(Line::styled(
@@ -966,7 +1002,11 @@ fn render_backup_detail(f: &mut Frame, app: &App, area: Rect) {
     ));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("backup detail"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("backup detail"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, area);
 }
@@ -1076,7 +1116,11 @@ fn render_deploy_detail(f: &mut Frame, app: &App, area: Rect) {
     ));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("deploy detail"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("deploy detail"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, area);
 }
@@ -1177,7 +1221,11 @@ fn render_shares_detail(f: &mut Frame, app: &App, area: Rect) {
     // of the row under the cursor, and it is the one failure here that can run
     // for weeks without anything else looking wrong.
     for d in &app.share_divergences {
-        let colour = if d.terminal { Color::Red } else { Color::Yellow };
+        let colour = if d.terminal {
+            Color::Red
+        } else {
+            Color::Yellow
+        };
         lines.push(Line::styled(
             format!(
                 "{}membership disagreement · {}",
@@ -1206,19 +1254,22 @@ fn render_shares_detail(f: &mut Frame, app: &App, area: Rect) {
         Some(info) => {
             lines.push(Line::styled(
                 info.mount_path.clone(),
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             lines.push(Line::raw(format!("  id:       {}", info.id)));
             lines.push(Line::raw(format!("  ref:      {}", info.ref_name)));
             // Placement is per-device (M5f). Surface the sharer's advisory
             // recommendation only when this device chose a different path.
             if let Some(rec) = info.recommended_path.as_deref()
-                && rec != info.mount_path {
-                    lines.push(Line::styled(
-                        format!("  placed here; sharer recommended {rec}"),
-                        Style::default().fg(Color::DarkGray),
-                    ));
-                }
+                && rec != info.mount_path
+            {
+                lines.push(Line::styled(
+                    format!("  placed here; sharer recommended {rec}"),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
             lines.push(Line::raw(format!(
                 "  local:    {}",
                 if info.enabled {
@@ -1259,7 +1310,9 @@ fn render_shares_detail(f: &mut Frame, app: &App, area: Rect) {
         None => {
             lines.push(Line::styled(
                 "no shared folders",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ));
             lines.push(Line::raw(""));
             lines.push(Line::styled(
@@ -1283,7 +1336,10 @@ fn render_shares_detail(f: &mut Frame, app: &App, area: Rect) {
                 .fg(Color::Magenta),
         ));
         for o in &app.share_offers {
-            let rec = o.recommended_path.as_deref().unwrap_or("no hint — name a path");
+            let rec = o
+                .recommended_path
+                .as_deref()
+                .unwrap_or("no hint — name a path");
             lines.push(Line::styled(
                 format!("  {} · recommends {rec}", o.id),
                 Style::default().fg(Color::Magenta),
@@ -1330,11 +1386,7 @@ fn render_growlight(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) {
             .map(|r| {
                 let indent = "  ".repeat(r.depth);
                 let marker = if r.expandable {
-                    if r.expanded {
-                        "- "
-                    } else {
-                        "+ "
-                    }
+                    if r.expanded { "- " } else { "+ " }
                 } else {
                     "  "
                 };
@@ -1443,8 +1495,7 @@ fn render_growlight_detail(f: &mut Frame, app: &mut App, hits: &mut HitMap, area
         return;
     }
 
-    let placeholder =
-        "(select a node — milestone · slice · task · loop context · live baton · bus · injected-context — to view it)";
+    let placeholder = "(select a node — milestone · slice · task · loop context · live baton · bus · injected-context — to view it)";
     let title = if app.growlight_preview.is_empty() {
         "growlight detail (read-only)".to_string()
     } else {
@@ -1564,14 +1615,20 @@ fn render_queue_status_pick(
         Line::from(vec![
             Span::styled(
                 format!("{}  ", target.describe()),
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(format!("(now: {current})")),
         ]),
         Line::raw(""),
     ];
     for (i, status) in HumanStatus::ALL.iter().enumerate() {
-        let style = if i == selected { sel_style() } else { Style::default() };
+        let style = if i == selected {
+            sel_style()
+        } else {
+            Style::default()
+        };
         lines.push(Line::styled(
             format!(
                 "{} {} {:<9} {}",
@@ -1652,7 +1709,11 @@ fn render_queue_confirm(
     lines.push(yes_no_chips(hits, rect.x + 2, y, "y apply", "n cancel"));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("queue v2 — confirm"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("queue v2 — confirm"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -1672,14 +1733,18 @@ fn render_queue_edit_after(
         Line::from(vec![
             Span::styled(
                 "entry: ",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(entry.to_string()),
         ]),
         Line::from(vec![
             Span::styled(
                 "after: ",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(buf.to_string()),
         ]),
@@ -1731,14 +1796,18 @@ fn render_queue_drop(
         Line::from(vec![
             Span::styled(
                 "entry: ",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(entry.to_string()),
         ]),
         Line::from(vec![
             Span::styled(
                 "reason: ",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(buf.to_string()),
         ]),
@@ -1784,10 +1853,10 @@ fn render_queue_drop(
 /// "unreachable" line, but the garden baton-log headline still shows, so the
 /// header is useful even with growlightd down.
 ///
-/// v1 shows no *live* budget % — that per-agent reading only arrives over the
-/// `subscribe` event stream, which is out of scope for this milestone (no
-/// streaming); the header surfaces the policy budget THRESHOLDS the `status`
-/// poll does carry.
+/// The header comes from growlightd's `subscribe` stream (`FleetStatus` frames).
+/// It still shows no *live* budget %: that per-agent reading rides the
+/// `BudgetChanged` deltas, which the TUI does not fold yet. The header surfaces
+/// the policy budget THRESHOLDS the status frame carries.
 fn render_growlight_header(f: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     match &app.fleet {
@@ -1942,11 +2011,7 @@ fn render_coordination(f: &mut Frame, app: &App, hits: &mut HitMap, area: Rect) 
                     .map(|row| match *row {
                         CoordRow::Peer(i) => match c.peers.get(i) {
                             Some(p) => ListItem::new(Line::styled(
-                                format!(
-                                    "peer      {:>13}  {}",
-                                    p.state,
-                                    short_fp(&p.device_id)
-                                ),
+                                format!("peer      {:>13}  {}", p.state, short_fp(&p.device_id)),
                                 Style::default().fg(coord_state_color(&p.state)),
                             )),
                             None => ListItem::new(""),
@@ -2061,9 +2126,7 @@ fn render_coordination_detail(f: &mut Frame, app: &App, area: Rect) {
                     if let Some(e) = app.coordination_sidecars.get(i) {
                         lines.push(Line::styled(
                             format!("conflict sidecar — {}", e.name),
-                            Style::default()
-                                .add_modifier(Modifier::BOLD)
-                                .fg(Color::Red),
+                            Style::default().add_modifier(Modifier::BOLD).fg(Color::Red),
                         ));
                         match &app.coordination_preview {
                             Some(body) => {
@@ -2251,7 +2314,9 @@ fn render_add_share(
         Line::from(vec![
             Span::styled(
                 "folder: ",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(mount_path.to_string()),
         ]),
@@ -2285,7 +2350,11 @@ fn render_add_share(
     ));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("share a folder"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("share a folder"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -2321,7 +2390,11 @@ fn render_remove_share(
     lines.push(yes_no_chips(hits, rect.x + 2, y, "y un-share", "n cancel"));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("un-share folder"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("un-share folder"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -2358,7 +2431,9 @@ fn render_editor(f: &mut Frame, app: &mut App, hits: &mut HitMap, area: Rect) {
     if ed.read_only.is_some() {
         title.push_str("  · READ-ONLY");
     }
-    title.push_str(&format!("  · {row}:{col}  · Tab toggle · Ctrl+S save · Esc exit"));
+    title.push_str(&format!(
+        "  · {row}:{col}  · Tab toggle · Ctrl+S save · Esc exit"
+    ));
 
     let start = ed.scroll as usize;
     let shown: Vec<Line> = {
@@ -2405,7 +2480,9 @@ fn render_editor(f: &mut Frame, app: &mut App, hits: &mut HitMap, area: Rect) {
         spans.push(Span::styled(
             "raw",
             if ed.mode == EditorMode::Raw {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 dim
             },
@@ -2421,7 +2498,9 @@ fn render_editor(f: &mut Frame, app: &mut App, hits: &mut HitMap, area: Rect) {
         };
         spans.push(Span::styled(
             track,
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         ));
         hits.push(
             Rect::new(x, y, 6, 1),
@@ -2441,7 +2520,10 @@ fn render_editor(f: &mut Frame, app: &mut App, hits: &mut HitMap, area: Rect) {
             },
         ));
         hits.push(Rect::new(x, y, 6, 1), Hit::EditorView(true));
-        f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(inner.x, y, inner.width, 1));
+        f.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
     }
 
     // Tap-to-place-caret zones (raw mode) + a drag/wheel body zone under them.
@@ -2601,10 +2683,7 @@ fn render_magnifier(f: &mut Frame, app: &App, area: Rect) {
 fn render_editor_discard(f: &mut Frame, hits: &mut HitMap, area: Rect) {
     let rect = centered_rect(60, 30, area);
     f.render_widget(Clear, rect);
-    let mut lines: Vec<Line> = vec![
-        Line::raw("This file has unsaved changes."),
-        Line::raw(""),
-    ];
+    let mut lines: Vec<Line> = vec![Line::raw("This file has unsaved changes."), Line::raw("")];
     let y = rect.y + 1 + lines.len() as u16;
     lines.push(chip_line(
         hits,
@@ -2670,11 +2749,7 @@ fn render_preview(f: &mut Frame, app: &mut App, hits: &mut HitMap, area: Rect) {
     }
 
     let text = if app.preview_bionic {
-        Text::from(
-            app.preview_bionic_lines()
-                .unwrap_or(&[])
-                .to_vec(),
-        )
+        Text::from(app.preview_bionic_lines().unwrap_or(&[]).to_vec())
     } else {
         Text::from(app.preview.as_str())
     };
@@ -2790,13 +2865,7 @@ fn render_palette(f: &mut Frame, buf: &str, scroll: usize, hits: &mut HitMap, ar
     f.render_widget(p, rect);
 }
 
-fn render_unlock(
-    f: &mut Frame,
-    buf: &str,
-    error: Option<&str>,
-    hits: &mut HitMap,
-    area: Rect,
-) {
+fn render_unlock(f: &mut Frame, buf: &str, error: Option<&str>, hits: &mut HitMap, area: Rect) {
     let rect = centered_rect(60, 30, area);
     f.render_widget(Clear, rect);
     let masked: String = "*".repeat(buf.chars().count());
@@ -2870,7 +2939,11 @@ fn render_reveal(
         ));
     }
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("reveal secret"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("reveal secret"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -2939,7 +3012,9 @@ fn render_pair_begin(
     let rect = centered_rect(75, 45, area);
     f.render_widget(Clear, rect);
 
-    let focused = Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan);
+    let focused = Style::default()
+        .add_modifier(Modifier::BOLD)
+        .fg(Color::Cyan);
     let unfocused = Style::default().fg(Color::Gray);
     let mark = |on: bool| if on { "> " } else { "  " };
     let fp_on = focus == PairField::Fingerprint;
@@ -3027,7 +3102,9 @@ fn render_pair_confirm(
         Line::raw(""),
         Line::styled(
             format!("SAS  {sas}"),
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Green),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Green),
         ),
         Line::raw(""),
         Line::raw("Compare this code with the other device."),
@@ -3079,7 +3156,11 @@ fn render_unpair(
     lines.push(yes_no_chips(hits, rect.x + 2, y, "y unpair", "n cancel"));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("unpair device"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("unpair device"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -3097,7 +3178,9 @@ fn render_replica_grant(
         Line::from(vec![
             Span::styled(
                 "fingerprint: ",
-                Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+                Style::default()
+                    .add_modifier(Modifier::BOLD)
+                    .fg(Color::Cyan),
             ),
             Span::raw(fingerprint.to_string()),
         ]),
@@ -3127,7 +3210,11 @@ fn render_replica_grant(
     ));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("grant backup host"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("grant backup host"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -3164,7 +3251,11 @@ fn render_replica_revoke(
     lines.push(yes_no_chips(hits, rect.x + 2, y, "y revoke", "n cancel"));
 
     let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("revoke backup host"))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("revoke backup host"),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(p, rect);
 }
@@ -3178,7 +3269,9 @@ fn render_form(f: &mut Frame, form: &ActionForm, hits: &mut HitMap, area: Rect) 
         let focused = i == form.focus;
         let marker = if focused { "> " } else { "  " };
         let label_style = if focused {
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan)
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Cyan)
         } else {
             Style::default().fg(Color::Gray)
         };
@@ -3326,6 +3419,7 @@ mod tests {
             kind: kind.into(),
             body: body.into(),
             is_alert: kind == "alert",
+            number: None,
         }
     }
 
@@ -3338,7 +3432,10 @@ mod tests {
         // reserve looking broken.
         let metered = AgentSummary::new("b", "running", true).on_opencode(
             Some("deepseek/deepseek-flash".into()),
-            AgentSpendSummary { micro_usd: 140_000, steps: 3 },
+            AgentSpendSummary {
+                micro_usd: 140_000,
+                steps: 3,
+            },
         );
         assert_eq!(
             fleet_agent_cell(&metered),
@@ -3349,12 +3446,15 @@ mod tests {
         // reserve on the `budgets` line below — fleet-level, not per-member — so
         // this line has no reserve column at all, which is what stops a metered
         // member from being rendered into a blank one.
-        assert_eq!(fleet_agent_cell(&AgentSummary::new("a", "idle", false)), "a:idle · claude");
+        assert_eq!(
+            fleet_agent_cell(&AgentSummary::new("a", "idle", false)),
+            "a:idle · claude"
+        );
 
         // Terser than `growlight status` on purpose: no step count, no "this
         // session". One line, small screen.
-        let fresh = AgentSummary::new("c", "exited", false)
-            .on_opencode(None, AgentSpendSummary::default());
+        let fresh =
+            AgentSummary::new("c", "exited", false).on_opencode(None, AgentSpendSummary::default());
         assert_eq!(fleet_agent_cell(&fresh), "c:exited · opencode · $0.00");
     }
 
@@ -3398,7 +3498,11 @@ mod tests {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             "alert row must be styled loud",
         );
-        assert_eq!(lines[1].style, Style::default(), "non-alert row stays plain");
+        assert_eq!(
+            lines[1].style,
+            Style::default(),
+            "non-alert row stays plain"
+        );
     }
 
     #[test]

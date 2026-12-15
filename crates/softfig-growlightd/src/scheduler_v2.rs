@@ -182,7 +182,8 @@ pub struct ItemView {
     /// unit** (slice doc → enclosing sub `CLAUDE.md`s → the milestone
     /// `CLAUDE.md`). A `sub` item carries `None`: its units resolve inside the
     /// sub's own tree.
-    pub models: Option<ModelList>,    /// Slice only: consecutive follow-ups (§7), the cap's per-slice count —
+    pub models: Option<ModelList>,
+    /// Slice only: consecutive follow-ups (§7), the cap's per-slice count —
     /// `slices.toml`'s `follow_ups` (absent = 0). A `sub` item carries 0.
     pub follow_ups: u64,
 }
@@ -351,7 +352,9 @@ impl SkipReason {
             SkipReason::RepoHeld => {
                 "another normal-lane entry on its repo is active or paused (§2 repo rule)"
             }
-            SkipReason::RestackLive => "a restack owns its repo until it finishes (§2 restack rule)",
+            SkipReason::RestackLive => {
+                "a restack owns its repo until it finishes (§2 restack rule)"
+            }
             SkipReason::RestackWaits => {
                 "another entry on its repo is active, so a live session may hold a branch it rewrites (§2 restack rule)"
             }
@@ -439,14 +442,19 @@ impl V2Snapshot {
     /// per repo (§8). Repos compare as the strings the projects record, as
     /// [`repo_of`]'s other callers and the §3.1 per-repo invariants do.
     pub fn entries_in_repo<'a>(&'a self, repo: &'a str) -> impl Iterator<Item = &'a EntryView> {
-        self.entries.iter().filter(move |e| repo_of(self, e) == Some(repo))
+        self.entries
+            .iter()
+            .filter(move |e| repo_of(self, e) == Some(repo))
     }
 }
 
 /// The project an entry belongs to, joined from the snapshot's projects. A
 /// validated snapshot guarantees every entry's project exists (writer
 /// invariant 4); `None` is the defensive, fail-closed case.
-pub(crate) fn project_of<'a>(snapshot: &'a V2Snapshot, entry: &EntryView) -> Option<&'a ProjectView> {
+pub(crate) fn project_of<'a>(
+    snapshot: &'a V2Snapshot,
+    entry: &EntryView,
+) -> Option<&'a ProjectView> {
     snapshot.projects.iter().find(|p| p.name == entry.project)
 }
 
@@ -498,7 +506,7 @@ fn walk_tree(snapshot: &V2Snapshot, milestone: &str) -> WalkOutcome {
                 SliceStatus::Blocked => {
                     return WalkOutcome::Blocked {
                         at: format!("{milestone}:{}", item.id),
-                    }
+                    };
                 }
                 // Rolled past (§2).
                 SliceStatus::Done | SliceStatus::Split | SliceStatus::Deferred => {}
@@ -514,7 +522,7 @@ fn walk_tree(snapshot: &V2Snapshot, milestone: &str) -> WalkOutcome {
                 SliceStatus::Blocked => {
                     return WalkOutcome::Blocked {
                         at: format!("{milestone}:{}", item.id),
-                    }
+                    };
                 }
                 // `split` is a slice-only state in meaning (§3.3); treat a
                 // split sub as done, defensively.
@@ -683,9 +691,10 @@ pub fn eligible(
     match next_unit(snapshot, entry) {
         WalkOutcome::Unit { unit, models } => {
             if let Some(list) = &models
-                && !list.backend_can_run(member.backend) {
-                    return Err(SkipReason::BackendMismatch);
-                }
+                && !list.backend_can_run(member.backend)
+            {
+                return Err(SkipReason::BackendMismatch);
+            }
             Ok((unit, models))
         }
         WalkOutcome::Blocked { .. } => Err(SkipReason::BlockedWalk),
@@ -700,9 +709,7 @@ pub fn eligible(
 fn record(reasons: &mut [Option<SkipReason>], index: usize, reason: SkipReason) {
     let replace = match reasons[index] {
         None => true,
-        Some(existing) => {
-            existing == SkipReason::NotPinned && reason != SkipReason::NotPinned
-        }
+        Some(existing) => existing == SkipReason::NotPinned && reason != SkipReason::NotPinned,
     };
     if replace {
         reasons[index] = Some(reason);
@@ -728,10 +735,11 @@ fn scan_lane(
             continue;
         }
         if let Some(pin) = pin
-            && entry.project != pin {
-                record(reasons, index, SkipReason::NotPinned);
-                continue;
-            }
+            && entry.project != pin
+        {
+            record(reasons, index, SkipReason::NotPinned);
+            continue;
+        }
         if pin.is_none() && reserved.contains(&entry.project) {
             record(reasons, index, SkipReason::Reserved);
             continue;
@@ -1047,7 +1055,11 @@ mod tests {
 
     #[test]
     fn queued_active_and_paused_are_eligible_statuses() {
-        for status in [EntryStatus::Queued, EntryStatus::Active, EntryStatus::Paused] {
+        for status in [
+            EntryStatus::Queued,
+            EntryStatus::Active,
+            EntryStatus::Paused,
+        ] {
             let mut e = entry("e");
             e.status = status;
             if status == EntryStatus::Active {
@@ -1080,12 +1092,20 @@ mod tests {
         assert_eq!(pick_v2(&snapshot, &held).picked, None);
 
         let mut timed = member("m");
-        timed.schedule = ScheduleGate::TimedOnly { due: BTreeSet::from(["b".to_string()]) };
+        timed.schedule = ScheduleGate::TimedOnly {
+            due: BTreeSet::from(["b".to_string()]),
+        };
         assert_eq!(eligible(&snapshot, &timed, &a), Err(SkipReason::Schedule));
         assert!(eligible(&snapshot, &timed, &b).is_ok());
-        assert_eq!(pick_v2(&snapshot, &timed).picked.map(|p| p.entry), Some("b".to_string()));
+        assert_eq!(
+            pick_v2(&snapshot, &timed).picked.map(|p| p.entry),
+            Some("b".to_string())
+        );
 
-        assert_eq!(pick_v2(&snapshot, &member("m")).picked.map(|p| p.entry), Some("a".to_string()));
+        assert_eq!(
+            pick_v2(&snapshot, &member("m")).picked.map(|p| p.entry),
+            Some("a".to_string())
+        );
     }
 
     // ---- eligibility: after links ---------------------------------------
@@ -1232,9 +1252,7 @@ mod tests {
             vec![urgent.clone(), holder.clone(), normal.clone()],
         );
         snapshot.trees.insert("urgent".into(), tree(declared(None)));
-        snapshot
-            .trees
-            .insert("normal".into(), tree(declared(None)));
+        snapshot.trees.insert("normal".into(), tree(declared(None)));
         assert!(eligible(&snapshot, &member("m"), &urgent).is_ok());
         assert_eq!(
             eligible(&snapshot, &member("m"), &normal),
@@ -1508,7 +1526,11 @@ mod tests {
             .collect();
         let label = Some("human-only (fleet = false)");
         assert_eq!(held, vec![("paused", label), ("queued", label)]);
-        assert_eq!(SkipReason::Held.hold_label(), None, "not every skip is a hold");
+        assert_eq!(
+            SkipReason::Held.hold_label(),
+            None,
+            "not every skip is a hold"
+        );
     }
 
     /// The slice 003 start time, and its UNIX seconds through the one parser.
@@ -1593,7 +1615,10 @@ mod tests {
             .into_iter()
             .map(|(e, reason)| (e.id.as_str(), reason.hold_text(e)))
             .collect();
-        assert_eq!(held, vec![("e", Some("bad start time (not_before)".into()))]);
+        assert_eq!(
+            held,
+            vec![("e", Some("bad start time (not_before)".into()))]
+        );
     }
 
     /// A human-only entry with a start time reads human-only, whether the time
@@ -1643,10 +1668,11 @@ mod tests {
         // Grants §9 / queue-v2-state finding 1: repo contains ':' → remote.
         let mut remote = entry("remote");
         remote.project = "roadeye".into();
-        let mut snapshot = snap(vec![project("roadeye", "phone:roadeye")], vec![remote.clone()]);
-        snapshot
-            .trees
-            .insert("remote".into(), tree(declared(None)));
+        let mut snapshot = snap(
+            vec![project("roadeye", "phone:roadeye")],
+            vec![remote.clone()],
+        );
+        snapshot.trees.insert("remote".into(), tree(declared(None)));
         assert_eq!(
             eligible(&snapshot, &member("m"), &remote),
             Err(SkipReason::Remote)
@@ -1673,8 +1699,15 @@ mod tests {
             let e = entry("e");
             let mut snapshot = snap(vec![project("softfig", repo)], vec![e.clone()]);
             snapshot.trees.insert("e".into(), tree(declared(None)));
-            assert_eq!(eligible(&snapshot, &member("m"), &e).map(|_| ()), want, "{repo}");
-            assert!(eligible(&snapshot, &claude("m"), &e).is_ok(), "{repo}: claude unaffected");
+            assert_eq!(
+                eligible(&snapshot, &member("m"), &e).map(|_| ()),
+                want,
+                "{repo}"
+            );
+            assert!(
+                eligible(&snapshot, &claude("m"), &e).is_ok(),
+                "{repo}: claude unaffected"
+            );
         }
     }
 
@@ -1874,7 +1907,9 @@ mod tests {
         snapshot.trees.insert("m/s".into(), tree(sub_items));
         assert_eq!(
             next_unit(&snapshot, &e),
-            WalkOutcome::Blocked { at: "m/s:002".into() }
+            WalkOutcome::Blocked {
+                at: "m/s:002".into()
+            }
         );
     }
 
@@ -2042,7 +2077,10 @@ mod tests {
         let mut m = member("m");
         m.pin = Some("softfig".into());
         assert_eq!(
-            pick_v2(&snapshot, &m).picked.as_ref().map(|p| p.entry.as_str()),
+            pick_v2(&snapshot, &m)
+                .picked
+                .as_ref()
+                .map(|p| p.entry.as_str()),
             Some("urgent")
         );
     }
@@ -2068,7 +2106,10 @@ mod tests {
         let mut m = member("m");
         m.pin = Some("softfig".into());
         let outcome = pick_v2(&snapshot, &m);
-        assert_eq!(outcome.picked.as_ref().map(|p| p.entry.as_str()), Some("own"));
+        assert_eq!(
+            outcome.picked.as_ref().map(|p| p.entry.as_str()),
+            Some("own")
+        );
         assert_eq!(
             outcome
                 .skips
@@ -2095,7 +2136,10 @@ mod tests {
         let mut m = member("m");
         m.pin = Some("softfig".into());
         assert_eq!(
-            pick_v2(&snapshot, &m).picked.as_ref().map(|p| p.entry.as_str()),
+            pick_v2(&snapshot, &m)
+                .picked
+                .as_ref()
+                .map(|p| p.entry.as_str()),
             Some("own")
         );
     }
@@ -2120,9 +2164,7 @@ mod tests {
             vec![open.clone(), alices.clone()],
         );
         snapshot.trees.insert("open".into(), tree(declared(None)));
-        snapshot
-            .trees
-            .insert("alices".into(), tree(declared(None)));
+        snapshot.trees.insert("alices".into(), tree(declared(None)));
 
         let mut alice = member("alice");
         alice.pin = Some("softfig".into());
@@ -2137,7 +2179,10 @@ mod tests {
         let mut bob = member("bob");
         bob.pin = Some("other".into());
         assert_eq!(
-            pick_v2(&snapshot, &bob).picked.as_ref().map(|p| p.entry.as_str()),
+            pick_v2(&snapshot, &bob)
+                .picked
+                .as_ref()
+                .map(|p| p.entry.as_str()),
             Some("open")
         );
     }
@@ -2172,7 +2217,11 @@ mod tests {
             Some("open")
         );
         assert_eq!(
-            outcome.skips.iter().find(|s| s.entry == "own").map(|s| s.reason),
+            outcome
+                .skips
+                .iter()
+                .find(|s| s.entry == "own")
+                .map(|s| s.reason),
             Some(SkipReason::BackendMismatch),
             "the member's own ineligible entry is reported, not silently dropped"
         );
@@ -2198,7 +2247,10 @@ mod tests {
         let mut m = member("m");
         m.pin = Some("softfig".into());
         assert_eq!(
-            pick_v2(&snapshot, &m).picked.as_ref().map(|p| p.entry.as_str()),
+            pick_v2(&snapshot, &m)
+                .picked
+                .as_ref()
+                .map(|p| p.entry.as_str()),
             Some("b")
         );
     }
@@ -2311,9 +2363,7 @@ mod tests {
             ],
             vec![alices.clone(), open.clone()],
         );
-        snapshot
-            .trees
-            .insert("alices".into(), tree(declared(None)));
+        snapshot.trees.insert("alices".into(), tree(declared(None)));
         snapshot.trees.insert("open".into(), tree(declared(None)));
 
         let outcome = pick_v2(&snapshot, &member("bob"));
@@ -2350,7 +2400,9 @@ mod tests {
             vec![after.clone(), blocked.clone(), held.clone(), repo.clone()],
         );
         snapshot.trees.insert("after".into(), tree(declared(None)));
-        snapshot.trees.insert("blocked".into(), tree(declared(None)));
+        snapshot
+            .trees
+            .insert("blocked".into(), tree(declared(None)));
         snapshot.trees.insert("held".into(), tree(declared(None)));
         snapshot.trees.insert("repo".into(), tree(declared(None)));
 
@@ -2401,7 +2453,10 @@ mod tests {
         let mut m = member("m");
         m.pin = Some("softfig".into());
         let outcome = pick_v2(&snapshot, &m);
-        assert_eq!(outcome.picked.as_ref().map(|p| p.entry.as_str()), Some("u2"));
+        assert_eq!(
+            outcome.picked.as_ref().map(|p| p.entry.as_str()),
+            Some("u2")
+        );
         assert_eq!(
             outcome.skips,
             vec![Skip {
@@ -2430,9 +2485,7 @@ mod tests {
             vec![u1.clone(), pinned.clone()],
         );
         snapshot.trees.insert("u1".into(), tree(declared(None)));
-        snapshot
-            .trees
-            .insert("pinned".into(), tree(declared(None)));
+        snapshot.trees.insert("pinned".into(), tree(declared(None)));
 
         let mut m = member("m");
         m.pin = Some("softfig".into());
@@ -2522,7 +2575,9 @@ mod tests {
             .trees
             .insert("e".into(), tree(declared(Some(list("reasoning, claude")))));
         let outcome = pick_v2(&snapshot, &claude("c"));
-        let picked = outcome.picked.expect("the claude member takes the mixed list");
+        let picked = outcome
+            .picked
+            .expect("the claude member takes the mixed list");
         assert_eq!(picked.entry, "e");
         assert_eq!(
             picked.unit,
@@ -2560,7 +2615,11 @@ mod tests {
     }
 
     fn reason_for(outcome: &PickOutcome, id: &str) -> Option<SkipReason> {
-        outcome.skips.iter().find(|s| s.entry == id).map(|s| s.reason)
+        outcome
+            .skips
+            .iter()
+            .find(|s| s.entry == id)
+            .map(|s| s.reason)
     }
 
     #[test]
@@ -2645,7 +2704,11 @@ mod tests {
 
     #[test]
     fn a_blocked_or_deferred_entry_does_not_hold_a_restack_back() {
-        for status in [EntryStatus::Blocked, EntryStatus::Deferred, EntryStatus::Queued] {
+        for status in [
+            EntryStatus::Blocked,
+            EntryStatus::Deferred,
+            EntryStatus::Queued,
+        ] {
             let mut waiting = entry("n");
             waiting.status = status;
             let snapshot = repo_snapshot(vec![restack("r", EntryStatus::Queued), waiting]);
@@ -2839,7 +2902,11 @@ mod tests {
         assert_eq!(reason_for(&outcome, "e"), Some(SkipReason::Reserved));
         assert_eq!(SkipReason::Reserved.as_str(), "reserved");
         // The pinned member itself is not held back by its own reservation.
-        assert!(pick_v2_reserving(&snapshot, &pinned("b", "p"), &reserved).picked.is_some());
+        assert!(
+            pick_v2_reserving(&snapshot, &pinned("b", "p"), &reserved)
+                .picked
+                .is_some()
+        );
     }
 
     #[test]

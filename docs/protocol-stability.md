@@ -17,6 +17,7 @@ soft-fig garden.
 | `softfig-protocol-keeperd` | `0.x`, no promise | SemVer from `1.0`: a minor adds, a major breaks. A field or verb is deprecated for at least one minor before it goes. A breaking change needs a decision file. |
 | `softfig-protocol-growlightd` | `0.x`, no promise | Stays `0.x`. Any version bump may break it. A client that depends on it accepts that, and opts in visibly in its own `Cargo.toml`. |
 | `softfig-client` | Workspace version | Not part of the wire contract. It is the IO layer over `softfig-protocol-keeperd`. |
+| `softfig-client-core` | Workspace version | No promise, and not part of the wire contract. It holds the pure derivations frontends share, and it may break with a version bump. In-repo consumers (including growlightd, through `softfig_ipc::baton`) move with it in the same commit. |
 | `softfig-ipc` | Workspace version | A facade for in-repo consumers, and not a public surface. Every path it re-exports is a path in the crate that defines it (next section). |
 
 ## What `softfig-ipc` re-exports
@@ -37,6 +38,7 @@ that now defines it.
 | `client`, `socket`, `call`, `call_reconnecting`, `connect`, `RetryPolicy`, the runtime socket paths | `softfig-client` |
 | `verbs::VersionAxes` (named by `StatusReply.axes`) and `queue_v2::SCHEMA_VERSION` | `softfig-protocol-keeperd` |
 | `compat` (the build stamp, `stamped`, `check_request`, `version_check`, `this_build_axes`, the installed-set scan) | `softfig-client` |
+| `baton` (`parse_baton`, `classify_status`, `validate_head`, `is_continue_status`, `BatonDisposition`, `BatonView`, `BatonHeadError`, `STATUS_VOCABULARY`) | `softfig-client-core` (added by `feat/tui-split-core`) |
 
 **`queue_v2` and `fleet` are split on purpose, and the split is the stability
 line.** What a wire type needs is in the protocol crate, IO-free: the three
@@ -48,6 +50,15 @@ plan/apply half of `queue_v2::migrate` (it reads `$HOME` and imports
 `backlog_doc`, `model_choice`, `baton` and `fleet`), and the `> Fleet:` /
 `> Not before:` item-doc scanner in `fleet`. A third party that wants the wire
 types does not get a filesystem reader with them.
+
+**`baton` is the one facade path whose defining crate promises nothing.** The
+protocol crates are deliberately `0.x`; `softfig-client-core` is workspace-versioned
+(`1.0.0-alpha.1`) and is not a wire contract, so a version bump may break it. That
+matters here because growlightd validates the §6.3 baton handoff through
+`softfig_ipc::baton`, so an edit to the status vocabulary or the head parser in
+the client crate moves the daemon's acceptance rule with it. That is the point of
+one shared implementation (no second parser to drift), and the cost is that a
+`baton` change is a daemon-behaviour change: review it as one.
 
 **The build stamp is the client's, not the protocol's.** `Request.binary_version`
 is a wire field in `softfig-protocol-keeperd`, but `Request::new` leaves it
@@ -66,6 +77,17 @@ ever be refused by build is still directord ruling 7.
 - The six closed `queue_v2` vocabularies render exactly their TOML wire name
   (`queue_v2::tests::wire_names` in the protocol crate, and
   `display_matches_wire_names` through the facade).
+- growlightd's `subscribe` stream opens with a snapshot: an `Event::FleetStatus`
+  (the whole `status` reply), then an `Event::Baton` (the default runtime baton),
+  then live events. A state feed in growlightd sends each again, whole, when it
+  changes, and sends nothing while the fleet is quiet. `Event::BusMessage`
+  gained an optional `number` (the keeperd bus number, absent on growlightd's
+  own alerts) that is skipped when absent, so a frame without it still
+  decodes. A client older than these variants reads them as undecodable
+  frames and skips them (`softfig-growlightd-client::decode_frame`). Pinned by
+  `fleet_status_and_baton_events_round_trip`,
+  `bus_message_without_number_still_decodes` and growlightd's
+  `tests/subscribe_stream.rs`.
 - The five member-verb `op` strings are frozen
   (`verbs::op_wire_values::member_verb_op_values_are_frozen`). Single-sourcing
   them stops the crates diverging; only a test stops a value changing under

@@ -11,8 +11,8 @@ pub mod compat;
 pub mod socket;
 
 pub use client::{
-    call, call_reconnecting, connect, connect_stream, ClientError, ReconnectError, RetryPolicy,
+    ClientError, ReconnectError, RetryPolicy, call, call_reconnecting, connect, connect_stream,
 };
-pub use socket::{growlightd_runtime_socket_path, runtime_dir, runtime_socket_path, NoRuntimeDir};
+pub use socket::{NoRuntimeDir, growlightd_runtime_socket_path, runtime_dir, runtime_socket_path};
 
 use softfig_protocol_keeperd::proto;

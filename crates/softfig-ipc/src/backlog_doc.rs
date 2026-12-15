@@ -34,7 +34,9 @@ pub fn region_body(content: &str, tag: &str) -> Option<String> {
     let close = format!("<!-- /softfig:{tag} -->");
     let lines: Vec<&str> = content.split('\n').collect();
     let open_idx = lines.iter().position(|l| l.trim() == open)?;
-    let close_rel = lines[open_idx + 1..].iter().position(|l| l.trim() == close)?;
+    let close_rel = lines[open_idx + 1..]
+        .iter()
+        .position(|l| l.trim() == close)?;
     let close_idx = open_idx + 1 + close_rel;
     let mut body = &lines[open_idx + 1..close_idx];
     while body.first().is_some_and(|l| l.trim().is_empty()) {
@@ -75,7 +77,10 @@ pub fn item_table(body: &str) -> Vec<ItemRow> {
 /// One queue item table's rows as `(id, status)`, in row order (the
 /// [`item_table`] rows, narrowed).
 pub fn item_rows(body: &str) -> Vec<(String, String)> {
-    item_table(body).into_iter().map(|row| (row.id, row.status)).collect()
+    item_table(body)
+        .into_iter()
+        .map(|row| (row.id, row.status))
+        .collect()
 }
 
 /// The queue registry region's `(queue, repo)` rows, in row order: 2-cell data
@@ -96,7 +101,10 @@ pub fn registry_rows(doc: &str) -> Vec<(String, String)> {
 /// cell is returned as-is here. `None` for an unregistered queue (the default
 /// queue never has a row).
 pub fn registry_repo(doc: &str, queue: &str) -> Option<String> {
-    registry_rows(doc).into_iter().find(|(name, _)| name == queue).map(|(_, repo)| repo)
+    registry_rows(doc)
+        .into_iter()
+        .find(|(name, _)| name == queue)
+        .map(|(_, repo)| repo)
 }
 
 /// The queue whose item table lists `item`: [`DEFAULT_QUEUE`] for the bare
@@ -171,7 +179,8 @@ mod tests {
     }
 
     fn items(rows: &[(&str, &str)]) -> String {
-        let mut s = String::from("| # | id | type | title | status |\n|---|----|------|-------|--------|");
+        let mut s =
+            String::from("| # | id | type | title | status |\n|---|----|------|-------|--------|");
         for (i, (id, status)) in rows.iter().enumerate() {
             s.push_str(&format!("\n| {} | {id} | task | T | {status} |", i + 1));
         }
@@ -183,7 +192,10 @@ mod tests {
         let doc = format!(
             "{}\n\n{}\n\n{}\n\n{}\n",
             region("queue", &items(&[("074", "deferred")])),
-            region("queues", "| queue | repo |\n|---|---|\n| fid | /home/u/fid |\n| psy | /home/u/psy |"),
+            region(
+                "queues",
+                "| queue | repo |\n|---|---|\n| fid | /home/u/fid |\n| psy | /home/u/psy |"
+            ),
             region("queue:fid", &items(&[("072", "queued")])),
             region("queue:psy", &items(&[("psy-booking", "queued")])),
         );
@@ -192,11 +204,18 @@ mod tests {
         assert_eq!(queue_of(&doc, "psy-booking").as_deref(), Some("psy"));
         assert_eq!(queue_of(&doc, "999"), None);
         assert_eq!(registry_repo(&doc, "fid").as_deref(), Some("/home/u/fid"));
-        assert_eq!(registry_repo(&doc, DEFAULT_QUEUE), None, "the default queue has no row");
-        assert_eq!(item_rows(&items(&[("a", "active"), ("b", "done")])), vec![
-            ("a".to_string(), "active".to_string()),
-            ("b".to_string(), "done".to_string()),
-        ]);
+        assert_eq!(
+            registry_repo(&doc, DEFAULT_QUEUE),
+            None,
+            "the default queue has no row"
+        );
+        assert_eq!(
+            item_rows(&items(&[("a", "active"), ("b", "done")])),
+            vec![
+                ("a".to_string(), "active".to_string()),
+                ("b".to_string(), "done".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -204,12 +223,15 @@ mod tests {
         let body = "| # | id | type | title | status |\n|---|----|------|-------|--------|\n\
                     | 7 | seam | milestone | AgentBackend seam (claude\\|opencode) | deferred |\n\
                     | 8 | short | task | three cells |";
-        assert_eq!(item_table(body), vec![ItemRow {
-            id: "seam".to_string(),
-            item_type: "milestone".to_string(),
-            title: "AgentBackend seam (claude|opencode)".to_string(),
-            status: "deferred".to_string(),
-        }]);
+        assert_eq!(
+            item_table(body),
+            vec![ItemRow {
+                id: "seam".to_string(),
+                item_type: "milestone".to_string(),
+                title: "AgentBackend seam (claude|opencode)".to_string(),
+                status: "deferred".to_string(),
+            }]
+        );
     }
 
     #[test]

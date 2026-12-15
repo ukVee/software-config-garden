@@ -106,15 +106,25 @@ pub fn migrate_switches(text: Option<&str>) -> Result<MigrateSwitches, String> {
         queue: Option<String>,
     }
     let Some(text) = text else {
-        return Ok(MigrateSwitches { fleet_enabled: false, queue_v2: false });
+        return Ok(MigrateSwitches {
+            fleet_enabled: false,
+            queue_v2: false,
+        });
     };
     let s: Switches = toml::from_str(text).map_err(|e| e.to_string())?;
     let queue_v2 = match s.queue.as_deref() {
         None | Some("legacy") => false,
         Some("v2") => true,
-        Some(other) => return Err(format!("unknown `queue = {other:?}` (expected \"legacy\" or \"v2\")")),
+        Some(other) => {
+            return Err(format!(
+                "unknown `queue = {other:?}` (expected \"legacy\" or \"v2\")"
+            ));
+        }
     };
-    Ok(MigrateSwitches { fleet_enabled: s.fleet_enabled, queue_v2 })
+    Ok(MigrateSwitches {
+        fleet_enabled: s.fleet_enabled,
+        queue_v2,
+    })
 }
 
 /// Whether `config/growlight.toml`'s text sets the §11 switch to `queue =
@@ -309,8 +319,17 @@ mod tests {
     /// unknown value and an unparseable file all read as legacy.
     #[test]
     fn the_queue_switch_reads_v2_only_when_set_and_parseable() {
-        assert!(queue_v2("fleet_enabled = true\nqueue = \"v2\"\n[[fleet]]\nagent = \"a\"\n"));
-        for raw in ["", "queue = \"legacy\"\n", "queue = \"V2\"\n", "queue = \"v3\"\n", "queue = 2\n", "queue = \"v2\n"] {
+        assert!(queue_v2(
+            "fleet_enabled = true\nqueue = \"v2\"\n[[fleet]]\nagent = \"a\"\n"
+        ));
+        for raw in [
+            "",
+            "queue = \"legacy\"\n",
+            "queue = \"V2\"\n",
+            "queue = \"v3\"\n",
+            "queue = 2\n",
+            "queue = \"v2\n",
+        ] {
             assert!(!queue_v2(raw), "{raw:?}");
         }
     }
@@ -324,7 +343,10 @@ mod tests {
     #[test]
     fn gate_reads_true_only_when_armed() {
         let dir = tempfile::tempdir().unwrap();
-        write_config(dir.path(), "fleet_enabled = true\n[[fleet]]\nagent = \"a\"\n");
+        write_config(
+            dir.path(),
+            "fleet_enabled = true\n[[fleet]]\nagent = \"a\"\n",
+        );
         assert!(fleet_enabled(dir.path()), "armed gate reads true");
     }
 
@@ -415,13 +437,19 @@ mod tests {
 
     #[test]
     fn migrate_switches_default_off_and_fail_closed() {
-        let off = MigrateSwitches { fleet_enabled: false, queue_v2: false };
+        let off = MigrateSwitches {
+            fleet_enabled: false,
+            queue_v2: false,
+        };
         assert_eq!(migrate_switches(None), Ok(off));
         assert_eq!(migrate_switches(Some("claude_bin = \"x\"\n")), Ok(off));
         assert_eq!(migrate_switches(Some("queue = \"legacy\"\n")), Ok(off));
         assert_eq!(
             migrate_switches(Some("fleet_enabled = true\nqueue = \"v2\"\n")),
-            Ok(MigrateSwitches { fleet_enabled: true, queue_v2: true })
+            Ok(MigrateSwitches {
+                fleet_enabled: true,
+                queue_v2: true
+            })
         );
         // Unreadable config refuses the apply instead of defaulting.
         assert!(migrate_switches(Some("queue = \"v3\"\n")).is_err());

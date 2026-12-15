@@ -17,11 +17,11 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_vcs::Repo;
-use softfig_ipc::verbs::{op, DocEditReply, FileProvenanceReply, ReadFileReply, ReplaceFileReply};
+use softfig_ipc::verbs::{DocEditReply, FileProvenanceReply, ReadFileReply, ReplaceFileReply, op};
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
+use softfig_vcs::Repo;
 
 mod common;
 use common::{err_kind, fast_params, ok_data, send, wait_for_socket};
@@ -74,12 +74,17 @@ impl Fixture {
             op::REPLACE_FILE,
             serde_json::json!({ "path": path, "content": content }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "write {path}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "write {path}: {resp:?}"
+        );
     }
 
     fn read(&self, path: &str) -> ReadFileReply {
-        serde_json::from_value(ok_data(self.call(op::READ_FILE, serde_json::json!({ "path": path }))))
-            .unwrap()
+        serde_json::from_value(ok_data(
+            self.call(op::READ_FILE, serde_json::json!({ "path": path })),
+        ))
+        .unwrap()
     }
 }
 
@@ -102,7 +107,13 @@ fn section_version(r: &ReadFileReply, heading: &str) -> String {
         .clone()
 }
 
-fn edit_section(fx: &Fixture, path: &str, heading: &str, body: &str, expected: Option<&str>) -> Response {
+fn edit_section(
+    fx: &Fixture,
+    path: &str,
+    heading: &str,
+    body: &str,
+    expected: Option<&str>,
+) -> Response {
     let mut args = serde_json::json!({ "path": path, "heading": heading, "body": body });
     if let Some(v) = expected {
         args["expected_version"] = serde_json::json!(v);
@@ -123,9 +134,14 @@ fn cas_different_sections_of_one_file_both_succeed() {
     assert_ne!(va, vb);
 
     // Writer 1 guards on Alpha's version → applies.
-    let reply: DocEditReply =
-        serde_json::from_value(ok_data(edit_section(&fx, "doc.md", "Alpha", "new a", Some(&va))))
-            .unwrap();
+    let reply: DocEditReply = serde_json::from_value(ok_data(edit_section(
+        &fx,
+        "doc.md",
+        "Alpha",
+        "new a",
+        Some(&va),
+    )))
+    .unwrap();
     assert_ne!(reply.version, va, "edit hands back a fresh section version");
 
     // Writer 2 guards on Beta's version — still valid because only Alpha moved.
@@ -149,9 +165,14 @@ fn cas_same_section_rejects_stale_then_succeeds_after_reread() {
     let v0 = section_version(&fx.read("doc.md"), "A");
 
     // Writer 1 commits, advancing A past v0.
-    let reply1: DocEditReply =
-        serde_json::from_value(ok_data(edit_section(&fx, "doc.md", "A", "w1 wins", Some(&v0))))
-            .unwrap();
+    let reply1: DocEditReply = serde_json::from_value(ok_data(edit_section(
+        &fx,
+        "doc.md",
+        "A",
+        "w1 wins",
+        Some(&v0),
+    )))
+    .unwrap();
     let v1 = reply1.version;
     assert_ne!(v1, v0);
 
@@ -228,7 +249,11 @@ fn provenance_reports_recent_edits_most_recent_first() {
     // Who/when are populated, and timestamps are non-increasing (tip → genesis).
     assert!(!reply.edits[0].author_device.is_empty());
     for w in reply.edits.windows(2) {
-        assert!(w[0].timestamp >= w[1].timestamp, "not ordered: {:?}", reply.edits);
+        assert!(
+            w[0].timestamp >= w[1].timestamp,
+            "not ordered: {:?}",
+            reply.edits
+        );
     }
 }
 
@@ -236,9 +261,10 @@ fn provenance_reports_recent_edits_most_recent_first() {
 fn provenance_of_unwritten_path_is_empty() {
     let fx = Fixture::start();
     fx.write_file("present.md", "x");
-    let reply: FileProvenanceReply = serde_json::from_value(ok_data(
-        fx.call(op::FILE_PROVENANCE, serde_json::json!({ "path": "never.md" })),
-    ))
+    let reply: FileProvenanceReply = serde_json::from_value(ok_data(fx.call(
+        op::FILE_PROVENANCE,
+        serde_json::json!({ "path": "never.md" }),
+    )))
     .unwrap();
     assert!(reply.edits.is_empty(), "edits: {:?}", reply.edits);
 }
@@ -274,7 +300,10 @@ fn provenance_refuses_when_locked() {
     // No unlock.
     let resp = send(
         &socket,
-        &Request::new(op::FILE_PROVENANCE, serde_json::json!({ "path": "anything.md" })),
+        &Request::new(
+            op::FILE_PROVENANCE,
+            serde_json::json!({ "path": "anything.md" }),
+        ),
     );
     assert_eq!(err_kind(resp), ErrorKind::VaultLocked);
     handle.shutdown();

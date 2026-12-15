@@ -258,7 +258,9 @@ impl App {
         memory_high: Option<String>,
         cpu_weight: Option<u32>,
     ) {
-        let caps = self.build_caps.get_or_insert_with(BuildCapsSummary::default);
+        let caps = self
+            .build_caps
+            .get_or_insert_with(BuildCapsSummary::default);
         if let Some(jobs) = build_jobs {
             caps.cargo_build_jobs = Some(jobs);
         }
@@ -345,10 +347,10 @@ impl App {
                 .chat
                 .iter_mut()
                 .find(|l| l.pending && l.same_message(&from, &to, &kind, &body))
-            {
-                line.pending = false;
-                return;
-            }
+        {
+            line.pending = false;
+            return;
+        }
         self.push_chat(ChatLine::confirmed(from, to, kind, body));
     }
 }
@@ -434,7 +436,10 @@ mod tests {
         let outcome = app.last_resources_outcome.clone().unwrap();
         assert_eq!(outcome.applied_live, vec!["MemoryHigh", "CPUWeight"]);
         assert_eq!(outcome.next_spawn, vec!["CARGO_BUILD_JOBS"]);
-        assert_eq!(outcome.scopes_targeted, vec!["growlight-agent-loop-1.scope"]);
+        assert_eq!(
+            outcome.scopes_targeted,
+            vec!["growlight-agent-loop-1.scope"]
+        );
     }
 
     #[test]
@@ -459,13 +464,26 @@ mod tests {
 
         // First +nudge: the view reads jobs=2, dispatches +1=3; the runtime
         // optimistically applies it before the reply lands.
-        let base1 = app.build_caps.as_ref().unwrap().cargo_build_jobs.unwrap_or(1);
+        let base1 = app
+            .build_caps
+            .as_ref()
+            .unwrap()
+            .cargo_build_jobs
+            .unwrap_or(1);
         app.apply_optimistic_resources(Some(base1 + 1), None, None);
 
         // Second fast +nudge BEFORE any reply: it re-reads the model and must see 3,
         // not the stale 2 — so it dispatches 4.
-        let base2 = app.build_caps.as_ref().unwrap().cargo_build_jobs.unwrap_or(1);
-        assert_eq!(base2, 3, "the second nudge reads the first nudge's optimistic value");
+        let base2 = app
+            .build_caps
+            .as_ref()
+            .unwrap()
+            .cargo_build_jobs
+            .unwrap_or(1);
+        assert_eq!(
+            base2, 3,
+            "the second nudge reads the first nudge's optimistic value"
+        );
         app.apply_optimistic_resources(Some(base2 + 1), None, None);
 
         assert_eq!(
@@ -474,7 +492,10 @@ mod tests {
             "two +nudges from base 2 reach 4 — no lost increment",
         );
         // The optimistic advance touched only the nudged knob.
-        assert_eq!(app.build_caps.as_ref().unwrap().memory_high.as_deref(), Some("3G"));
+        assert_eq!(
+            app.build_caps.as_ref().unwrap().memory_high.as_deref(),
+            Some("3G")
+        );
     }
 
     #[test]

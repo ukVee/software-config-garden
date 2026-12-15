@@ -10,11 +10,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use softfig_growlightd::{spawn_bus_tailer, BusError, BusSource, Daemon, GrowlightdConfig};
-use softfig_ipc::connect;
-use softfig_ipc::growlightd::{op, Event};
-use softfig_ipc::verbs::ChatMessage;
+use softfig_growlightd::{BusError, BusSource, Daemon, GrowlightdConfig, spawn_bus_tailer};
 use softfig_ipc::Request;
+use softfig_ipc::connect;
+use softfig_ipc::growlightd::{Event, op};
+use softfig_ipc::verbs::ChatMessage;
 
 /// A scripted [`BusSource`] standing in for keeperd's `tail_bus`: returns the
 /// fixed messages numbered above `since`, so the bridge runs with no live keeperd.
@@ -25,7 +25,12 @@ struct FakeSource {
 
 impl BusSource for FakeSource {
     fn messages_since(&self, since: u32) -> Result<Vec<ChatMessage>, BusError> {
-        Ok(self.msgs.iter().filter(|m| m.number > since).cloned().collect())
+        Ok(self
+            .msgs
+            .iter()
+            .filter(|m| m.number > since)
+            .cloned()
+            .collect())
     }
 }
 
@@ -41,7 +46,8 @@ fn msg(number: u32, from: &str, to: &str, kind: &str, body: &str) -> ChatMessage
 }
 
 fn boot(socket: PathBuf, garden: PathBuf) -> softfig_growlightd::DaemonHandle {
-    Daemon::new(GrowlightdConfig::new(socket, garden))
+    let runtime = garden.with_file_name("runtime");
+    Daemon::new(GrowlightdConfig::new(socket, garden).with_runtime_dir(runtime))
         .start()
         .expect("daemon boots")
 }
@@ -96,9 +102,14 @@ fn an_agent_post_and_an_alert_reach_a_socket_subscriber_via_the_bridge() {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let expected = [
         // `@`-sigils stripped to the event's address form; chat kind passed through.
-        Event::bus_message("agent-a", "all", "coord-request", "rebase before merge"),
-        Event::bus_message("agent-b", "human", "alert", "disk almost full"),
+        Event::bus_message_numbered(1, "agent-a", "all", "coord-request", "rebase before merge"),
+        Event::bus_message_numbered(2, "agent-b", "human", "alert", "disk almost full"),
     ];
+    // The stream opens with the status + baton snapshot.
+    for _ in 0..2 {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read snapshot frame");
+    }
     for want in &expected {
         let mut line = String::new();
         let n = reader.read_line(&mut line).expect("read event frame");

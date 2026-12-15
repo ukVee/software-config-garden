@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 use softfig_store::{Db, Hash, ObjectStore, TreeEntryKind};
 
-use crate::commit::{verify_commit, CanonicalCommit};
+use crate::commit::{CanonicalCommit, verify_commit};
 use crate::error::Result;
 use crate::tree::canonical_tree_bytes;
 
@@ -104,11 +104,12 @@ pub fn run(db: &Db, objects: &ObjectStore) -> Result<FsckReport> {
         }
 
         if let Some(p) = c.parent
-            && !commit_hashes.contains(&p) {
-                report
-                    .problems
-                    .push(format!("commit {}: parent {} missing", c.hash, p));
-            }
+            && !commit_hashes.contains(&p)
+        {
+            report
+                .problems
+                .push(format!("commit {}: parent {} missing", c.hash, p));
+        }
         if !db.tree_exists(&c.root_tree)? {
             report.problems.push(format!(
                 "commit {}: root_tree {} missing",
@@ -162,9 +163,9 @@ pub fn run(db: &Db, objects: &ObjectStore) -> Result<FsckReport> {
         report.objects_checked += 1;
         let derived = Hash::of(&bytes);
         if derived != declared {
-            report.problems.push(format!(
-                "object {declared}: bytes hash to {derived}"
-            ));
+            report
+                .problems
+                .push(format!("object {declared}: bytes hash to {derived}"));
         }
         on_disk.insert(declared);
     }

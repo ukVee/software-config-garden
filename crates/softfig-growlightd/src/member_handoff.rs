@@ -40,9 +40,9 @@ use softfig_ipc::queue_v2::{EntryStatus, SliceKind, SliceStatus};
 use softfig_ipc::verbs::{DaemonStatusArg, DeferredTestSpec};
 
 use crate::baton_store::FsEntryBatonStore;
-use crate::drive_loop::{model_ref_label, V2Assignment};
-use crate::member_verbs::{unit_label, MemberVerb, Validated};
-use crate::scheduler_v2::{next_unit, ItemView, TreeView, Unit, V2Snapshot, WalkOutcome};
+use crate::drive_loop::{V2Assignment, model_ref_label};
+use crate::member_verbs::{MemberVerb, Validated, unit_label};
+use crate::scheduler_v2::{ItemView, TreeView, Unit, V2Snapshot, WalkOutcome, next_unit};
 
 /// The cost field of a §3.5 session-log line. The verb ends the session from
 /// inside it, so the session's spend is not known yet (an opencode session's
@@ -196,12 +196,18 @@ pub enum NextPlan {
     Unit(NextUnit),
     /// `new_scope`'s slice, whose id keeperd assigns at insert; if the insert
     /// fails, the raised-from unit runs next instead.
-    Inserted { milestone: String, fallback: NextUnit },
+    Inserted {
+        milestone: String,
+        fallback: NextUnit,
+    },
     /// `growlight_add_sub_milestone`: `next` once keeperd created the sub (its
     /// slice ids are known in advance — a new folder numbers from 001); if the
     /// creation fails after the commit point, nothing was split and the slice
     /// it was filed from (`fallback`) runs again.
-    SubAdded { next: Option<NextUnit>, fallback: NextUnit },
+    SubAdded {
+        next: Option<NextUnit>,
+        fallback: NextUnit,
+    },
 }
 
 /// The ordered keeperd writes plus what follows them.
@@ -247,7 +253,12 @@ pub fn next_of(entry: &str, unit: &Unit) -> NextUnit {
 /// roll reason or `completed` / `deferred` / `blocked`, then the session's
 /// model, the member and the cost, then the verb's own note (a summary or the
 /// block reason) when it has one.
-pub fn session_line(kind: &str, assignment: &V2Assignment, member: &str, note: Option<&str>) -> String {
+pub fn session_line(
+    kind: &str,
+    assignment: &V2Assignment,
+    member: &str,
+    note: Option<&str>,
+) -> String {
     let mut line = format!(
         "{kind} · {} · member {member} · {COST_UNKNOWN}",
         model_ref_label(&assignment.resolved_model)
@@ -277,7 +288,11 @@ fn follow_ups(snapshot: &V2Snapshot, entry: &str, unit: &Unit) -> u64 {
         Unit::Slice { milestone, slice } => snapshot
             .trees
             .get(milestone)
-            .and_then(|t| t.items.iter().find(|i| i.kind == SliceKind::Slice && &i.id == slice))
+            .and_then(|t| {
+                t.items
+                    .iter()
+                    .find(|i| i.kind == SliceKind::Slice && &i.id == slice)
+            })
             .map_or(0, |i| i.follow_ups),
         Unit::CloseOut { .. } | Unit::Entry => snapshot
             .entries
@@ -298,7 +313,13 @@ fn walk_next(after: &V2Snapshot, entry: &str) -> Option<NextUnit> {
 }
 
 /// The snapshot with one item of `milestone`'s tree set to `status`.
-fn with_item(snapshot: &V2Snapshot, milestone: &str, kind: SliceKind, id: &str, status: SliceStatus) -> V2Snapshot {
+fn with_item(
+    snapshot: &V2Snapshot,
+    milestone: &str,
+    kind: SliceKind,
+    id: &str,
+    status: SliceStatus,
+) -> V2Snapshot {
     let mut after = snapshot.clone();
     if let Some(item) = after
         .trees
@@ -311,9 +332,20 @@ fn with_item(snapshot: &V2Snapshot, milestone: &str, kind: SliceKind, id: &str, 
 }
 
 /// The entry's next unit once `slice` of `milestone` is done.
-fn next_after_done(snapshot: &V2Snapshot, entry: &str, milestone: &str, slice: &str) -> Option<NextUnit> {
+fn next_after_done(
+    snapshot: &V2Snapshot,
+    entry: &str,
+    milestone: &str,
+    slice: &str,
+) -> Option<NextUnit> {
     walk_next(
-        &with_item(snapshot, milestone, SliceKind::Slice, slice, SliceStatus::Done),
+        &with_item(
+            snapshot,
+            milestone,
+            SliceKind::Slice,
+            slice,
+            SliceStatus::Done,
+        ),
         entry,
     )
 }
@@ -329,7 +361,13 @@ fn next_after_split(
     slice: &str,
     a: &AddSubMilestoneArgs,
 ) -> Option<NextUnit> {
-    let mut after = with_item(snapshot, milestone, SliceKind::Slice, slice, SliceStatus::Split);
+    let mut after = with_item(
+        snapshot,
+        milestone,
+        SliceKind::Slice,
+        slice,
+        SliceStatus::Split,
+    );
     let tree = after.trees.get_mut(milestone)?;
     let models = tree.models.clone();
     let sub = ItemView {
@@ -342,7 +380,10 @@ fn next_after_split(
     let at = if a.do_not_prioritize {
         tree.items.len()
     } else {
-        tree.items.iter().position(|i| i.kind == SliceKind::Slice && i.id == slice)? + 1
+        tree.items
+            .iter()
+            .position(|i| i.kind == SliceKind::Slice && i.id == slice)?
+            + 1
     };
     tree.items.insert(at, sub);
     let items = (1..=a.slices.len())
@@ -354,9 +395,10 @@ fn next_after_split(
             follow_ups: 0,
         })
         .collect();
-    after
-        .trees
-        .insert(format!("{milestone}/{}", a.slug), TreeView { items, models });
+    after.trees.insert(
+        format!("{milestone}/{}", a.slug),
+        TreeView { items, models },
+    );
     walk_next(&after, entry)
 }
 
@@ -451,9 +493,10 @@ pub fn plan(v: &Validated, snapshot: &V2Snapshot) -> Option<Plan> {
         }
         MemberVerb::CompleteEntry(args) => {
             if let Unit::CloseOut { milestone } = &a.unit
-                && milestone.contains('/') {
-                    return Some(plan_sub_close_out(v, snapshot, milestone, args, log));
-                }
+                && milestone.contains('/')
+            {
+                return Some(plan_sub_close_out(v, snapshot, milestone, args, log));
+            }
             let ops = match args.outcome {
                 // The log lands before `done` archives the row (the op
                 // addresses live rows only).
@@ -497,7 +540,10 @@ pub fn plan(v: &Validated, snapshot: &V2Snapshot) -> Option<Plan> {
             Plan {
                 // §6.6: the entry blocks; the unit stays `active` and keeps
                 // its counter, and the block never counts toward the cap.
-                ops: vec![log("blocked", Some(&note)), entry_status(DaemonStatusArg::Blocked)],
+                ops: vec![
+                    log("blocked", Some(&note)),
+                    entry_status(DaemonStatusArg::Blocked),
+                ],
                 continues: false,
                 next: NextPlan::None,
                 alert: Some(format!("{} ({note})", a.entry)),
@@ -577,7 +623,9 @@ fn plan_sub_close_out(
     log: impl Fn(&str, Option<&str>) -> KeeperOp,
 ) -> Plan {
     let entry = entry_top(&v.assignment.entry);
-    let (parent, sub) = milestone.rsplit_once('/').expect("a sub-milestone identity");
+    let (parent, sub) = milestone
+        .rsplit_once('/')
+        .expect("a sub-milestone identity");
     let (kind, status, arg) = match args.outcome {
         EntryOutcome::Done => ("completed", SliceStatus::Done, DaemonStatusArg::Done),
         EntryOutcome::Deferred => ("deferred", SliceStatus::Deferred, DaemonStatusArg::Deferred),
@@ -619,7 +667,11 @@ fn plan_sub_close_out(
 /// §6.3 step 3: issue the planned writes and store the baton as the entry's.
 /// `Err` only when the commit point (the first op) failed — nothing changed,
 /// and the session keeps running so the agent can retry.
-pub fn execute(v: &Validated, snapshot: &V2Snapshot, seams: &HandoffSeams) -> Result<Executed, String> {
+pub fn execute(
+    v: &Validated,
+    snapshot: &V2Snapshot,
+    seams: &HandoffSeams,
+) -> Result<Executed, String> {
     let plan = plan(v, snapshot)
         .ok_or_else(|| format!("{} has no handshake execution here", v.verb.name()))?;
     let entry = entry_top(&v.assignment.entry).to_string();
@@ -645,9 +697,12 @@ pub fn execute(v: &Validated, snapshot: &V2Snapshot, seams: &HandoffSeams) -> Re
                     "the handoff did not commit ({} failed: {e}) — nothing was written; \
                      this session keeps running, so retry the call",
                     op.name()
-                ))
+                ));
             }
-            Err(e) => warnings.push(format!("{} failed after the handoff committed: {e}", op.name())),
+            Err(e) => warnings.push(format!(
+                "{} failed after the handoff committed: {e}",
+                op.name()
+            )),
         }
     }
     // §3.6: the verb's baton becomes the entry's, whichever member resumes it.
@@ -665,7 +720,10 @@ pub fn execute(v: &Validated, snapshot: &V2Snapshot, seams: &HandoffSeams) -> Re
         match plan.next {
             NextPlan::None => None,
             NextPlan::Unit(next) => Some(next),
-            NextPlan::Inserted { milestone, fallback } => Some(match inserted {
+            NextPlan::Inserted {
+                milestone,
+                fallback,
+            } => Some(match inserted {
                 Some(id) => NextUnit {
                     entry: milestone,
                     unit: id,
@@ -727,14 +785,14 @@ pub(crate) mod tests {
                 return Err("keeperd unreachable".into());
             }
             Ok(match op {
-                KeeperOp::SetStatus { unit: None, new, .. } => KeeperOutcome::Status(
-                    self.entry_status
-                        .clone()
-                        .unwrap_or_else(|| serde_json::to_value(new).unwrap().as_str().unwrap().into()),
+                KeeperOp::SetStatus {
+                    unit: None, new, ..
+                } => KeeperOutcome::Status(self.entry_status.clone().unwrap_or_else(|| {
+                    serde_json::to_value(new).unwrap().as_str().unwrap().into()
+                })),
+                KeeperOp::SetStatus { new, .. } => KeeperOutcome::Status(
+                    serde_json::to_value(new).unwrap().as_str().unwrap().into(),
                 ),
-                KeeperOp::SetStatus { new, .. } => {
-                    KeeperOutcome::Status(serde_json::to_value(new).unwrap().as_str().unwrap().into())
-                }
                 KeeperOp::SliceInsert { .. } => KeeperOutcome::Inserted("004".into()),
                 _ => KeeperOutcome::Done,
             })
@@ -921,7 +979,12 @@ pub(crate) mod tests {
         let mut requested = follow_up(RollReason::Preempted, None);
         requested.counted = false;
         let p = plan(&requested, &snap).unwrap();
-        assert_eq!(p.ops.len(), 1, "§5/§7: a requested yield only logs: {:?}", p.ops);
+        assert_eq!(
+            p.ops.len(),
+            1,
+            "§5/§7: a requested yield only logs: {:?}",
+            p.ops
+        );
 
         let p = plan(&follow_up(RollReason::Preempted, None), &snap).unwrap();
         assert_eq!(
@@ -999,7 +1062,11 @@ pub(crate) mod tests {
                 new: DaemonStatusArg::Done,
             }
         );
-        assert_eq!(p.ops.len(), 2, "done resets the counter inside keeperd's op");
+        assert_eq!(
+            p.ops.len(),
+            2,
+            "done resets the counter inside keeperd's op"
+        );
         assert_eq!(
             p.next,
             NextPlan::Unit(NextUnit {
@@ -1040,7 +1107,9 @@ pub(crate) mod tests {
             None,
         );
         let p = plan(&done, &snap).unwrap();
-        assert!(matches!(&p.ops[0], KeeperOp::SessionLog { entry, unit: None, .. } if entry == "m1"));
+        assert!(
+            matches!(&p.ops[0], KeeperOp::SessionLog { entry, unit: None, .. } if entry == "m1")
+        );
         assert_eq!(
             p.ops[1],
             KeeperOp::SetStatus {
@@ -1103,7 +1172,10 @@ pub(crate) mod tests {
         );
         let p = plan(&v, &snap).unwrap();
         let line = log_line(&p.ops);
-        assert!(line.starts_with("blocked · ") && line.ends_with(" · stuck: the cap is spent"), "{line}");
+        assert!(
+            line.starts_with("blocked · ") && line.ends_with(" · stuck: the cap is spent"),
+            "{line}"
+        );
         assert_eq!(
             p.ops[1],
             KeeperOp::SetStatus {
@@ -1146,7 +1218,11 @@ pub(crate) mod tests {
                 unit: "002".into()
             })
         );
-        assert_eq!(seams.entries.read("m1").as_deref(), Some(BATON), "the baton is the entry's");
+        assert_eq!(
+            seams.entries.read("m1").as_deref(),
+            Some(BATON),
+            "the baton is the entry's"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1159,7 +1235,11 @@ pub(crate) mod tests {
         });
         let err = execute(&follow_up(RollReason::ContextFull, None), &snap, &seams).unwrap_err();
         assert!(err.contains("keeps running"), "{err}");
-        assert_eq!(seams.entries.read("m1"), None, "no baton stored without a commit");
+        assert_eq!(
+            seams.entries.read("m1"),
+            None,
+            "no baton stored without a commit"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1186,7 +1266,10 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let done = execute(&follow_up(RollReason::ContextFull, None), &snap, &seams).unwrap();
-        assert!(!done.handoff.continues, "the entry left active work at the boundary");
+        assert!(
+            !done.handoff.continues,
+            "the entry left active work at the boundary"
+        );
         assert_eq!(done.next, None);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1258,7 +1341,9 @@ pub(crate) mod tests {
             log_line(&p.ops),
             "split · deepseek/deepseek-flash · member a1 · $? · sub-milestone m1/rest: The rest"
         );
-        assert!(matches!(&p.ops[0], KeeperOp::SessionLog { entry, unit: Some(u), .. } if entry == "m1" && u == "001"));
+        assert!(
+            matches!(&p.ops[0], KeeperOp::SessionLog { entry, unit: Some(u), .. } if entry == "m1" && u == "001")
+        );
         assert_eq!(
             p.ops[1],
             KeeperOp::AddSub {
@@ -1275,7 +1360,11 @@ pub(crate) mod tests {
                 at_end: false,
             },
         );
-        assert_eq!(p.ops.len(), 2, "the split slice's counter is moot; a sub never counts");
+        assert_eq!(
+            p.ops.len(),
+            2,
+            "the split slice's counter is moot; a sub never counts"
+        );
         assert!(p.continues);
         assert_eq!(
             p.next,
@@ -1312,8 +1401,16 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let done = execute(&add_sub(false), &snap, &seams).unwrap();
-        assert_eq!(done.next, Some(next("m1", "001")), "nothing split: the slice runs again");
-        assert!(done.warnings[0].starts_with("queue_v2_add_sub failed"), "{:?}", done.warnings);
+        assert_eq!(
+            done.next,
+            Some(next("m1", "001")),
+            "nothing split: the slice runs again"
+        );
+        assert!(
+            done.warnings[0].starts_with("queue_v2_add_sub failed"),
+            "{:?}",
+            done.warnings
+        );
         assert!(done.handoff.continues);
 
         let (seams, dir2) = seams_ok();
@@ -1380,7 +1477,9 @@ pub(crate) mod tests {
                 KeeperOp::SessionLog {
                     entry: "m1/rest".into(),
                     unit: None,
-                    line: "completed · deepseek/deepseek-flash · member a1 · $? · the rest is built".into(),
+                    line:
+                        "completed · deepseek/deepseek-flash · member a1 · $? · the rest is built"
+                            .into(),
                 },
                 // The close-out's follow-ups ride the entry's counter (2): reset.
                 KeeperOp::FollowUps {
@@ -1421,7 +1520,11 @@ pub(crate) mod tests {
                 new: DaemonStatusArg::Deferred,
             })
         );
-        assert_eq!(p.next, NextPlan::Unit(next("m1", "002")), "a deferred sub is rolled past");
+        assert_eq!(
+            p.next,
+            NextPlan::Unit(next("m1", "002")),
+            "a deferred sub is rolled past"
+        );
 
         // The parent's last open item was the sub: its close-out is next.
         let mut last = with_finished_sub();

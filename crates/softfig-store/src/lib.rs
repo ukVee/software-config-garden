@@ -22,10 +22,10 @@ pub mod objects;
 pub mod paths;
 
 pub use db::{
-    peek_repo_id, put_commit, put_tree, set_ref, set_ref_cas, CommitRow, Db, ReadCounts,
-    RefRow, TreeEntryKind, TreeEntryRow, SCHEMA_VERSION,
+    CommitRow, Db, ReadCounts, RefRow, SCHEMA_VERSION, TreeEntryKind, TreeEntryRow, peek_repo_id,
+    put_commit, put_tree, set_ref, set_ref_cas,
 };
 pub use error::{Result, StoreError};
-pub use hash::{Hash, HASH_LEN};
+pub use hash::{HASH_LEN, Hash};
 pub use objects::{ObjectIter, ObjectStore};
 pub use paths::StorePaths;

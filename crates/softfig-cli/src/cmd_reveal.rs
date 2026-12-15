@@ -6,12 +6,11 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::Args;
 use softfig_ipc::{
-    runtime_socket_path,
-    verbs::{op, VaultRevealArgs, VaultRevealReply},
-    ErrorKind,
+    ErrorKind, runtime_socket_path,
+    verbs::{VaultRevealArgs, VaultRevealReply, op},
 };
 
 use crate::cmd_daemon::try_daemon_call;

@@ -24,15 +24,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use softfig_ipc::verbs::{
-    op, MigrateIntoShareArgs, MigrateIntoShareReply, SharedSubtreeAcceptArgs,
-    SharedSubtreeAcceptReply, SharedSubtreeAddArgs, SharedSubtreeAddReply, SharedSubtreeListReply,
-    SharedSubtreeRemoveArgs, SharedSubtreeRemoveReply, SharedSubtreeToggleArgs,
-    SharedSubtreeToggleReply,
+    MigrateIntoShareArgs, MigrateIntoShareReply, SharedSubtreeAcceptArgs, SharedSubtreeAcceptReply,
+    SharedSubtreeAddArgs, SharedSubtreeAddReply, SharedSubtreeListReply, SharedSubtreeRemoveArgs,
+    SharedSubtreeRemoveReply, SharedSubtreeToggleArgs, SharedSubtreeToggleReply, op,
 };
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_store::{Hash, TreeEntryKind};
-use softfig_vault::{params::VaultParams, Vault};
+use softfig_vault::{Vault, params::VaultParams};
 use softfig_vcs::{Repo, TIP_REF};
 
 const PASS: &[u8] = b"pw-test-12345";
@@ -47,7 +46,8 @@ fn fast_params() -> VaultParams {
 }
 
 fn init_garden(garden: &Path) {
-    let (_vault, session, _recovery) = Vault::init_with_params(garden, PASS, fast_params()).unwrap();
+    let (_vault, session, _recovery) =
+        Vault::init_with_params(garden, PASS, fast_params()).unwrap();
     Repo::init(garden, &session).unwrap();
 }
 
@@ -55,10 +55,11 @@ fn wait_for_socket(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if path.exists()
-            && let Ok(stream) = UnixStream::connect(path) {
-                drop(stream);
-                return;
-            }
+            && let Ok(stream) = UnixStream::connect(path)
+        {
+            drop(stream);
+            return;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("socket {} did not appear", path.display());
@@ -166,12 +167,17 @@ impl Fixture {
             op::REPLACE_FILE,
             serde_json::json!({ "path": path, "content": content }),
         );
-        assert!(matches!(resp, Response::Ok { .. }), "replace_file {path}: {resp:?}");
+        assert!(
+            matches!(resp, Response::Ok { .. }),
+            "replace_file {path}: {resp:?}"
+        );
     }
 
     fn list(&self) -> SharedSubtreeListReply {
-        serde_json::from_value(ok_data(self.call(op::SHARED_SUBTREE_LIST, serde_json::Value::Null)))
-            .unwrap()
+        serde_json::from_value(ok_data(
+            self.call(op::SHARED_SUBTREE_LIST, serde_json::Value::Null),
+        ))
+        .unwrap()
     }
 
     fn add(&self, mount_path: &str, id: Option<&str>) -> Response {
@@ -270,7 +276,11 @@ impl Fixture {
     fn unkeyed_shared_owner(&self, rel: &str) -> Option<String> {
         let daemon = &self.handle.as_ref().unwrap().daemon;
         let inner = daemon.inner.lock().unwrap();
-        inner.fuse.as_ref().expect("fuse attached").unkeyed_shared_owner(rel)
+        inner
+            .fuse
+            .as_ref()
+            .expect("fuse attached")
+            .unkeyed_shared_owner(rel)
     }
 
     /// Stage a rename directly into the FUSE overlay (the raw seam, like
@@ -296,7 +306,10 @@ impl Fixture {
         session.store_shared_key(s_id, &[0x51u8; 32]).unwrap();
         let text = self.config_text().expect("membership exists after add");
         let needle = format!("ref_name = \"{ref_name}\"");
-        assert!(text.contains(&needle), "no membership row for {ref_name} in: {text}");
+        assert!(
+            text.contains(&needle),
+            "no membership row for {ref_name} in: {text}"
+        );
         let keyed = text.replace(&needle, &format!("{needle}\nkey_id = \"{s_id}\""));
         self.write_committed("config/shared-subtrees.toml", &keyed);
         let r = self.toggle(op::SHARED_SUBTREE_DISABLE, id);
@@ -334,8 +347,18 @@ fn err_kind(resp: Response) -> ErrorKind {
 #[test]
 fn add_rejects_machine_dirs() {
     let fx = Fixture::start();
-    for p in ["hardware", "services/waydroid", "os/boot", "storage/luks", "snapshots/pacman"] {
-        assert_eq!(err_kind(fx.add(p, None)), ErrorKind::BadArgs, "{p} should reject");
+    for p in [
+        "hardware",
+        "services/waydroid",
+        "os/boot",
+        "storage/luks",
+        "snapshots/pacman",
+    ] {
+        assert_eq!(
+            err_kind(fx.add(p, None)),
+            ErrorKind::BadArgs,
+            "{p} should reject"
+        );
     }
     // Nothing was committed for a rejected add.
     assert!(fx.list().subtrees.is_empty());
@@ -344,18 +367,30 @@ fn add_rejects_machine_dirs() {
 #[test]
 fn add_rejects_overlapping_and_bad_paths() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
     // Nested under an existing share, and the existing share nested under a new
     // one — both overlap directions rejected (v1 shares must be disjoint).
-    assert_eq!(err_kind(fx.add("projects/journals/2026", None)), ErrorKind::BadArgs);
+    assert_eq!(
+        err_kind(fx.add("projects/journals/2026", None)),
+        ErrorKind::BadArgs
+    );
     assert_eq!(err_kind(fx.add("projects", None)), ErrorKind::BadArgs);
     // Not garden-relative.
     assert_eq!(err_kind(fx.add("/abs/path", None)), ErrorKind::BadArgs);
-    assert_eq!(err_kind(fx.add("projects/../hardware", None)), ErrorKind::BadArgs);
+    assert_eq!(
+        err_kind(fx.add("projects/../hardware", None)),
+        ErrorKind::BadArgs
+    );
     // A disjoint sibling is accepted.
     assert!(matches!(fx.add("notes/wiki", None), Response::Ok { .. }));
     // A duplicate id is rejected.
-    assert_eq!(err_kind(fx.add("elsewhere/journals", Some("journals"))), ErrorKind::BadArgs);
+    assert_eq!(
+        err_kind(fx.add("elsewhere/journals", Some("journals"))),
+        ErrorKind::BadArgs
+    );
 }
 
 // ---- add: creates the ref + list shows it ---------------------------------
@@ -411,7 +446,10 @@ fn absent_config_lists_empty() {
 #[test]
 fn disable_enable_flips_state_and_leaves_membership_byte_unchanged() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
 
     // Capture the committed state right after add: the device tip and the
     // membership file bytes. A ceremony-free toggle must not perturb either.
@@ -426,7 +464,11 @@ fn disable_enable_flips_state_and_leaves_membership_byte_unchanged() {
 
     // No commit fired (tip unchanged) and the membership file is byte-identical.
     assert_eq!(fx.tip(), tip_after_add, "disable must not commit");
-    assert_eq!(fx.config_text().unwrap(), config_after_add, "membership byte-unchanged");
+    assert_eq!(
+        fx.config_text().unwrap(),
+        config_after_add,
+        "membership byte-unchanged"
+    );
 
     // Idempotent: a second disable is a no-op.
     let r = fx.toggle(op::SHARED_SUBTREE_DISABLE, "journals");
@@ -438,7 +480,11 @@ fn disable_enable_flips_state_and_leaves_membership_byte_unchanged() {
     assert!(r.changed);
     assert!(fx.list().subtrees[0].enabled, "list reflects the enable");
     assert_eq!(fx.tip(), tip_after_add, "enable must not commit");
-    assert_eq!(fx.config_text().unwrap(), config_after_add, "membership byte-unchanged");
+    assert_eq!(
+        fx.config_text().unwrap(),
+        config_after_add,
+        "membership byte-unchanged"
+    );
 }
 
 #[test]
@@ -458,15 +504,26 @@ fn toggle_rejects_an_unknown_id() {
 #[test]
 fn remove_unshares_and_is_idempotent() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
 
-    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(fx.call(
-        op::SHARED_SUBTREE_REMOVE,
-        serde_json::to_value(SharedSubtreeRemoveArgs { id: "journals".into() }).unwrap(),
-    )))
+    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(
+        fx.call(
+            op::SHARED_SUBTREE_REMOVE,
+            serde_json::to_value(SharedSubtreeRemoveArgs {
+                id: "journals".into(),
+            })
+            .unwrap(),
+        ),
+    ))
     .unwrap();
     assert!(reply.removed);
-    assert!(fx.list().subtrees.is_empty(), "removed share is gone from list");
+    assert!(
+        fx.list().subtrees.is_empty(),
+        "removed share is gone from list"
+    );
 
     // The un-share committed under the schema-change intent.
     let repo = Repo::open(&fx.garden).unwrap();
@@ -474,10 +531,15 @@ fn remove_unshares_and_is_idempotent() {
     assert_eq!(row.intent, "shared_subtrees_changed");
 
     // A second remove is an idempotent no-op.
-    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(fx.call(
-        op::SHARED_SUBTREE_REMOVE,
-        serde_json::to_value(SharedSubtreeRemoveArgs { id: "journals".into() }).unwrap(),
-    )))
+    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(
+        fx.call(
+            op::SHARED_SUBTREE_REMOVE,
+            serde_json::to_value(SharedSubtreeRemoveArgs {
+                id: "journals".into(),
+            })
+            .unwrap(),
+        ),
+    ))
     .unwrap();
     assert!(!reply.removed);
 }
@@ -493,7 +555,7 @@ fn remove_unshares_and_is_idempotent() {
 /// edit can't silently regress it.
 #[test]
 fn lifecycle_ops_never_touch_the_replica_grant_ledger() {
-    use softfig_keeperd::replica::{replica_ledger_path, GrantLedger};
+    use softfig_keeperd::replica::{GrantLedger, replica_ledger_path};
 
     let fx = Fixture::start();
 
@@ -516,7 +578,10 @@ fn lifecycle_ops_never_touch_the_replica_grant_ledger() {
     };
 
     // add = ring membership + a `shared_subtrees_changed` commit.
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
     assert_unchanged("add");
 
     // disable / enable = a local sidecar toggle (ceremony-free).
@@ -526,10 +591,15 @@ fn lifecycle_ops_never_touch_the_replica_grant_ledger() {
     assert_unchanged("enable");
 
     // remove = ring membership + a `shared_subtrees_changed` commit.
-    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(fx.call(
-        op::SHARED_SUBTREE_REMOVE,
-        serde_json::to_value(SharedSubtreeRemoveArgs { id: "journals".into() }).unwrap(),
-    )))
+    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(
+        fx.call(
+            op::SHARED_SUBTREE_REMOVE,
+            serde_json::to_value(SharedSubtreeRemoveArgs {
+                id: "journals".into(),
+            })
+            .unwrap(),
+        ),
+    ))
     .unwrap();
     assert!(reply.removed);
     assert_unchanged("remove");
@@ -559,10 +629,15 @@ fn add_refuses_in_direct_mode() {
     assert!(!fx.ref_exists("chain/journals"));
     assert!(fx.list().subtrees.is_empty());
     // remove (un-sharing) is not mode-gated: idempotent no-op, not a refusal.
-    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(fx.call(
-        op::SHARED_SUBTREE_REMOVE,
-        serde_json::to_value(SharedSubtreeRemoveArgs { id: "journals".into() }).unwrap(),
-    )))
+    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(
+        fx.call(
+            op::SHARED_SUBTREE_REMOVE,
+            serde_json::to_value(SharedSubtreeRemoveArgs {
+                id: "journals".into(),
+            })
+            .unwrap(),
+        ),
+    ))
     .unwrap();
     assert!(!reply.removed);
 }
@@ -584,11 +659,18 @@ fn add_rejects_reserved_and_infra_names() {
         ".softfigignore",
         "projects/app/.claude",
     ] {
-        assert_eq!(err_kind(fx.add(p, None)), ErrorKind::BadArgs, "{p} should reject");
+        assert_eq!(
+            err_kind(fx.add(p, None)),
+            ErrorKind::BadArgs,
+            "{p} should reject"
+        );
     }
     assert!(fx.list().subtrees.is_empty());
     // A nested dir merely named like a reserved top-level is ordinary content.
-    assert!(matches!(fx.add("projects/app/config", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/app/config", None),
+        Response::Ok { .. }
+    ));
 }
 
 /// Finding 4: a mount path that already has committed device-chain content
@@ -613,7 +695,10 @@ fn add_refuses_a_mount_path_with_committed_device_content() {
     );
     assert_eq!(ok_data(resp)["content"].as_str().unwrap(), "# journal\n");
     // ...and an empty sibling path is still shareable.
-    assert!(matches!(fx.add("projects/empty-share", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/empty-share", None),
+        Response::Ok { .. }
+    ));
 }
 
 /// m5c-residual slice 011 (018 finding 10): a committed device FILE at an
@@ -638,7 +723,10 @@ fn add_refuses_a_blob_ancestor_mount_path() {
     );
     assert_eq!(ok_data(read)["content"].as_str().unwrap(), "# notes\n");
     // ...and an empty sibling path is still shareable.
-    assert!(matches!(fx.add("projects/ok-share", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/ok-share", None),
+        Response::Ok { .. }
+    ));
 }
 
 /// Finding 5: a present-but-unreadable membership file must hard-error the
@@ -648,16 +736,24 @@ fn add_refuses_a_blob_ancestor_mount_path() {
 #[test]
 fn mutations_hard_error_on_unreadable_membership_instead_of_wiping() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
 
     // Corrupt the committed membership file outright.
     fx.write_committed("config/shared-subtrees.toml", "not [ valid toml");
     assert_eq!(err_kind(fx.add("notes/wiki", None)), ErrorKind::Internal);
     assert_eq!(
-        err_kind(fx.call(
-            op::SHARED_SUBTREE_REMOVE,
-            serde_json::to_value(SharedSubtreeRemoveArgs { id: "journals".into() }).unwrap(),
-        )),
+        err_kind(
+            fx.call(
+                op::SHARED_SUBTREE_REMOVE,
+                serde_json::to_value(SharedSubtreeRemoveArgs {
+                    id: "journals".into()
+                })
+                .unwrap(),
+            )
+        ),
         ErrorKind::Internal
     );
     // The corrupt bytes were never rewritten by the refused mutations.
@@ -673,7 +769,11 @@ fn mutations_hard_error_on_unreadable_membership_instead_of_wiping() {
     );
     assert_eq!(err_kind(fx.add("notes/wiki", None)), ErrorKind::Internal);
     let list = fx.list();
-    assert_eq!(list.subtrees.len(), 1, "lenient compose still sees the member");
+    assert_eq!(
+        list.subtrees.len(),
+        1,
+        "lenient compose still sees the member"
+    );
     assert_eq!(list.subtrees[0].id, "journals");
 }
 
@@ -684,23 +784,40 @@ fn mutations_hard_error_on_unreadable_membership_instead_of_wiping() {
 #[test]
 fn readd_after_disable_and_remove_is_born_enabled() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
     let r = fx.toggle(op::SHARED_SUBTREE_DISABLE, "journals");
     assert!(!r.enabled);
 
-    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(fx.call(
-        op::SHARED_SUBTREE_REMOVE,
-        serde_json::to_value(SharedSubtreeRemoveArgs { id: "journals".into() }).unwrap(),
-    )))
+    let reply: SharedSubtreeRemoveReply = serde_json::from_value(ok_data(
+        fx.call(
+            op::SHARED_SUBTREE_REMOVE,
+            serde_json::to_value(SharedSubtreeRemoveArgs {
+                id: "journals".into(),
+            })
+            .unwrap(),
+        ),
+    ))
     .unwrap();
     assert!(reply.removed);
-    assert!(fx.ref_exists("chain/journals"), "remove keeps the chain ref");
+    assert!(
+        fx.ref_exists("chain/journals"),
+        "remove keeps the chain ref"
+    );
 
     // Re-add the same id: reuses the surviving chain, born enabled.
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
     let list = fx.list();
     assert_eq!(list.subtrees.len(), 1);
-    assert!(list.subtrees[0].enabled, "re-added share must be born enabled");
+    assert!(
+        list.subtrees[0].enabled,
+        "re-added share must be born enabled"
+    );
 }
 
 // ---- slice 009: composed-view add/enable guards (m5c residuals) -------------
@@ -735,7 +852,10 @@ fn add_refuses_a_mount_path_with_overlay_staged_content() {
         "the refusal left the staged overlay content untouched"
     );
     // An empty sibling is still shareable.
-    assert!(matches!(fx.add("projects/empty-share", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/empty-share", None),
+        Response::Ok { .. }
+    ));
 }
 
 /// Slice 009 finding 2a: `enable` gets the same composed-view populated-path
@@ -748,7 +868,10 @@ fn add_refuses_a_mount_path_with_overlay_staged_content() {
 #[test]
 fn enable_refuses_when_the_mount_path_holds_content_written_while_disabled() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
     let membership_after_add = fx.config_text().expect("membership exists after add");
 
     // Disable → transparent; the mount path now routes to the device chain.
@@ -763,17 +886,32 @@ fn enable_refuses_when_the_mount_path_holds_content_written_while_disabled() {
 
     // Re-enabling would shadow it → refused, same kind as add.
     assert_eq!(
-        err_kind(fx.call(
-            op::SHARED_SUBTREE_ENABLE,
-            serde_json::to_value(SharedSubtreeToggleArgs { id: "journals".into() }).unwrap(),
-        )),
+        err_kind(
+            fx.call(
+                op::SHARED_SUBTREE_ENABLE,
+                serde_json::to_value(SharedSubtreeToggleArgs {
+                    id: "journals".into()
+                })
+                .unwrap(),
+            )
+        ),
         ErrorKind::PathAlreadyExists
     );
     // The refused enable left the share disabled, the committed membership
     // byte-unchanged, and the at-risk content live.
-    assert!(!fx.list().subtrees[0].enabled, "refused enable stays disabled");
-    assert_eq!(fx.config_text().unwrap(), membership_after_add, "membership byte-unchanged");
-    assert!(fx.mount_path_exists("projects/journals"), "content survived the refusal");
+    assert!(
+        !fx.list().subtrees[0].enabled,
+        "refused enable stays disabled"
+    );
+    assert_eq!(
+        fx.config_text().unwrap(),
+        membership_after_add,
+        "membership byte-unchanged"
+    );
+    assert!(
+        fx.mount_path_exists("projects/journals"),
+        "content survived the refusal"
+    );
 
     // Disable is never guarded — an already-disabled populated share re-disables
     // as a plain no-op (nothing to shadow).
@@ -792,7 +930,10 @@ fn enable_refuses_when_the_mount_path_holds_content_written_while_disabled() {
 #[test]
 fn stray_overlay_file_at_mount_root_does_not_wipe_the_shared_chain() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
     // m5f slice 001: the chain must be keyed before it accepts content.
     fx.key_chain("journals", "chain/journals", "S-stray-test-0001");
     fx.write_committed("projects/journals/2026.md", "# year notes\n");
@@ -833,8 +974,15 @@ fn stray_overlay_file_at_mount_root_does_not_wipe_the_shared_chain() {
 #[test]
 fn pre_ceremony_write_is_refused_then_lands_s_keyed_once_the_chain_is_keyed() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
-    let genesis = Repo::open(&fx.garden).unwrap().tip_of("chain/journals").unwrap().unwrap();
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
+    let genesis = Repo::open(&fx.garden)
+        .unwrap()
+        .tip_of("chain/journals")
+        .unwrap()
+        .unwrap();
 
     // The predicate the kernel content ops (EROFS) + verb staging consult.
     assert_eq!(
@@ -849,9 +997,16 @@ fn pre_ceremony_write_is_refused_then_lands_s_keyed_once_the_chain_is_keyed() {
         serde_json::json!({ "path": "projects/journals/x.md", "content": "pre-key\n" }),
     );
     assert_eq!(err_kind(resp), ErrorKind::SharedChainUnkeyed);
-    assert!(!fx.mount_path_exists("projects/journals/x.md"), "refusal staged nothing");
+    assert!(
+        !fx.mount_path_exists("projects/journals/x.md"),
+        "refusal staged nothing"
+    );
     assert_eq!(
-        Repo::open(&fx.garden).unwrap().tip_of("chain/journals").unwrap().unwrap(),
+        Repo::open(&fx.garden)
+            .unwrap()
+            .tip_of("chain/journals")
+            .unwrap()
+            .unwrap(),
         genesis,
         "the unkeyed chain tip must not advance"
     );
@@ -892,8 +1047,15 @@ fn pre_ceremony_write_is_refused_then_lands_s_keyed_once_the_chain_is_keyed() {
 #[test]
 fn raced_staged_content_never_m_commits_and_can_be_rescued_out() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("projects/journals", None), Response::Ok { .. }));
-    let genesis = Repo::open(&fx.garden).unwrap().tip_of("chain/journals").unwrap().unwrap();
+    assert!(matches!(
+        fx.add("projects/journals", None),
+        Response::Ok { .. }
+    ));
+    let genesis = Repo::open(&fx.garden)
+        .unwrap()
+        .tip_of("chain/journals")
+        .unwrap()
+        .unwrap();
 
     // Race artifact: staged straight into the overlay, past the kernel guard.
     fx.stage_overlay_write("projects/journals/raced.md", b"raced past the guard\n");
@@ -912,7 +1074,11 @@ fn raced_staged_content_never_m_commits_and_can_be_rescued_out() {
         "want the key-before-content refusal surfaced, got: {error}"
     );
     assert_eq!(
-        Repo::open(&fx.garden).unwrap().tip_of("chain/journals").unwrap().unwrap(),
+        Repo::open(&fx.garden)
+            .unwrap()
+            .tip_of("chain/journals")
+            .unwrap()
+            .unwrap(),
         genesis,
         "no path may M-commit content onto the shared chain"
     );
@@ -924,7 +1090,10 @@ fn raced_staged_content_never_m_commits_and_can_be_rescued_out() {
         op::REPLACE_FILE,
         serde_json::json!({ "path": "device-note.md", "content": "device write\n" }),
     );
-    assert!(matches!(resp, Response::Ok { .. }), "verbs un-wedged: {resp:?}");
+    assert!(
+        matches!(resp, Response::Ok { .. }),
+        "verbs un-wedged: {resp:?}"
+    );
     assert!(fx.mount_path_exists("rescued.md"));
     // The rescue may advance the chain ref with a removal-only commit (no-op
     // same-tree skip is task 028, deferred), but no blob ever enters it.
@@ -965,8 +1134,14 @@ fn accept_places_at_the_recommended_path() {
         row.key_id.is_none(),
         "unkeyed until the ceremony runs (key-before-content, slice 001)"
     );
-    assert!(fx.ref_exists("chain/journals"), "genesis ref composes the mount");
-    assert!(!fx.offer_pending("journals"), "the offer is consumed on accept");
+    assert!(
+        fx.ref_exists("chain/journals"),
+        "genesis ref composes the mount"
+    );
+    assert!(
+        !fx.offer_pending("journals"),
+        "the offer is consumed on accept"
+    );
 }
 
 /// Two members legitimately mount one chain at DIFFERENT paths: the recipient's
@@ -977,15 +1152,21 @@ fn accept_honors_a_divergent_recipient_path() {
     let fx = Fixture::start();
     fx.seed_offer("journals", Some("projects/journals"));
 
-    let reply: SharedSubtreeAcceptReply =
-        serde_json::from_value(ok_data(fx.accept("journals", Some("elsewhere/my-journals")))).unwrap();
+    let reply: SharedSubtreeAcceptReply = serde_json::from_value(ok_data(
+        fx.accept("journals", Some("elsewhere/my-journals")),
+    ))
+    .unwrap();
     assert_eq!(
         reply.mount_path, "elsewhere/my-journals",
         "the recipient's chosen placement wins over the recommendation"
     );
 
     let list = fx.list();
-    let row = list.subtrees.iter().find(|s| s.id == "journals").expect("row");
+    let row = list
+        .subtrees
+        .iter()
+        .find(|s| s.id == "journals")
+        .expect("row");
     assert_eq!(row.mount_path, "elsewhere/my-journals");
     assert!(!fx.offer_pending("journals"));
 }
@@ -998,7 +1179,10 @@ fn accept_guard_refusal_leaves_the_offer_pending() {
     fx.seed_offer("hw", Some("hardware/gpu")); // machine dir → the guard refuses
 
     assert_eq!(err_kind(fx.accept("hw", None)), ErrorKind::BadArgs);
-    assert!(fx.list().subtrees.iter().all(|s| s.id != "hw"), "not a member");
+    assert!(
+        fx.list().subtrees.iter().all(|s| s.id != "hw"),
+        "not a member"
+    );
     assert!(
         fx.offer_pending("hw"),
         "a guard refusal must not consume the offer"
@@ -1025,7 +1209,10 @@ fn accept_without_a_placement_is_refused() {
     let fx = Fixture::start();
     fx.seed_offer("journals", None);
     assert_eq!(err_kind(fx.accept("journals", None)), ErrorKind::BadArgs);
-    assert!(fx.offer_pending("journals"), "still pending — nothing placed");
+    assert!(
+        fx.offer_pending("journals"),
+        "still pending — nothing placed"
+    );
 }
 
 /// Re-accepting an already-accepted id is an idempotent no-op that reports the
@@ -1043,10 +1230,20 @@ fn accept_is_idempotent_for_an_existing_member() {
     let again: SharedSubtreeAcceptReply =
         serde_json::from_value(ok_data(fx.accept("journals", Some("some/other/path")))).unwrap();
     assert!(again.already_accepted, "already a member");
-    assert_eq!(again.mount_path, "projects/journals", "the original placement stands");
-    assert!(!fx.offer_pending("journals"), "the stale re-offer is cleared");
     assert_eq!(
-        fx.list().subtrees.iter().filter(|s| s.id == "journals").count(),
+        again.mount_path, "projects/journals",
+        "the original placement stands"
+    );
+    assert!(
+        !fx.offer_pending("journals"),
+        "the stale re-offer is cleared"
+    );
+    assert_eq!(
+        fx.list()
+            .subtrees
+            .iter()
+            .filter(|s| s.id == "journals")
+            .count(),
         1,
         "no duplicate row"
     );
@@ -1093,9 +1290,16 @@ fn committed_blob(garden: &Path, ref_name: &str, rel: &str) -> Option<Vec<u8>> {
 fn migrate_into_share_moves_device_content_into_the_keyed_share() {
     let fx = Fixture::start();
     // An empty share, keyed while empty (the key_chain precondition).
-    assert!(matches!(fx.add("shared/journal", Some("journal")), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("shared/journal", Some("journal")),
+        Response::Ok { .. }
+    ));
     fx.key_chain("journal", "chain/journal", "S-migrate-0001");
-    let share_genesis = Repo::open(&fx.garden).unwrap().tip_of("chain/journal").unwrap().unwrap();
+    let share_genesis = Repo::open(&fx.garden)
+        .unwrap()
+        .tip_of("chain/journal")
+        .unwrap()
+        .unwrap();
 
     // Author device content at a disjoint device path (a nested subtree).
     fx.write_committed("notes/journal/a.md", "alpha\n");
@@ -1115,8 +1319,15 @@ fn migrate_into_share_moves_device_content_into_the_keyed_share() {
 
     // The share chain now holds both files (structure preserved), S-sealed from
     // birth under the share's key — never the per-device M.
-    let share_tip = Repo::open(&fx.garden).unwrap().tip_of("chain/journal").unwrap().unwrap();
-    assert_ne!(share_tip, share_genesis, "the share accepted the migrated content");
+    let share_tip = Repo::open(&fx.garden)
+        .unwrap()
+        .tip_of("chain/journal")
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        share_tip, share_genesis,
+        "the share accepted the migrated content"
+    );
     for rel in ["a.md", "sub/b.md"] {
         let cipher = committed_blob(&fx.garden, "chain/journal", rel)
             .unwrap_or_else(|| panic!("share missing migrated {rel}"));
@@ -1124,7 +1335,10 @@ fn migrate_into_share_moves_device_content_into_the_keyed_share() {
             softfig_vault::is_shared_blob(&cipher),
             "{rel} must be in the shared (S) container, not M"
         );
-        assert_eq!(softfig_vault::shared::read_key_id(&cipher).unwrap(), "S-migrate-0001");
+        assert_eq!(
+            softfig_vault::shared::read_key_id(&cipher).unwrap(),
+            "S-migrate-0001"
+        );
     }
 
     // The device chain no longer owns the migrated content (no double-ownership).
@@ -1146,10 +1360,17 @@ fn migrate_into_share_moves_device_content_into_the_keyed_share() {
 #[test]
 fn migrate_into_an_unkeyed_share_is_refused() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("shared/journal", Some("journal")), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("shared/journal", Some("journal")),
+        Response::Ok { .. }
+    ));
     // Deliberately NOT keyed.
     fx.write_committed("notes/journal/a.md", "alpha\n");
-    let share_genesis = Repo::open(&fx.garden).unwrap().tip_of("chain/journal").unwrap().unwrap();
+    let share_genesis = Repo::open(&fx.garden)
+        .unwrap()
+        .tip_of("chain/journal")
+        .unwrap()
+        .unwrap();
     let dev_before = fx.tip();
 
     assert_eq!(
@@ -1159,9 +1380,17 @@ fn migrate_into_an_unkeyed_share_is_refused() {
 
     // Nothing moved: device content intact, both chain tips untouched.
     assert!(committed_blob(&fx.garden, TIP_REF, "notes/journal/a.md").is_some());
-    assert_eq!(fx.tip(), dev_before, "the refusal committed nothing to the device chain");
     assert_eq!(
-        Repo::open(&fx.garden).unwrap().tip_of("chain/journal").unwrap().unwrap(),
+        fx.tip(),
+        dev_before,
+        "the refusal committed nothing to the device chain"
+    );
+    assert_eq!(
+        Repo::open(&fx.garden)
+            .unwrap()
+            .tip_of("chain/journal")
+            .unwrap()
+            .unwrap(),
         share_genesis,
         "the unkeyed share tip must not advance"
     );
@@ -1173,14 +1402,23 @@ fn migrate_into_an_unkeyed_share_is_refused() {
 #[test]
 fn migrate_refuses_a_source_overlapping_a_share() {
     let fx = Fixture::start();
-    assert!(matches!(fx.add("shared/journal", Some("journal")), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("shared/journal", Some("journal")),
+        Response::Ok { .. }
+    ));
     fx.key_chain("journal", "chain/journal", "S-migrate-0002");
     let dev_before = fx.tip();
 
     // Source == the share's own mount → overlap.
-    assert_eq!(err_kind(fx.migrate("journal", "shared/journal")), ErrorKind::BadArgs);
+    assert_eq!(
+        err_kind(fx.migrate("journal", "shared/journal")),
+        ErrorKind::BadArgs
+    );
     // Source under the share → overlap.
-    assert_eq!(err_kind(fx.migrate("journal", "shared/journal/inner")), ErrorKind::BadArgs);
+    assert_eq!(
+        err_kind(fx.migrate("journal", "shared/journal/inner")),
+        ErrorKind::BadArgs
+    );
 
     assert_eq!(fx.tip(), dev_before, "a refused migrate commits nothing");
 }
@@ -1194,13 +1432,23 @@ fn migrate_refuses_unknown_share_and_empty_source() {
     assert_eq!(err_kind(fx.migrate("nope", "notes/x")), ErrorKind::BadArgs);
 
     // A known keyed share, but the source path holds no committed content.
-    assert!(matches!(fx.add("shared/journal", Some("journal")), Response::Ok { .. }));
+    assert!(matches!(
+        fx.add("shared/journal", Some("journal")),
+        Response::Ok { .. }
+    ));
     fx.key_chain("journal", "chain/journal", "S-migrate-0003");
     let dev_before = fx.tip();
     // Empty source is idempotent: nothing to migrate, returns success.
     let reply: MigrateIntoShareReply =
         serde_json::from_value(ok_data(fx.migrate("journal", "notes/empty"))).unwrap();
-    assert_eq!(reply.files, 0, "empty source succeeds with zero files migrated");
+    assert_eq!(
+        reply.files, 0,
+        "empty source succeeds with zero files migrated"
+    );
     assert_eq!(reply.id, "journal");
-    assert_eq!(fx.tip(), dev_before, "an empty-source migrate commits nothing");
+    assert_eq!(
+        fx.tip(),
+        dev_before,
+        "an empty-source migrate commits nothing"
+    );
 }

@@ -11,10 +11,10 @@ mod generated {
 }
 
 pub use generated::{
-    frame, ChainRejected, CommitData, DeviceStateAnnounce, Frame, GetCommit, GetObject, GetTip,
-    GetTree, HelloPayload, ObjectData, Ping, Pong, RelayConnect, RelayData, ReplicaDone,
-    ReplicaGrant, ShareOffer, SharedChainPush, SharedKeyCommit, SharedKeyHandoff, SharedKeyReveal,
-    StateAnnounce, TipAnnounce, TreeData, TreeEntryMsg, TurnRequest, TurnRevoke, TurnYield,
+    ChainRejected, CommitData, DeviceStateAnnounce, Frame, GetCommit, GetObject, GetTip, GetTree,
+    HelloPayload, ObjectData, Ping, Pong, RelayConnect, RelayData, ReplicaDone, ReplicaGrant,
+    ShareOffer, SharedChainPush, SharedKeyCommit, SharedKeyHandoff, SharedKeyReveal, StateAnnounce,
+    TipAnnounce, TreeData, TreeEntryMsg, TurnRequest, TurnRevoke, TurnYield, frame,
 };
 
 /// Redacting `Debug` for the M5d recovery hand-off (slice 015 / LEAK-1). The

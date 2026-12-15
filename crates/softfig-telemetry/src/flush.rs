@@ -279,12 +279,8 @@ mod tests {
         for i in 0..5 {
             ring.record(row("s", &format!("r{i}"), NOW));
         }
-        let handle = Flusher::spawn(
-            Store::open(&path).unwrap(),
-            ring,
-            policy(LONG, fixed(NOW)),
-        )
-        .unwrap();
+        let handle =
+            Flusher::spawn(Store::open(&path).unwrap(), ring, policy(LONG, fixed(NOW))).unwrap();
         eventually("the flush", || handle.stats().batches == 1);
         assert_eq!(handle.stats().dropped, 2);
         let stats = handle.shutdown();

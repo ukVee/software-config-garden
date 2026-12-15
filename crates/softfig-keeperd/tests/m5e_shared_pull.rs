@@ -38,20 +38,19 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use softfig_ipc::{
-    self,
-    verbs::{op, SharedSubtreeAddArgs, UnlockArgs},
-    Request, Response,
+    self, Request, Response,
+    verbs::{SharedSubtreeAddArgs, UnlockArgs, op},
 };
 use softfig_keeperd::net::{
-    build_local_device, build_shared_chain_push_frame, push_shared_chain_to_host, serve_established,
-    serve_shared_subtree,
+    build_local_device, build_shared_chain_push_frame, push_shared_chain_to_host,
+    serve_established, serve_shared_subtree,
 };
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
+use softfig_net::LocalDevice;
 use softfig_net::ring::{Ring, RingEntry};
 use softfig_net::transport::{ik_initiator, ik_responder};
-use softfig_net::LocalDevice;
 use softfig_store::Hash;
-use softfig_vault::{params::VaultParams, Vault, VaultSession};
+use softfig_vault::{Vault, VaultSession, params::VaultParams};
 use softfig_vcs::{Intent, Repo, WalkSnapshot};
 
 const PASS: &str = "correct horse battery staple";
@@ -112,7 +111,8 @@ fn ok(resp: Response) -> serde_json::Value {
 fn new_node(name: &str) -> Node {
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path().to_path_buf();
-    let (_v, session, _r) = Vault::init_with_params(&garden, PASS.as_bytes(), fast_params()).unwrap();
+    let (_v, session, _r) =
+        Vault::init_with_params(&garden, PASS.as_bytes(), fast_params()).unwrap();
     Repo::init(&garden, &session).unwrap();
     let local = build_local_device(&session, name.to_string());
     let device_id = session.identity_pubkey().to_bytes();
@@ -134,7 +134,10 @@ fn new_node(name: &str) -> Node {
     ok(rpc(
         &socket,
         op::UNLOCK,
-        serde_json::to_value(UnlockArgs { passphrase: PASS.into() }).unwrap(),
+        serde_json::to_value(UnlockArgs {
+            passphrase: PASS.into(),
+        })
+        .unwrap(),
     ));
 
     // Genesis the shared chain through the production add path (empty
@@ -183,7 +186,10 @@ impl Node {
     /// `SharedChainPush` frame carries.
     fn commit_chain_edit(&self, filename: &str, body: &str) -> (Hash, Hash) {
         let mut repo = Repo::open(&self.garden).unwrap();
-        let base_tip = repo.tip_of(CHAIN_REF).unwrap().expect("chain genesis exists");
+        let base_tip = repo
+            .tip_of(CHAIN_REF)
+            .unwrap()
+            .expect("chain genesis exists");
         let base_tree = repo.db().get_commit(&base_tip).unwrap().root_tree;
         let mut snap = WalkSnapshot::empty();
         snap.insert_file(Path::new(filename), 0o100644, body.as_bytes().to_vec())
@@ -207,7 +213,12 @@ impl Node {
     }
 
     fn chain_intent(&self, commit: Hash) -> String {
-        Repo::open(&self.garden).unwrap().db().get_commit(&commit).unwrap().intent
+        Repo::open(&self.garden)
+            .unwrap()
+            .db()
+            .get_commit(&commit)
+            .unwrap()
+            .intent
     }
 }
 
@@ -262,8 +273,12 @@ fn push_edit(
     // real inbound dispatch on the first frame.
     let owner = sender.ring_entry();
     let conn = softfig_net::testing::accept_within(&listener, "shared-subtree push");
-    let session = ik_responder(conn, &receiver.local.transport_secret, &receiver.local.hello())
-        .expect("receiver IK handshake");
+    let session = ik_responder(
+        conn,
+        &receiver.local.transport_secret,
+        &receiver.local.hello(),
+    )
+    .expect("receiver IK handshake");
     serve_established(
         &receiver.handle.as_ref().unwrap().daemon,
         &receiver.local,
@@ -300,9 +315,19 @@ fn fast_forward_propagates_a_shared_edit_to_a_peer() {
         base_tree, b_genesis_tree,
         "a's edit base must equal b's genesis tree for a clean ff"
     );
-    assert_ne!(new_tree, base_tree, "the edit must actually change the tree");
+    assert_ne!(
+        new_tree, base_tree,
+        "the edit must actually change the tree"
+    );
 
-    push_edit(&a, &b, &ring_b, new_tree, base_tree, &["proj/journals/entry.md".into()]);
+    push_edit(
+        &a,
+        &b,
+        &ring_b,
+        new_tree,
+        base_tree,
+        &["proj/journals/entry.md".into()],
+    );
 
     let (b_tip, b_tip_tree) = b.chain_tip().expect("b's chain still exists");
     assert_eq!(
@@ -395,41 +420,47 @@ fn spawn_mesh_listener(node: &Node, listener: TcpListener, ring: Arc<Mutex<Ring>
     let local = node.local.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = stop.clone();
-    let join = thread::spawn(move || loop {
-        if stop_thread.load(Ordering::SeqCst) {
-            return;
-        }
-        match listener.accept() {
-            Ok((conn, _)) => {
-                // The accepted socket serves blocking with bounded timeouts, even
-                // though the listener itself is non-blocking for the poll.
-                let _ = conn.set_nonblocking(false);
-                let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
-                let Ok(session) = ik_responder(conn, &local.transport_secret, &local.hello()) else {
-                    continue; // a peer that errored before establishing; keep serving
-                };
-                // Trust the IK-authenticated static over any wire claim: the owner
-                // is the ring member holding this transport key.
-                let peer_static = *session.peer_static();
-                let owner = ring
-                    .lock()
-                    .unwrap()
-                    .peers()
-                    .iter()
-                    .find(|p| p.transport_pubkey == peer_static)
-                    .cloned();
-                if let Some(owner) = owner {
-                    serve_established(&daemon, &local, &owner, &ring, session);
+    let join = thread::spawn(move || {
+        loop {
+            if stop_thread.load(Ordering::SeqCst) {
+                return;
+            }
+            match listener.accept() {
+                Ok((conn, _)) => {
+                    // The accepted socket serves blocking with bounded timeouts, even
+                    // though the listener itself is non-blocking for the poll.
+                    let _ = conn.set_nonblocking(false);
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+                    let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
+                    let Ok(session) = ik_responder(conn, &local.transport_secret, &local.hello())
+                    else {
+                        continue; // a peer that errored before establishing; keep serving
+                    };
+                    // Trust the IK-authenticated static over any wire claim: the owner
+                    // is the ring member holding this transport key.
+                    let peer_static = *session.peer_static();
+                    let owner = ring
+                        .lock()
+                        .unwrap()
+                        .peers()
+                        .iter()
+                        .find(|p| p.transport_pubkey == peer_static)
+                        .cloned();
+                    if let Some(owner) = owner {
+                        serve_established(&daemon, &local, &owner, &ring, session);
+                    }
                 }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return,
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return,
         }
     });
-    MeshListener { stop, join: Some(join) }
+    MeshListener {
+        stop,
+        join: Some(join),
+    }
 }
 
 /// Scenario 3 (2b-4b) — 3-daemon mesh converge + terminate. A commits a shared
@@ -494,7 +525,10 @@ fn mesh_converges_and_terminates_across_three_daemons() {
     // All three genesis to the same deterministic empty tree, so A's edit base
     // equals B's and C's tips — the clean-ff setup at every hop.
     let (base_tree, new_tree) = a.commit_chain_edit("proj/journals/entry.md", "shared edit from A");
-    assert_ne!(new_tree, base_tree, "the edit must actually change the tree");
+    assert_ne!(
+        new_tree, base_tree,
+        "the edit must actually change the tree"
+    );
     let (a_tip_before, _) = a.chain_tip().expect("a authored the edit");
 
     // Seed A→B on its own thread via the production outbound push (dial B's
@@ -535,9 +569,11 @@ fn mesh_converges_and_terminates_across_three_daemons() {
     // means the mesh failed to converge (or to terminate, hanging the hops).
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let converged = [&a, &b, &c]
-            .iter()
-            .all(|n| n.chain_tip().map(|(_, tree)| tree == new_tree).unwrap_or(false));
+        let converged = [&a, &b, &c].iter().all(|n| {
+            n.chain_tip()
+                .map(|(_, tree)| tree == new_tree)
+                .unwrap_or(false)
+        });
         if converged {
             break;
         }
@@ -571,9 +607,20 @@ fn mesh_converges_and_terminates_across_three_daemons() {
     let (b_tip, b_tree) = b.chain_tip().expect("b's chain still exists");
     let (c_tip, c_tree) = c.chain_tip().expect("c's chain still exists");
     assert_eq!(b_tree, new_tree, "B fast-forwarded to the edit tree");
-    assert_eq!(c_tree, new_tree, "C fast-forwarded to the edit tree (via the B→C hop)");
-    assert_eq!(b.chain_intent(b_tip), "shared_pull", "B applied it as a shared_pull");
-    assert_eq!(c.chain_intent(c_tip), "shared_pull", "C applied it as a shared_pull");
+    assert_eq!(
+        c_tree, new_tree,
+        "C fast-forwarded to the edit tree (via the B→C hop)"
+    );
+    assert_eq!(
+        b.chain_intent(b_tip),
+        "shared_pull",
+        "B applied it as a shared_pull"
+    );
+    assert_eq!(
+        c.chain_intent(c_tip),
+        "shared_pull",
+        "C applied it as a shared_pull"
+    );
     assert_ne!(b_tip, new_tree, "sanity: commit hash is not the tree hash");
     assert_ne!(c_tip, new_tree, "sanity: commit hash is not the tree hash");
 }

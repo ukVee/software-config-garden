@@ -3658,6 +3658,7 @@ version = "1.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "clap",
+ "crossterm",
  "hex",
  "hostname",
  "rpassword",
@@ -3689,6 +3690,14 @@ dependencies = [
  "serde_json",
  "softfig-protocol-keeperd",
  "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "softfig-client-core"
+version = "1.0.0-alpha.3"
+dependencies = [
+ "softfig-protocol-keeperd",
  "thiserror 2.0.18",
 ]
 
@@ -3780,6 +3789,7 @@ dependencies = [
  "serde",
  "serde_json",
  "softfig-client",
+ "softfig-client-core",
  "softfig-protocol-growlightd",
  "softfig-protocol-keeperd",
  "tempfile",
@@ -3933,6 +3943,8 @@ dependencies = [
  "serde",
  "serde_json",
  "softfig-client",
+ "softfig-client-core",
+ "softfig-growlightd-client",
  "softfig-protocol-growlightd",
  "softfig-protocol-keeperd",
 ]

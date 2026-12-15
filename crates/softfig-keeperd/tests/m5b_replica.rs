@@ -23,25 +23,26 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
 use softfig_ipc::{
-    self,
-    verbs::{op, ReplicaGrantArgs, ReplicaGrantReply, ReplicaRevokeArgs, ReplicaRevokeReply,
-        ReplicaStatusReply, UnlockArgs},
-    ErrorKind, Request, Response,
+    self, ErrorKind, Request, Response,
+    verbs::{
+        ReplicaGrantArgs, ReplicaGrantReply, ReplicaRevokeArgs, ReplicaRevokeReply,
+        ReplicaStatusReply, UnlockArgs, op,
+    },
 };
 use softfig_keeperd::replica::{
-    build_announce, build_announce_with, mirror_dir, ClosureCache, MirrorStore, RepoSource,
+    ClosureCache, MirrorStore, RepoSource, build_announce, build_announce_with, mirror_dir,
 };
 use softfig_keeperd::{Daemon, KeeperConfig};
 use softfig_net::proto::{HelloPayload, TipAnnounce};
-use softfig_net::ring::{ring_path, Ring, RingEntry};
+use softfig_net::ring::{Ring, RingEntry, ring_path};
 use softfig_net::transport::{xx_initiator, xx_responder};
 use softfig_net::{
-    pull_replication, pull_replication_pipelined, serve_replication, tipannounce_signing_bytes,
-    NetError, PullSummary, ReplicaSink, ReplicaSource,
+    NetError, PullSummary, ReplicaSink, ReplicaSource, pull_replication,
+    pull_replication_pipelined, serve_replication, tipannounce_signing_bytes,
 };
 use softfig_store::{Db, Hash, ObjectStore, ReadCounts, StorePaths};
 use softfig_vault::{Vault, VaultSession};
-use softfig_vcs::{reachable_from, walk, Intent, Repo};
+use softfig_vcs::{Intent, Repo, reachable_from, walk};
 
 mod common;
 use common::fast_params;
@@ -64,7 +65,8 @@ struct Owner {
 fn new_owner() -> Owner {
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path().to_path_buf();
-    let (_v, session, _r) = Vault::init_with_params(&garden, PASS.as_bytes(), fast_params()).unwrap();
+    let (_v, session, _r) =
+        Vault::init_with_params(&garden, PASS.as_bytes(), fast_params()).unwrap();
     let (repo, _genesis) = Repo::init(&garden, &session).unwrap();
     let device_id = session.identity_pubkey().to_bytes();
     let transport_secret = *session.transport_secret();
@@ -112,7 +114,12 @@ impl Owner {
         std::fs::write(stage.path().join(filename), body).unwrap();
         let snapshot = walk::walk(stage.path()).unwrap();
         self.repo
-            .commit_snapshot_to(ref_name, &self.session, snapshot, Intent::init("shared chain advance"))
+            .commit_snapshot_to(
+                ref_name,
+                &self.session,
+                snapshot,
+                Intent::init("shared chain advance"),
+            )
             .unwrap()
     }
 }
@@ -284,7 +291,11 @@ fn full_backfill_then_fsck_clean() {
     assert!(report.ok(), "mirror not fsck-clean: {:?}", report.problems);
     assert_eq!(report.commits_checked, 4);
     // The three distinct files produced three distinct ciphertext objects.
-    assert!(report.objects_checked >= 3, "got {}", report.objects_checked);
+    assert!(
+        report.objects_checked >= 3,
+        "got {}",
+        report.objects_checked
+    );
 }
 
 #[test]
@@ -382,8 +393,16 @@ fn up_to_date_sync_walks_no_history_and_new_commits_walk_only_themselves() {
     for _ in 0..3 {
         let (s, reads) = sync(&owner, &mut mirror);
         assert_eq!(s.commits, 0, "host is up to date");
-        assert_eq!(cache.commits_walked(), 2, "an up-to-date sync walked history");
-        assert_eq!(cache.closure_builds(), 1, "an up-to-date sync built a closure");
+        assert_eq!(
+            cache.commits_walked(),
+            2,
+            "an up-to-date sync walked history"
+        );
+        assert_eq!(
+            cache.closure_builds(),
+            1,
+            "an up-to-date sync built a closure"
+        );
         assert_eq!(
             reads,
             ReadCounts::default(),
@@ -400,7 +419,11 @@ fn up_to_date_sync_walks_no_history_and_new_commits_walk_only_themselves() {
     let (s_other, _) = sync(&owner, &mut other);
     assert_eq!(s_other.commits, 2, "a fresh host backfills the whole chain");
     assert_eq!(cache.commits_walked(), 2, "a second host re-walked history");
-    assert_eq!(cache.closure_builds(), 1, "a second host rebuilt the closure");
+    assert_eq!(
+        cache.closure_builds(),
+        1,
+        "a second host rebuilt the closure"
+    );
     drop(other);
 
     // Two new commits: the walk advances by exactly those two.
@@ -408,7 +431,11 @@ fn up_to_date_sync_walks_no_history_and_new_commits_walk_only_themselves() {
     let tip = owner.commit_file("dir/c.md", "gamma");
     let (s2, _) = sync(&owner, &mut mirror);
     assert_eq!(s2.commits, 2);
-    assert_eq!(cache.commits_walked(), 4, "walked more than the new commits");
+    assert_eq!(
+        cache.commits_walked(),
+        4,
+        "walked more than the new commits"
+    );
     assert_eq!(cache.closure_builds(), 2);
     drop(mirror);
 
@@ -439,16 +466,27 @@ fn announce_height_reads_only_the_commits_added_since() {
     // The same tip reads nothing, however often it is announced.
     let before = commit_reads(&owner);
     for _ in 0..3 {
-        assert_eq!(build_announce_with(&owner.repo, &owner.session, &cache).unwrap(), a1);
+        assert_eq!(
+            build_announce_with(&owner.repo, &owner.session, &cache).unwrap(),
+            a1
+        );
     }
-    assert_eq!(commit_reads(&owner), before, "an unchanged tip read commit rows");
+    assert_eq!(
+        commit_reads(&owner),
+        before,
+        "an unchanged tip read commit rows"
+    );
 
     // N new commits read N, whatever the history length before them.
     owner.commit_file("b.md", "beta");
     owner.commit_file("c.md", "gamma");
     let before = commit_reads(&owner);
     let a2 = build_announce_with(&owner.repo, &owner.session, &cache).unwrap();
-    assert_eq!(commit_reads(&owner) - before, 2, "read more than the new commits");
+    assert_eq!(
+        commit_reads(&owner) - before,
+        2,
+        "read more than the new commits"
+    );
     assert_eq!(a2.height, 4);
     assert_eq!(a2, fresh(&owner));
 
@@ -456,7 +494,10 @@ fn announce_height_reads_only_the_commits_added_since() {
     // for the older tip once the newer is cached.
     let before = commit_reads(&owner);
     let older = cache.height_for(owner.repo.db(), first).unwrap();
-    assert_eq!(older, 2, "a rollback must count its own history, not the cached one");
+    assert_eq!(
+        older, 2,
+        "a rollback must count its own history, not the cached one"
+    );
     assert_eq!(commit_reads(&owner) - before, 2);
     assert_eq!(cache.height_for(owner.repo.db(), first).unwrap(), 2);
 }
@@ -495,7 +536,11 @@ fn rollback_announce_is_rejected_and_mirror_unchanged() {
         height: height_a,
         signature: owner
             .session
-            .sign(&tipannounce_signing_bytes(&chain_id, tip_a.as_bytes(), height_a))
+            .sign(&tipannounce_signing_bytes(
+                &chain_id,
+                tip_a.as_bytes(),
+                height_a,
+            ))
             .to_bytes()
             .to_vec(),
     };
@@ -537,7 +582,10 @@ fn announce_from_wrong_owner_is_rejected() {
         announce,
         &mut mirror,
     );
-    assert!(result.is_err(), "a chain not signed by the expected owner must be rejected");
+    assert!(
+        result.is_err(),
+        "a chain not signed by the expected owner must be rejected"
+    );
     assert!(mirror.stored_tip().is_none(), "nothing stored");
 }
 
@@ -576,7 +624,11 @@ fn pipelined_full_backfill_then_fsck_clean() {
     let report = fsck_mirror(replica_root.path(), &owner.device_id);
     assert!(report.ok(), "mirror not fsck-clean: {:?}", report.problems);
     assert_eq!(report.commits_checked, 4);
-    assert!(report.objects_checked >= 3, "got {}", report.objects_checked);
+    assert!(
+        report.objects_checked >= 3,
+        "got {}",
+        report.objects_checked
+    );
 }
 
 #[test]
@@ -695,7 +747,11 @@ fn pipelined_rollback_announce_is_rejected_and_mirror_unchanged() {
         height: height_a,
         signature: owner
             .session
-            .sign(&tipannounce_signing_bytes(&chain_id, tip_a.as_bytes(), height_a))
+            .sign(&tipannounce_signing_bytes(
+                &chain_id,
+                tip_a.as_bytes(),
+                height_a,
+            ))
             .to_bytes()
             .to_vec(),
     };
@@ -924,7 +980,8 @@ fn expect_err(resp: Response) -> ErrorKind {
 /// daemon's `peers.toml` so `replica_grant` can find it as a paired peer.
 fn forge_ring_peer(state_dir: &Path, id_seed: u8, tk_seed: u8, name: &str) -> String {
     let id = SigningKey::from_bytes(&[id_seed; 32]);
-    let transport_pubkey = x25519_dalek::x25519([tk_seed; 32], x25519_dalek::X25519_BASEPOINT_BYTES);
+    let transport_pubkey =
+        x25519_dalek::x25519([tk_seed; 32], x25519_dalek::X25519_BASEPOINT_BYTES);
     let attestation = id
         .sign(&softfig_net::static_attestation_message(&transport_pubkey))
         .to_bytes();
@@ -955,7 +1012,8 @@ fn unlocked_daemon() -> (
 ) {
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path();
-    let (_v, session, _r) = Vault::init_with_params(garden, PASS.as_bytes(), fast_params()).unwrap();
+    let (_v, session, _r) =
+        Vault::init_with_params(garden, PASS.as_bytes(), fast_params()).unwrap();
     Repo::init(garden, &session).unwrap();
     drop(session);
 
@@ -1095,7 +1153,8 @@ fn revoke_unknown_is_not_found() {
 fn replica_verbs_require_unlock() {
     let tmp = tempfile::tempdir().unwrap();
     let garden = tmp.path();
-    let (_v, session, _r) = Vault::init_with_params(garden, PASS.as_bytes(), fast_params()).unwrap();
+    let (_v, session, _r) =
+        Vault::init_with_params(garden, PASS.as_bytes(), fast_params()).unwrap();
     Repo::init(garden, &session).unwrap();
     drop(session);
     let socket = garden.join("keeperd.sock");

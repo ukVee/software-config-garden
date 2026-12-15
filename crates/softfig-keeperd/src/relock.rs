@@ -12,9 +12,9 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use softfig_vault::relock::{vault_fingerprint, RelockBlob};
-use softfig_vault::VaultPaths;
 use softfig_ipc::NoRuntimeDir;
+use softfig_vault::VaultPaths;
+use softfig_vault::relock::{RelockBlob, vault_fingerprint};
 
 use crate::config::KeeperConfig;
 
@@ -34,7 +34,11 @@ fn artifact_path(config: &KeeperConfig, ext: &str) -> Result<Option<PathBuf>, No
     let Some(tag) = fingerprint_tag(config.state_dir()) else {
         return Ok(None);
     };
-    Ok(Some(config.runtime_dir("the relock token")?.join(format!("softfig-relock-{tag}.{ext}"))))
+    Ok(Some(
+        config
+            .runtime_dir("the relock token")?
+            .join(format!("softfig-relock-{tag}.{ext}")),
+    ))
 }
 
 /// Canonical path of the wrapped-KEK blob for this garden's daemon.

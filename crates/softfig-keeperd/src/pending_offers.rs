@@ -157,7 +157,10 @@ mod tests {
         store.upsert(offer("wiki", Some("a")));
         store.upsert(offer("wiki", Some("b"))); // same id → replace, not duplicate
         assert_eq!(store.iter().count(), 1);
-        assert_eq!(store.get("wiki").unwrap().recommended_path.as_deref(), Some("b"));
+        assert_eq!(
+            store.get("wiki").unwrap().recommended_path.as_deref(),
+            Some("b")
+        );
     }
 
     #[test]

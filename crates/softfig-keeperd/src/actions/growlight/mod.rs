@@ -29,8 +29,8 @@ mod leases;
 mod member_verbs;
 pub(crate) mod paths;
 mod queue;
-mod queues;
 mod queue_verbs;
+mod queues;
 pub(crate) mod reports;
 mod set_resources;
 mod v2;
@@ -42,29 +42,29 @@ pub use member_verbs::{
     growlight_add_follow_up_session, growlight_add_sub_milestone, growlight_block,
     growlight_complete_entry, growlight_complete_slice, member_slice_insert, member_slice_update,
 };
+pub use queue_verbs::{
+    queue_add_entry, queue_add_project, queue_drop, queue_set_project_repo, queue_update_entry,
+    queue_v2_enqueue_restack, slice_insert, slice_update,
+};
+pub use reports::{file_report, list_reports, update_report};
+pub use set_resources::growlight_set_resources;
 /// The unlocked Disk-mode test daemon, for the action tests outside this
 /// module (the worktree's §6.7 guard).
 #[cfg(test)]
 pub(crate) use v2::write::tests::unlocked;
-pub use queue_verbs::{
-    queue_add_entry, queue_add_project, queue_drop, queue_set_project_repo, queue_update_entry, queue_v2_enqueue_restack,
-    slice_insert, slice_update,
-};
-pub use reports::{file_report, list_reports, update_report};
-pub use set_resources::growlight_set_resources;
 pub use v2::{
     queue_v2_add_sub, queue_v2_claim, queue_v2_deferred, queue_v2_follow_ups,
     queue_v2_migrate_apply, queue_v2_re_record_bases, queue_v2_session_log, queue_v2_set_status,
 };
 
-use softfig_vcs::Intent;
+use softfig_ipc::ErrorKind;
 use softfig_ipc::verbs::{
     AddBacklogItemArgs, AddBacklogItemReply, AddQueueArgs, AddQueueReply, AddSliceArgs,
     AddSliceReply, ChatMessage, GrowlightQueueRow, LogBatonArgs, LogBatonReply, PostMessageArgs,
     PostMessageReply, ReadInboxArgs, ReadInboxReply, ReorderBacklogItemArgs,
     ReorderBacklogItemReply, SetItemStatusArgs, SetItemStatusReply, TailBusArgs, TailBusReply,
 };
-use softfig_ipc::ErrorKind;
+use softfig_vcs::Intent;
 
 /// Parse the DEFAULT backlog queue's rows out of `growlight/backlog/CLAUDE.md`
 /// content with the authoritative table parser ([`queue::parse`], which owns
@@ -93,9 +93,9 @@ pub(crate) fn growlight_backlog_claude() -> String {
     paths::backlog_claude()
 }
 
-use super::{commit_now, conventions, managed, numbering, WorkTree};
+use super::{WorkTree, commit_now, conventions, managed, numbering};
 use crate::daemon::{Daemon, DaemonInner};
-use crate::handlers::{require_unlocked, HandlerResult};
+use crate::handlers::{HandlerResult, require_unlocked};
 use crate::server::err_to_response;
 
 fn non_empty(field: &str, value: &str) -> Result<(), (ErrorKind, String)> {
@@ -180,7 +180,11 @@ pub fn log_baton(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         Intent::new("baton_logged", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = commit_now(&mut inner, intent)?;
 
-    Ok(serde_json::to_value(LogBatonReply { path: note_rel, hash: hash.to_string() }).unwrap())
+    Ok(serde_json::to_value(LogBatonReply {
+        path: note_rel,
+        hash: hash.to_string(),
+    })
+    .unwrap())
 }
 
 // ---- coordination bus: post_message / read_inbox ----------------------
@@ -193,8 +197,10 @@ pub fn log_baton(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
 pub fn post_message(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: PostMessageArgs = serde_json::from_value(args)
         .map_err(|e| (ErrorKind::BadArgs, format!("post_message args: {e}")))?;
-    let kind = chat::MessageKind::parse(&args.kind)
-        .ok_or((ErrorKind::BadArgs, format!("post_message: unknown kind {:?}", args.kind)))?;
+    let kind = chat::MessageKind::parse(&args.kind).ok_or((
+        ErrorKind::BadArgs,
+        format!("post_message: unknown kind {:?}", args.kind),
+    ))?;
     let draft = chat::Draft {
         from: args.from,
         to: chat::Recipient::parse(&args.to),
@@ -256,8 +262,8 @@ pub fn read_inbox(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
 
     if let Some(n) = advanced_to {
         let payload = serde_json::json!({ "agent": args.agent, "through": n });
-        let intent = Intent::new("inbox_read", payload)
-            .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+        let intent =
+            Intent::new("inbox_read", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
         commit_now(&mut inner, intent)?;
     }
 
@@ -329,7 +335,11 @@ pub fn add_backlog_item(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
 
     // The target work-stream queue (default unless named). A named queue must
     // already be registered (`add_queue`); the default queue is implicit.
-    let queue = args.queue.as_deref().unwrap_or(queues::DEFAULT_QUEUE).to_string();
+    let queue = args
+        .queue
+        .as_deref()
+        .unwrap_or(queues::DEFAULT_QUEUE)
+        .to_string();
     let item_tag = queues::item_region_tag(&queue);
 
     let (item_rel, queue_id) = {
@@ -362,11 +372,19 @@ pub fn add_backlog_item(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
                     format!("{claude_rel}: milestone already exists"),
                 ));
             }
-            let content =
-                paths::milestone_doc(&args.slug, &args.title, &args.mission, &args.finish_criteria);
+            let content = paths::milestone_doc(
+                &args.slug,
+                &args.title,
+                &args.mission,
+                &args.finish_criteria,
+            );
             wt.write(&claude_rel, content.as_bytes())?;
             // Seed slices/.seq so the first add_slice counts from 001.
-            let seq_rel = format!("{}/{}", paths::slices_dir(&args.slug), conventions::SEQ_FILE);
+            let seq_rel = format!(
+                "{}/{}",
+                paths::slices_dir(&args.slug),
+                conventions::SEQ_FILE
+            );
             wt.write(&seq_rel, b"0\n")?;
             (claude_rel, args.slug.clone())
         } else {
@@ -462,7 +480,11 @@ pub fn add_slice(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         Intent::new("slice_added", payload).map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let hash = commit_now(&mut inner, intent)?;
 
-    Ok(serde_json::to_value(AddSliceReply { path: note_rel, hash: hash.to_string() }).unwrap())
+    Ok(serde_json::to_value(AddSliceReply {
+        path: note_rel,
+        hash: hash.to_string(),
+    })
+    .unwrap())
 }
 
 // ---- add_queue ---------------------------------------------------------
@@ -521,8 +543,12 @@ pub fn add_queue(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         // Registry table, then the new queue's (empty) item table — each under
         // its own heading so a fresh region carries one even though
         // `managed::upsert` alone would append it heading-less.
-        let content =
-            upsert_section_region(&content, "Queues", paths::QUEUES_TAG, &queues::render(&registry));
+        let content = upsert_section_region(
+            &content,
+            "Queues",
+            paths::QUEUES_TAG,
+            &queues::render(&registry),
+        );
         let item_tag = queues::item_region_tag(&args.name);
         let heading = format!("Queue: {}", args.name);
         let content = upsert_section_region(&content, &heading, &item_tag, &queue::render(&[]));
@@ -595,18 +621,20 @@ pub fn set_item_status(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
         if !wt.exists(&rel) {
             return Err((ErrorKind::NotFound, format!("{rel}: no backlog yet")));
         }
-        let content = super::sections::read_if_unprotected(&wt, &inner, &rel)
-            .ok_or((ErrorKind::VaultProtected, format!("{rel}: unreadable or vault-protected")))?;
+        let content = super::sections::read_if_unprotected(&wt, &inner, &rel).ok_or((
+            ErrorKind::VaultProtected,
+            format!("{rel}: unreadable or vault-protected"),
+        ))?;
         let registry = registry_of(&content);
         let tag = resolve_item_region(&content, &registry, &args.id, args.queue.as_deref())?;
         let mut rows = managed::region_body(&content, &tag)
             .map(|b| queue::parse(&b))
             .unwrap_or_default();
 
-        let idx = rows
-            .iter()
-            .position(|r| r.id == args.id)
-            .ok_or((ErrorKind::NotFound, format!("no backlog item with id {:?}", args.id)))?;
+        let idx = rows.iter().position(|r| r.id == args.id).ok_or((
+            ErrorKind::NotFound,
+            format!("no backlog item with id {:?}", args.id),
+        ))?;
 
         let key: holders::PartKey = (tag.clone(), args.id.clone());
 
@@ -628,7 +656,7 @@ pub fn set_item_status(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
                              (spec-growlight-queue §6.7)",
                             args.id
                         ),
-                    ))
+                    ));
                 }
                 None => {
                     return Err((
@@ -643,7 +671,7 @@ pub fn set_item_status(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
                              log_baton) and exit. (spec-growlight-queue §6.7)",
                             args.id
                         ),
-                    ))
+                    ));
                 }
             }
         }
@@ -701,15 +729,15 @@ pub fn set_item_status(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
                         .iter()
                         .enumerate()
                         .find(|(i, r)| *i != idx && r.status == "active")
-                    {
-                        return Err((
-                            ErrorKind::BadArgs,
-                            format!(
-                                "item {:?} is already active; set it done/blocked first",
-                                other.1.id
-                            ),
-                        ));
-                    }
+                {
+                    return Err((
+                        ErrorKind::BadArgs,
+                        format!(
+                            "item {:?} is already active; set it done/blocked first",
+                            other.1.id
+                        ),
+                    ));
+                }
                 rows[idx].status = args.status.clone();
 
                 let new = managed::upsert(&content, &tag, &queue::render(&rows));
@@ -762,8 +790,12 @@ pub fn set_item_status(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
 // ---- reorder_backlog_item ----------------------------------------------
 
 pub fn reorder_backlog_item(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
-    let args: ReorderBacklogItemArgs = serde_json::from_value(args)
-        .map_err(|e| (ErrorKind::BadArgs, format!("reorder_backlog_item args: {e}")))?;
+    let args: ReorderBacklogItemArgs = serde_json::from_value(args).map_err(|e| {
+        (
+            ErrorKind::BadArgs,
+            format!("reorder_backlog_item args: {e}"),
+        )
+    })?;
     non_empty("id", &args.id)?;
     let position = paths::parse_position(&args.position, args.ref_id.as_deref())?;
 
@@ -784,18 +816,20 @@ pub fn reorder_backlog_item(daemon: &Daemon, args: serde_json::Value) -> Handler
         if !wt.exists(&rel) {
             return Err((ErrorKind::NotFound, format!("{rel}: no backlog yet")));
         }
-        let content = super::sections::read_if_unprotected(&wt, &inner, &rel)
-            .ok_or((ErrorKind::VaultProtected, format!("{rel}: unreadable or vault-protected")))?;
+        let content = super::sections::read_if_unprotected(&wt, &inner, &rel).ok_or((
+            ErrorKind::VaultProtected,
+            format!("{rel}: unreadable or vault-protected"),
+        ))?;
         let registry = registry_of(&content);
         let tag = resolve_item_region(&content, &registry, &args.id, args.queue.as_deref())?;
         let rows = managed::region_body(&content, &tag)
             .map(|b| queue::parse(&b))
             .unwrap_or_default();
 
-        let from = rows
-            .iter()
-            .position(|r| r.id == args.id)
-            .ok_or((ErrorKind::NotFound, format!("no backlog item with id {:?}", args.id)))?;
+        let from = rows.iter().position(|r| r.id == args.id).ok_or((
+            ErrorKind::NotFound,
+            format!("no backlog item with id {:?}", args.id),
+        ))?;
 
         let moved = queue::reordered(&rows, from, &position).map_err(reorder_err)?;
         let new_index = moved
@@ -855,9 +889,10 @@ fn reorder_err(e: queue::ReorderError) -> (ErrorKind, String) {
             ErrorKind::NotFound,
             format!("no backlog item with id {id:?} to position relative to"),
         ),
-        queue::ReorderError::RefIsSelf(id) => {
-            (ErrorKind::BadArgs, format!("cannot move item {id:?} relative to itself"))
-        }
+        queue::ReorderError::RefIsSelf(id) => (
+            ErrorKind::BadArgs,
+            format!("cannot move item {id:?} relative to itself"),
+        ),
     }
 }
 
@@ -874,8 +909,10 @@ fn enqueue(
 ) -> Result<(), (ErrorKind, String)> {
     let rel = paths::backlog_claude();
     let content = if wt.exists(&rel) {
-        super::sections::read_if_unprotected(wt, inner, &rel)
-            .ok_or((ErrorKind::VaultProtected, format!("{rel}: unreadable or vault-protected")))?
+        super::sections::read_if_unprotected(wt, inner, &rel).ok_or((
+            ErrorKind::VaultProtected,
+            format!("{rel}: unreadable or vault-protected"),
+        ))?
     } else {
         paths::backlog_claude_stub()
     };
@@ -948,11 +985,17 @@ fn resolve_item_region(
         .map(|(name, _)| name)
         .collect();
     match hits.len() {
-        0 => Err((ErrorKind::NotFound, format!("no backlog item with id {id:?}"))),
+        0 => Err((
+            ErrorKind::NotFound,
+            format!("no backlog item with id {id:?}"),
+        )),
         1 => Ok(queues::item_region_tag(&hits.remove(0))),
         _ => Err((
             ErrorKind::BadArgs,
-            format!("item id {id:?} exists in multiple queues ({}); pass queue to disambiguate", hits.join(", ")),
+            format!(
+                "item id {id:?} exists in multiple queues ({}); pass queue to disambiguate",
+                hits.join(", ")
+            ),
         )),
     }
 }
@@ -1036,8 +1079,11 @@ mod tests {
         named_ids: &[&str],
     ) -> (String, Vec<queues::QueueDef>) {
         let drows: Vec<_> = default_ids.iter().map(|i| row(i)).collect();
-        let mut content =
-            managed::upsert(&paths::backlog_claude_stub(), paths::QUEUE_TAG, &queue::render(&drows));
+        let mut content = managed::upsert(
+            &paths::backlog_claude_stub(),
+            paths::QUEUE_TAG,
+            &queue::render(&drows),
+        );
         let registry = vec![queues::QueueDef {
             name: name.into(),
             repo: repo.into(),
@@ -1067,7 +1113,10 @@ mod tests {
             "queue:softfig"
         );
         // omitted → located by unique id (back-compat bare-id addressing)
-        assert_eq!(resolve_item_region(&content, &registry, "a", None).unwrap(), "queue");
+        assert_eq!(
+            resolve_item_region(&content, &registry, "a", None).unwrap(),
+            "queue"
+        );
         assert_eq!(
             resolve_item_region(&content, &registry, "b", None).unwrap(),
             "queue:softfig"
@@ -1078,11 +1127,15 @@ mod tests {
     fn resolve_rejects_unknown_queue_and_missing_id() {
         let (content, registry) = doc_with(&["a"], "softfig", "~/p", &["b"]);
         assert_eq!(
-            resolve_item_region(&content, &registry, "a", Some("ghost")).unwrap_err().0,
+            resolve_item_region(&content, &registry, "a", Some("ghost"))
+                .unwrap_err()
+                .0,
             ErrorKind::NotFound
         );
         assert_eq!(
-            resolve_item_region(&content, &registry, "zzz", None).unwrap_err().0,
+            resolve_item_region(&content, &registry, "zzz", None)
+                .unwrap_err()
+                .0,
             ErrorKind::NotFound
         );
     }

@@ -294,9 +294,10 @@ impl PushHealth {
         // Steady state in the same class: nothing to say, and usually nothing to
         // write either.
         if let (Some(i), Some((prev_state, _))) = (idx, prev)
-            && prev_state == to {
-                return self.record_same_class(i, outcome, now);
-            }
+            && prev_state == to
+        {
+            return self.record_same_class(i, outcome, now);
+        }
 
         let ok_age_secs = idx.and_then(|i| self.hosts[i].ok_age_secs(now));
         let last_ok = match outcome {
@@ -422,7 +423,9 @@ mod tests {
     fn recovery_announces_and_clears() {
         let mut h = PushHealth::default();
         h.record(FP, PushOutcome::NoRoute, T0).unwrap();
-        let back = h.record(FP, PushOutcome::Ok, T0 + 3600).expect("recovery announces");
+        let back = h
+            .record(FP, PushOutcome::Ok, T0 + 3600)
+            .expect("recovery announces");
         assert_eq!(back.to, PushState::Ok);
         assert_eq!(back.from, Some(PushState::NoRoute));
         assert_eq!(back.held_secs, Some(3600));
@@ -450,7 +453,10 @@ mod tests {
         assert!(!h.is_dirty());
         assert_eq!(h.get(FP).unwrap().last_ok, Some(T0));
         // Past it: the stamp advances, still silently.
-        assert_eq!(h.record(FP, PushOutcome::Ok, T0 + OK_STAMP_GRANULARITY_SECS), None);
+        assert_eq!(
+            h.record(FP, PushOutcome::Ok, T0 + OK_STAMP_GRANULARITY_SECS),
+            None
+        );
         assert!(h.is_dirty());
         assert_eq!(
             h.get(FP).unwrap().last_ok,
@@ -494,7 +500,10 @@ mod tests {
             .record(FP, err("refused :41003"), T0 + ERROR_RELOG_MIN_SECS)
             .expect("a changed detail re-logs once the gap elapses");
         assert!(t.message().contains(":41003"));
-        assert_eq!(h.record(FP, err("refused :41004"), T0 + ERROR_RELOG_MIN_SECS + 20), None);
+        assert_eq!(
+            h.record(FP, err("refused :41004"), T0 + ERROR_RELOG_MIN_SECS + 20),
+            None
+        );
     }
 
     #[test]
@@ -502,7 +511,9 @@ mod tests {
         let mut h = PushHealth::default();
         h.record(FP, PushOutcome::Ok, T0);
         h.record(FP, PushOutcome::NoRoute, T0 + 100).unwrap();
-        let back = h.record(FP, PushOutcome::Ok, T0 + 100 + 7 * 86_400).unwrap();
+        let back = h
+            .record(FP, PushOutcome::Ok, T0 + 100 + 7 * 86_400)
+            .unwrap();
         // The recovery line must age the *last success*, not the success it just
         // recorded, or a week-long outage reads as "0s ago".
         assert_eq!(back.ok_age_secs, Some(100 + 7 * 86_400));

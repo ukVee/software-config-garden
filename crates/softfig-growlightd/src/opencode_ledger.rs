@@ -299,7 +299,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (path, writer) = store(tmp.path());
         writer
-            .execute("UPDATE session_v2 SET time_idle = NULL WHERE id = 'root'", [])
+            .execute(
+                "UPDATE session_v2 SET time_idle = NULL WHERE id = 'root'",
+                [],
+            )
             .unwrap();
 
         let totals = OpencodeDb::at(&path)
@@ -307,7 +310,11 @@ mod tests {
             .totals("root")
             .unwrap();
         assert!(!totals.settled, "never went idle inside the poll");
-        assert_eq!(totals.tokens, 141 + 2 + 133 + 5376, "still the best reading");
+        assert_eq!(
+            totals.tokens,
+            141 + 2 + 133 + 5376,
+            "still the best reading"
+        );
     }
 
     #[test]

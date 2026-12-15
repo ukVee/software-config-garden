@@ -29,7 +29,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::slot_name::{validate_slot_name, SlotNameError};
+use crate::slot_name::{SlotNameError, validate_slot_name};
 
 /// The env var that relocates Claude Code's whole config dir.
 pub const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
@@ -116,10 +116,16 @@ impl fmt::Display for ActiveError {
             ActiveError::Io(e) => write!(f, "cannot read the active pointer: {e}"),
             ActiveError::NotASymlink => write!(f, "the active pointer is not a symlink"),
             ActiveError::BadTarget(t) => {
-                write!(f, "the active pointer names {t:?}, which is not a slot name")
+                write!(
+                    f,
+                    "the active pointer names {t:?}, which is not a slot name"
+                )
             }
             ActiveError::Missing(s) => {
-                write!(f, "the active pointer names slot {s:?}, which has no directory")
+                write!(
+                    f,
+                    "the active pointer names slot {s:?}, which has no directory"
+                )
             }
         }
     }
@@ -230,7 +236,10 @@ impl fmt::Display for LaunchSlotError {
                     }
                     CredentialState::Ok => "is ok".into(),
                 };
-                write!(f, "claude-login slot {s:?} {what} — see `softfig claude-login doctor`")
+                write!(
+                    f,
+                    "claude-login slot {s:?} {what} — see `softfig claude-login doctor`"
+                )
             }
             LaunchSlotError::Io(s, e) => write!(f, "claude-login slot {s:?}: {e}"),
         }
@@ -257,7 +266,7 @@ pub fn launch_slot(store: &Path, slot: &str) -> Result<SlotDir, LaunchSlotError>
         Ok(md) if md.is_dir() => {}
         Ok(_) => return Err(LaunchSlotError::MissingDir(slot.into(), path.clone())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(LaunchSlotError::MissingDir(slot.into(), path.clone()))
+            return Err(LaunchSlotError::MissingDir(slot.into(), path.clone()));
         }
         Err(e) => return Err(LaunchSlotError::Io(slot.into(), e)),
     }
@@ -279,7 +288,7 @@ pub fn launch_active(store: &Path) -> Result<(String, SlotDir), LaunchSlotError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, OpenOptionsExt};
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
 
     #[test]
     fn store_root_prefers_absolute_xdg_data_home() {
@@ -315,7 +324,10 @@ mod tests {
         let td = tempfile::TempDir::new().unwrap();
         assert_eq!(read_active(td.path()).unwrap(), HOME_SLOT);
         assert_eq!(read_active(&td.path().join("no-store")).unwrap(), HOME_SLOT);
-        assert_eq!(resolve_active(td.path()).unwrap(), (HOME_SLOT.into(), SlotDir::Home));
+        assert_eq!(
+            resolve_active(td.path()).unwrap(),
+            (HOME_SLOT.into(), SlotDir::Home)
+        );
     }
 
     #[test]
@@ -347,7 +359,10 @@ mod tests {
     fn active_naming_home_resolves_to_home() {
         let td = tempfile::TempDir::new().unwrap();
         symlink(HOME_SLOT, td.path().join(ACTIVE_LINK)).unwrap();
-        assert_eq!(resolve_active(td.path()).unwrap(), (HOME_SLOT.into(), SlotDir::Home));
+        assert_eq!(
+            resolve_active(td.path()).unwrap(),
+            (HOME_SLOT.into(), SlotDir::Home)
+        );
     }
 
     #[test]
@@ -370,7 +385,10 @@ mod tests {
         write(0o600);
         assert_eq!(credential_state(d).unwrap(), CredentialState::Ok);
         write(0o644);
-        assert_eq!(credential_state(d).unwrap(), CredentialState::LoosePerms(0o644));
+        assert_eq!(
+            credential_state(d).unwrap(),
+            CredentialState::LoosePerms(0o644)
+        );
 
         fs::remove_file(d.join(CREDENTIALS_FILE)).unwrap();
         fs::write(d.join("real.json"), "{}").unwrap();
@@ -391,7 +409,10 @@ mod tests {
         let store = td.path();
         assert_eq!(launch_slot(store, HOME_SLOT).unwrap(), SlotDir::Home);
         slot_with_creds(store, "slot1", 0o600);
-        assert_eq!(launch_slot(store, "slot1").unwrap(), SlotDir::Store(store.join("slot1")));
+        assert_eq!(
+            launch_slot(store, "slot1").unwrap(),
+            SlotDir::Store(store.join("slot1"))
+        );
     }
 
     #[test]
@@ -411,12 +432,19 @@ mod tests {
         slot_with_creds(store, "loose", 0o644);
         assert!(matches!(
             launch_slot(store, "loose"),
-            Err(LaunchSlotError::Credential(_, CredentialState::LoosePerms(0o644)))
+            Err(LaunchSlotError::Credential(
+                _,
+                CredentialState::LoosePerms(0o644)
+            ))
         ));
 
         fs::create_dir(store.join("linked")).unwrap();
         fs::write(td.path().join("real.json"), "{}").unwrap();
-        symlink(td.path().join("real.json"), store.join("linked").join(CREDENTIALS_FILE)).unwrap();
+        symlink(
+            td.path().join("real.json"),
+            store.join("linked").join(CREDENTIALS_FILE),
+        )
+        .unwrap();
         assert!(matches!(
             launch_slot(store, "linked"),
             Err(LaunchSlotError::Credential(_, CredentialState::NotRegular))
@@ -425,16 +453,25 @@ mod tests {
         // A symlinked slot dir is not a slot: `active`'s resolver refuses it too.
         slot_with_creds(store, "real", 0o600);
         symlink(store.join("real"), store.join("alias")).unwrap();
-        assert!(matches!(launch_slot(store, "alias"), Err(LaunchSlotError::MissingDir(..))));
+        assert!(matches!(
+            launch_slot(store, "alias"),
+            Err(LaunchSlotError::MissingDir(..))
+        ));
 
-        assert!(matches!(launch_slot(store, "../x"), Err(LaunchSlotError::BadName(..))));
+        assert!(matches!(
+            launch_slot(store, "../x"),
+            Err(LaunchSlotError::BadName(..))
+        ));
     }
 
     #[test]
     fn launch_active_follows_the_pointer() {
         let td = tempfile::TempDir::new().unwrap();
         let store = td.path();
-        assert_eq!(launch_active(store).unwrap(), (HOME_SLOT.into(), SlotDir::Home));
+        assert_eq!(
+            launch_active(store).unwrap(),
+            (HOME_SLOT.into(), SlotDir::Home)
+        );
         slot_with_creds(store, "slot2", 0o600);
         symlink("slot2", store.join(ACTIVE_LINK)).unwrap();
         assert_eq!(
@@ -442,6 +479,9 @@ mod tests {
             ("slot2".into(), SlotDir::Store(store.join("slot2")))
         );
         fs::remove_file(store.join("slot2").join(CREDENTIALS_FILE)).unwrap();
-        assert!(matches!(launch_active(store), Err(LaunchSlotError::Credential(..))));
+        assert!(matches!(
+            launch_active(store),
+            Err(LaunchSlotError::Credential(..))
+        ));
     }
 }

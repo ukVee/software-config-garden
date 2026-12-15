@@ -242,7 +242,10 @@ mod tests {
         h.extend("slot1", 1_000);
         h.extend("slot2", 2_000);
         h.clear_elapsed(999);
-        assert!(h.is_held("slot1") && h.is_held("slot2"), "nothing elapses before 1000");
+        assert!(
+            h.is_held("slot1") && h.is_held("slot2"),
+            "nothing elapses before 1000"
+        );
         // 1_000 has passed (inclusive — same as the scalar's `now >= until`).
         h.clear_elapsed(1_000);
         assert!(!h.is_held("slot1"));
@@ -340,7 +343,10 @@ mod tests {
             .write_atomic(&profile_budget_path(dir.path(), "slot1"))
             .unwrap();
         let h = RateLimitHolds::seed_from_disk(dir.path(), 1_000);
-        assert!(!h.any_held(), "a past boundary is a no-op (window reopened)");
+        assert!(
+            !h.any_held(),
+            "a past boundary is a no-op (window reopened)"
+        );
     }
 
     #[test]
@@ -401,7 +407,10 @@ mod tests {
         let mut h = RateLimitHolds::new();
         h.extend("slot1", 2_000);
         let moved = h.rescan_from_disk(dir.path(), 500);
-        assert_eq!(moved, 0, "the smaller disk boundary did not advance the hold");
+        assert_eq!(
+            moved, 0,
+            "the smaller disk boundary did not advance the hold"
+        );
         assert_eq!(h.held_until("slot1"), Some(2_000));
     }
 

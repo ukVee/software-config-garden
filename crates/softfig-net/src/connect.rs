@@ -60,7 +60,9 @@ where
             Err(e) => last_err = Some(e),
         }
     }
-    Err(last_err.unwrap_or(NetError::Protocol("no route to peer (no endpoints, no relay)")))
+    Err(last_err.unwrap_or(NetError::Protocol(
+        "no route to peer (no endpoints, no relay)",
+    )))
 }
 
 #[cfg(test)]
@@ -161,8 +163,7 @@ mod tests {
     fn connect_first_reports_last_error_when_all_routes_fail() {
         let peer = peer_with(&["192.168.1.20:9100"]);
         let routes = plan_routes(&peer, true);
-        let result: Result<&str> =
-            connect_first(&routes, |_| Err(NetError::Protocol("nope")));
+        let result: Result<&str> = connect_first(&routes, |_| Err(NetError::Protocol("nope")));
         assert!(result.is_err());
     }
 

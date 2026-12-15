@@ -1,8 +1,10 @@
 use clap::{Args, Parser, Subcommand};
 
+mod cmd_agents;
 mod cmd_claude_login;
 mod cmd_daemon;
 mod cmd_deploy;
+mod cmd_depth;
 mod cmd_growlight;
 mod cmd_migrate;
 mod cmd_onboard;
@@ -16,6 +18,9 @@ mod cmd_uninstall;
 mod cmd_upgrade;
 mod cmd_vault;
 mod growlight_backend;
+mod model_match;
+mod model_picker;
+mod model_sources;
 mod opencode_catalog;
 mod slot_layout;
 
@@ -108,6 +113,19 @@ enum Cmd {
     /// semi-auto capture point, run from claude's `SessionEnd` hook.
     #[command(subcommand)]
     Telemetry(cmd_telemetry::TelemetryCmd),
+
+    /// Depth: the rules and routing an agent is given as it enters each
+    /// folder (garden `meta/spec-depth.md`). `show` prints a path's stack;
+    /// `hook` is the harness glue Claude Code and the opencode plugin call.
+    #[command(subcommand)]
+    Depth(cmd_depth::DepthCmd),
+
+    /// Coding-harness setup (garden `meta/spec-depth.md` §8): `scaffold`
+    /// installs the opencode plugin, the Claude Code depth hook and the
+    /// garden's agent config identically on every device; `--check` reports
+    /// drift. Install and upgrade run it.
+    #[command(subcommand)]
+    Agents(cmd_agents::AgentsCmd),
 }
 
 #[derive(Args, Debug)]
@@ -142,5 +160,7 @@ fn main() -> anyhow::Result<()> {
         Cmd::Uninstall(args) => cmd_uninstall::run(args),
         Cmd::ClaudeLogin(cmd) => cmd_claude_login::run(cmd),
         Cmd::Telemetry(cmd) => cmd_telemetry::run(cmd),
+        Cmd::Depth(cmd) => cmd_depth::run(cmd),
+        Cmd::Agents(cmd) => cmd_agents::run(cmd),
     }
 }

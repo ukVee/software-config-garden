@@ -24,6 +24,21 @@ use std::fmt;
 /// The env var carrying the member id into softfig-mcp.
 pub const MEMBER_ENV: &str = "SOFTFIG_MEMBER";
 
+/// The env var carrying the **agent** marker into softfig-mcp: every agent
+/// session's generated MCP config sets it (alongside [`MEMBER_ENV`] for a
+/// fleet member), so a softfig-mcp request is an agent request even when it is
+/// a plain or semi session with no member. keeperd reads it to refuse an
+/// agent's change to the guard's own admission control (review 064 D1). The
+/// human's TUI and CLI connect to keeperd directly and send no such stamp.
+pub const AGENT_ENV: &str = "SOFTFIG_AGENT";
+
+/// Whether this process is an agent-stamped softfig-mcp: [`AGENT_ENV`] is set.
+/// Presence is the whole identity — there is no safe value to validate, and a
+/// wrong value (empty included) still names the process an agent.
+pub fn agent_from_env() -> bool {
+    std::env::var_os(AGENT_ENV).is_some()
+}
+
 /// Whether `id` can name a member: a non-empty single path component (it names
 /// the member's runtime dir `agents/<id>/`), so not `.`/`..` and no `/`, `\` or
 /// NUL. growlightd refuses to generate a member config for any other id, and
@@ -45,7 +60,9 @@ pub const SCOPE_SUFFIX: &str = ".scope";
 /// are what come off. A roster id is `[a-z0-9-]` (growlightd refuses any
 /// other), so what is left is the id exactly.
 pub fn scope_member(unit: &str) -> Option<&str> {
-    let base = unit.strip_prefix(SCOPE_PREFIX)?.strip_suffix(SCOPE_SUFFIX)?;
+    let base = unit
+        .strip_prefix(SCOPE_PREFIX)?
+        .strip_suffix(SCOPE_SUFFIX)?;
     let (id, generation) = base.rsplit_once('-')?;
     let numbered = !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit());
     (!id.is_empty() && numbered).then_some(id)
@@ -136,7 +153,10 @@ mod tests {
 
     #[test]
     fn unset_is_not_a_member() {
-        assert_eq!(MemberIdentity::from_env_value(None), MemberIdentity::NotAMember);
+        assert_eq!(
+            MemberIdentity::from_env_value(None),
+            MemberIdentity::NotAMember
+        );
         assert_eq!(MemberIdentity::NotAMember.member(), None);
     }
 
@@ -151,7 +171,10 @@ mod tests {
     fn a_set_but_unusable_value_is_invalid_never_not_a_member() {
         for bad in ["", ".", "..", "a/b", "../escape", "a\\b"] {
             let id = MemberIdentity::from_env_value(Some(OsStr::new(bad)));
-            assert!(matches!(id, MemberIdentity::Invalid(_)), "{bad:?} -> {id:?}");
+            assert!(
+                matches!(id, MemberIdentity::Invalid(_)),
+                "{bad:?} -> {id:?}"
+            );
             assert_eq!(id.member(), None, "{bad:?}");
         }
         let not_utf8 = OsString::from_vec(vec![b'a', 0xff]);
@@ -175,7 +198,10 @@ mod tests {
     fn a_scope_unit_names_its_member_hyphens_and_all() {
         assert_eq!(scope_member("growlight-agent-qa-33.scope"), Some("qa"));
         assert_eq!(scope_member("growlight-agent-oc-1-7.scope"), Some("oc-1"));
-        assert_eq!(scope_member("growlight-agent-two-agents-x-0.scope"), Some("two-agents-x"));
+        assert_eq!(
+            scope_member("growlight-agent-two-agents-x-0.scope"),
+            Some("two-agents-x")
+        );
         for not_a_member in [
             "growlight-agent-qa.scope",
             "growlight-agent--3.scope",
@@ -198,7 +224,11 @@ mod tests {
         assert_eq!(cgroup_scope(&nested), Some("growlight-agent-oc-1-2.scope"));
         let human = format!("{base}/wayfire.service\n");
         assert_eq!(cgroup_scope(&human), None);
-        assert_eq!(cgroup_scope("12:pids:/growlight-agent-qa-1.scope\n"), None, "v1 lines are not read");
+        assert_eq!(
+            cgroup_scope("12:pids:/growlight-agent-qa-1.scope\n"),
+            None,
+            "v1 lines are not read"
+        );
         assert_eq!(cgroup_scope(""), None);
     }
 }

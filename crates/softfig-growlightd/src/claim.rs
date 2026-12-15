@@ -37,15 +37,14 @@
 
 use std::path::{Path, PathBuf};
 
-use softfig_ipc::verbs::{
-    op, DaemonStatusArg, QueueSliceSpec, QueueV2AddSubArgs, QueueV2BaseRecord, QueueV2ClaimArgs,
-    QueueV2DeferredArgs,
-    QueueV2EnqueueRestackArgs, QueueV2EnqueueRestackReply, QueueV2FollowUpsArgs,
-    QueueV2ReRecordBasesArgs, QueueV2SessionLogArgs, QueueV2SetStatusArgs, QueueV2SetStatusReply,
-    SetItemStatusArgs, SliceInsertArgs, SliceInsertReply,
-};
 use softfig_ipc::queue_v2::RestackBranch;
-use softfig_ipc::{call_reconnecting, ReconnectError, Request, Response, RetryPolicy};
+use softfig_ipc::verbs::{
+    DaemonStatusArg, QueueSliceSpec, QueueV2AddSubArgs, QueueV2BaseRecord, QueueV2ClaimArgs,
+    QueueV2DeferredArgs, QueueV2EnqueueRestackArgs, QueueV2EnqueueRestackReply,
+    QueueV2FollowUpsArgs, QueueV2ReRecordBasesArgs, QueueV2SessionLogArgs, QueueV2SetStatusArgs,
+    QueueV2SetStatusReply, SetItemStatusArgs, SliceInsertArgs, SliceInsertReply, op,
+};
+use softfig_ipc::{ReconnectError, Request, Response, RetryPolicy, call_reconnecting};
 
 use crate::drive_loop::{
     ItemParker, PartClaimer, V2BaseReRecorder, V2Claimer, V2ItemParker, V2RestackEnqueuer,
@@ -140,7 +139,15 @@ impl KeeperdPartClaimer {
 
 impl PartClaimer for KeeperdPartClaimer {
     fn claim(&self, queue: &str, part: &str, holder: &str) -> Result<(), String> {
-        write_item_status(&self.keeperd_socket, "claim", queue, part, CLAIM_STATUS, Some(holder), None)
+        write_item_status(
+            &self.keeperd_socket,
+            "claim",
+            queue,
+            part,
+            CLAIM_STATUS,
+            Some(holder),
+            None,
+        )
     }
 
     /// The claim again, conditional on the part still being `active`
@@ -184,7 +191,15 @@ impl ItemParker for KeeperdItemParker {
     fn park_item(&self, queue: &str, part: &str) -> Result<(), String> {
         // An item-park flips the part out of `active`; it carries no holder (the
         // CAS guards writes TO `active` only).
-        write_item_status(&self.keeperd_socket, "block", queue, part, BLOCK_STATUS, None, None)
+        write_item_status(
+            &self.keeperd_socket,
+            "block",
+            queue,
+            part,
+            BLOCK_STATUS,
+            None,
+            None,
+        )
     }
 }
 
@@ -298,7 +313,11 @@ impl KeeperdV2RestackEnqueuer {
 }
 
 impl V2RestackEnqueuer for KeeperdV2RestackEnqueuer {
-    fn enqueue_restack(&self, project: &str, stack: &[RestackBranch]) -> Result<Option<String>, String> {
+    fn enqueue_restack(
+        &self,
+        project: &str,
+        stack: &[RestackBranch],
+    ) -> Result<Option<String>, String> {
         let args = serde_json::to_value(QueueV2EnqueueRestackArgs {
             project: project.to_string(),
             stack: stack.to_vec(),
@@ -317,7 +336,7 @@ impl V2RestackEnqueuer for KeeperdV2RestackEnqueuer {
                 return Err(format!(
                     "v2 restack enqueue to keeperd at {} failed: {e}",
                     self.keeperd_socket.display()
-                ))
+                ));
             }
         };
         // The op replies `{id?, path?, hash}`; `id` is `None` on the idempotent
@@ -347,7 +366,11 @@ impl KeeperdV2BaseReRecorder {
 }
 
 impl V2BaseReRecorder for KeeperdV2BaseReRecorder {
-    fn re_record_bases(&self, entries: &[(String, String)], settled: &[String]) -> Result<(), String> {
+    fn re_record_bases(
+        &self,
+        entries: &[(String, String)],
+        settled: &[String],
+    ) -> Result<(), String> {
         let args = serde_json::to_value(QueueV2ReRecordBasesArgs {
             entries: entries
                 .iter()
@@ -496,7 +519,11 @@ impl V2Keeper for KeeperdV2Keeper {
             Ok(resp) => resp,
             Err(e) => Response::err(
                 softfig_ipc::ErrorKind::Io,
-                format!("{} to keeperd at {} failed: {e}", req.op, self.keeperd_socket.display()),
+                format!(
+                    "{} to keeperd at {} failed: {e}",
+                    req.op,
+                    self.keeperd_socket.display()
+                ),
             ),
         }
     }
@@ -519,13 +546,25 @@ mod tests {
         let s = socket();
         // Fresh claim: keeperd commits and returns Ok with the new tip.
         assert_eq!(
-            classify_status_write("claim", &s, Ok(Response::ok(serde_json::json!({ "id": "p1", "status": "active" })))),
+            classify_status_write(
+                "claim",
+                &s,
+                Ok(Response::ok(
+                    serde_json::json!({ "id": "p1", "status": "active" })
+                ))
+            ),
             Ok(()),
         );
         // Idempotent re-claim: keeperd returns Ok with the *current* tip (no new
         // commit). Indistinguishable here — still a claim.
         assert_eq!(
-            classify_status_write("claim", &s, Ok(Response::ok(serde_json::json!({ "id": "p1", "status": "active" })))),
+            classify_status_write(
+                "claim",
+                &s,
+                Ok(Response::ok(
+                    serde_json::json!({ "id": "p1", "status": "active" })
+                ))
+            ),
             Ok(()),
         );
     }
@@ -538,7 +577,10 @@ mod tests {
         let r = classify_status_write(
             "claim",
             &s,
-            Ok(Response::err(ErrorKind::BadArgs, "item \"p2\" is already active")),
+            Ok(Response::err(
+                ErrorKind::BadArgs,
+                "item \"p2\" is already active",
+            )),
         );
         let e = r.unwrap_err();
         assert!(e.contains("refused claim"), "{e}");
@@ -570,14 +612,23 @@ mod tests {
         let s = socket();
         // Idempotent re-block / fresh block both read as Ok.
         assert_eq!(
-            classify_status_write("block", &s, Ok(Response::ok(serde_json::json!({ "id": "p1", "status": "blocked" })))),
+            classify_status_write(
+                "block",
+                &s,
+                Ok(Response::ok(
+                    serde_json::json!({ "id": "p1", "status": "blocked" })
+                ))
+            ),
             Ok(()),
         );
         // A refusal is labelled "block", not "claim".
         let e = classify_status_write(
             "block",
             &s,
-            Ok(Response::err(ErrorKind::NotFound, "no backlog item with id \"p9\"")),
+            Ok(Response::err(
+                ErrorKind::NotFound,
+                "no backlog item with id \"p9\"",
+            )),
         )
         .unwrap_err();
         assert!(e.contains("refused block"), "{e}");

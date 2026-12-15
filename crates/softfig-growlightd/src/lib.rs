@@ -50,8 +50,8 @@ pub mod preapproval;
 pub mod profile_budget;
 pub mod profile_pin;
 pub mod projection;
-pub mod queue_source;
 pub mod queue_show;
+pub mod queue_source;
 pub mod rate_limit_holds;
 pub mod reconcile;
 pub mod resume;
@@ -61,6 +61,7 @@ pub mod scheduler_v2;
 pub mod server;
 pub mod singleton;
 pub mod state;
+pub mod state_feed;
 pub mod supervisor;
 pub mod telemetry_capture;
 pub mod thrash_bridge;
@@ -72,62 +73,60 @@ pub mod v2_source;
 pub use admission::{
     AdmissionDecision, AdmissionGovernor, BudgetUsage, Intent, RateState, RefuseReason,
 };
+pub use agent_harness::{AgentHealthState, BackendFlavor, Harness, LineObserver};
 pub use backend_router::{BackendHandle, BackendRouter};
 pub use baton_store::{FirstStep, FsBatonStore, FsEntryBatonStore};
-pub use bus::{spawn_bus_tailer, BusBridge, BusError, BusSource, KeeperdBusSource, BUS_POLL_MS};
+pub use bus::{BUS_POLL_MS, BusBridge, BusError, BusSource, KeeperdBusSource, spawn_bus_tailer};
 pub use claim::KeeperdPartClaimer;
-pub use agent_harness::{AgentHealthState, BackendFlavor, Harness, LineObserver};
 pub use claude_backend::ClaudeBackend;
 pub use config::{BuildCaps, GrowlightdConfig, Policy};
 pub use control::{AgentChild, Control};
 pub use daemon::{Daemon, DaemonHandle, GrowlightdError};
 pub use drive_loop::{
-    spawn_drive_loop, AgentHealthSource, AgentStderrSource, Assignment, BatonRead, BatonSeeder,
-    BatonStatusSource, BudgetSampleSource, DeferredBatonSeeder, DeferredBatonStatus,
-    DeferredQueues, DriveLoop, FleetMember, HeldPart, HeldStart, NoRepoProbe, PartClaimer,
-    PermissiveRate, QueueSource, RateMeter, RateSource, RepoProbe, TickReport, DRIVE_POLL_MS,
+    AgentHealthSource, AgentStderrSource, Assignment, BatonRead, BatonSeeder, BatonStatusSource,
+    BudgetSampleSource, DRIVE_POLL_MS, DeferredBatonSeeder, DeferredBatonStatus, DeferredQueues,
+    DriveLoop, FleetMember, HeldPart, HeldStart, NoRepoProbe, PartClaimer, PermissiveRate,
+    QueueSource, RateMeter, RateSource, RepoProbe, TickReport, spawn_drive_loop,
 };
 pub use fleet::{
-    assemble_fleet, load_fleet_config, spawn_fleet, FleetConfig, FleetMemberConfig, MemberBackend,
-    QueueMode, DEFAULT_CLAUDE_BIN, DEFAULT_OPENCODE_BIN, DEFAULT_PROMPT,
+    DEFAULT_CLAUDE_BIN, DEFAULT_OPENCODE_BIN, DEFAULT_PROMPT, FleetConfig, FleetMemberConfig,
+    MemberBackend, QueueMode, assemble_fleet, load_fleet_config, spawn_fleet,
 };
-pub use handshake::{garden_root_via_keeperd, HandshakeError};
+pub use handshake::{HandshakeError, garden_root_via_keeperd};
 pub use hub::{EventHub, Subscription};
 pub use leases::{LeaseDecision, LeaseTable, ReleaseOutcome, ThrashClear};
 pub use notifications::{Channel, NotifyEvent, NotifyPolicy};
 pub use notify_dispatch::{
-    BusEmit, GuiNotifier, KeeperdBusEmit, LogNotifier, LogSink, Notifier, NotifyDispatcher,
-    PhoneStub, StderrLog, ALERT_FROM, ALERT_KIND,
+    ALERT_FROM, ALERT_KIND, BusEmit, GuiNotifier, KeeperdBusEmit, LogNotifier, LogSink, Notifier,
+    NotifyDispatcher, PhoneStub, StderrLog,
 };
 pub use opencode_backend::{AgentSpend, ModelSelection, OpencodeBackend, OpencodeLaunch};
 pub use opencode_preapproval::OpencodePreApproval;
 pub use persist::{KeeperdResourcePersister, ResourcePersister};
-pub use preapproval::{agent_paths, AgentPaths, GenError, PreApproval, ALLOW};
+pub use preapproval::{ALLOW, AgentPaths, GenError, PreApproval, agent_paths};
 pub use profile_budget::{
-    headroom_from, pool_headroom, profile_budget_path, read_profile_budget, slot_headroom,
-    slot_readings, slot_vouchable_7d, vouchable_7d,
-    Headroom, STALE_FLOOR_SECS,
+    Headroom, STALE_FLOOR_SECS, headroom_from, pool_headroom, profile_budget_path,
+    read_profile_budget, slot_headroom, slot_readings, slot_vouchable_7d, vouchable_7d,
 };
 pub use profile_pin::{
-    pick_round_robin, pick_with_budget, pin_paths, read_pin, read_pin_history, write_pin, PickResult,
-    PinPaths, ProfilePin, HEADROOM_STALL_PCT, HEADROOM_WARN_PCT,
+    HEADROOM_STALL_PCT, HEADROOM_WARN_PCT, PickResult, PinPaths, ProfilePin, pick_round_robin,
+    pick_with_budget, pin_paths, read_pin, read_pin_history, write_pin,
 };
 pub use queue_source::{
-    parse_snapshot, KeeperdQueueSource, KeeperdRepoProbe, BACKLOG_DOC, DEFAULT_QUEUE_NAME,
+    BACKLOG_DOC, DEFAULT_QUEUE_NAME, KeeperdQueueSource, KeeperdRepoProbe, parse_snapshot,
 };
-pub use reconcile::{reconcile_on_boot, ReconcileReport};
+pub use reconcile::{ReconcileReport, reconcile_on_boot};
 pub use resume::{ItemResumer, KeeperdItemResumer, ResumeOutcome};
 pub use scheduler::{
-    classify_queue, held, parked, pick, pick_for, ClaimHold, PartStatus, PartView, QueueState,
-    QueueView, Snapshot,
+    ClaimHold, PartStatus, PartView, QueueState, QueueView, Snapshot, classify_queue, held, parked,
+    pick, pick_for,
 };
 pub use state::State;
+pub use state_feed::{STATE_FEED_MS, StateFeed, spawn_state_feed};
 pub use supervisor::{
     AgentBackend, AgentHealth, AgentSpec, Backoff, PollOutcome, RerollOutcome, SpawnError,
     SpawnKind, StartOutcome, Supervisor,
 };
-pub use thrash_bridge::{parse_target, KeeperThrashClear, TargetClear};
-pub use usage::{
-    usage_alert_reached, UsageAggregator, UsageSample, WindowResets, USAGE_ALERT_PCT,
-};
-pub use v2_source::{assemble, V2Load, V2Source, V2SourceError};
+pub use thrash_bridge::{KeeperThrashClear, TargetClear, parse_target};
+pub use usage::{USAGE_ALERT_PCT, UsageAggregator, UsageSample, WindowResets, usage_alert_reached};
+pub use v2_source::{V2Load, V2Source, V2SourceError, assemble};

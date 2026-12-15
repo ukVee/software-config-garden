@@ -75,7 +75,11 @@ pub struct ProfilePin {
 
 impl ProfilePin {
     /// A convenience constructor that stamps `picked_at` to "now".
-    pub fn now(profile: impl Into<String>, session_id: impl Into<String>, slice: Option<String>) -> Self {
+    pub fn now(
+        profile: impl Into<String>,
+        session_id: impl Into<String>,
+        slice: Option<String>,
+    ) -> Self {
         Self {
             profile: profile.into(),
             picked_at: now_unix(),
@@ -180,7 +184,10 @@ pub fn write_pin(paths: &PinPaths, pin: &ProfilePin) -> std::io::Result<()> {
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
     let serialize = |e: serde_json::Error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("serialize pin: {e}"))
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("serialize pin: {e}"),
+        )
     };
 
     let mut history = read_pin_history(paths);
@@ -192,7 +199,10 @@ pub fn write_pin(paths: &PinPaths, pin: &ProfilePin) -> std::io::Result<()> {
         rows.push('\n');
     }
     write_atomic(&paths.history, rows.as_bytes())?;
-    write_atomic(&paths.pin, &serde_json::to_vec_pretty(pin).map_err(serialize)?)
+    write_atomic(
+        &paths.pin,
+        &serde_json::to_vec_pretty(pin).map_err(serialize)?,
+    )
 }
 
 /// When each slot was last picked by any member, from every pooled member's
@@ -318,10 +328,7 @@ pub fn pick_with_budget(
         "pick_with_budget: one Headroom per pool slot",
     );
     // Stall gate first — all effectively exhausted (`pct <=` the floor).
-    if headroom
-        .iter()
-        .all(|h| h.pct <= HEADROOM_STALL_PCT)
-    {
+    if headroom.iter().all(|h| h.pct <= HEADROOM_STALL_PCT) {
         let until_at = headroom.iter().filter_map(|h| h.resets_at).min();
         return Some(PickResult::Stall { until_at });
     }
@@ -470,7 +477,11 @@ mod tests {
         let d = vec![pin("slot2", 200)];
         let fleet = last_used(&[a.clone(), d]);
         assert_eq!(pick_round_robin(&pool, &fleet), Some("slot1"));
-        assert_eq!(pick_round_robin(&pool, &lu(&a)), Some("slot2"), "per-member view differs");
+        assert_eq!(
+            pick_round_robin(&pool, &lu(&a)),
+            Some("slot2"),
+            "per-member view differs"
+        );
     }
 
     #[test]
@@ -543,14 +554,30 @@ mod tests {
         let paths = pin_paths(dir.path(), "a");
         let total = HISTORY_CAP + 6;
         for i in 0..total {
-            write_pin(&paths, &pin(if i % 2 == 0 { "slot1" } else { "slot2" }, i as i64)).unwrap();
+            write_pin(
+                &paths,
+                &pin(if i % 2 == 0 { "slot1" } else { "slot2" }, i as i64),
+            )
+            .unwrap();
         }
         let hist = read_pin_history(&paths);
         assert_eq!(hist.len(), HISTORY_CAP);
-        assert_eq!(hist[0].picked_at, (total - HISTORY_CAP) as i64, "oldest rows dropped");
-        assert_eq!(hist.last().unwrap().picked_at, (total - 1) as i64, "newest kept last");
+        assert_eq!(
+            hist[0].picked_at,
+            (total - HISTORY_CAP) as i64,
+            "oldest rows dropped"
+        );
+        assert_eq!(
+            hist.last().unwrap().picked_at,
+            (total - 1) as i64,
+            "newest kept last"
+        );
         let raw = std::fs::read_to_string(&paths.history).unwrap();
-        assert_eq!(raw.lines().count(), HISTORY_CAP, "the file itself is bounded");
+        assert_eq!(
+            raw.lines().count(),
+            HISTORY_CAP,
+            "the file itself is bounded"
+        );
     }
 
     #[test]

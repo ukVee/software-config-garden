@@ -33,10 +33,10 @@ use std::sync::{Arc, RwLock};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
-use softfig_vcs::{BlobEncryptor, Intent, Repo, WalkSnapshot};
 use softfig_fuse::SealedQuery;
 use softfig_store::{Hash, TreeEntryKind};
 use softfig_vault::VaultSession;
+use softfig_vcs::{BlobEncryptor, Intent, Repo, WalkSnapshot};
 use walkdir::WalkDir;
 
 use self::regions::RegionParseError;
@@ -114,8 +114,8 @@ impl SealedPaths {
     pub fn compile(globs: &[String]) -> Result<Self> {
         let mut b = GlobSetBuilder::new();
         for g in globs {
-            let glob = Glob::new(g)
-                .map_err(|e| KeeperError::Other(format!("invalid glob {g:?}: {e}")))?;
+            let glob =
+                Glob::new(g).map_err(|e| KeeperError::Other(format!("invalid glob {g:?}: {e}")))?;
             b.add(glob);
         }
         let set = b
@@ -390,8 +390,7 @@ impl BlobEncryptor for LayerBHook {
             .as_ref()
             .and_then(|s| s.plaintext_by_path.get(path).cloned());
         let prior_spans: Vec<_> = match prior_bytes.as_deref() {
-            Some(prior) => regions::parse(parser, prior, session, path)
-                .unwrap_or_default(),
+            Some(prior) => regions::parse(parser, prior, session, path).unwrap_or_default(),
             None => Vec::new(),
         };
         let post = regions::apply_write_path(
@@ -551,18 +550,12 @@ impl SealedQuery for LayerBHook {
 /// O(N files) — fine for the typical garden size (~hundreds of files);
 /// lazy on-demand lookup is a future optimization tracked under the
 /// region-cache eviction open question.
-pub fn build_prior_tip_snapshot(
-    repo: &Repo,
-    session: &VaultSession,
-) -> Result<PriorTipSnapshot> {
+pub fn build_prior_tip_snapshot(repo: &Repo, session: &VaultSession) -> Result<PriorTipSnapshot> {
     let mut snap = PriorTipSnapshot::default();
     let Some(tip) = repo.tip()? else {
         return Ok(snap);
     };
-    let row = repo
-        .db()
-        .get_commit(&tip)
-        .map_err(KeeperError::Store)?;
+    let row = repo.db().get_commit(&tip).map_err(KeeperError::Store)?;
     walk_tree_into(repo, session, &row.root_tree, "", &mut snap)?;
     Ok(snap)
 }
@@ -631,7 +624,9 @@ pub fn commit_with_regions(
     intent: Intent,
 ) -> Result<Hash> {
     let _guard = PriorTipGuard::install(hook, repo, session)?;
-    let hash = repo.commit_workdir(session, intent).map_err(KeeperError::Core)?;
+    let hash = repo
+        .commit_workdir(session, intent)
+        .map_err(KeeperError::Core)?;
     Ok(hash)
 }
 
@@ -680,8 +675,7 @@ pub fn promote_manual_edit_for_new_ids(
         if current_spans.is_empty() {
             continue;
         }
-        let current_ids: BTreeSet<String> =
-            current_spans.iter().map(|s| s.id.clone()).collect();
+        let current_ids: BTreeSet<String> = current_spans.iter().map(|s| s.id.clone()).collect();
         let prior_ids: BTreeSet<String> = match prior_snap.plaintext_by_path.get(rel) {
             Some(prior) => regions::parse(parser, prior, session, rel)
                 .ok()
@@ -741,7 +735,9 @@ pub fn enumerate_matching(garden_root: &Path, sealed: &SealedPaths) -> Vec<Strin
         let Ok(rel) = entry.path().strip_prefix(garden_root) else {
             continue;
         };
-        let Some(rel_str) = rel.to_str() else { continue };
+        let Some(rel_str) = rel.to_str() else {
+            continue;
+        };
         // Normalize to forward slashes (already the case on Linux, but
         // be explicit).
         let rel_str = rel_str.replace('\\', "/");
@@ -870,9 +866,9 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
-    use softfig_vault::{params::VaultParams, Vault};
+    use base64::engine::general_purpose::STANDARD as B64;
+    use softfig_vault::{Vault, params::VaultParams};
 
     fn write_file(p: &Path, body: &str) {
         if let Some(parent) = p.parent() {
@@ -890,8 +886,7 @@ mod tests {
         params.argon2.t_cost = 1;
         params.argon2.p_cost = 1;
         let tmp = tempfile::tempdir().unwrap();
-        let (_v, session, _r) =
-            Vault::init_with_params(tmp.path(), b"test-pass", params).unwrap();
+        let (_v, session, _r) = Vault::init_with_params(tmp.path(), b"test-pass", params).unwrap();
         // The session owns no file handles post-unlock; leak the tempdir so it
         // outlives the call without a borrow.
         std::mem::forget(tmp);
@@ -900,7 +895,8 @@ mod tests {
 
     fn snapshot_with(rel: &str, content: &[u8]) -> WalkSnapshot {
         let mut snap = WalkSnapshot::empty();
-        snap.insert_file(Path::new(rel), 0o644, content.to_vec()).unwrap();
+        snap.insert_file(Path::new(rel), 0o644, content.to_vec())
+            .unwrap();
         snap
     }
 
@@ -928,11 +924,8 @@ mod tests {
 
     #[test]
     fn union_glob_semantics() {
-        let sp = SealedPaths::compile(&[
-            "secrets/**".to_string(),
-            "**/api-keys.toml".to_string(),
-        ])
-        .unwrap();
+        let sp = SealedPaths::compile(&["secrets/**".to_string(), "**/api-keys.toml".to_string()])
+            .unwrap();
         assert!(sp.is_sealed("secrets/foo.toml"));
         assert!(sp.is_sealed("secrets/dir/bar.toml"));
         assert!(sp.is_sealed("anywhere/api-keys.toml"));
@@ -1048,8 +1041,7 @@ mod tests {
         }
         let mut chain = softfig_vcs::Chain::shared("proj", SHARED_REF, "proj", true);
         chain.key_id = Some(S_ID.to_string());
-        let registry =
-            softfig_vcs::ChainRegistry::new(softfig_vcs::Chain::device(), vec![chain]);
+        let registry = softfig_vcs::ChainRegistry::new(softfig_vcs::Chain::device(), vec![chain]);
         let hook = LayerBHook::empty();
         hook.set_shared_chain_keys(&registry);
         (hook, session)
@@ -1172,9 +1164,11 @@ mod tests {
         );
         // A non-member session can't read it (needs S, not just any M).
         let outsider = fresh_session();
-        assert!(outsider
-            .decrypt_shared_layer_b("proj/secrets/api.toml", &ct)
-            .is_err());
+        assert!(
+            outsider
+                .decrypt_shared_layer_b("proj/secrets/api.toml", &ct)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1186,7 +1180,8 @@ mod tests {
             .encrypt_for_ref(SHARED_REF, "note.md", content, &session)
             .unwrap_err();
         assert!(
-            err.to_string().contains("not supported inside a shared subtree"),
+            err.to_string()
+                .contains("not supported inside a shared subtree"),
             "want the gated-regions refusal, got: {err}"
         );
     }

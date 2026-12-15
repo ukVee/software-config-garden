@@ -50,7 +50,7 @@ use std::time::SystemTime;
 
 use serde::Deserialize;
 use softfig_ipc::model_choice::Backend;
-use softfig_ipc::tz::{Zone, LOCALTIME_PATH, ZONEINFO_DIR};
+use softfig_ipc::tz::{LOCALTIME_PATH, ZONEINFO_DIR, Zone};
 
 use crate::fleet::FleetMemberConfig;
 
@@ -173,8 +173,13 @@ pub struct Window {
 impl Window {
     /// Does this window's filter admit `member`? Both filters must match (§3.1).
     pub fn matches(&self, member: &MemberRef<'_>) -> bool {
-        self.backends.as_ref().is_none_or(|b| b.contains(&member.backend))
-            && self.members.as_ref().is_none_or(|m| m.iter().any(|a| a == member.agent))
+        self.backends
+            .as_ref()
+            .is_none_or(|b| b.contains(&member.backend))
+            && self
+                .members
+                .as_ref()
+                .is_none_or(|m| m.iter().any(|a| a == member.agent))
     }
 
     /// The run attributed to local civil day `day`, as `[open, close)` Unix
@@ -217,7 +222,10 @@ pub struct MemberRef<'a> {
 impl<'a> MemberRef<'a> {
     /// The schedule's view of a configured member.
     pub fn of(member: &'a FleetMemberConfig) -> Self {
-        Self { agent: &member.agent, backend: member.backend.ipc_backend() }
+        Self {
+            agent: &member.agent,
+            backend: member.backend.ipc_backend(),
+        }
     }
 }
 
@@ -229,7 +237,9 @@ impl ScheduleConfig {
     pub fn from_doc(doc: &ScheduleDoc, members: &[FleetMemberConfig]) -> Result<Self, String> {
         let bad = |why: String| format!("[schedule] {why}");
         if let Some((pool, pct)) = doc.reserve_weekly_pct.iter().find(|(_, p)| **p > 100) {
-            return Err(bad(format!("reserve_weekly_pct.{pool} = {pct} is over 100")));
+            return Err(bad(format!(
+                "reserve_weekly_pct.{pool} = {pct} is over 100"
+            )));
         }
         let mut windows = Vec::with_capacity(doc.windows.len() + doc.window.len());
         for span in &doc.windows {
@@ -255,7 +265,11 @@ impl ScheduleConfig {
                 None => (DaySet::ALL, "daily".to_string()),
                 Some(list) => {
                     let set = parse_days(list).map_err(bad)?;
-                    let label = if set == DaySet::ALL { "daily".to_string() } else { list.join(",") };
+                    let label = if set == DaySet::ALL {
+                        "daily".to_string()
+                    } else {
+                        list.join(",")
+                    };
                     (set, label)
                 }
             };
@@ -268,11 +282,15 @@ impl ScheduleConfig {
                         .map(|b| match b.as_str() {
                             "claude" => Ok(Backend::Claude),
                             "opencode" => Ok(Backend::Opencode),
-                            other => Err(bad(format!("backend {other:?} is not claude or opencode"))),
+                            other => {
+                                Err(bad(format!("backend {other:?} is not claude or opencode")))
+                            }
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     if parsed.is_empty() {
-                        return Err(bad("backends = [] admits no member; omit the key for any".into()));
+                        return Err(bad(
+                            "backends = [] admits no member; omit the key for any".into()
+                        ));
                     }
                     label.push_str(&format!(" [{}]", list.join(",")));
                     Some(parsed)
@@ -280,10 +298,17 @@ impl ScheduleConfig {
             };
             if let Some(list) = &w.members {
                 if list.is_empty() {
-                    return Err(bad("members = [] admits no member; omit the key for any".into()));
+                    return Err(bad(
+                        "members = [] admits no member; omit the key for any".into()
+                    ));
                 }
-                if let Some(unknown) = list.iter().find(|a| !members.iter().any(|m| &m.agent == *a)) {
-                    return Err(bad(format!("members names {unknown:?}, which is no [[fleet]] agent")));
+                if let Some(unknown) = list
+                    .iter()
+                    .find(|a| !members.iter().any(|m| &m.agent == *a))
+                {
+                    return Err(bad(format!(
+                        "members names {unknown:?}, which is no [[fleet]] agent"
+                    )));
                 }
                 label.push_str(&format!(" [{}]", list.join(",")));
             }
@@ -411,7 +436,10 @@ pub struct ScheduleVerdict {
 impl ScheduleVerdict {
     /// The verdict when no schedule gates: everything open, nobody held.
     pub fn ungated() -> Self {
-        Self { open: true, ..Self::default() }
+        Self {
+            open: true,
+            ..Self::default()
+        }
     }
 
     /// Does the schedule admit `agent` this tick?
@@ -525,15 +553,30 @@ pub fn apply_reserve(
         for slot in pool {
             if !verdict.reserves.contains_key(slot) {
                 let reserve_pct = cfg.reserve_pct(slot);
-                let reading = if reserve_pct == 0 { None } else { vouchable_7d(slot) };
+                let reading = if reserve_pct == 0 {
+                    None
+                } else {
+                    vouchable_7d(slot)
+                };
                 let state = reserve_state(reserve_pct, reading.map(|r| r.used_pct));
-                verdict.reserves.insert(slot.clone(), SlotReserve { state, reserve_pct, reading });
+                verdict.reserves.insert(
+                    slot.clone(),
+                    SlotReserve {
+                        state,
+                        reserve_pct,
+                        reading,
+                    },
+                );
             }
         }
         let all_held = !pool.is_empty()
-            && pool.iter().all(|slot| verdict.reserves[slot].state == ReserveState::Held);
+            && pool
+                .iter()
+                .all(|slot| verdict.reserves[slot].state == ReserveState::Held);
         if all_held && verdict.held.get(*agent) != Some(&HoldReason::ZoneUnreadable) {
-            verdict.held.insert((*agent).to_string(), HoldReason::Reserve);
+            verdict
+                .held
+                .insert((*agent).to_string(), HoldReason::Reserve);
         }
     }
 }
@@ -594,10 +637,13 @@ impl ZoneIdentity {
             }
         };
         let link = path.as_deref().and_then(|p| std::fs::read_link(p).ok());
-        let file = path.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| {
-            use std::os::unix::fs::MetadataExt;
-            (m.ino(), m.len(), m.modified().ok())
-        });
+        let file = path
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| {
+                use std::os::unix::fs::MetadataExt;
+                (m.ino(), m.len(), m.modified().ok())
+            });
         Self { tz, link, file }
     }
 }
@@ -654,7 +700,12 @@ impl ScheduleVerdict {
 /// the next instant any window opens or closes, within a week; back-to-back
 /// runs of one window (a whole-day window on consecutive days) are one run,
 /// so an always-open schedule has no edge.
-pub fn evaluate(cfg: &ScheduleConfig, zone: &Zone, now: i64, members: &[MemberRef<'_>]) -> ScheduleVerdict {
+pub fn evaluate(
+    cfg: &ScheduleConfig,
+    zone: &Zone,
+    now: i64,
+    members: &[MemberRef<'_>],
+) -> ScheduleVerdict {
     if !cfg.enabled {
         return ScheduleVerdict::ungated();
     }
@@ -666,7 +717,9 @@ pub fn evaluate(cfg: &ScheduleConfig, zone: &Zone, now: i64, members: &[MemberRe
     for w in &cfg.windows {
         let mut runs: Vec<(i64, i64)> = Vec::new();
         for day in today - 1..=today + HORIZON_DAYS {
-            let Some((s, e)) = w.run_on(zone, day) else { continue };
+            let Some((s, e)) = w.run_on(zone, day) else {
+                continue;
+            };
             match runs.last_mut() {
                 Some(last) if s <= last.1 => last.1 = last.1.max(e),
                 _ => runs.push((s, e)),
@@ -766,7 +819,12 @@ pub fn summary(
             .iter()
             .map(|(agent, reason)| ScheduleHeld {
                 agent: agent.clone(),
-                reason: if overrun.contains(agent) { OVERRUN } else { reason.label() }.to_string(),
+                reason: if overrun.contains(agent) {
+                    OVERRUN
+                } else {
+                    reason.label()
+                }
+                .to_string(),
             })
             .collect(),
         held_items,
@@ -844,19 +902,40 @@ mod tests {
             Admission::Held(HoldReason::NotInWindow),
             "a filter-excluded member takes no timed item while a window is open"
         );
-        assert_eq!(verdict.admission("out", false), Admission::Held(HoldReason::OutsideWindow));
-        assert_eq!(verdict.admission("reserve", true), Admission::Held(HoldReason::Reserve));
-        assert_eq!(verdict.admission("zone", true), Admission::Held(HoldReason::ZoneUnreadable));
+        assert_eq!(
+            verdict.admission("out", false),
+            Admission::Held(HoldReason::OutsideWindow)
+        );
+        assert_eq!(
+            verdict.admission("reserve", true),
+            Admission::Held(HoldReason::Reserve)
+        );
+        assert_eq!(
+            verdict.admission("zone", true),
+            Admission::Held(HoldReason::ZoneUnreadable)
+        );
     }
 
     #[test]
     fn a_reserve_holds_at_its_threshold_and_never_on_an_unvouchable_reading() {
-        assert_eq!(reserve_state(25, Some(75)), ReserveState::Held, "at 100 - X");
+        assert_eq!(
+            reserve_state(25, Some(75)),
+            ReserveState::Held,
+            "at 100 - X"
+        );
         assert_eq!(reserve_state(25, Some(90)), ReserveState::Held);
         assert_eq!(reserve_state(25, Some(74)), ReserveState::Clear, "below it");
         assert_eq!(reserve_state(25, None), ReserveState::Unknown);
-        assert_eq!(reserve_state(0, Some(100)), ReserveState::Clear, "no reserve kept");
-        assert_eq!(reserve_state(100, Some(0)), ReserveState::Held, "a whole-week reserve");
+        assert_eq!(
+            reserve_state(0, Some(100)),
+            ReserveState::Clear,
+            "no reserve kept"
+        );
+        assert_eq!(
+            reserve_state(100, Some(0)),
+            ReserveState::Held,
+            "a whole-week reserve"
+        );
     }
 
     #[test]
@@ -879,20 +958,42 @@ mod tests {
         ];
         let mut verdict = ScheduleVerdict::ungated();
         apply_reserve(&mut verdict, &cfg, &pools, |slot| {
-            used.get(slot).map(|&used_pct| Reading7d { used_pct, resets_at: None })
+            used.get(slot).map(|&used_pct| Reading7d {
+                used_pct,
+                resets_at: None,
+            })
         });
-        assert_eq!(verdict.held, BTreeMap::from([("one".to_string(), HoldReason::Reserve)]));
-        assert_eq!(verdict.reserve_held_slots(), BTreeSet::from(["slot1".to_string()]));
+        assert_eq!(
+            verdict.held,
+            BTreeMap::from([("one".to_string(), HoldReason::Reserve)])
+        );
+        assert_eq!(
+            verdict.reserve_held_slots(),
+            BTreeSet::from(["slot1".to_string()])
+        );
         assert_eq!(verdict.reserves["slot2"].state, ReserveState::Clear);
-        assert_eq!(verdict.reserves["slot3"].state, ReserveState::Clear, "slot3 keeps no reserve");
-        assert_eq!(verdict.reserves["slot3"].reading, None, "and its reading is never asked");
-        assert_eq!(verdict.admission("one", true), Admission::Held(HoldReason::Reserve));
+        assert_eq!(
+            verdict.reserves["slot3"].state,
+            ReserveState::Clear,
+            "slot3 keeps no reserve"
+        );
+        assert_eq!(
+            verdict.reserves["slot3"].reading, None,
+            "and its reading is never asked"
+        );
+        assert_eq!(
+            verdict.admission("one", true),
+            Admission::Held(HoldReason::Reserve)
+        );
     }
 
     #[test]
     fn a_reserve_hold_replaces_a_window_hold_but_not_an_unreadable_zone() {
         let cfg = schedule("reserve_weekly_pct = { \"*\" = 10 }\n");
-        let pools = vec![("out", vec!["home".to_string()]), ("zone", vec!["home".to_string()])];
+        let pools = vec![
+            ("out", vec!["home".to_string()]),
+            ("zone", vec!["home".to_string()]),
+        ];
         let mut verdict = ScheduleVerdict {
             held: BTreeMap::from([
                 ("out".to_string(), HoldReason::OutsideWindow),
@@ -900,7 +1001,12 @@ mod tests {
             ]),
             ..ScheduleVerdict::default()
         };
-        apply_reserve(&mut verdict, &cfg, &pools, |_| Some(Reading7d { used_pct: 95, resets_at: None }));
+        apply_reserve(&mut verdict, &cfg, &pools, |_| {
+            Some(Reading7d {
+                used_pct: 95,
+                resets_at: None,
+            })
+        });
         assert_eq!(verdict.held["out"], HoldReason::Reserve);
         assert_eq!(verdict.held["zone"], HoldReason::ZoneUnreadable);
         let mut unknown = ScheduleVerdict::ungated();
@@ -935,8 +1041,14 @@ mod tests {
         assert!(s.reserve_weekly_pct.is_empty());
         let w = &s.windows[..];
         assert_eq!(w.len(), 1, "one interim string is one all-day-set window");
-        assert_eq!((w[0].start_min, w[0].end_min, w[0].days), (0, 0, DaySet::ALL));
-        assert_eq!((w[0].backends.as_ref(), w[0].members.as_ref()), (None, None));
+        assert_eq!(
+            (w[0].start_min, w[0].end_min, w[0].days),
+            (0, 0, DaySet::ALL)
+        );
+        assert_eq!(
+            (w[0].backends.as_ref(), w[0].members.as_ref()),
+            (None, None)
+        );
         assert_eq!(w[0].label, "daily 00:00-00:00");
     }
 
@@ -970,10 +1082,17 @@ mod tests {
         let labels: Vec<_> = s.windows.iter().map(|w| w.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["daily 23:00-07:00", "mon-fri 10:00-20:00 [opencode]", "sat,sun 09:30-09:30 [a]"]
+            [
+                "daily 23:00-07:00",
+                "mon-fri 10:00-20:00 [opencode]",
+                "sat,sun 09:30-09:30 [a]"
+            ]
         );
         let w = &s.windows[1];
-        assert_eq!((w.start_min, w.end_min, w.days), (600, 1200, DaySet(0b001_1111)));
+        assert_eq!(
+            (w.start_min, w.end_min, w.days),
+            (600, 1200, DaySet(0b001_1111))
+        );
         assert_eq!(w.backends, Some(vec![Backend::Opencode]));
         assert_eq!(s.windows[2].days, DaySet(0b110_0000));
         assert_eq!(s.windows[2].members, Some(vec!["a".to_string()]));
@@ -984,7 +1103,9 @@ mod tests {
         // A typo must never silently widen a window: the loader turns the Err
         // into a disabled fleet.
         assert!(parse("[schedule]\nenabeld = true\n").is_err());
-        assert!(parse("[[schedule.window]]\nstart = \"1:00\"\nend = \"2:00\"\nday = []\n").is_err());
+        assert!(
+            parse("[[schedule.window]]\nstart = \"1:00\"\nend = \"2:00\"\nday = []\n").is_err()
+        );
     }
 
     #[test]
@@ -993,10 +1114,19 @@ mod tests {
             let err = parse(&format!("{ROSTER}[schedule]\n{body}")).expect_err(body);
             assert!(err.starts_with("[schedule]"), "{err}");
         };
-        for span in ["24:00-01:00", "07:60-08:00", "7:5-8:00", "0700-0800", "07:00", "a:00-b:00"] {
+        for span in [
+            "24:00-01:00",
+            "07:60-08:00",
+            "7:5-8:00",
+            "0700-0800",
+            "07:00",
+            "a:00-b:00",
+        ] {
             refused(&format!("windows = [\"{span}\"]\n"));
         }
-        let row = |extra: &str| format!("[[schedule.window]]\nstart = \"01:00\"\nend = \"02:00\"\n{extra}");
+        let row = |extra: &str| {
+            format!("[[schedule.window]]\nstart = \"01:00\"\nend = \"02:00\"\n{extra}")
+        };
         refused(&row("days = [\"funday\"]\n"));
         refused(&row("days = [\"mon-xyz\"]\n"));
         refused(&row("days = []\n"));
@@ -1008,7 +1138,10 @@ mod tests {
         // Wrapping ranges and `daily` are fine.
         let s = schedule(&row("days = [\"fri-mon\"]\n"));
         assert_eq!(s.windows[0].days, DaySet(0b111_0001));
-        assert_eq!(schedule(&row("days = [\"daily\"]\n")).windows[0].label, "daily 01:00-02:00");
+        assert_eq!(
+            schedule(&row("days = [\"daily\"]\n")).windows[0].label,
+            "daily 01:00-02:00"
+        );
     }
 
     // ---- evaluation, in America/New_York ------------------------------------
@@ -1027,8 +1160,14 @@ mod tests {
 
     fn members() -> [MemberRef<'static>; 2] {
         [
-            MemberRef { agent: "a", backend: Backend::Claude },
-            MemberRef { agent: "b", backend: Backend::Opencode },
+            MemberRef {
+                agent: "a",
+                backend: Backend::Claude,
+            },
+            MemberRef {
+                agent: "b",
+                backend: Backend::Opencode,
+            },
         ]
     }
 
@@ -1040,11 +1179,31 @@ mod tests {
     fn a_disabled_schedule_gates_nothing_and_an_unreadable_zone_closes() {
         let mut cfg = schedule("windows = [\"01:00-02:00\"]\n");
         cfg.enabled = false;
-        assert_eq!(eval(&cfg, at(2026, 10, 28, 12, 0, EDT)), ScheduleVerdict::ungated());
+        assert_eq!(
+            eval(&cfg, at(2026, 10, 28, 12, 0, EDT)),
+            ScheduleVerdict::ungated()
+        );
         let v = ScheduleVerdict::zone_unreadable(&members(), "no /etc/localtime");
         assert!(!v.open && !v.admits("a") && !v.admits("b"));
         assert_eq!(v.held.get("a"), Some(&HoldReason::ZoneUnreadable));
         assert_eq!(v.zone, "unreadable: no /etc/localtime");
+    }
+
+    #[test]
+    fn an_idle_status_block_does_not_move_between_edges() {
+        // tui-split-subscribe R1: the drive loop re-stores this block every tick,
+        // and the state feed publishes a status frame when it differs. Between two
+        // edges the block is the same whatever the clock reads.
+        let cfg = schedule("windows = [\"23:00-07:00\"]\n");
+        let block = |now| summary(&eval(&cfg, now), &BTreeSet::new(), Vec::new(), Vec::new());
+        assert_eq!(
+            block(at(2026, 10, 28, 12, 0, EDT)),
+            block(at(2026, 10, 28, 12, 7, EDT))
+        );
+        assert_eq!(
+            block(at(2026, 10, 29, 1, 0, EDT)),
+            block(at(2026, 10, 29, 6, 59, EDT))
+        );
     }
 
     #[test]
@@ -1054,25 +1213,49 @@ mod tests {
             "reserve_weekly_pct = { slot1 = 20 }\n",
         ));
         let mut v = eval(&cfg, at(2026, 10, 28, 12, 0, EDT));
-        assert_eq!(v.next_edge_local.as_deref(), Some("2026-10-28 23:00 -04:00"));
-        let pools = vec![("a", vec!["slot1".to_string()]), ("b", vec!["slot2".to_string()])];
+        assert_eq!(
+            v.next_edge_local.as_deref(),
+            Some("2026-10-28 23:00 -04:00")
+        );
+        let pools = vec![
+            ("a", vec!["slot1".to_string()]),
+            ("b", vec!["slot2".to_string()]),
+        ];
         apply_reserve(&mut v, &cfg, &pools, |_| {
-            Some(Reading7d { used_pct: 50, resets_at: Some(99) })
+            Some(Reading7d {
+                used_pct: 50,
+                resets_at: Some(99),
+            })
         });
-        let ring = crate::projection::Projections::default().tick([("slot1", 20)], |_| Vec::new(), 0);
-        let s = summary(&v, &BTreeSet::from(["b".to_string()]), vec!["q/084".into()], ring.clone());
+        let ring =
+            crate::projection::Projections::default().tick([("slot1", 20)], |_| Vec::new(), 0);
+        let s = summary(
+            &v,
+            &BTreeSet::from(["b".to_string()]),
+            vec!["q/084".into()],
+            ring.clone(),
+        );
         assert!(!s.open && s.current_windows.is_empty());
         assert_eq!(s.zone, v.zone);
         assert!(!s.zone.is_empty());
-        let held: Vec<(&str, &str)> =
-            s.held_members.iter().map(|h| (h.agent.as_str(), h.reason.as_str())).collect();
+        let held: Vec<(&str, &str)> = s
+            .held_members
+            .iter()
+            .map(|h| (h.agent.as_str(), h.reason.as_str()))
+            .collect();
         assert_eq!(held, [("a", "outside window"), ("b", OVERRUN)]);
         assert_eq!(s.held_items, ["q/084"]);
         let slot1 = &s.reserve[0];
-        assert_eq!((slot1.slot.as_str(), slot1.reserve_pct, slot1.used_7d_pct), ("slot1", 20, Some(50)));
+        assert_eq!(
+            (slot1.slot.as_str(), slot1.reserve_pct, slot1.used_7d_pct),
+            ("slot1", 20, Some(50))
+        );
         assert_eq!((slot1.held, slot1.resets_at), (false, Some(99)));
         // slot2 keeps no reserve, so its reading is never taken.
-        assert_eq!((s.reserve[1].reserve_pct, s.reserve[1].used_7d_pct), (0, None));
+        assert_eq!(
+            (s.reserve[1].reserve_pct, s.reserve[1].used_7d_pct),
+            (0, None)
+        );
         assert_eq!(s.projection, ring, "the projection rides through as is");
         assert_eq!(s.projection.len(), 3, "5h, 7d and slot1's reserve");
     }
@@ -1080,14 +1263,18 @@ mod tests {
     #[test]
     fn a_local_label_carries_the_offset_in_force() {
         let ny = ny();
-        assert_eq!(local_label(&ny, at(2026, 11, 1, 1, 30, EDT)), "2026-11-01 01:30 -04:00");
+        assert_eq!(
+            local_label(&ny, at(2026, 11, 1, 1, 30, EDT)),
+            "2026-11-01 01:30 -04:00"
+        );
         assert_eq!(local_label(&Zone::utc(), 0), "1970-01-01 00:00 +00:00");
         assert!(is_window_hold(HoldReason::NotInWindow) && !is_window_hold(HoldReason::Reserve));
     }
 
     #[test]
     fn a_window_crossing_midnight_belongs_to_its_start_day() {
-        let cfg = schedule("[[schedule.window]]\ndays = [\"fri\"]\nstart = \"23:00\"\nend = \"07:00\"\n");
+        let cfg =
+            schedule("[[schedule.window]]\ndays = [\"fri\"]\nstart = \"23:00\"\nend = \"07:00\"\n");
         // Fri 2026-10-30 23:00 runs into Saturday morning.
         let v = eval(&cfg, at(2026, 10, 31, 3, 0, EDT));
         assert!(v.open && v.admits("a") && v.admits("b"));
@@ -1119,11 +1306,17 @@ mod tests {
 
     #[test]
     fn the_days_filter_holds_off_days() {
-        let cfg = schedule("[[schedule.window]]\ndays = [\"mon-fri\"]\nstart = \"10:00\"\nend = \"20:00\"\n");
+        let cfg = schedule(
+            "[[schedule.window]]\ndays = [\"mon-fri\"]\nstart = \"10:00\"\nend = \"20:00\"\n",
+        );
         assert!(eval(&cfg, at(2026, 10, 30, 12, 0, EDT)).open, "Friday");
         let sat = eval(&cfg, at(2026, 10, 31, 12, 0, EDT));
         assert!(!sat.open, "Saturday");
-        assert_eq!(sat.next_edge, Some(at(2026, 11, 2, 10, 0, EST)), "Monday 10:00");
+        assert_eq!(
+            sat.next_edge,
+            Some(at(2026, 11, 2, 10, 0, EST)),
+            "Monday 10:00"
+        );
     }
 
     #[test]
@@ -1135,7 +1328,10 @@ mod tests {
         let v = eval(&cfg, at(2026, 10, 28, 23, 0, EDT));
         assert!(v.open, "a window is open at its start instant");
         assert_eq!(v.next_edge, Some(at(2026, 10, 29, 7, 0, EDT)));
-        assert!(!eval(&cfg, at(2026, 10, 29, 7, 0, EDT)).open, "and closed at its end instant");
+        assert!(
+            !eval(&cfg, at(2026, 10, 29, 7, 0, EDT)).open,
+            "and closed at its end instant"
+        );
     }
 
     #[test]
@@ -1150,7 +1346,10 @@ mod tests {
         let v = eval(&cfg, at(2026, 11, 1, 0, 30, EDT));
         assert!(v.open);
         assert_eq!(v.next_edge, Some(at(2026, 11, 1, 1, 30, EDT)));
-        assert!(!eval(&cfg, at(2026, 11, 1, 1, 0, EST)).open, "the second 01:00 is past the close");
+        assert!(
+            !eval(&cfg, at(2026, 11, 1, 1, 0, EST)).open,
+            "the second 01:00 is past the close"
+        );
     }
 
     #[test]
@@ -1167,7 +1366,10 @@ mod tests {
         assert_eq!(v.next_edge, Some(at(2026, 3, 8, 5, 0, EDT)));
         // A run wholly inside the gap never opens.
         let cfg = schedule("windows = [\"02:00-02:30\"]\n");
-        assert_eq!(eval(&cfg, at(2026, 3, 8, 1, 0, EST)).next_edge, Some(at(2026, 3, 9, 2, 0, EDT)));
+        assert_eq!(
+            eval(&cfg, at(2026, 3, 8, 1, 0, EST)).next_edge,
+            Some(at(2026, 3, 9, 2, 0, EDT))
+        );
     }
 
     #[test]
@@ -1202,11 +1404,17 @@ mod tests {
     #[test]
     fn a_backward_clock_step_does_not_reopen_a_closed_window() {
         let cfg = schedule("windows = [\"23:00-07:00\"]\n");
-        let members = [MemberRef { agent: "a", backend: Backend::Claude }];
+        let members = [MemberRef {
+            agent: "a",
+            backend: Backend::Claude,
+        }];
         let z = Zone::from_posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
         let (t0720, t0650) = (at(2026, 10, 28, 7, 20, EDT), at(2026, 10, 28, 6, 50, EDT));
         assert!(!evaluate(&cfg, &z, t0720, &members).open, "closed at 07:20");
-        assert!(evaluate(&cfg, &z, t0650, &members).open, "the bare clock re-opens at 06:50");
+        assert!(
+            evaluate(&cfg, &z, t0650, &members).open,
+            "the bare clock re-opens at 06:50"
+        );
         // With the close remembered, the stepped-back clock reads the close.
         let held = clamp_to_last_close(Some(t0720), t0650);
         assert_eq!(held, t0720);
@@ -1221,11 +1429,16 @@ mod tests {
 
     #[test]
     fn a_filter_excluded_member_takes_no_due_timed_item_while_its_window_is_open() {
-        let cfg = schedule("[[schedule.window]]\nstart = \"10:00\"\nend = \"12:00\"\nbackends = [\"claude\"]\n");
+        let cfg = schedule(
+            "[[schedule.window]]\nstart = \"10:00\"\nend = \"12:00\"\nbackends = [\"claude\"]\n",
+        );
         let day = |h, mi| at(2026, 10, 28, h, mi, EDT);
         let v = eval(&cfg, day(10, 30));
         assert_eq!(v.admission("a", true), Admission::Open);
-        assert_eq!(v.admission("b", true), Admission::Held(HoldReason::NotInWindow));
+        assert_eq!(
+            v.admission("b", true),
+            Admission::Held(HoldReason::NotInWindow)
+        );
         // With every window closed the same member is held only by the clock,
         // so a due item still opens its own window.
         let v = eval(&cfg, day(14, 0));
@@ -1245,7 +1458,10 @@ mod tests {
         assert_eq!(v.next_edge, Some(day(11, 0)));
         let v = eval(&cfg, day(11, 30));
         assert!(v.held.is_empty(), "the union admits both");
-        assert_eq!(v.open_windows, ["daily 10:00-12:00 [claude]", "daily 11:00-13:00 [b]"]);
+        assert_eq!(
+            v.open_windows,
+            ["daily 10:00-12:00 [claude]", "daily 11:00-13:00 [b]"]
+        );
         let v = eval(&cfg, day(12, 30));
         assert_eq!(v.held.get("a"), Some(&HoldReason::NotInWindow));
         assert!(v.admits("b"));

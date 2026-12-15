@@ -13,14 +13,11 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use clap::Args;
 use softfig_ipc::{
-    runtime_socket_path,
-    verbs::{
-        op, DeployApplyArgs, DeployApplyReply, DeployPlanArgs, DeployPlanReply,
-    },
-    ErrorKind, Request,
+    ErrorKind, Request, runtime_socket_path,
+    verbs::{DeployApplyArgs, DeployApplyReply, DeployPlanArgs, DeployPlanReply, op},
 };
 
 #[derive(Args, Debug)]
@@ -86,9 +83,9 @@ fn daemon_call(socket: &Path, op: &str, args: serde_json::Value) -> Result<serde
     })?;
     let resp = softfig_ipc::call(&mut stream, &Request::new(op, args))?;
     resp.into_result().map_err(|(kind, message)| match kind {
-        ErrorKind::VaultLocked => anyhow!(
-            "garden is locked — run `softfig daemon unlock` first ({message})"
-        ),
+        ErrorKind::VaultLocked => {
+            anyhow!("garden is locked — run `softfig daemon unlock` first ({message})")
+        }
         _ => anyhow!("{message}").context(format!("daemon error ({kind:?})")),
     })
 }

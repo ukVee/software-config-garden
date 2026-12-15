@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::keeper_toml::{GardenConfig, GrowlightToml, KeeperToml, NetToml, RelayToml, ReplicaToml};
+use crate::keeper_toml::{
+    GardenConfig, GrowlightToml, KeeperToml, NetToml, RelayToml, ReplicaToml,
+};
 
 #[derive(Debug, Clone)]
 pub struct KeeperConfig {
@@ -74,6 +76,32 @@ pub struct KeeperConfig {
     /// `softfig-keeperd` binary opts in via [`with_growlight_supervision`] in
     /// `main`. (`with_growlight_supervision`: KeeperConfig::with_growlight_supervision)
     pub enable_growlight_supervision: bool,
+    /// Where this device keeps the opencode depth plugin, for the garden
+    /// half of the agents scaffold (review 064 D10): the garden `opencode.json`
+    /// turns compaction off only when that plugin is installed and current.
+    /// `None` (every library/test construction) means "no plugin can be
+    /// verified", so the render leaves compaction on; the real binary fills it
+    /// in from its environment in `main`.
+    pub agents_device: Option<AgentsDevice>,
+    /// Run the garden half of the agents scaffold after every unlock and relock
+    /// redeem (review 064 D9), so the garden's agent config reaches a device
+    /// whose `softfig upgrade` or install ran while the daemon was locked or
+    /// down. Best-effort: a failure is logged, never fatal to the unlock.
+    /// Default **false** — it writes and commits garden files — and turned on
+    /// only for the systemd-deployed keeperd, like
+    /// [`enable_growlight_supervision`](Self::enable_growlight_supervision).
+    pub scaffold_on_unlock: bool,
+}
+
+/// The device paths the garden half of the agents scaffold checks the depth
+/// plugin against (`softfig_ipc::agents::plugin_installed_current`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentsDevice {
+    /// opencode's global config dir (`$XDG_CONFIG_HOME/opencode`), whose
+    /// `plugins/softfig-depth.ts` the device half installs.
+    pub opencode_dir: PathBuf,
+    /// The `softfig` binary the plugin was rendered to call.
+    pub softfig_bin: PathBuf,
 }
 
 /// Growlight: autonomous-loop policy (`[growlight]`).
@@ -189,6 +217,8 @@ impl KeeperConfig {
             growlight: GrowlightConfig::default(),
             growlightd_socket: None,
             enable_growlight_supervision: false,
+            agents_device: None,
+            scaffold_on_unlock: false,
         }
     }
 
@@ -226,6 +256,8 @@ impl KeeperConfig {
             growlight: cfg.growlight.into(),
             growlightd_socket: None,
             enable_growlight_supervision: false,
+            agents_device: None,
+            scaffold_on_unlock: false,
         })
     }
 
@@ -275,6 +307,27 @@ impl KeeperConfig {
     /// [`enable_growlight_supervision`](Self::enable_growlight_supervision).
     pub fn with_growlight_supervision(mut self, on: bool) -> Self {
         self.enable_growlight_supervision = on;
+        self
+    }
+
+    /// Point the garden half of the agents scaffold at this device's opencode
+    /// config dir and `softfig` binary. See [`agents_device`](Self::agents_device).
+    pub fn with_agents_device(
+        mut self,
+        opencode_dir: impl Into<PathBuf>,
+        softfig_bin: impl Into<PathBuf>,
+    ) -> Self {
+        self.agents_device = Some(AgentsDevice {
+            opencode_dir: opencode_dir.into(),
+            softfig_bin: softfig_bin.into(),
+        });
+        self
+    }
+
+    /// Run the garden half of the agents scaffold after every unlock (the
+    /// systemd-deployed keeperd). See [`scaffold_on_unlock`](Self::scaffold_on_unlock).
+    pub fn with_scaffold_on_unlock(mut self, on: bool) -> Self {
+        self.scaffold_on_unlock = on;
         self
     }
 
@@ -353,9 +406,11 @@ impl KeeperConfig {
     /// deploy-cache and replica roots share one XDG-resolution policy (absolute
     /// `$XDG_DATA_HOME`, else `$HOME/.local/share`, else a relative `.`).
     pub fn replica_root(&self) -> PathBuf {
-        self.replica_root
-            .clone()
-            .unwrap_or_else(|| softfig_deploy::xdg_data_home().join("softfig").join("peers"))
+        self.replica_root.clone().unwrap_or_else(|| {
+            softfig_deploy::xdg_data_home()
+                .join("softfig")
+                .join("peers")
+        })
     }
 
     /// M4 deploy: the `$HOME` boundary the deploy verbs resolve targets against —
@@ -461,7 +516,10 @@ mod tests {
         // Bootstrap/local fields untouched by the overlay.
         assert_eq!(cfg.state_root.as_deref(), Some(Path::new("/state")));
         assert_eq!(cfg.socket_path.as_deref(), Some(Path::new("/run/sock")));
-        assert!(cfg.growlight.allow_relock, "allow_relock stays from pointer");
+        assert!(
+            cfg.growlight.allow_relock,
+            "allow_relock stays from pointer"
+        );
         assert_eq!(cfg.replica_root.as_deref(), Some(Path::new("/peers")));
     }
 
@@ -472,7 +530,10 @@ mod tests {
         // sweep-fixes 006), so a relative $XDG_DATA_HOME can't make a second
         // frontend classify the daemon's managed symlinks as Conflict. (Slice 005.)
         let cfg = KeeperConfig::new("/garden");
-        assert_eq!(cfg.deploy_cache_root(), softfig_deploy::default_cache_root());
+        assert_eq!(
+            cfg.deploy_cache_root(),
+            softfig_deploy::default_cache_root()
+        );
     }
 
     #[test]
@@ -480,7 +541,9 @@ mod tests {
         let cfg = KeeperConfig::new("/garden");
         assert_eq!(
             cfg.replica_root(),
-            softfig_deploy::xdg_data_home().join("softfig").join("peers")
+            softfig_deploy::xdg_data_home()
+                .join("softfig")
+                .join("peers")
         );
     }
 

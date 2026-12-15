@@ -19,8 +19,8 @@ pub struct RecoveryPhrase {
 
 impl RecoveryPhrase {
     pub fn generate() -> Self {
-        let mnemonic = bip39::Mnemonic::generate(WORD_COUNT)
-            .expect("12 is a valid BIP39 word count");
+        let mnemonic =
+            bip39::Mnemonic::generate(WORD_COUNT).expect("12 is a valid BIP39 word count");
         Self { inner: mnemonic }
     }
 

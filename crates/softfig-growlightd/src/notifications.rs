@@ -370,7 +370,10 @@ impl NotifyEvent {
                 format!("network offline for {secs}s — fleet spawns held")
             }
             Self::NetworkRecovered => "network recovered — fleet spawns resumed".to_string(),
-            Self::ScheduleOverrun { agent, grace_minutes } => format!(
+            Self::ScheduleOverrun {
+                agent,
+                grace_minutes,
+            } => format!(
                 "`{agent}` still running {grace_minutes} min past its schedule window's close \
                  (overrun; it finishes its iteration, nothing is killed)"
             ),
@@ -449,10 +452,14 @@ impl NotifyPolicy {
     pub fn decide(&mut self, event: &NotifyEvent, now: i64) -> Vec<Channel> {
         let key = event.dedup_key();
         if let Some(&FireStamp { at, times }) = self.last_fired.get(&key)
-            && now - at < self.cooldown_for(event, times) {
-                return Vec::new();
-            }
-        let times = self.last_fired.get(&key).map_or(1, |s| s.times.saturating_add(1));
+            && now - at < self.cooldown_for(event, times)
+        {
+            return Vec::new();
+        }
+        let times = self
+            .last_fired
+            .get(&key)
+            .map_or(1, |s| s.times.saturating_add(1));
         self.last_fired.insert(key, FireStamp { at: now, times });
         event.channels()
     }
@@ -552,13 +559,18 @@ mod tests {
             NotifyEvent::NetworkOffline { secs: 999 }.dedup_key(),
             "network-offline",
         );
-        assert_eq!(NotifyEvent::NetworkRecovered.dedup_key(), "network-recovered");
+        assert_eq!(
+            NotifyEvent::NetworkRecovered.dedup_key(),
+            "network-recovered"
+        );
 
         // A repeat of the same identity inside the cooldown is suppressed.
         let mut policy = NotifyPolicy::with_cooldown(100);
-        assert!(!policy
-            .decide(&NotifyEvent::NetworkOffline { secs: 300 }, 0)
-            .is_empty());
+        assert!(
+            !policy
+                .decide(&NotifyEvent::NetworkOffline { secs: 300 }, 0)
+                .is_empty()
+        );
         assert!(
             policy
                 .decide(&NotifyEvent::NetworkOffline { secs: 360 }, 50)
@@ -621,13 +633,21 @@ mod tests {
         let e = NotifyEvent::SliceComplete {
             part: "001".to_string(),
         };
-        assert_eq!(p.decide(&e, 0), vec![Channel::Gui, Channel::Log], "first fire");
+        assert_eq!(
+            p.decide(&e, 0),
+            vec![Channel::Gui, Channel::Log],
+            "first fire"
+        );
         // Inside the 100s window → suppressed.
         assert!(p.decide(&e, 50).is_empty(), "suppressed inside cooldown");
         assert!(p.decide(&e, 99).is_empty(), "still suppressed at the edge");
         // At exactly the cooldown boundary it re-fires (mirrors ThrashDetector's
         // `< cooldown` test).
-        assert_eq!(p.decide(&e, 100), vec![Channel::Gui, Channel::Log], "re-fires");
+        assert_eq!(
+            p.decide(&e, 100),
+            vec![Channel::Gui, Channel::Log],
+            "re-fires"
+        );
     }
 
     /// Distinct event identities are independent — one firing never suppresses
@@ -641,12 +661,7 @@ mod tests {
         // A second 004 is now suppressed, but 005 was unaffected by 004.
         assert!(p.decide(&blocked("004"), 1).is_empty());
         // A wholly different class at the same instant fires.
-        assert!(!p
-            .decide(
-                &NotifyEvent::agent_crashed("tab"),
-                1
-            )
-            .is_empty());
+        assert!(!p.decide(&NotifyEvent::agent_crashed("tab"), 1).is_empty());
     }
 
     /// The single usage alert fires once — to the phone (it is near the halt
@@ -766,8 +781,7 @@ mod tests {
 
         // `with_stdout_error` is a no-op on a non-crash event.
         assert_eq!(
-            NotifyEvent::Usage { pct: 97 }
-                .with_stdout_error(Some("x".to_string())),
+            NotifyEvent::Usage { pct: 97 }.with_stdout_error(Some("x".to_string())),
             NotifyEvent::Usage { pct: 97 }
         );
     }
@@ -783,7 +797,10 @@ mod tests {
             e.is_human_attention(),
             "a stop-while-armed park pages the human"
         );
-        assert_eq!(e.channels(), vec![Channel::Gui, Channel::Log, Channel::Phone]);
+        assert_eq!(
+            e.channels(),
+            vec![Channel::Gui, Channel::Log, Channel::Phone]
+        );
         // Class-only identity: the member count is not part of the key.
         assert_eq!(e.dedup_key(), "fleet-parked");
         assert_eq!(
@@ -811,7 +828,10 @@ mod tests {
         let e = blocked("004");
 
         // First page: immediate.
-        assert_eq!(p.decide(&e, 0), vec![Channel::Gui, Channel::Log, Channel::Phone]);
+        assert_eq!(
+            p.decide(&e, 0),
+            vec![Channel::Gui, Channel::Log, Channel::Phone]
+        );
         // Inside the first (30-min) rung: suppressed — every tick, however often.
         assert!(p.decide(&e, 1).is_empty());
         assert!(p.decide(&e, 1_799).is_empty());
@@ -861,7 +881,10 @@ mod tests {
                 pages_after_first_hour += 1;
             }
         }
-        assert_eq!(pages_after_first_hour, 1, "≤ 1 page per 2 h after the first hour");
+        assert_eq!(
+            pages_after_first_hour, 1,
+            "≤ 1 page per 2 h after the first hour"
+        );
     }
 
     /// A SECOND distinct blocked item still pages immediately — identities are
@@ -909,7 +932,10 @@ mod tests {
         assert!(!p2.decide(&blocked("004"), 0).is_empty());
         assert!(!p2.decide(&NotifyEvent::agent_crashed("tab"), 1).is_empty());
         p2.reconcile_blocked(&["004"]);
-        assert!(p2.decide(&blocked("004"), 10).is_empty(), "still blocked — the ladder stands");
+        assert!(
+            p2.decide(&blocked("004"), 10).is_empty(),
+            "still blocked — the ladder stands"
+        );
         assert!(
             p2.decide(&NotifyEvent::agent_crashed("tab"), 2).is_empty(),
             "a crash identity is never touched by the blocked reconcile",
@@ -925,14 +951,23 @@ mod tests {
         let usage = NotifyEvent::Usage { pct: 97 };
         assert!(!p.decide(&usage, 0).is_empty());
         assert!(p.decide(&usage, 999).is_empty());
-        assert!(!p.decide(&usage, 1_000).is_empty(), "the usage reminder fires each window");
-        assert!(!p.decide(&usage, 2_000).is_empty(), "…and the NEXT window too — no ladder");
+        assert!(
+            !p.decide(&usage, 1_000).is_empty(),
+            "the usage reminder fires each window"
+        );
+        assert!(
+            !p.decide(&usage, 2_000).is_empty(),
+            "…and the NEXT window too — no ladder"
+        );
 
         let crash = NotifyEvent::agent_crashed("tab");
         assert!(!p.decide(&crash, 0).is_empty());
         assert!(p.decide(&crash, 500).is_empty());
         assert!(!p.decide(&crash, 1_000).is_empty());
-        assert!(!p.decide(&crash, 2_000).is_empty(), "a re-crashing agent keeps its 1/window cadence");
+        assert!(
+            !p.decide(&crash, 2_000).is_empty(),
+            "a re-crashing agent keeps its 1/window cadence"
+        );
     }
 
     // ---- task 069: a spin-guard park is not a human decision ---------------
@@ -961,7 +996,10 @@ mod tests {
         for dirty in [None, Some(0), Some(4)] {
             assert!(!stuck("069", dirty).summary().contains("human decision"));
         }
-        assert_eq!(blocked("069").summary(), "`069` is blocked on a human decision");
+        assert_eq!(
+            blocked("069").summary(),
+            "`069` is blocked on a human decision"
+        );
     }
 
     /// `blocked:` and `stuck:` are separate identities: one never suppresses the
@@ -970,18 +1008,32 @@ mod tests {
     #[test]
     fn blocked_and_stuck_identities_are_independent() {
         assert_eq!(stuck("069", Some(3)).dedup_key(), "stuck:069");
-        assert_eq!(stuck("069", None).dedup_key(), "stuck:069", "the counts are not identity");
+        assert_eq!(
+            stuck("069", None).dedup_key(),
+            "stuck:069",
+            "the counts are not identity"
+        );
         assert_ne!(stuck("069", None).dedup_key(), blocked("069").dedup_key());
 
         let page = vec![Channel::Gui, Channel::Log, Channel::Phone];
         let mut p = NotifyPolicy::new();
         assert_eq!(p.decide(&blocked("069"), 0), page);
-        assert_eq!(p.decide(&stuck("069", Some(3)), 0), page, "a blocked page doesn't swallow it");
-        assert!(p.decide(&stuck("069", Some(4)), 1).is_empty(), "the same standing spin park");
+        assert_eq!(
+            p.decide(&stuck("069", Some(3)), 0),
+            page,
+            "a blocked page doesn't swallow it"
+        );
+        assert!(
+            p.decide(&stuck("069", Some(4)), 1).is_empty(),
+            "the same standing spin park"
+        );
 
         // The ladder, not the flat cadence: 30 min, then 2 h.
         assert_eq!(p.decide(&stuck("069", Some(3)), 1_800), page);
-        assert!(p.decide(&stuck("069", Some(3)), 3_600).is_empty(), "inside the 2h rung");
+        assert!(
+            p.decide(&stuck("069", Some(3)), 3_600).is_empty(),
+            "inside the 2h rung"
+        );
         assert_eq!(p.decide(&stuck("069", Some(3)), 9_000), page);
 
         // Still parked: the reconcile leaves it. Gone: forgotten, so a re-park

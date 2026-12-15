@@ -28,6 +28,7 @@ softfig-onboard.workspace = true
 softfig-install.workspace = true
 softfig-telemetry.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 hostname.workspace = true
 rpassword.workspace = true
 anyhow.workspace = true

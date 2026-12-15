@@ -11,10 +11,10 @@
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
-use ratatui::Terminal;
 use softfig_protocol_keeperd::TreeEntry;
 use softfig_tui::app::{App, Overlay, View};
 use softfig_tui::hit::Hit;
@@ -45,7 +45,10 @@ fn renders_browse_frame() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("softfig-tui"), "header missing:\n{rendered}");
+    assert!(
+        rendered.contains("softfig-tui"),
+        "header missing:\n{rendered}"
+    );
     assert!(rendered.contains("Browse"), "tab bar missing");
     assert!(rendered.contains("meta"), "tree dir missing");
     assert!(rendered.contains("CLAUDE.md"), "tree file missing");
@@ -163,13 +166,19 @@ fn renders_backup_frame() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("Backup"), "backup tab missing:\n{rendered}");
+    assert!(
+        rendered.contains("Backup"),
+        "backup tab missing:\n{rendered}"
+    );
     assert!(rendered.contains("hosts me"), "push_to row missing");
     assert!(rendered.contains("I host"), "hosted row missing");
     assert!(rendered.contains("tablet"), "hosted owner name missing");
     assert!(rendered.contains("hosted chain"), "detail header missing");
     assert!(rendered.contains("height"), "mirror stats missing");
-    assert!(rendered.contains("STALE"), "stale push target unmarked:\n{rendered}");
+    assert!(
+        rendered.contains("STALE"),
+        "stale push target unmarked:\n{rendered}"
+    );
 }
 
 #[test]
@@ -187,7 +196,10 @@ fn renders_grant_overlay() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("grant backup host"), "overlay title missing:\n{rendered}");
+    assert!(
+        rendered.contains("grant backup host"),
+        "overlay title missing:\n{rendered}"
+    );
     assert!(rendered.contains("abc123"), "typed fingerprint missing");
     assert!(rendered.contains("Enter grant"), "grant hint missing");
 }
@@ -210,7 +222,10 @@ fn renders_pair_confirm_overlay() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("confirm pairing"), "overlay title missing:\n{rendered}");
+    assert!(
+        rendered.contains("confirm pairing"),
+        "overlay title missing:\n{rendered}"
+    );
     assert!(rendered.contains("987 654"), "SAS missing in overlay");
     assert!(rendered.contains("y confirm"), "confirm hint missing");
 }
@@ -235,8 +250,14 @@ fn renders_scrolled_preview() {
 
     let rendered = format!("{}", terminal.backend());
     // At offset 40 the top of the file is scrolled away and line40+ is shown.
-    assert!(rendered.contains("line40"), "scrolled content missing:\n{rendered}");
-    assert!(!rendered.contains("line0 "), "top line should be scrolled off");
+    assert!(
+        rendered.contains("line40"),
+        "scrolled content missing:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("line0 "),
+        "top line should be scrolled off"
+    );
     assert!(rendered.contains('%'), "scroll-position indicator missing");
     // The renderer recorded the live geometry for the key/mouse handlers.
     assert!(app.preview_total >= 100, "wrapped total not recorded");
@@ -260,11 +281,17 @@ fn renders_region_picker_overlay() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("pick a region"), "picker title missing:\n{rendered}");
+    assert!(
+        rendered.contains("pick a region"),
+        "picker title missing:\n{rendered}"
+    );
     assert!(rendered.contains("config/db.toml"), "file path missing");
     assert!(rendered.contains("db-pw"), "region id missing");
     assert!(rendered.contains("api-token"), "second region id missing");
-    assert!(rendered.contains("Enter reveal region"), "picker hint missing");
+    assert!(
+        rendered.contains("Enter reveal region"),
+        "picker hint missing"
+    );
 }
 
 #[test]
@@ -284,7 +311,10 @@ fn renders_region_reveal_prompt() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("reveal secret"), "reveal title missing:\n{rendered}");
+    assert!(
+        rendered.contains("reveal secret"),
+        "reveal title missing:\n{rendered}"
+    );
     assert!(rendered.contains("region <db-pw>"), "region target missing");
     assert!(rendered.contains("config/db.toml"), "file path missing");
 }
@@ -294,8 +324,7 @@ fn renders_preview_region_hint() {
     // A previewed file with inline regions flags them in the pane title.
     let mut app = App::new();
     app.locked = false;
-    app.tree
-        .set_children("", vec![entry("db.toml", false)]);
+    app.tree.set_children("", vec![entry("db.toml", false)]);
     app.preview = "pw = <vault id=\"db-pw\">[encrypted]</vault>\n".into();
     app.preview_title = "config/db.toml".into();
     app.regions = vec!["db-pw".into()];
@@ -306,7 +335,10 @@ fn renders_preview_region_hint() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("vault region"), "region hint missing:\n{rendered}");
+    assert!(
+        rendered.contains("vault region"),
+        "region hint missing:\n{rendered}"
+    );
 }
 
 #[test]
@@ -355,10 +387,16 @@ fn renders_deploy_frame() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("Deploy"), "deploy tab missing:\n{rendered}");
+    assert!(
+        rendered.contains("Deploy"),
+        "deploy tab missing:\n{rendered}"
+    );
     assert!(rendered.contains("bashrc"), "symlink dot missing");
     assert!(rendered.contains("CONFLICT"), "conflict row missing");
-    assert!(rendered.contains("existing file"), "conflict reason missing");
+    assert!(
+        rendered.contains("existing file"),
+        "conflict reason missing"
+    );
     assert!(rendered.contains("a apply"), "apply hint missing");
 }
 
@@ -374,8 +412,14 @@ fn renders_deploy_force_overlay() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("force deploy"), "overlay title missing:\n{rendered}");
-    assert!(rendered.contains("softfig-bak"), "backup explanation missing");
+    assert!(
+        rendered.contains("force deploy"),
+        "overlay title missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("softfig-bak"),
+        "backup explanation missing"
+    );
     assert!(rendered.contains("y force"), "confirm hint missing");
 }
 
@@ -422,14 +466,23 @@ fn renders_shares_frame() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("7:Shares"), "shares tab missing:\n{rendered}");
-    assert!(rendered.contains("projects/journals"), "shared folder missing");
+    assert!(
+        rendered.contains("7:Shares"),
+        "shares tab missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("projects/journals"),
+        "shared folder missing"
+    );
     assert!(rendered.contains("keyed"), "keyed ceremony state missing");
     assert!(
         rendered.contains("ceremony pending"),
         "pending ceremony state missing"
     );
-    assert!(rendered.contains("S-deadbeef"), "key_id missing from detail");
+    assert!(
+        rendered.contains("S-deadbeef"),
+        "key_id missing from detail"
+    );
     assert!(
         rendered.contains("transcript verified"),
         "ceremony verification line missing"
@@ -440,7 +493,10 @@ fn renders_shares_frame() {
         rendered.contains("rec/j"),
         "sharer-recommended path missing from share detail:\n{rendered}"
     );
-    assert!(rendered.contains("wiki"), "pending offer row missing:\n{rendered}");
+    assert!(
+        rendered.contains("wiki"),
+        "pending offer row missing:\n{rendered}"
+    );
     assert!(
         rendered.contains("rec/w"),
         "pending offer recommended path missing:\n{rendered}"
@@ -525,7 +581,10 @@ fn renders_add_share_overlay() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("share a folder"), "overlay title missing:\n{rendered}");
+    assert!(
+        rendered.contains("share a folder"),
+        "overlay title missing:\n{rendered}"
+    );
     assert!(rendered.contains("projects/journals"), "typed path missing");
     assert!(rendered.contains("Enter share"), "share hint missing");
 }
@@ -556,7 +615,8 @@ fn renders_growlight_frame_when_enabled() {
     app.growlight_tree.selected = 1;
     // Right pane: the fleet-header baton stub + the selected node's markdown.
     app.growlight_baton_title = Some("103-tui-modernize-003.md".into());
-    app.growlight_baton = Some("---\nstatus: IN_PROGRESS\n---\n\n# NEXT ACTION\nship slice 002".into());
+    app.growlight_baton =
+        Some("---\nstatus: IN_PROGRESS\n---\n\n# NEXT ACTION\nship slice 002".into());
     app.growlight_preview_title = "tui-modernize".into();
     app.growlight_preview = "## Mission\nright-pane markdown viewer, scrollable".into();
 
@@ -565,7 +625,10 @@ fn renders_growlight_frame_when_enabled() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("8:Growlight"), "growlight tab missing:\n{rendered}");
+    assert!(
+        rendered.contains("8:Growlight"),
+        "growlight tab missing:\n{rendered}"
+    );
     assert!(rendered.contains("tui-modernize"), "queue item missing");
     assert!(rendered.contains("active"), "status missing");
     // Fleet-header strip: the latest-baton headline (frontmatter skipped).
@@ -586,11 +649,10 @@ fn renders_growlight_loop_context_and_clamps_node_scroll() {
     app.locked = false;
     app.growlight_enabled = Some(true);
     app.view = softfig_tui::app::View::Growlight;
-    app.growlight_tree
-        .set_loop_context(vec![LoopContextNode {
-            label: "protocol.md".into(),
-            path: "growlight/protocol.md".into(),
-        }]);
+    app.growlight_tree.set_loop_context(vec![LoopContextNode {
+        label: "protocol.md".into(),
+        path: "growlight/protocol.md".into(),
+    }]);
     // A long node body + an over-large scroll offset must clamp to the bottom.
     app.growlight_preview_title = "protocol.md".into();
     app.growlight_preview = (0..100)
@@ -604,17 +666,26 @@ fn renders_growlight_loop_context_and_clamps_node_scroll() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("protocol.md"), "loop-context row/title missing:\n{rendered}");
+    assert!(
+        rendered.contains("protocol.md"),
+        "loop-context row/title missing:\n{rendered}"
+    );
     // The renderer clamped the shared offset to the real bottom (< 400) and
     // recorded the viewport for the scroll keys.
-    assert!(app.preview_scroll < 400, "scroll not clamped to content bottom");
+    assert!(
+        app.preview_scroll < 400,
+        "scroll not clamped to content bottom"
+    );
     assert_eq!(
         app.preview_scroll,
         app.preview_total.saturating_sub(app.preview_viewport),
         "clamped to exactly the last page"
     );
     assert!(app.preview_total >= 100, "wrapped total not recorded");
-    assert!(rendered.contains("proto-line99"), "bottom line should be visible");
+    assert!(
+        rendered.contains("proto-line99"),
+        "bottom line should be visible"
+    );
 }
 
 #[test]
@@ -626,29 +697,30 @@ fn renders_live_fleet_header_from_status_poll() {
     app.growlight_enabled = Some(true);
     app.view = softfig_tui::app::View::Growlight;
     // A decoded growlightd `status` reply drives the live header.
-    let reply: softfig_protocol_growlightd::FleetStatusReply = serde_json::from_value(serde_json::json!({
-        "state": "running",
-        "garden_root": "/g",
-        "protocol_version": 1,
-        "policy": {
-            "max_concurrent_agents": 2,
-            "ctx_roll_pct": 50,
-            "ctx_handoff_pct": 60,
-            "session_5h_halt_pct": 85,
-            "session_7d_halt_pct": 90
-        },
-        "fleet_enabled": true,
-        "paused": false,
-        "agents": [
-            { "id": "a", "status": "running", "running": true },
-            {
-                "id": "b", "status": "running", "running": true,
-                "backend": "opencode", "model": "deepseek/deepseek-flash",
-                "spend": { "micro_usd": 140000, "steps": 3 }
-            }
-        ]
-    }))
-    .unwrap();
+    let reply: softfig_protocol_growlightd::FleetStatusReply =
+        serde_json::from_value(serde_json::json!({
+            "state": "running",
+            "garden_root": "/g",
+            "protocol_version": 1,
+            "policy": {
+                "max_concurrent_agents": 2,
+                "ctx_roll_pct": 50,
+                "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85,
+                "session_7d_halt_pct": 90
+            },
+            "fleet_enabled": true,
+            "paused": false,
+            "agents": [
+                { "id": "a", "status": "running", "running": true },
+                {
+                    "id": "b", "status": "running", "running": true,
+                    "backend": "opencode", "model": "deepseek/deepseek-flash",
+                    "spend": { "micro_usd": 140000, "steps": 3 }
+                }
+            ]
+        }))
+        .unwrap();
     app.fleet = FleetHeader::Live(Box::new(reply));
 
     let backend = TestBackend::new(100, 30);
@@ -656,17 +728,32 @@ fn renders_live_fleet_header_from_status_poll() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("armed"), "fleet gate missing:\n{rendered}");
-    assert!(rendered.contains("2 agent(s) running"), "agent count missing");
+    assert!(
+        rendered.contains("armed"),
+        "fleet gate missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("2 agent(s) running"),
+        "agent count missing"
+    );
     assert!(rendered.contains("a:running"), "agent roster line missing");
     // The metered member reads as its backend + model + spend rather than sitting
     // against an empty Anthropic reserve (opencode-fleet-backend slice 006). The
     // claude member alongside it shows no dollar figure at all — its cost is the
     // fleet-level 5h/7d reserve on the `budgets` line.
-    assert!(rendered.contains("a:running · claude"), "claude member's backend missing");
-    assert!(rendered.contains("$0.14"), "metered spend missing:\n{rendered}");
+    assert!(
+        rendered.contains("a:running · claude"),
+        "claude member's backend missing"
+    );
+    assert!(
+        rendered.contains("$0.14"),
+        "metered spend missing:\n{rendered}"
+    );
     assert!(rendered.contains("budgets"), "policy budget line missing");
-    assert!(rendered.contains("halt 5h 85%"), "budget thresholds missing");
+    assert!(
+        rendered.contains("halt 5h 85%"),
+        "budget thresholds missing"
+    );
 }
 
 #[test]
@@ -696,7 +783,10 @@ fn growlight_header_soft_fails_when_growlightd_unreachable() {
 
     let rendered = format!("{}", terminal.backend());
     // One dim unreachable line, no error splat.
-    assert!(rendered.contains("growlightd unreachable"), "dim line missing:\n{rendered}");
+    assert!(
+        rendered.contains("growlightd unreachable"),
+        "dim line missing:\n{rendered}"
+    );
     // The garden-only page still works.
     assert!(rendered.contains("tui-modernize"), "backlog tree gone");
     assert!(rendered.contains("still readable"), "node body gone");
@@ -727,9 +817,18 @@ fn growlight_header_shows_the_live_runtime_baton_headline() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("runtime baton"), "live baton headline missing:\n{rendered}");
-    assert!(rendered.contains("IN_PROGRESS"), "parsed baton status missing:\n{rendered}");
-    assert!(rendered.contains("growlight-tui-detail-pane"), "parsed baton item missing");
+    assert!(
+        rendered.contains("runtime baton"),
+        "live baton headline missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("IN_PROGRESS"),
+        "parsed baton status missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("growlight-tui-detail-pane"),
+        "parsed baton item missing"
+    );
 }
 
 #[test]
@@ -750,7 +849,10 @@ fn selecting_the_live_baton_node_renders_it_from_the_polled_reply() {
     }]);
     app.growlight_tree.set_runtime_baton(true);
     let vis = app.growlight_tree.visible();
-    let baton_idx = vis.iter().position(|r| r.kind == BacklogKind::RuntimeBaton).unwrap();
+    let baton_idx = vis
+        .iter()
+        .position(|r| r.kind == BacklogKind::RuntimeBaton)
+        .unwrap();
     app.growlight_tree.selected = baton_idx;
     // The polled runtime baton drives the right pane directly (no keeperd read).
     app.growlight_runtime_baton = Some(BatonReply {
@@ -767,9 +869,18 @@ fn selecting_the_live_baton_node_renders_it_from_the_polled_reply() {
 
     let rendered = format!("{}", terminal.backend());
     // The node label in the tree, the parsed compact head, and the stripped body.
-    assert!(rendered.contains("live runtime baton"), "baton tree node missing:\n{rendered}");
-    assert!(rendered.contains("tui-modernize"), "parsed baton item missing:\n{rendered}");
-    assert!(rendered.contains("NEXT ACTION"), "baton body missing:\n{rendered}");
+    assert!(
+        rendered.contains("live runtime baton"),
+        "baton tree node missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("tui-modernize"),
+        "parsed baton item missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("NEXT ACTION"),
+        "baton body missing:\n{rendered}"
+    );
 }
 
 #[test]
@@ -798,6 +909,7 @@ fn selecting_the_bus_node_renders_history_newest_first_with_alerts_loud() {
             kind: "alert".into(),
             body: "wifi down".into(),
             is_alert: true,
+            number: None,
         },
         BusRow {
             from: "a".into(),
@@ -805,21 +917,22 @@ fn selecting_the_bus_node_renders_history_newest_first_with_alerts_loud() {
             kind: "info".into(),
             body: "rebased ok".into(),
             is_alert: false,
+            number: None,
         },
     ];
     // Select the bus node (it closes the tree).
     let vis = app.growlight_tree.visible();
-    app.growlight_tree.selected = vis
-        .iter()
-        .position(|r| r.kind == BacklogKind::Bus)
-        .unwrap();
+    app.growlight_tree.selected = vis.iter().position(|r| r.kind == BacklogKind::Bus).unwrap();
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("coordination bus"), "bus pane title missing:\n{rendered}");
+    assert!(
+        rendered.contains("coordination bus"),
+        "bus pane title missing:\n{rendered}"
+    );
     assert!(rendered.contains("wifi down"), "alert message missing");
     assert!(rendered.contains("rebased ok"), "info message missing");
     // The alert row is rendered loud (bold red) — inspect the cell styles of the
@@ -843,7 +956,10 @@ fn selecting_the_bus_node_renders_history_newest_first_with_alerts_loud() {
         assert!(loud, "the alert row must render bold red:\n{rendered}");
         break;
     }
-    assert!(checked_alert_row, "alert row not found in the buffer:\n{rendered}");
+    assert!(
+        checked_alert_row,
+        "alert row not found in the buffer:\n{rendered}"
+    );
 }
 
 #[test]
@@ -883,13 +999,28 @@ fn selecting_the_injected_context_node_shows_both_protocol_and_baton_halves() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("injected context"), "pane title missing:\n{rendered}");
+    assert!(
+        rendered.contains("injected context"),
+        "pane title missing:\n{rendered}"
+    );
     // Boot framing: both section headers appear (right pane ~60 cols → no wrap).
-    assert!(rendered.contains("OPERATING PROTOCOL"), "protocol header missing:\n{rendered}");
-    assert!(rendered.contains("CURRENT BATON"), "baton header missing:\n{rendered}");
+    assert!(
+        rendered.contains("OPERATING PROTOCOL"),
+        "protocol header missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("CURRENT BATON"),
+        "baton header missing:\n{rendered}"
+    );
     // Both halves' content: a protocol marker AND a baton marker.
-    assert!(rendered.contains("PROTOMARK"), "protocol half body missing:\n{rendered}");
-    assert!(rendered.contains("BATONMARK"), "baton half body missing:\n{rendered}");
+    assert!(
+        rendered.contains("PROTOMARK"),
+        "protocol half body missing:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("BATONMARK"),
+        "baton half body missing:\n{rendered}"
+    );
 }
 
 #[test]
@@ -906,7 +1037,10 @@ fn growlight_tab_absent_when_disabled() {
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     let rendered = format!("{}", terminal.backend());
-    assert!(rendered.contains("6:Deploy"), "other tabs should still render");
+    assert!(
+        rendered.contains("6:Deploy"),
+        "other tabs should still render"
+    );
     assert!(
         !rendered.contains("Growlight"),
         "growlight tab must be absent when disabled:\n{rendered}"
@@ -958,9 +1092,10 @@ fn a_tap_on_the_history_tab_switches_view() {
     app.locked = false;
     draw(&mut app);
 
-    let (column, row) = point_at(&app, |h| {
-        matches!(h, Hit::Key(k) if k.code == KeyCode::Char('2'))
-    });
+    let (column, row) = point_at(
+        &app,
+        |h| matches!(h, Hit::Key(k) if k.code == KeyCode::Char('2')),
+    );
     let mut ipc = dummy_ipc();
     press(&mut app, &mut ipc, column, row);
     assert_eq!(app.view, View::History);
@@ -1007,9 +1142,10 @@ fn a_modal_blocks_page_taps_and_records_its_own_chips() {
             .all(|z| !matches!(z.hit, Hit::Row { .. })),
         "page rows must be inert while a modal is open"
     );
-    let (column, row) = point_at(&app, |h| {
-        matches!(h, Hit::Key(k) if k.code == KeyCode::Char('y'))
-    });
+    let (column, row) = point_at(
+        &app,
+        |h| matches!(h, Hit::Key(k) if k.code == KeyCode::Char('y')),
+    );
     let mut ipc = dummy_ipc();
     press(&mut app, &mut ipc, column, row);
     assert!(app.status.contains("confirming"), "the y chip confirmed");
@@ -1152,7 +1288,8 @@ fn the_palette_list_scrolls_for_rows_past_the_budget() {
 
 #[test]
 fn tapping_a_form_field_focuses_it() {
-    use softfig_tui::forms::{ActionForm, ActionKind};
+    use softfig_client_core::forms::ActionKind;
+    use softfig_tui::forms::ActionForm;
 
     let mut app = App::new();
     app.locked = false;
@@ -1205,7 +1342,9 @@ fn the_selection_magnifier_follows_a_drag_in_the_editor() {
     // Redraw: the magnifier card must be part of the frame.
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| softfig_tui::ui::render(f, &mut app)).unwrap();
+    terminal
+        .draw(|f| softfig_tui::ui::render(f, &mut app))
+        .unwrap();
     let rendered = format!("{}", terminal.backend());
     assert!(
         rendered.contains("cursor "),
@@ -1410,7 +1549,10 @@ fn browse_preview_bionic_chip_toggles_and_bolds() {
     let (column, row) = point_at(&app, |h| matches!(h, Hit::PreviewBionic));
     let mut ipc = dummy_ipc();
     press(&mut app, &mut ipc, column, row);
-    assert!(app.preview_bionic, "the chip tap toggled the bionic preview");
+    assert!(
+        app.preview_bionic,
+        "the chip tap toggled the bionic preview"
+    );
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();

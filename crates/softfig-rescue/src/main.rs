@@ -12,7 +12,11 @@ use softfig_rescue::carry::{CarryError, CarryFile};
 use softfig_rescue::packs::{self, PACKS_EMBED_NOTE};
 
 #[derive(Parser, Debug)]
-#[command(name = "softfig-rescue", version, about = "soft-fig rescue: the recovery wedge")]
+#[command(
+    name = "softfig-rescue",
+    version,
+    about = "soft-fig rescue: the recovery wedge"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -57,7 +61,11 @@ fn run(cli: Cli) -> Result<(), CarryError> {
                 .map_or(0, |d| d.as_secs());
             let carry = CarryFile::new(now);
             carry.write_to(&path)?;
-            println!("wrote {} (carry format v{})", path.display(), carry.carry_format_version);
+            println!(
+                "wrote {} (carry format v{})",
+                path.display(),
+                carry.carry_format_version
+            );
         }
         Command::Read { carry_file } => {
             let carry = CarryFile::read_from(&carry_file)?;

@@ -4,13 +4,13 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use softfig_client::{call_reconnecting, ReconnectError, RetryPolicy};
+use softfig_client::{ReconnectError, RetryPolicy, call_reconnecting};
 use softfig_protocol_keeperd::{Request, Response};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -117,8 +117,15 @@ fn post_send_drop_is_surfaced_not_blindly_retried() {
     );
 
     let extra_connects = server.join().unwrap();
-    assert_eq!(extra_connects, 0, "client must NOT reconnect after a post-send drop");
-    assert_eq!(accepted.load(Ordering::SeqCst), 1, "exactly one connection expected");
+    assert_eq!(
+        extra_connects, 0,
+        "client must NOT reconnect after a post-send drop"
+    );
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "exactly one connection expected"
+    );
     let _ = std::fs::remove_file(&sock);
 }
 
@@ -152,7 +159,10 @@ fn unreachable_keeperd_yields_a_clear_bounded_error() {
     assert!(msg.contains("unreachable"), "message not actionable: {msg}");
     // Respects the ~200ms budget (ECONNREFUSED returns instantly, so the only
     // wall-clock is the backoff sleeps).
-    assert!(elapsed < Duration::from_secs(2), "exceeded budget: {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "exceeded budget: {elapsed:?}"
+    );
 }
 
 /// Report 179: `budget` only bounds the reconnect loop; a peer that accepts
@@ -184,7 +194,10 @@ fn a_peer_that_accepts_and_never_replies_times_out_at_call_timeout() {
         }
         other => panic!("expected Ambiguous, got {other:?}"),
     }
-    assert!(elapsed < Duration::from_secs(2), "held the caller {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "held the caller {elapsed:?}"
+    );
     server.join().unwrap();
     let _ = std::fs::remove_file(&sock);
 }
@@ -220,7 +233,10 @@ fn a_peer_that_dribbles_a_reply_is_cut_off_at_the_call_deadline() {
         matches!(&err, ReconnectError::Ambiguous { source, .. } if source.is_timeout()),
         "expected an Ambiguous timeout, got {err:?}"
     );
-    assert!(elapsed < Duration::from_millis(1500), "held the caller {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "held the caller {elapsed:?}"
+    );
     server.join().unwrap();
     let _ = std::fs::remove_file(&sock);
 }

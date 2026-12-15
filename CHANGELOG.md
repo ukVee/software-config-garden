@@ -9,6 +9,196 @@ decision record or crate that owns it, rather than at every internal change.
 
 ## [Unreleased]
 
+### Added
+
+- **Incremental model picker for `growlight start`.** On a TTY with no selector,
+  the numbered `1/2/3/4` menu is replaced by a raw-mode picker: type to narrow, and
+  a unique prefix selects without Enter. Candidates are the claude aliases and
+  account extras, DeepSeek `reasoning`/`flash`, the local llm-router's presets
+  (read live from `/v1/models`), custom servers from `config/growlight.toml`'s
+  `[models]` table, and a leading `growlight-auto(…)` entry. Choosing a router
+  preset writes its `providers` block into the generated `opencode.json`.
+  (`softfig-cli` `model_sources`, `model_match`, `model_picker`)
+- **opencode rows in the semi-auto picker.** `softfig growlight start` lists
+  `config/growlight.toml`'s `[opencode] models = [...]` as picker candidates after
+  the DeepSeek entries. A row the live router already lists appears once, and a
+  configured preset stays selectable while the router is unreachable. Each entry is a
+  spec in the shared `--model` grammar (`provider/model`, optional ` variant=<v>`).
+  An entry that does not parse, or is not an opencode model, is skipped with a
+  warning. The opencode catalog check still runs at launch, and growlightd ignores
+  the table. (`softfig-cli` `cmd_growlight`)
+- **Depth: path-scoped rules and context for every harness.** For a touched path,
+  the stack is every directory from the garden root down, each contributing its
+  `CLAUDE.md` router and its `rules/NNN-slug.md` files, injected once per session
+  and shallow to deep as a session enters it. `softfig depth show <path>` prints
+  the stack for a human, and `softfig depth hook` is the harness glue: one tool
+  call as JSON on stdin, out comes what its first touch of each directory should
+  inject, in Claude Code's `PostToolUse` shape or as text for the opencode plugin
+  (both harnesses' field names are accepted). `rules/` is a reserved accretive
+  folder — `add_note`/`revise_note` write rule files and `archive` retires them —
+  and keeperd refuses a write that leaves one over 1 KB and larger than it was
+  (managed regions don't count, the same shape as the `CLAUDE.md` budget).
+  (`softfig-ipc` `depth`, `softfig-cli` `cmd_depth`, spec-depth slices 1–2)
+- **The `[depth]` switchboard.** Every guardrail and every kind of extra detail is
+  a switch in the garden's `config/growlight.toml`, layered compiled default →
+  `[depth]` → `[depth.harness.<name>]` → each matching `[depth.model."<pattern>"]`
+  (least specific first), so one garden gives every device and every harness the
+  same behaviour. An unknown switch, harness, provider or value is a parse error
+  naming the table, never a silent default. `softfig depth show` says which layer
+  set each value. No session may edit the table: an agent write, rename or removal
+  that touches `[depth]` is refused `depth_config_protected`; the human edits it in
+  the TUI. (`softfig-ipc` `depth/switches.rs`, spec-depth §8b; review 064 D1)
+- **`softfig agents scaffold | render | remove`: one renderer for every harness.**
+  The opencode loop configs the CLI and growlightd write, the garden's own
+  `opencode.json` and memory rules, the opencode plugin and the Claude Code depth
+  hook all come from one pure, deterministic module, so a switch means the same
+  thing in every file it reaches. `scaffold` installs the device pieces and the
+  garden half; `--check` byte-compares and exits non-zero on any drift a check
+  could see; `render` prints one piece for a device whose harness config a system
+  manager owns; `remove` takes softfig's pieces off (what `softfig uninstall`
+  runs). No softfig verb writes, moves or removes a file a coding harness reads as
+  configuration — `opencode.json(c)`, `.opencode/`, `.claude/`, `.mcp.json`, at any
+  depth — for any caller, and a directory move or removal may not carry one either.
+  (`softfig-ipc` `agents`, `softfig-cli` `cmd_agents`, keeperd `agents_scaffold`,
+  spec-depth §8, §8a, §8c; slices 3–4)
+- **The opencode depth plugin, and a stop for plain sessions.** Installed from the
+  template embedded in the binary, the plugin injects a folder's rules the first
+  time a tool call enters it, refuses a built-in write into the garden while naming
+  the verb to use, keeps a context gauge from the last step, and tells the session
+  its context at every 5 % of its stop and at its roll point. At the token stop it
+  refuses every tool but the handoff set, and a semi-auto or plain session that
+  rolled is followed by the new session the plugin starts itself (a fleet member's
+  is growlightd's). Tool output has known secret values redacted, and three
+  identical failing calls earn a nudge. It is a speed bump, not a boundary: a
+  session with a shell can still write the mount, which is why the plugin is
+  verified before every launch. (`templates/agents/opencode/softfig-depth.ts`,
+  spec-depth §6, §7, §8a)
+- **Per-model token stops for every harness.** Each model resolves its own stop
+  (`min(stop_tokens, window − handoff_reserve)`), so an opencode session on a local
+  model stops at its own window instead of auto-compacting; the roll point is half
+  a stop for stops of 200k or more. Claude Code gets the same stops through a
+  `PreToolUse` gate and `PostToolUse` notices (`softfig depth gate`), so a fleet or
+  semi session softfig launched is held to its stop wherever it runs, and a fleet
+  member's handoff verbs stay reachable at the stop. (`softfig-cli` `cmd_depth`,
+  `templates/agents/opencode/softfig-depth.ts`, spec-depth §7)
+
+### Changed
+
+- Auto-compaction in opencode is turned off only where the guard that replaces it
+  is really installed. A device with no plugin (an opencode outside the tested
+  range, or none) keeps compaction on rather than running sessions that can reach
+  the model window with no stop, and each renderer says which choice it made
+  (`softfig agents scaffold` prints it; keeperd journals it).
+
+### Fixed
+
+- **The depth guard fails closed instead of open** (review 064 D7, D8): a
+  `softfig depth guard` that cannot judge a call prints a refusal and exits
+  non-zero, so the plugin reads an unjudged call as a refusal rather than as
+  permission, and the plugin's own error paths refuse write, secret and shell tools
+  instead of allowing them. A `softfig agents scaffold --check` that verified
+  nothing (no daemon, a locked one, an absent harness) exits non-zero as
+  `UNVERIFIED` instead of 0.
+- **A guard that was tampered with refuses to launch** (review 064 D3, D4, D10):
+  `softfig growlight start` and growlightd's member spawn compare the installed
+  plugin and the garden `opencode.json` against a fresh render and refuse, naming
+  `softfig agents scaffold`, when they differ; and `softfig agents scaffold|remove`
+  refuses from a fleet or semi session, and refuses a `--softfig-bin` other than
+  the running binary or a `--garden-root` other than the daemon's, without
+  `--force`. The garden `opencode.json` syncs between devices, so the launch check
+  accepts either this device's render or the compaction-on render: a sibling with
+  no plugin never blocks this device's launches.
+- **The garden is canonicalised and the depth reader is bounded** (review 064 D5,
+  D6): a session's garden root is resolved once (`fs::canonicalize`, never a
+  trailing slash or a symlinked spelling) before anything is rendered, a write
+  through a symlink into the garden is refused rather than allowed as "outside",
+  and the depth reader skips a symlinked router or rule, never blocks on a FIFO and
+  truncates a huge file with a marker instead of injecting it whole — a synced
+  garden could otherwise carry `~/.ssh/id_rsa` into every session's context.
+- **The garden's agent config lands on a stock device** (review 064 D9, D11):
+  keeperd writes the garden half of the scaffold after every unlock and relock
+  redeem (best-effort, one commit), so `softfig upgrade` no longer reports success
+  while the garden `opencode.json` and memory rules are missing — it ends "garden
+  agent config pending unlock" when the daemon is down or locked. And a Claude
+  fleet or semi session gets the token stop and the budget notices wherever it
+  runs, not only when its project dir happens to be under the garden.
+- **A removal or rename may not take agent config, or land an oversized rule**
+  (review 064 D20): `remove` and `rename` now check every path at or under the one
+  named, so `remove("inbox")` no longer deletes an `inbox/.claude/settings.json`
+  and a folder move cannot carry a nested `.opencode/` to a new home. Every rename
+  landing is held to the prose budget of the path it *lands* on, measured on the
+  source's bytes, so archiving a 4 KB doc into a `rules`-named archive chapter is
+  refused like a write there would be, instead of landing a rule the depth engine
+  then injects. (keeperd `actions/worktree.rs`)
+- **A failed tool call is redacted too** (review 064 D31): the opencode plugin's
+  secret guard ran only on a completed call, so a rejected request echoing its own
+  `Authorization` header, or a shell printing `env`, reached the model with the
+  token intact — exactly where one surfaces. A failed call's error text and result
+  are now redacted as well, and the redaction floor drops from 12 characters to 8,
+  so an eight-character key is covered while ordinary short values stay readable.
+  (spec-depth §9, `templates/agents/opencode/softfig-depth.ts`)
+- **A harness config a manager or a dotfiles link owns is rendered, not written**
+  (review 064 D29): `softfig agents scaffold` used to write through a symlinked
+  target and replace the link with a plain file, and it only recognised a link
+  into `/nix/store` as somebody else's. Any symlink at the target is now reported
+  as owned, and the message prints the actual `xdg.configFile` / `home.file`
+  snippet that ships `softfig agents render <piece>` instead of naming a command a
+  manager's config cannot run. Every write lands through a uniquely named,
+  exclusively created temp file renamed into place (a crashed run's leftover is
+  never reused), and a symlinked target is resolved before the rename, so the link
+  survives. (`softfig-cli` `cmd_agents`)
+- **An agent config's name is matched however it is spelled** (review 064 D30):
+  the §8a refusal compared `opencode.json`, `.opencode/`, `.claude/` and
+  `.mcp.json` byte for byte, so on APFS — where `OpenCode.json` and
+  `opencode.json` are the same file — a differently-cased or trailing-dot
+  spelling wrote a harness config past the refusal, and it reached every device
+  the garden syncs to. Components are now compared case-insensitively with
+  trailing dots ignored. (keeperd `actions/worktree.rs`, `softfig-ipc` `agents`)
+- **One injection cap per call, and switches from the session's model** (review
+  064 D15, D16): the 12 KB cap applied per touched path, so a patch naming n
+  folders appended up to n × 12 KB to one result. A call's fresh levels are now
+  grouped per root and share one cap; later folders become pointers. Claude Code's
+  hook gets no `--model`, so its injection ignored `[depth.model."claude:*"]`
+  while the budget honoured it; the transcript's model now picks the switches for
+  both, and an explicit `--model` still wins. (`softfig-cli` `cmd_depth`)
+- **Rules load only from trusted roots, and inside one escaped frame** (review 064
+  D18): any directory holding `.git` was a depth root whose `rules/` were injected
+  as house rules, and a rule containing `</depth-context>` closed the frame. Rules
+  now load only from the garden and the session's own work tree; any other repo
+  gives its router only, labelled `trust="untrusted"`. Fence tags inside injected
+  text are neutralised, the root label is attribute-escaped, and `add_note`
+  refuses a title with a line break. (`softfig-ipc` `depth`, keeperd `add_note`)
+- **Plain opencode sessions get the secret deny and a shell gate** (review 064
+  D2, D22): the guard only ever saw built-in writes, so a plain garden session
+  could read `~/.ssh/id_rsa` verbatim and a model refused by `edit` needed one
+  retry through the shell. `read`, `grep`, `glob`, `list` and the shell are now
+  routed to `softfig depth guard`, which refuses a secret path and a shell
+  command that writes the garden (a redirect, a mutator, a git write in a garden
+  cwd). The shell gate is a static string check, a speed bump rather than a
+  boundary. Whatever is routed fails closed, so while the guard cannot run a
+  garden opencode session cannot read files either: check the softfig install
+  first. (`softfig-cli` `cmd_depth`, `softfig-ipc` `depth`, the opencode plugin)
+- **The plugin degrades loudly, never silently** (review 064 D13, D14, D19): a
+  failed policy fetch is no longer cached (one timeout used to pin the compiled
+  100k stop on a 64k model) and is named after its second failure; a failed roll
+  marks the old session and retries instead of ending the chain; the model ref
+  passed to `session.create` is normalised; the `softfig` binary is resolved at
+  call time, falling back to PATH when a rendered Nix store path is gone; and an
+  unprobed opencode version or a dead event stream costs only the feature it
+  names, with one notice. (the opencode plugin)
+- **A fleet member may not change a rule** (review 064 D17): every later session
+  is handed a folder's `rules/` as guardrails, so a member's `add_note`,
+  `replace_file`, `patch_file`, `unlink`, `archive` or rename of a rule file is
+  refused `member_not_allowed`. The human writes rules. (keeperd
+  `actions/worktree.rs`)
+- **The command-doc genre: `add_command` / `update_command`.** A fourth
+  accretive-folder genre beside notes, troubleshooting and code reviews: a short,
+  copy-pasteable how-to stored as `NNN-slug.md` in a `commands/` folder (primary
+  home `os/commands/`). The daemon numbers it from the folder's `.seq`, stamps
+  the header, refreshes the parent index and backlinks, and records
+  `command_added` / `command_updated`; both verbs are allowed in `batch`.
+  (keeperd `actions/add_command.rs`, softfig-mcp)
+
 ## [1.0.0-alpha.3] - 2026-11-24
 
 ### Added

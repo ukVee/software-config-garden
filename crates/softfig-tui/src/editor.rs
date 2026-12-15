@@ -248,7 +248,11 @@ impl Editor {
     pub fn selection_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
         let anchor = self.selection?;
         let head = (self.row, self.col);
-        Some(if anchor <= head { (anchor, head) } else { (head, anchor) })
+        Some(if anchor <= head {
+            (anchor, head)
+        } else {
+            (head, anchor)
+        })
     }
 
     /// The selected text, normalizing a backwards drag. `None` when nothing

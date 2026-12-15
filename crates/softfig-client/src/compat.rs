@@ -36,7 +36,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use softfig_protocol_keeperd::verbs::{op, StatusReply};
+use softfig_protocol_keeperd::verbs::{StatusReply, op};
 
 pub use softfig_protocol_keeperd::verbs::VersionAxes;
 
@@ -49,8 +49,12 @@ use crate::proto::Request;
 ///
 /// `v1` is the layout of each marker. A reader trusts only the layout it knows.
 static BUILD_STAMP: &str = concat!(
-    "\0softfig-build-stamp:v1:", env!("CARGO_PKG_VERSION"), "\0",
-    "\0softfig-build-id:v1:", env!("SOFTFIG_BUILD_ID"), "\0",
+    "\0softfig-build-stamp:v1:",
+    env!("CARGO_PKG_VERSION"),
+    "\0",
+    "\0softfig-build-id:v1:",
+    env!("SOFTFIG_BUILD_ID"),
+    "\0",
 );
 
 /// The marker in front of the version.
@@ -82,7 +86,10 @@ fn stamp_bytes() -> &'static [u8] {
 pub fn binary_version() -> &'static str {
     let stamp = stamp_bytes();
     let rest = &stamp[STAMP_PREFIX_LEN..];
-    let end = rest.iter().position(|&b| b == 0).expect("version is NUL-terminated");
+    let end = rest
+        .iter()
+        .position(|&b| b == 0)
+        .expect("version is NUL-terminated");
     std::str::from_utf8(&rest[..end]).expect("CARGO_PKG_VERSION is UTF-8")
 }
 
@@ -97,7 +104,10 @@ pub fn build_id() -> &'static str {
         .position(|w| w == marker)
         .expect("build-id marker present in the stamp");
     let rest = &stamp[at + marker.len()..];
-    let end = rest.iter().position(|&b| b == 0).expect("build id is NUL-terminated");
+    let end = rest
+        .iter()
+        .position(|&b| b == 0)
+        .expect("build id is NUL-terminated");
     std::str::from_utf8(&rest[..end]).expect("SOFTFIG_BUILD_ID is UTF-8")
 }
 
@@ -175,7 +185,10 @@ impl VersionMismatch {
         let Some(daemon) = &self.daemon else {
             return Skew::ClientNewer;
         };
-        match (semver::Version::parse(&self.client), semver::Version::parse(daemon)) {
+        match (
+            semver::Version::parse(&self.client),
+            semver::Version::parse(daemon),
+        ) {
             (Ok(client), Ok(daemon)) => match client.cmp_precedence(&daemon) {
                 Ordering::Greater => Skew::ClientNewer,
                 Ordering::Less => Skew::ClientOlder,
@@ -246,7 +259,10 @@ pub fn check_request(req: &Request) -> Result<(), VersionMismatch> {
 /// [`VersionAxes`] comes from a daemon that predates the stamp, so it is
 /// a mismatch too. (A free function: `StatusReply` is another crate's type.)
 pub fn version_check(reply: &StatusReply) -> Result<(), VersionMismatch> {
-    check(binary_version(), reply.axes.as_ref().map(|a| a.binary.as_str()))
+    check(
+        binary_version(),
+        reply.axes.as_ref().map(|a| a.binary.as_str()),
+    )
 }
 
 /// Ask the daemon at `socket` whether it is this build, before a long-lived
@@ -257,7 +273,11 @@ pub fn version_check(reply: &StatusReply) -> Result<(), VersionMismatch> {
 /// path already reports those.
 pub fn daemon_mismatch(socket: &Path) -> Option<VersionMismatch> {
     let mut stream = connect(socket).ok()?;
-    let resp = call(&mut stream, &Request::new(op::STATUS, serde_json::Value::Null)).ok()?;
+    let resp = call(
+        &mut stream,
+        &Request::new(op::STATUS, serde_json::Value::Null),
+    )
+    .ok()?;
     let reply: StatusReply = serde_json::from_value(resp.into_result().ok()?).ok()?;
     version_check(&reply).err()
 }
@@ -338,7 +358,10 @@ fn find_stamp(bytes: &[u8]) -> Option<String> {
     let prefix = &stamp_bytes()[..STAMP_PREFIX_LEN];
     memchr::memmem::find_iter(bytes, prefix).find_map(|at| {
         let rest = &bytes[at + STAMP_PREFIX_LEN..];
-        let end = rest.iter().take(MAX_VERSION_LEN + 1).position(|&b| b == 0)?;
+        let end = rest
+            .iter()
+            .take(MAX_VERSION_LEN + 1)
+            .position(|&b| b == 0)?;
         let version = std::str::from_utf8(&rest[..end]).ok()?;
         semver::Version::parse(version).ok()?;
         Some(version.to_string())
@@ -352,7 +375,10 @@ fn find_build_id(bytes: &[u8]) -> Option<String> {
     let marker = BUILD_ID_PREFIX.as_bytes();
     memchr::memmem::find_iter(bytes, marker).find_map(|at| {
         let rest = &bytes[at + marker.len()..];
-        let end = rest.iter().take(MAX_BUILD_ID_LEN + 1).position(|&b| b == 0)?;
+        let end = rest
+            .iter()
+            .take(MAX_BUILD_ID_LEN + 1)
+            .position(|&b| b == 0)?;
         if end == 0 {
             return None;
         }
@@ -390,9 +416,9 @@ impl SetReport {
     /// the whole set in one directory, so that is where the siblings are.
     pub fn scan_own_dir() -> io::Result<Self> {
         let exe = std::env::current_exe()?;
-        let dir = exe
-            .parent()
-            .ok_or_else(|| io::Error::other(format!("{} has no parent directory", exe.display())))?;
+        let dir = exe.parent().ok_or_else(|| {
+            io::Error::other(format!("{} has no parent directory", exe.display()))
+        })?;
         Ok(Self::scan(dir))
     }
 
@@ -445,7 +471,9 @@ impl fmt::Display for SetReport {
             BinStamp::Stamped { version, .. } => Some(version.as_str()),
             _ => None,
         });
-        let one_version = versions.next().is_some_and(|first| versions.all(|v| v == first));
+        let one_version = versions
+            .next()
+            .is_some_and(|first| versions.all(|v| v == first));
         // Group in order of first appearance so the line reads like the set.
         let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
         for (name, stamp) in &self.bins {
@@ -467,7 +495,9 @@ impl fmt::Display for SetReport {
         // The marker is the headline of a partial report: its presence means a
         // swap was interrupted, whatever the binaries read as.
         if self.swap_in_progress {
-            pieces.push(format!("swap in progress ({SWAP_IN_PROGRESS_MARKER} present)"));
+            pieces.push(format!(
+                "swap in progress ({SWAP_IN_PROGRESS_MARKER} present)"
+            ));
         }
         pieces.extend(
             groups
@@ -508,7 +538,10 @@ mod tests {
 
     #[test]
     fn find_stamp_reads_a_well_formed_stamp() {
-        assert_eq!(find_stamp(&stamped("1.2.3-alpha.4")).as_deref(), Some("1.2.3-alpha.4"));
+        assert_eq!(
+            find_stamp(&stamped("1.2.3-alpha.4")).as_deref(),
+            Some("1.2.3-alpha.4")
+        );
     }
 
     #[test]
@@ -529,12 +562,24 @@ mod tests {
     fn consistent_identity_names_same_version_different_builds() {
         let dir = tempfile::tempdir().unwrap();
         for (i, name) in INSTALLED_SET.iter().enumerate() {
-            let id = if i == INSTALLED_SET.len() - 1 { "bbb" } else { "aaa" };
+            let id = if i == INSTALLED_SET.len() - 1 {
+                "bbb"
+            } else {
+                "aaa"
+            };
             std::fs::write(dir.path().join(name), stamp_with_identity("1.0.0", id)).unwrap();
         }
         let report = SetReport::scan(dir.path());
-        assert_eq!(report.consistent_version(), Some("1.0.0"), "version agrees: {report}");
-        assert_eq!(report.consistent_identity(), None, "identity disagrees: {report}");
+        assert_eq!(
+            report.consistent_version(),
+            Some("1.0.0"),
+            "version agrees: {report}"
+        );
+        assert_eq!(
+            report.consistent_identity(),
+            None,
+            "identity disagrees: {report}"
+        );
 
         // A fully-matching set reads as one identity.
         let dir2 = tempfile::tempdir().unwrap();
@@ -577,7 +622,10 @@ mod tests {
         let m = check("1.0.1", Some("1.0.0")).unwrap_err();
         assert_eq!(m.skew(), Skew::ClientNewer);
         let msg = m.to_string();
-        assert!(msg.starts_with("your `softfig` (1.0.1) is newer than the running daemon (1.0.0)"), "{msg}");
+        assert!(
+            msg.starts_with("your `softfig` (1.0.1) is newer than the running daemon (1.0.0)"),
+            "{msg}"
+        );
         assert!(msg.contains("cycle the daemon"), "{msg}");
     }
 
@@ -586,7 +634,12 @@ mod tests {
         let m = check("1.0.0-alpha.1", Some("1.0.0")).unwrap_err();
         assert_eq!(m.skew(), Skew::ClientOlder);
         let msg = m.to_string();
-        assert!(msg.starts_with("your `softfig` (1.0.0-alpha.1) is older than the running daemon (1.0.0)"), "{msg}");
+        assert!(
+            msg.starts_with(
+                "your `softfig` (1.0.0-alpha.1) is older than the running daemon (1.0.0)"
+            ),
+            "{msg}"
+        );
         assert!(msg.contains("run `softfig upgrade`"), "{msg}");
     }
 
@@ -603,7 +656,12 @@ mod tests {
             let m = check("1.0.0", Some(daemon)).unwrap_err();
             assert_eq!(m.skew(), Skew::Unordered, "{daemon}");
             let msg = m.to_string();
-            assert!(msg.contains("does not match") && msg.contains("softfig upgrade") && msg.contains("cycle the daemon"), "{msg}");
+            assert!(
+                msg.contains("does not match")
+                    && msg.contains("softfig upgrade")
+                    && msg.contains("cycle the daemon"),
+                "{msg}"
+            );
         }
     }
 
@@ -612,8 +670,15 @@ mod tests {
         let bare = Request::new(op::LOG, serde_json::Value::Null);
         assert_eq!(bare.binary_version, None, "the protocol crate can't stamp");
         let mut req = super::stamped(&bare).into_owned();
-        assert_eq!(req.binary_version.as_deref(), Some(binary_version()), "the send path stamps");
-        assert!(matches!(super::stamped(&req), Cow::Borrowed(_)), "a stamp already set is kept");
+        assert_eq!(
+            req.binary_version.as_deref(),
+            Some(binary_version()),
+            "the send path stamps"
+        );
+        assert!(
+            matches!(super::stamped(&req), Cow::Borrowed(_)),
+            "a stamp already set is kept"
+        );
         assert!(check_request(&req).is_ok());
         req.binary_version = Some("0.0.1".into());
         let m = check_request(&req).unwrap_err();
@@ -660,7 +725,10 @@ mod tests {
         write_set(dir.path(), &all);
         let report = SetReport::scan(dir.path());
         assert_eq!(report.consistent_version(), Some("1.0.0"));
-        assert_eq!(report.to_string(), format!("5/5 at 1.0.0 in {}", dir.path().display()));
+        assert_eq!(
+            report.to_string(),
+            format!("5/5 at 1.0.0 in {}", dir.path().display())
+        );
     }
 
     /// Three of five replaced, one left at the old build, one left from before
@@ -694,11 +762,19 @@ mod tests {
     #[test]
     fn a_missing_binary_makes_the_set_partial() {
         let dir = tempfile::tempdir().unwrap();
-        let four: Vec<_> = INSTALLED_SET[..4].iter().map(|n| (*n, Some("1.0.0"))).collect();
+        let four: Vec<_> = INSTALLED_SET[..4]
+            .iter()
+            .map(|n| (*n, Some("1.0.0")))
+            .collect();
         write_set(dir.path(), &four);
         let report = SetReport::scan(dir.path());
         assert_eq!(report.consistent_version(), None);
-        assert!(report.to_string().ends_with("1 missing (softfig-growlightd)"), "{report}");
+        assert!(
+            report
+                .to_string()
+                .ends_with("1 missing (softfig-growlightd)"),
+            "{report}"
+        );
     }
 
     /// A swap-in-progress marker alone makes an otherwise-consistent set read
@@ -717,7 +793,11 @@ mod tests {
         std::fs::write(dir.path().join(SWAP_IN_PROGRESS_MARKER), "version 1.0.0\n").unwrap();
         let marked = SetReport::scan(dir.path());
         assert!(marked.swap_in_progress);
-        assert_eq!(marked.consistent_version(), None, "marker forces PARTIAL: {marked}");
+        assert_eq!(
+            marked.consistent_version(),
+            None,
+            "marker forces PARTIAL: {marked}"
+        );
         assert_eq!(marked.consistent_identity(), None);
         assert!(marked.to_string().contains("swap in progress"), "{marked}");
     }
@@ -746,12 +826,18 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("keeperd.sock");
-        assert_eq!(daemon_mismatch(&socket), None, "no daemon: nothing to compare");
+        assert_eq!(
+            daemon_mismatch(&socket),
+            None,
+            "no daemon: nothing to compare"
+        );
 
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+            BufReader::new(&stream)
+                .read_line(&mut String::new())
+                .unwrap();
             let reply = StatusReply {
                 state: "unlocked".into(),
                 tip: None,
@@ -762,7 +848,10 @@ mod tests {
                 relock_enabled: false,
                 growlight_enabled: false,
                 shared_key_divergence: None,
-                axes: Some(VersionAxes { binary: "0.0.1".into(), ..this_build_axes(1, 1) }),
+                axes: Some(VersionAxes {
+                    binary: "0.0.1".into(),
+                    ..this_build_axes(1, 1)
+                }),
                 exe: None,
             };
             let resp = softfig_protocol_keeperd::Response::ok(serde_json::to_value(reply).unwrap());

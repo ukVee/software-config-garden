@@ -20,21 +20,33 @@ pub type ReqId = u64;
 pub enum Tag {
     Status,
     Unlock,
-    ListTree { dir: String },
-    ReadFile { path: String },
+    ListTree {
+        dir: String,
+    },
+    ReadFile {
+        path: String,
+    },
     /// M3c: open a Browse file in the in-TUI editor (`read_file`); the reply
     /// builds the editor buffer and switches the view. Kept distinct from
     /// [`Tag::ReadFile`] so opening the editor never clobbers the preview pane.
-    EditorReadFile { path: String },
+    EditorReadFile {
+        path: String,
+    },
     /// M3c slice 004: an editor save (`patch_file`); the reply carries the
     /// daemon's new content version — the editor's next `expected_version`.
     /// Kept distinct so a save reply never clobbers the preview or tree.
-    EditorSave { path: String },
+    EditorSave {
+        path: String,
+    },
     History,
     Show,
-    Action { title: String },
+    Action {
+        title: String,
+    },
     VaultList,
-    Reveal { path: String },
+    Reveal {
+        path: String,
+    },
     /// M5a: list the network trust ring + pending pairings (`pair_list`).
     PairList,
     /// Pairing-UX Slice A: list nearby unpaired devices (`discover_list`).
@@ -77,7 +89,9 @@ pub enum Tag {
     GrowlightTasks,
     /// growlight: read a milestone `CLAUDE.md` (`read_file`) to populate its
     /// slice-index children in the backlog tree (lazy, on first expand).
-    GrowlightSliceIndex { milestone: String },
+    GrowlightSliceIndex {
+        milestone: String,
+    },
     /// growlight: read the selected tree node's markdown body for the right pane
     /// (`read_file`), resolved through `GrowlightSource`. `slice` carries the
     /// node's `(milestone_id, num)` when it is a slice, so the reply can refine
@@ -90,29 +104,13 @@ pub enum Tag {
     /// find the highest-numbered entry (the latest handoff).
     GrowlightBatonList,
     /// growlight: read the latest baton-log entry (`read_file <path>`).
-    GrowlightBaton { path: String },
-    /// growlight: a one-shot growlightd `status` poll for the live fleet header
-    /// (slice 003). Rides the SECOND, growlightd-only [`IpcClient`] channel, not
-    /// the keeperd one — process-state is the one permanent growlightd read and
-    /// never migrates to the garden mount. `Ok` carries a
-    /// `softfig_protocol_growlightd::FleetStatusReply`; ANY `Err` (growlightd down /
-    /// fleet disarmed / a version-skew malformed reply) soft-fails to the
-    /// header's dim "unreachable" line — never a status splat, never blanking the
-    /// garden-only tree/body.
-    FleetStatus,
-    /// growlight: the LIVE runtime baton, polled on the SECOND (growlightd-only)
-    /// [`IpcClient`] channel via the `baton` verb (slice 004) — the loop's carried
-    /// state, which lives OUTSIDE the garden today. `Ok` carries a
-    /// `softfig_protocol_growlightd::BatonReply`; ANY `Err` (growlightd down / disarmed
-    /// / a malformed reply) soft-fails to `None` — the header then falls back to the
-    /// garden baton-LOG headline — never a status splat, never blanking the page.
-    /// Transitional: retires when the runtime is a mounted garden chain, when the
-    /// baton becomes a garden `read_file` like the other nodes (`## Forward-compat`).
-    GrowlightRuntimeBaton,
+    GrowlightBaton {
+        path: String,
+    },
     /// growlight: the coordination-bus history (slice 005), read via the keeperd
     /// `tail_bus` verb on the FIRST (keeperd `ipc`) channel — the bus is GARDEN
-    /// state, like `GrowlightNodeFile`, NOT the growlightd channel (contrast
-    /// `FleetStatus`/`GrowlightRuntimeBaton`). Eagerly loaded on tab entry (and on
+    /// state, like `GrowlightNodeFile`, NOT the growlightd
+    /// subscribe stream that now carries the fleet header and runtime baton. Eagerly loaded on tab entry (and on
     /// the stale-refresh path), not per-select. `Ok` carries a
     /// `softfig_protocol_keeperd::TailBusReply` (messages ascending); the app parses it into
     /// newest-first rows. An `Err` surfaces on `self.status` like the other garden
@@ -152,6 +150,18 @@ pub enum Tag {
     CoordinationSidecar,
 }
 
+/// The requests a [`IpcClient::detached_logged`] client has sent, read in
+/// order. Test support: nothing answers them.
+#[derive(Debug)]
+pub struct SentOps(Receiver<Command>);
+
+impl SentOps {
+    /// The ops sent since the last call, oldest first.
+    pub fn take(&self) -> Vec<String> {
+        self.0.try_iter().map(|cmd| cmd.op).collect()
+    }
+}
+
 #[derive(Debug)]
 struct Command {
     id: ReqId,
@@ -187,6 +197,42 @@ impl IpcClient {
             rx: rep_rx,
             next_id: 1,
         }
+    }
+
+    /// A client with no worker thread behind it, for tests of the run loop: the
+    /// returned sender plays the daemon and hands `drain` hand-made replies,
+    /// and requests sent through the client go nowhere.
+    pub fn detached() -> (Self, Sender<Reply>) {
+        let (cmd_tx, _cmd_rx) = std::sync::mpsc::channel::<Command>();
+        let (rep_tx, rep_rx) = std::sync::mpsc::channel::<Reply>();
+        (
+            Self {
+                tx: cmd_tx,
+                rx: rep_rx,
+                next_id: 1,
+            },
+            rep_tx,
+        )
+    }
+
+    /// [`Self::detached`] that also reports the op of every request sent, so a
+    /// test can prove which verbs went out (no reply is ever produced).
+    ///
+    /// The log is the command channel itself, with no forwarding thread, so a
+    /// request is visible to [`SentOps::take`] as soon as [`Self::send`]
+    /// returns. A forwarding thread made the read race the send under load.
+    pub fn detached_logged() -> (Self, Sender<Reply>, SentOps) {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Command>();
+        let (rep_tx, rep_rx) = std::sync::mpsc::channel::<Reply>();
+        (
+            Self {
+                tx: cmd_tx,
+                rx: rep_rx,
+                next_id: 1,
+            },
+            rep_tx,
+            SentOps(cmd_rx),
+        )
     }
 
     pub fn send(&mut self, op: &str, args: Value, tag: Tag) -> ReqId {

@@ -157,7 +157,10 @@ pub fn validate_item_type(ty: &str) -> Result<(), (ErrorKind, String)> {
     } else {
         Err((
             ErrorKind::BadArgs,
-            format!("item_type {ty:?}: must be one of {}", ITEM_TYPES.join(" / ")),
+            format!(
+                "item_type {ty:?}: must be one of {}",
+                ITEM_TYPES.join(" / ")
+            ),
         ))
     }
 }
@@ -187,13 +190,22 @@ pub fn parse_position(
     match position {
         "top" | "bottom" => {
             if ref_id.is_some() {
-                return Err((ErrorKind::BadArgs, format!("position {position:?} takes no ref_id")));
+                return Err((
+                    ErrorKind::BadArgs,
+                    format!("position {position:?} takes no ref_id"),
+                ));
             }
-            Ok(if position == "top" { Position::Top } else { Position::Bottom })
+            Ok(if position == "top" {
+                Position::Top
+            } else {
+                Position::Bottom
+            })
         }
         "before" | "after" => {
-            let r = ref_id
-                .ok_or((ErrorKind::BadArgs, format!("position {position:?} requires ref_id")))?;
+            let r = ref_id.ok_or((
+                ErrorKind::BadArgs,
+                format!("position {position:?} requires ref_id"),
+            ))?;
             Ok(if position == "before" {
                 Position::Before(r.to_string())
             } else {
@@ -202,7 +214,10 @@ pub fn parse_position(
         }
         _ => Err((
             ErrorKind::BadArgs,
-            format!("position {position:?}: must be one of {}", POSITIONS.join(" / ")),
+            format!(
+                "position {position:?}: must be one of {}",
+                POSITIONS.join(" / ")
+            ),
         )),
     }
 }
@@ -343,7 +358,9 @@ pub fn baton_entry_doc(
          - status: {}\n\
          - context: {} · 5h-session: {}\n\n\
          {}\n",
-        slice.map(|s| format!("`{s}`")).unwrap_or_else(|| "—".into()),
+        slice
+            .map(|s| format!("`{s}`"))
+            .unwrap_or_else(|| "—".into()),
         fmt_opt(status),
         fmt_pct(ctx_pct),
         fmt_pct(session_5h_pct),
@@ -412,8 +429,14 @@ mod tests {
         use super::super::queue::Position;
         assert_eq!(parse_position("top", None).unwrap(), Position::Top);
         assert_eq!(parse_position("bottom", None).unwrap(), Position::Bottom);
-        assert_eq!(parse_position("before", Some("005")).unwrap(), Position::Before("005".into()));
-        assert_eq!(parse_position("after", Some("005")).unwrap(), Position::After("005".into()));
+        assert_eq!(
+            parse_position("before", Some("005")).unwrap(),
+            Position::Before("005".into())
+        );
+        assert_eq!(
+            parse_position("after", Some("005")).unwrap(),
+            Position::After("005".into())
+        );
         // Blank ref_id is treated as absent.
         assert_eq!(parse_position("top", Some("  ")).unwrap(), Position::Top);
         // before/after require a ref; top/bottom forbid one; unknown keyword rejected.

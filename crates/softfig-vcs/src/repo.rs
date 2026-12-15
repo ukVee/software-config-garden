@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use softfig_store::{
-    put_commit, put_tree, set_ref_cas, CommitRow, Db, Hash, ObjectStore, StorePaths,
+    CommitRow, Db, Hash, ObjectStore, StorePaths, put_commit, put_tree, set_ref_cas,
 };
 use softfig_vault::{Vault, VaultSession};
 
@@ -351,11 +351,7 @@ impl Repo {
     /// builds its in-memory (tip ∪ overlay) tree and calls
     /// [`Repo::commit_snapshot`] instead. Direct-mode CLI and M1c-compat
     /// (non-FUSE) callers keep using this.
-    pub fn commit_workdir(
-        &mut self,
-        session: &VaultSession,
-        intent: Intent,
-    ) -> Result<Hash> {
+    pub fn commit_workdir(&mut self, session: &VaultSession, intent: Intent) -> Result<Hash> {
         Ok(self.commit_workdir_outcome(session, intent)?.hash)
     }
 
@@ -455,7 +451,8 @@ impl Repo {
             None => &default_enc,
         };
         let overlay_generation = snapshot.overlay_generation;
-        let blueprint = tree::build_with(&self.objects, session, &snapshot.root, encryptor, ref_name)?;
+        let blueprint =
+            tree::build_with(&self.objects, session, &snapshot.root, encryptor, ref_name)?;
         let now = unix_seconds();
         let outcome = write_commit_tx(
             &mut self.db,
@@ -470,9 +467,10 @@ impl Repo {
         // A no-op advanced nothing, so the FUSE view is already correct and its
         // overlay must keep every staged entry (see `CommitOutcome`).
         if outcome.committed
-            && let Some(cb) = &self.tip_changed {
-                cb(ref_name, &outcome.hash, overlay_generation);
-            }
+            && let Some(cb) = &self.tip_changed
+        {
+            cb(ref_name, &outcome.hash, overlay_generation);
+        }
         Ok(outcome)
     }
 
@@ -524,12 +522,20 @@ impl Repo {
     ) -> Result<CommitOutcome> {
         let parent = self.tip_of(ref_name)?;
         let now = unix_seconds();
-        let outcome =
-            write_reauthor_tx(&mut self.db, session, ref_name, parent, root_tree, intent, now)?;
+        let outcome = write_reauthor_tx(
+            &mut self.db,
+            session,
+            ref_name,
+            parent,
+            root_tree,
+            intent,
+            now,
+        )?;
         if outcome.committed
-            && let Some(cb) = &self.tip_changed {
-                cb(ref_name, &outcome.hash, None);
-            }
+            && let Some(cb) = &self.tip_changed
+        {
+            cb(ref_name, &outcome.hash, None);
+        }
         Ok(outcome)
     }
 
@@ -593,10 +599,9 @@ fn author_commit_row(
     // Re-canonicalize the payload alone so the row stores the canonical
     // form. Reading back + re-canonicalizing yields identical bytes.
     let payload_canon_bytes = serde_jcs::to_vec(&intent_payload)?;
-    let payload_canon_str = String::from_utf8(payload_canon_bytes)
-        .expect("JCS output is ASCII-only");
-    let payload_canon_value: serde_json::Value =
-        serde_json::from_str(&payload_canon_str)?;
+    let payload_canon_str =
+        String::from_utf8(payload_canon_bytes).expect("JCS output is ASCII-only");
+    let payload_canon_value: serde_json::Value = serde_json::from_str(&payload_canon_str)?;
 
     // Bind the commit to its chain (M5d slice 002). The device chain
     // (`TIP_REF`) stays `None` so its canonical bytes — and every historical
@@ -694,7 +699,10 @@ fn write_commit_tx(
         Ok(())
     })?;
 
-    Ok(CommitOutcome { hash, committed: true })
+    Ok(CommitOutcome {
+        hash,
+        committed: true,
+    })
 }
 
 /// Transactional re-author writer: insert the commit row + CAS the ref, with
@@ -732,7 +740,10 @@ fn write_reauthor_tx(
         Ok(())
     })?;
 
-    Ok(CommitOutcome { hash, committed: true })
+    Ok(CommitOutcome {
+        hash,
+        committed: true,
+    })
 }
 
 fn unix_seconds() -> i64 {

@@ -21,8 +21,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use softfig_ipc::growlightd::Event;
-use softfig_ipc::verbs::{op, ChatMessage, TailBusArgs, TailBusReply};
-use softfig_ipc::{connect, Request};
+use softfig_ipc::verbs::{ChatMessage, TailBusArgs, TailBusReply, op};
+use softfig_ipc::{Request, connect};
 
 use crate::daemon::Daemon;
 use crate::hub::EventHub;
@@ -75,8 +75,8 @@ impl BusSource for KeeperdBusSource {
         let args = serde_json::to_value(TailBusArgs { since })
             .map_err(|e| BusError(format!("encode tail_bus args: {e}")))?;
         let req = Request::new(op::TAIL_BUS, args);
-        let resp =
-            softfig_ipc::call(&mut stream, &req).map_err(|e| BusError(format!("tail_bus call: {e}")))?;
+        let resp = softfig_ipc::call(&mut stream, &req)
+            .map_err(|e| BusError(format!("tail_bus call: {e}")))?;
         let value = resp
             .into_result()
             .map_err(|(kind, message)| BusError(format!("keeperd {kind:?}: {message}")))?;
@@ -104,7 +104,11 @@ impl BusBridge {
     /// backlog (harmless — the hub drops it if no one is subscribed yet, and a
     /// client connecting right at boot gets the recent history).
     pub fn new(hub: EventHub, source: Box<dyn BusSource>) -> Self {
-        Self { hub, source, since: 0 }
+        Self {
+            hub,
+            source,
+            since: 0,
+        }
     }
 
     /// Fetch messages past the watermark, publish each onto the hub, and advance
@@ -126,9 +130,16 @@ impl BusBridge {
 /// Project a wire [`ChatMessage`] onto a `subscribe` [`Event::BusMessage`]: the
 /// chat kind token passes straight through as the class (lossless — the variant's
 /// `kind` is a free class string), and the `@` sigil is stripped from the bus
-/// addresses to match the event's documented address form.
+/// addresses to match the event's documented address form. The bus number rides
+/// along so a client that also tails the bus can skip a frame it already has.
 fn bus_event(m: &ChatMessage) -> Event {
-    Event::bus_message(strip_at(&m.from), strip_at(&m.to), m.kind.clone(), m.body.clone())
+    Event::bus_message_numbered(
+        m.number,
+        strip_at(&m.from),
+        strip_at(&m.to),
+        m.kind.clone(),
+        m.body.clone(),
+    )
 }
 
 /// Strip a leading `@` from a bus address: `@all` → `all`, `@human` → `human`,
@@ -174,7 +185,12 @@ mod tests {
 
     impl BusSource for FakeSource {
         fn messages_since(&self, since: u32) -> Result<Vec<ChatMessage>, BusError> {
-            Ok(self.msgs.iter().filter(|m| m.number > since).cloned().collect())
+            Ok(self
+                .msgs
+                .iter()
+                .filter(|m| m.number > since)
+                .cloned()
+                .collect())
         }
     }
 
@@ -199,6 +215,21 @@ mod tests {
     }
 
     #[test]
+    fn bus_event_carries_the_message_number() {
+        let e = bus_event(&msg(41, "@human", "@all", "note", "x"));
+        assert!(
+            matches!(
+                e,
+                Event::BusMessage {
+                    number: Some(41),
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+    }
+
+    #[test]
     fn bus_event_strips_sigils_and_passes_kind_through() {
         let e = bus_event(&msg(1, "@human", "@all", "coord-request", "rebase pls"));
         assert_eq!(
@@ -208,6 +239,7 @@ mod tests {
                 to: "all".into(),
                 kind: "coord-request".into(),
                 body: "rebase pls".into(),
+                number: Some(1),
             }
         );
         // A direct agent→agent message keeps the slugs verbatim.
@@ -219,6 +251,7 @@ mod tests {
                 to: "agent-b".into(),
                 kind: "info".into(),
                 body: "hi".into(),
+                number: Some(2),
             }
         );
     }
@@ -238,11 +271,11 @@ mod tests {
         assert_eq!(bridge.poll().unwrap(), 2, "both new messages published");
         assert_eq!(
             sub.try_recv().unwrap(),
-            Event::bus_message("agent-a", "all", "info", "one")
+            Event::bus_message_numbered(1, "agent-a", "all", "info", "one")
         );
         assert_eq!(
             sub.try_recv().unwrap(),
-            Event::bus_message("agent-b", "all", "alert", "two"),
+            Event::bus_message_numbered(2, "agent-b", "all", "alert", "two"),
             "the alert rides the same stream",
         );
         // Watermark advanced past #2 → a re-poll over the same source is empty.
@@ -255,7 +288,10 @@ mod tests {
         let hub = EventHub::new();
         let mut bridge = BusBridge::new(hub, Box::new(ErrSource));
         assert!(bridge.poll().is_err(), "the source error surfaces");
-        assert_eq!(bridge.since, 0, "a failed poll never advances the watermark");
+        assert_eq!(
+            bridge.since, 0,
+            "a failed poll never advances the watermark"
+        );
     }
 
     /// A source whose first `messages_since` returns one batch and whose second
@@ -282,12 +318,23 @@ mod tests {
             msg(1, "a", "@all", "info", "first"), // already seen — filtered by `since`
             msg(2, "a", "@all", "info", "second"),
         ]);
-        let mut bridge = BusBridge::new(hub, Box::new(GrowingSource { batches: Mutex::new(q) }));
+        let mut bridge = BusBridge::new(
+            hub,
+            Box::new(GrowingSource {
+                batches: Mutex::new(q),
+            }),
+        );
 
         assert_eq!(bridge.poll().unwrap(), 1);
-        assert_eq!(bridge.poll().unwrap(), 1, "only #2 is new on the second tick");
-        assert_eq!(sub.try_recv().unwrap(), Event::bus_message("a", "all", "info", "first"));
-        assert_eq!(sub.try_recv().unwrap(), Event::bus_message("a", "all", "info", "second"));
+        assert_eq!(
+            bridge.poll().unwrap(),
+            1,
+            "only #2 is new on the second tick"
+        );
+        let want = Event::bus_message_numbered(1, "a", "all", "info", "first");
+        assert_eq!(sub.try_recv().unwrap(), want);
+        let want = Event::bus_message_numbered(2, "a", "all", "info", "second");
+        assert_eq!(sub.try_recv().unwrap(), want);
         assert!(sub.try_recv().is_err(), "no duplicate of #1");
     }
 }

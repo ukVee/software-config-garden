@@ -27,7 +27,11 @@ pub enum Message {
     /// sent by the live binding via [`crate::command::Command::PostHuman`], and
     /// the bus echo later reconciles the line. `to`/`kind` are wire-token forms
     /// (`@all`/`@human`/slug; a bus kind token).
-    HumanPosted { to: String, kind: String, body: String },
+    HumanPosted {
+        to: String,
+        kind: String,
+        body: String,
+    },
 }
 
 impl From<ClientEvent> for Message {
@@ -55,9 +59,7 @@ fn apply_client_event(app: &mut App, ev: ClientEvent) {
         // A drop is always immediately followed by `Reconnecting`/`GaveUp`, which
         // carry the real next state — so this needs no transition of its own.
         ClientEvent::Disconnected => {}
-        ClientEvent::Reconnecting { attempt, .. } => {
-            app.conn = ConnState::Reconnecting { attempt }
-        }
+        ClientEvent::Reconnecting { attempt, .. } => app.conn = ConnState::Reconnecting { attempt },
         ClientEvent::GaveUp => app.conn = ConnState::Lost,
         // A frame this build can't decode is tolerated (the shared decoder already
         // logged it); it never corrupts the model.
@@ -111,7 +113,11 @@ fn apply_event(app: &mut App, e: Event) {
             to,
             kind,
             body,
+            number: _,
         } => app.reconcile_or_push_chat(from, to, kind, body),
+        // The status and baton snapshots have no panel here yet; the TUI is
+        // their first consumer (tui-split-subscribe D5).
+        Event::FleetStatus { .. } | Event::Baton { .. } => {}
     }
 }
 
@@ -178,7 +184,11 @@ mod tests {
             }),
         );
         assert_eq!(
-            app.agents.iter().find(|a| a.id == "loop-1").unwrap().ctx_pct,
+            app.agents
+                .iter()
+                .find(|a| a.id == "loop-1")
+                .unwrap()
+                .ctx_pct,
             Some(42)
         );
         assert_eq!(app.budgets.session_5h_pct, None);
@@ -207,6 +217,52 @@ mod tests {
         );
         assert_eq!(app.budgets.session_5h_pct, Some(20));
         assert_eq!(app.budgets.session_7d_pct, Some(7), "7d retained");
+    }
+
+    #[test]
+    fn state_frames_leave_the_gui_state_unchanged() {
+        let mut app = App::default();
+        fold(&mut app, ClientEvent::Connected);
+        fold(
+            &mut app,
+            ClientEvent::Event(Event::agent_delta(
+                "loop-1",
+                AgentDeltaKind::Assistant,
+                "hi",
+            )),
+        );
+        let before = format!("{app:?}");
+        let status: softfig_protocol_growlightd::FleetStatusReply =
+            serde_json::from_value(serde_json::json!({
+                "state": "running",
+                "garden_root": "/g",
+                "protocol_version": 1,
+                "policy": {
+                    "max_concurrent_agents": 2,
+                    "ctx_roll_pct": 50,
+                    "ctx_handoff_pct": 60,
+                    "session_5h_halt_pct": 85,
+                    "session_7d_halt_pct": 95,
+                },
+            }))
+            .unwrap();
+        fold(
+            &mut app,
+            ClientEvent::Event(Event::FleetStatus {
+                status: Box::new(status),
+            }),
+        );
+        fold(
+            &mut app,
+            ClientEvent::Event(Event::Baton {
+                baton: softfig_protocol_growlightd::BatonReply {
+                    agent: None,
+                    path: "/r/baton.md".into(),
+                    text: "# NEXT ACTION\n".into(),
+                },
+            }),
+        );
+        assert_eq!(format!("{app:?}"), before);
     }
 
     #[test]
@@ -239,17 +295,28 @@ mod tests {
             },
         );
         assert_eq!(app.chat.len(), 1);
-        assert!(app.chat.back().unwrap().pending, "optimistic line is pending");
+        assert!(
+            app.chat.back().unwrap().pending,
+            "optimistic line is pending"
+        );
         assert_eq!(app.chat.back().unwrap().from, "human");
         assert_eq!(app.chat.back().unwrap().to, "all", "echo address form");
 
         // The bus echoes it back (from human, @-stripped addrs).
         fold(
             &mut app,
-            ClientEvent::Event(Event::bus_message("human", "all", "info", "deploy starting")),
+            ClientEvent::Event(Event::bus_message(
+                "human",
+                "all",
+                "info",
+                "deploy starting",
+            )),
         );
         assert_eq!(app.chat.len(), 1, "echo reconciles, does not duplicate");
-        assert!(!app.chat.back().unwrap().pending, "reconciled line is confirmed");
+        assert!(
+            !app.chat.back().unwrap().pending,
+            "reconciled line is confirmed"
+        );
     }
 
     #[test]
@@ -270,7 +337,10 @@ mod tests {
             ClientEvent::Event(Event::bus_message("loop-1", "all", "info", "hi")),
         );
         assert_eq!(app.chat.len(), 2);
-        assert!(app.chat.front().unwrap().pending, "human line still pending");
+        assert!(
+            app.chat.front().unwrap().pending,
+            "human line still pending"
+        );
         assert!(!app.chat.back().unwrap().pending);
     }
 

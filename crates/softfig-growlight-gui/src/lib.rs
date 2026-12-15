@@ -42,25 +42,25 @@ pub mod update;
 #[cfg(feature = "gui")]
 pub mod runtime;
 
-pub use command::{Command, Daemon, WireRequest, HUMAN_SENDER};
+pub use command::{Command, Daemon, HUMAN_SENDER, WireRequest};
 pub use dispatch::{
-    dispatch, load_status, send, socket_for, status_request, ReconnectingTransport, StatusError,
-    Transport,
+    ReconnectingTransport, StatusError, Transport, dispatch, load_status, send, socket_for,
+    status_request,
 };
 pub use selectors::{
-    agent_thoughts, agents_with_thoughts, fleet_status_rows, who_holds_what, RosterEntry,
-    WhoHoldsWhat,
+    RosterEntry, WhoHoldsWhat, agent_thoughts, agents_with_thoughts, fleet_status_rows,
+    who_holds_what,
 };
 pub use state::{
-    strip_sigil, AgentRow, App, Budgets, ChatLine, ConnState, LeaseRow, ResourcesOutcome,
-    ThoughtLine, HUMAN_FROM, MAX_CHAT, MAX_THOUGHTS,
+    AgentRow, App, Budgets, ChatLine, ConnState, HUMAN_FROM, LeaseRow, MAX_CHAT, MAX_THOUGHTS,
+    ResourcesOutcome, ThoughtLine, strip_sigil,
 };
-pub use update::{update, Message};
+pub use update::{Message, update};
 
 // Re-export the client seams a frontend wires the subscription over, so the GUI
 // binary depends on this one crate.
 pub use softfig_growlightd_client::{
-    run_subscribe, ClientEvent, Connector, ReconnectPolicy, Sleeper, ThreadSleeper, UnixConnector,
+    ClientEvent, Connector, ReconnectPolicy, Sleeper, ThreadSleeper, UnixConnector, run_subscribe,
 };
 
 /// Run the reconnecting subscribe driver, mapping each [`ClientEvent`] to a

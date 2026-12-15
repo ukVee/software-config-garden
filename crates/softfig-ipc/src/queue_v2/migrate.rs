@@ -119,7 +119,10 @@ pub struct Unreadable {
 
 impl Unreadable {
     fn of(path: &str, content: &str) -> Option<Self> {
-        item_meta::unreadable_metadata(content).map(|reason| Unreadable { path: path.to_string(), reason })
+        item_meta::unreadable_metadata(content).map(|reason| Unreadable {
+            path: path.to_string(),
+            reason,
+        })
     }
 }
 
@@ -199,7 +202,10 @@ pub enum ReadError {
 /// Pure and total over a present backlog doc: everything odd is recorded for
 /// the mapping to judge, never resolved here.
 pub fn read_legacy(files: &LegacyFiles) -> Result<LegacyBacklog, ReadError> {
-    let doc = files.garden.get(BACKLOG_DOC).ok_or(ReadError::NoBacklogDoc)?;
+    let doc = files
+        .garden
+        .get(BACKLOG_DOC)
+        .ok_or(ReadError::NoBacklogDoc)?;
     let registry = backlog_doc::registry_rows(doc);
     let table = |tag: &str| backlog_doc::region_body(doc, tag).unwrap_or_default();
 
@@ -233,7 +239,10 @@ fn read_items(files: &LegacyFiles, body: &str) -> Vec<LegacyItem> {
                 [only] => files.garden.get(only).map(String::as_str),
                 _ => None,
             };
-            let field = |key| doc.and_then(|d| item_meta::field(d, key)).map(str::to_string);
+            let field = |key| {
+                doc.and_then(|d| item_meta::field(d, key))
+                    .map(str::to_string)
+            };
             let meta = ItemMeta {
                 fleet: field(item_meta::FLEET),
                 not_before: field(item_meta::NOT_BEFORE),
@@ -242,7 +251,10 @@ fn read_items(files: &LegacyFiles, body: &str) -> Vec<LegacyItem> {
             };
             let dir = format!("{MILESTONES_DIR}/{}/", row.id);
             let slice_dir = format!("{dir}slices/");
-            let slice_files = files.garden.iter().filter(|(path, _)| path.starts_with(&slice_dir));
+            let slice_files = files
+                .garden
+                .iter()
+                .filter(|(path, _)| path.starts_with(&slice_dir));
             let unreadable = docs
                 .iter()
                 .filter_map(|path| files.garden.get_key_value(path))
@@ -271,7 +283,11 @@ fn read_items(files: &LegacyFiles, body: &str) -> Vec<LegacyItem> {
 fn item_docs(garden: &BTreeMap<String, String>, id: &str) -> Vec<String> {
     if !backlog_doc::is_task_id(id) {
         let path = format!("{MILESTONES_DIR}/{id}/CLAUDE.md");
-        return garden.contains_key(&path).then_some(path).into_iter().collect();
+        return garden
+            .contains_key(&path)
+            .then_some(path)
+            .into_iter()
+            .collect();
     }
     let prefix = format!("{TASKS_DIR}/{id}-");
     garden
@@ -386,7 +402,11 @@ fn read_batons(batons: &BTreeMap<String, String>) -> Vec<LegacyBaton> {
         })
         .filter_map(|(path, content)| {
             let head = baton::parse_baton(content);
-            Some(LegacyBaton { path: path.clone(), item: head.item?, status: head.status })
+            Some(LegacyBaton {
+                path: path.clone(),
+                item: head.item?,
+                status: head.status,
+            })
         })
         .collect()
 }
@@ -394,7 +414,11 @@ fn read_batons(batons: &BTreeMap<String, String>) -> Vec<LegacyBaton> {
 /// The `softfig:queue:<name>` region names with no registry row, in doc order.
 fn orphan_tables(doc: &str, registry: &[(String, String)]) -> Vec<String> {
     doc.lines()
-        .filter_map(|line| line.trim().strip_prefix("<!-- softfig:queue:")?.strip_suffix(" -->"))
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("<!-- softfig:queue:")?
+                .strip_suffix(" -->")
+        })
         .filter(|name| !registry.iter().any(|(registered, _)| registered == name))
         .map(str::to_string)
         .collect()
@@ -507,12 +531,25 @@ impl ApplyRefusal {
 /// The produced files go through v2's own `validate`; a failure is a
 /// converter bug and lands as a refusal, never as a plan that could apply.
 pub fn plan(legacy: &LegacyBacklog, answers: &Answers, now: &str) -> MigrationPlan {
-    let mut p = Planner { answers, calls: Vec::new(), refusals: Vec::new() };
+    let mut p = Planner {
+        answers,
+        calls: Vec::new(),
+        refusals: Vec::new(),
+    };
     if answers.schema != ANSWERS_SCHEMA_VERSION {
-        p.refuse("answers", format!("schema {} (this build reads {ANSWERS_SCHEMA_VERSION})", answers.schema));
+        p.refuse(
+            "answers",
+            format!(
+                "schema {} (this build reads {ANSWERS_SCHEMA_VERSION})",
+                answers.schema
+            ),
+        );
     }
     if let Some(Unreadable { reason, .. }) = &legacy.unreadable {
-        p.refuse(BACKLOG_DOC, format!("{reason}; reveal or unseal it before migrating"));
+        p.refuse(
+            BACKLOG_DOC,
+            format!("{reason}; reveal or unseal it before migrating"),
+        );
     }
     for name in &legacy.orphan_tables {
         p.refuse(
@@ -525,8 +562,11 @@ pub fn plan(legacy: &LegacyBacklog, answers: &Answers, now: &str) -> MigrationPl
 
     let projects = plan_projects(&mut p, &legacy.queues);
     let order = list_order(&mut p, &legacy.queues);
-    let known: BTreeSet<&str> =
-        legacy.queues.iter().flat_map(|q| q.items.iter().map(|i| i.id.as_str())).collect();
+    let known: BTreeSet<&str> = legacy
+        .queues
+        .iter()
+        .flat_map(|q| q.items.iter().map(|i| i.id.as_str()))
+        .collect();
     let owners = duplicate_owners(&mut p, &order);
 
     let mut entries = Vec::new();
@@ -534,11 +574,19 @@ pub fn plan(legacy: &LegacyBacklog, answers: &Answers, now: &str) -> MigrationPl
     let mut slices = Vec::new();
     for queue in &order {
         for item in &queue.items {
-            if owners.get(item.id.as_str()).is_some_and(|keep| *keep != queue.name) {
+            if owners
+                .get(item.id.as_str())
+                .is_some_and(|keep| *keep != queue.name)
+            {
                 continue;
             }
             let started_by_baton = legacy.batons.iter().any(|b| b.item == item.id);
-            let ctx = ItemCtx { queue, known: &known, started_by_baton, now };
+            let ctx = ItemCtx {
+                queue,
+                known: &known,
+                started_by_baton,
+                now,
+            };
             match plan_item(&mut p, &ctx, item) {
                 Planned::Live(entry, slice_file) => {
                     slices.extend(slice_file.map(|s| (entry.id.clone(), s)));
@@ -563,14 +611,27 @@ pub fn plan(legacy: &LegacyBacklog, answers: &Answers, now: &str) -> MigrationPl
     let queue = QueueToml::new(projects, entries);
     let archive = QueueArchiveToml::new(archived);
     if let Err(refusal) = queue.validate(&archive) {
-        p.refuse("queue.toml", format!("v2 validate refused the converted list (converter bug): {refusal}"));
+        p.refuse(
+            "queue.toml",
+            format!("v2 validate refused the converted list (converter bug): {refusal}"),
+        );
     }
     for (id, file) in &slices {
         if let Err(refusal) = file.validate(id) {
-            p.refuse(id, format!("v2 validate refused the converted slices.toml (converter bug): {refusal}"));
+            p.refuse(
+                id,
+                format!("v2 validate refused the converted slices.toml (converter bug): {refusal}"),
+            );
         }
     }
-    MigrationPlan { queue, archive, slices, batons, calls: p.calls, refusals: p.refusals }
+    MigrationPlan {
+        queue,
+        archive,
+        slices,
+        batons,
+        calls: p.calls,
+        refusals: p.refusals,
+    }
 }
 
 /// The call + refusal accumulator, and the one place an answer is looked up.
@@ -583,21 +644,49 @@ struct Planner<'a> {
 impl Planner<'_> {
     /// Record a call and return its settled answer: the per-key answer, else
     /// the class answer, else `None`.
-    fn call(&mut self, class: CallClass, subject: &str, evidence: String, proposed: String) -> Option<String> {
-        let key = CallKey { class, subject: subject.to_string() };
-        let settled =
-            self.answers.call.get(&key.to_string()).or_else(|| self.answers.class.get(&class)).cloned();
-        self.calls.push(JudgmentCall { key, evidence, proposed, settled: settled.clone() });
+    fn call(
+        &mut self,
+        class: CallClass,
+        subject: &str,
+        evidence: String,
+        proposed: String,
+    ) -> Option<String> {
+        let key = CallKey {
+            class,
+            subject: subject.to_string(),
+        };
+        let settled = self
+            .answers
+            .call
+            .get(&key.to_string())
+            .or_else(|| self.answers.class.get(&class))
+            .cloned();
+        self.calls.push(JudgmentCall {
+            key,
+            evidence,
+            proposed,
+            settled: settled.clone(),
+        });
         settled
     }
 
     /// [`Planner::call`], rendering the proposal while the call is open.
-    fn decide(&mut self, class: CallClass, subject: &str, evidence: String, proposed: String) -> String {
-        self.call(class, subject, evidence, proposed.clone()).unwrap_or(proposed)
+    fn decide(
+        &mut self,
+        class: CallClass,
+        subject: &str,
+        evidence: String,
+        proposed: String,
+    ) -> String {
+        self.call(class, subject, evidence, proposed.clone())
+            .unwrap_or(proposed)
     }
 
     fn refuse(&mut self, subject: &str, reason: String) {
-        self.refusals.push(Refusal { subject: subject.to_string(), reason });
+        self.refusals.push(Refusal {
+            subject: subject.to_string(),
+            reason,
+        });
     }
 }
 
@@ -611,7 +700,9 @@ fn plan_projects(p: &mut Planner, queues: &[LegacyQueue]) -> Vec<Project> {
                 None => p.decide(
                     CallClass::ProjectRepo,
                     &name,
-                    format!("the `{DEFAULT_QUEUE}` queue has no `## Queues` registry row, so no repo"),
+                    format!(
+                        "the `{DEFAULT_QUEUE}` queue has no `## Queues` registry row, so no repo"
+                    ),
                     String::new(),
                 ),
                 Some(cell) if mechanical_repo(cell) => cell.to_string(),
@@ -624,12 +715,19 @@ fn plan_projects(p: &mut Planner, queues: &[LegacyQueue]) -> Vec<Project> {
                         CallClass::ProjectRepo,
                         &name,
                         format!("registry repo cell `{cell}` {why}"),
-                        cell.split_whitespace().next().unwrap_or_default().to_string(),
+                        cell.split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
                     )
                 }
             };
-            if !repo.is_empty() && RepoLocality::for_current_user(&repo) == RepoLocality::Ambiguous {
-                p.refuse(&name, format!("repo `{repo}` is neither provably local nor remote"));
+            if !repo.is_empty() && RepoLocality::for_current_user(&repo) == RepoLocality::Ambiguous
+            {
+                p.refuse(
+                    &name,
+                    format!("repo `{repo}` is neither provably local nor remote"),
+                );
             }
             let main = p.decide(
                 CallClass::ProjectMain,
@@ -645,7 +743,11 @@ fn plan_projects(p: &mut Planner, queues: &[LegacyQueue]) -> Vec<Project> {
 }
 
 fn project_name(queue: &str) -> &str {
-    if queue == DEFAULT_QUEUE { DEFAULT_PROJECT } else { queue }
+    if queue == DEFAULT_QUEUE {
+        DEFAULT_PROJECT
+    } else {
+        queue
+    }
 }
 
 /// A registry cell that maps as-is: one token, local or remote, and not under
@@ -668,15 +770,23 @@ fn same_repo(p: &mut Planner, projects: &mut [Project]) {
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, project) in projects.iter().enumerate() {
         if !project.repo.is_empty() {
-            groups.entry(normalized_repo(&project.repo)).or_default().push(i);
+            groups
+                .entry(normalized_repo(&project.repo))
+                .or_default()
+                .push(i);
         }
     }
     for members in groups.into_values() {
-        let spellings: BTreeSet<&str> = members.iter().map(|&i| projects[i].repo.as_str()).collect();
+        let spellings: BTreeSet<&str> =
+            members.iter().map(|&i| projects[i].repo.as_str()).collect();
         if spellings.len() < 2 {
             continue;
         }
-        let subject = members.iter().map(|&i| projects[i].name.as_str()).collect::<Vec<_>>().join("+");
+        let subject = members
+            .iter()
+            .map(|&i| projects[i].name.as_str())
+            .collect::<Vec<_>>()
+            .join("+");
         let evidence = members
             .iter()
             .map(|&i| format!("{} = `{}`", projects[i].name, projects[i].repo))
@@ -708,15 +818,25 @@ fn list_order<'a>(p: &mut Planner, queues: &'a [LegacyQueue]) -> Vec<&'a LegacyQ
         .map(|q| format!("{} ({} rows)", q.name, q.items.len()))
         .collect::<Vec<_>>()
         .join(", ");
-    let answer = p.decide(CallClass::ListOrder, "list", evidence, LIST_ORDER_PROPOSAL.to_string());
+    let answer = p.decide(
+        CallClass::ListOrder,
+        "list",
+        evidence,
+        LIST_ORDER_PROPOSAL.to_string(),
+    );
     if answer == LIST_ORDER_PROPOSAL {
         return queues.iter().collect();
     }
     let names: Vec<&str> = answer.split(',').map(str::trim).collect();
-    let ordered: Vec<&LegacyQueue> =
-        names.iter().filter_map(|name| queues.iter().find(|q| q.name == *name)).collect();
+    let ordered: Vec<&LegacyQueue> = names
+        .iter()
+        .filter_map(|name| queues.iter().find(|q| q.name == *name))
+        .collect();
     if ordered.len() != queues.len() || names.len() != queues.len() {
-        p.refuse("list", format!("list_order answer `{answer}` is not an ordering of every queue"));
+        p.refuse(
+            "list",
+            format!("list_order answer `{answer}` is not an ordering of every queue"),
+        );
         return queues.iter().collect();
     }
     ordered
@@ -728,7 +848,9 @@ fn duplicate_owners<'a>(p: &mut Planner, order: &[&'a LegacyQueue]) -> BTreeMap<
     let mut seen: BTreeMap<&str, Vec<(&str, &LegacyItem)>> = BTreeMap::new();
     for queue in order {
         for item in &queue.items {
-            seen.entry(item.id.as_str()).or_default().push((queue.name.as_str(), item));
+            seen.entry(item.id.as_str())
+                .or_default()
+                .push((queue.name.as_str(), item));
         }
     }
     let mut owners = BTreeMap::new();
@@ -737,12 +859,28 @@ fn duplicate_owners<'a>(p: &mut Planner, order: &[&'a LegacyQueue]) -> BTreeMap<
         // The rows themselves, so the owner can pick without opening the doc (F7).
         let evidence = rows
             .iter()
-            .map(|(queue, i)| format!("{queue}: `| {} | {} | {} | {} |`", i.id, i.kind, i.title, i.status))
+            .map(|(queue, i)| {
+                format!(
+                    "{queue}: `| {} | {} | {} | {} |`",
+                    i.id, i.kind, i.title, i.status
+                )
+            })
             .collect::<Vec<_>>()
             .join("; ");
-        let keep = p.decide(CallClass::DuplicateId, id, evidence, in_queues[0].to_string());
+        let keep = p.decide(
+            CallClass::DuplicateId,
+            id,
+            evidence,
+            in_queues[0].to_string(),
+        );
         if !in_queues.contains(&keep.as_str()) {
-            p.refuse(id, format!("duplicate_id answer `{keep}` is not one of {}", in_queues.join(", ")));
+            p.refuse(
+                id,
+                format!(
+                    "duplicate_id answer `{keep}` is not one of {}",
+                    in_queues.join(", ")
+                ),
+            );
         }
         owners.insert(id, keep);
     }
@@ -785,13 +923,28 @@ fn plan_item(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> Planned {
         "milestone" => EntryKind::Milestone,
         "task" => EntryKind::Task,
         other => {
-            let proposed = if backlog_doc::is_task_id(id) { "task" } else { "milestone" };
+            let proposed = if backlog_doc::is_task_id(id) {
+                "task"
+            } else {
+                "milestone"
+            };
             let evidence = format!("type cell `{other}`");
-            match p.decide(CallClass::UnknownCell, &format!("{id}.type"), evidence, proposed.to_string()).as_str() {
+            match p
+                .decide(
+                    CallClass::UnknownCell,
+                    &format!("{id}.type"),
+                    evidence,
+                    proposed.to_string(),
+                )
+                .as_str()
+            {
                 "milestone" => EntryKind::Milestone,
                 "task" => EntryKind::Task,
                 bad => {
-                    p.refuse(id, format!("unknown_cell answer `{bad}` is not `milestone` or `task`"));
+                    p.refuse(
+                        id,
+                        format!("unknown_cell answer `{bad}` is not `milestone` or `task`"),
+                    );
                     return Planned::Skipped;
                 }
             }
@@ -801,11 +954,19 @@ fn plan_item(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> Planned {
         Some(status) => status,
         None => {
             let evidence = format!("status cell `{}`", item.status);
-            let answer = p.decide(CallClass::UnknownCell, &format!("{id}.status"), evidence, "queued".to_string());
+            let answer = p.decide(
+                CallClass::UnknownCell,
+                &format!("{id}.status"),
+                evidence,
+                "queued".to_string(),
+            );
             match parse_status(&answer) {
                 Some(status) => status,
                 None => {
-                    p.refuse(id, format!("unknown_cell answer `{answer}` is not a legacy status"));
+                    p.refuse(
+                        id,
+                        format!("unknown_cell answer `{answer}` is not a legacy status"),
+                    );
                     return Planned::Skipped;
                 }
             }
@@ -832,7 +993,11 @@ fn plan_item(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> Planned {
         follow_ups: 0,
         pending_status: None,
         auto_restack: true,
-        fleet: item.meta.fleet.as_deref().is_none_or(|v| v.eq_ignore_ascii_case("yes")),
+        fleet: item
+            .meta
+            .fleet
+            .as_deref()
+            .is_none_or(|v| v.eq_ignore_ascii_case("yes")),
         not_before: None,
     };
     // Before a `done` row archives, so `queue-archive.toml` keeps the branch
@@ -846,7 +1011,10 @@ fn plan_item(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> Planned {
     // same doc `Unreadable` (review 042 G74-4), so the converter refuses too.
     if !item.unreadable.is_empty() {
         for Unreadable { path, reason } in &item.unreadable {
-            p.refuse(id, format!("{path}: {reason}; reveal or unseal it before migrating"));
+            p.refuse(
+                id,
+                format!("{path}: {reason}; reveal or unseal it before migrating"),
+            );
         }
         return Planned::Skipped;
     }
@@ -858,7 +1026,11 @@ fn plan_item(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> Planned {
     if item.docs.len() != 1 {
         let evidence = match item.docs.as_slice() {
             [] => "no item doc; the entry migrates with none".to_string(),
-            docs => format!("{} docs: {}; v2 finds the doc by its number, not by this answer", docs.len(), docs.join(", ")),
+            docs => format!(
+                "{} docs: {}; v2 finds the doc by its number, not by this answer",
+                docs.len(),
+                docs.join(", ")
+            ),
         };
         p.call(CallClass::ItemDoc, id, evidence, "keep".to_string());
     }
@@ -882,7 +1054,9 @@ fn title_and_after(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> (String
     let mut title = item.title.clone();
     let mut after = Vec::new();
     let blocked_on = item.tags.iter().filter_map(|tag| {
-        let rest = tag.get(..11).filter(|head| head.eq_ignore_ascii_case("blocked on "))?;
+        let rest = tag
+            .get(..11)
+            .filter(|head| head.eq_ignore_ascii_case("blocked on "))?;
         Some((tag, tag[rest.len()..].trim()))
     });
     for (tag, target) in blocked_on.collect::<Vec<_>>() {
@@ -890,11 +1064,17 @@ fn title_and_after(p: &mut Planner, ctx: &ItemCtx, item: &LegacyItem) -> (String
             Some(target.to_string())
         } else {
             let evidence = format!("title tag `[{tag}]`: `{target}` names no known item");
-            match p.call(CallClass::BlockedOn, &item.id, evidence, "none".to_string()).as_deref() {
+            match p
+                .call(CallClass::BlockedOn, &item.id, evidence, "none".to_string())
+                .as_deref()
+            {
                 None | Some("none") => None,
                 Some(id) if ctx.known.contains(id) => Some(id.to_string()),
                 Some(bad) => {
-                    p.refuse(&item.id, format!("blocked_on answer `{bad}` names no known item"));
+                    p.refuse(
+                        &item.id,
+                        format!("blocked_on answer `{bad}` names no known item"),
+                    );
                     None
                 }
             }
@@ -912,7 +1092,9 @@ fn strip_tag(title: &str, tag: &str) -> String {
     let mut rest = title;
     let mut out = String::new();
     while let Some(open) = rest.find('[') {
-        let Some(len) = rest[open + 1..].find(']') else { break };
+        let Some(len) = rest[open + 1..].find(']') else {
+            break;
+        };
         let close = open + 1 + len;
         if rest[open + 1..close].trim() == tag {
             out.push_str(&rest[..open]);
@@ -937,7 +1119,8 @@ fn branch_names<'a>(text: &'a str, worktree: Option<&str>) -> Vec<&'a str> {
         .filter(|t| {
             t.contains('/')
                 && !t.starts_with(['/', '~', '.'])
-                && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_/".contains(&b))
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_/".contains(&b))
                 && !worktree.is_some_and(|w| w == *t || w.ends_with(&format!("/{t}")))
         })
         .collect();
@@ -948,7 +1131,9 @@ fn branch_names<'a>(text: &'a str, worktree: Option<&str>) -> Vec<&'a str> {
 }
 
 fn plan_branch(p: &mut Planner, item: &LegacyItem, default: &str) -> String {
-    let Some(policy) = item.branch_policy.as_deref() else { return default.to_string() };
+    let Some(policy) = item.branch_policy.as_deref() else {
+        return default.to_string();
+    };
     let names = branch_names(policy, item.meta.worktree.as_deref());
     if names == [default] {
         return default.to_string();
@@ -970,9 +1155,13 @@ fn plan_branch(p: &mut Planner, item: &LegacyItem, default: &str) -> String {
 /// guessing. Anything else is refused here, at plan time, so the dry run shows
 /// it before an apply is attempted.
 fn plan_stack_base(p: &mut Planner, ctx: &ItemCtx, entry: &mut Entry, policy: Option<&str>) {
-    let evidence = policy.map_or("no `## Branch policy`".to_string(), |text| format!("`## Branch policy`: {text}"));
+    let evidence = policy.map_or("no `## Branch policy`".to_string(), |text| {
+        format!("`## Branch policy`: {text}")
+    });
     let proposed = policy.map(stack_proposal).unwrap_or_default();
-    let Some(answer) = p.call(CallClass::StackBase, &entry.id, evidence, proposed) else { return };
+    let Some(answer) = p.call(CallClass::StackBase, &entry.id, evidence, proposed) else {
+        return;
+    };
     match parse_stack_base(&answer, ctx.known, &entry.id) {
         Ok((parent, base)) => {
             entry.parent = parent.to_string();
@@ -989,7 +1178,11 @@ fn plan_stack_base(p: &mut Planner, ctx: &ItemCtx, entry: &mut Entry, policy: Op
 /// A `stack_base` answer's `(parent, base)`, or why it is malformed: each key
 /// exactly once and nothing else, a parent that is another known item, a base
 /// that is a 7–40 digit hex commit.
-fn parse_stack_base<'a>(answer: &'a str, known: &BTreeSet<&str>, id: &str) -> Result<(&'a str, &'a str), String> {
+fn parse_stack_base<'a>(
+    answer: &'a str,
+    known: &BTreeSet<&str>,
+    id: &str,
+) -> Result<(&'a str, &'a str), String> {
     let (mut parent, mut base) = (None, None);
     for word in answer.split_whitespace() {
         let slot = match word.split_once('=') {
@@ -998,15 +1191,24 @@ fn parse_stack_base<'a>(answer: &'a str, known: &BTreeSet<&str>, id: &str) -> Re
             _ => return Err(format!("has a stray word `{word}`")),
         };
         if slot.0.replace(slot.1).is_some() {
-            return Err(format!("repeats `{}`", word.split('=').next().unwrap_or_default()));
+            return Err(format!(
+                "repeats `{}`",
+                word.split('=').next().unwrap_or_default()
+            ));
         }
     }
-    let (Some(parent), Some(base)) = (parent, base) else { return Err("lacks `parent=` or `base=`".to_string()) };
+    let (Some(parent), Some(base)) = (parent, base) else {
+        return Err("lacks `parent=` or `base=`".to_string());
+    };
     if !parent.is_empty() && (parent == id || !known.contains(parent)) {
-        return Err(format!("names parent `{parent}`, which is not another item in the backlog"));
+        return Err(format!(
+            "names parent `{parent}`, which is not another item in the backlog"
+        ));
     }
     if !base.is_empty() && !is_commit(base) {
-        return Err(format!("names base `{base}`, which is not a 7–40 digit hex commit"));
+        return Err(format!(
+            "names base `{base}`, which is not a 7–40 digit hex commit"
+        ));
     }
     Ok((parent, base))
 }
@@ -1032,7 +1234,10 @@ fn stack_proposal(policy: &str) -> String {
         // The branch must sit in the same clause: "stacked on purpose on `X`".
         let clause_ends = after.find(['.', '\n']).unwrap_or(after.len());
         let first_tick = after.find('`').unwrap_or(after.len());
-        if let Some(branch) = tokens.first().filter(|t| is_branch(t) && first_tick < clause_ends) {
+        if let Some(branch) = tokens
+            .first()
+            .filter(|t| is_branch(t) && first_tick < clause_ends)
+        {
             let parent = branch.split_once('/').map_or(*branch, |(_, id)| id);
             let base = tokens[1..]
                 .iter()
@@ -1075,22 +1280,36 @@ pub struct StackBaseQuestion {
 /// Every open `stack_base` call in `plan`, in call order, with the entry's
 /// branch, repo and main and the parent its proposal names.
 pub fn stack_base_questions(plan: &MigrationPlan) -> Vec<StackBaseQuestion> {
-    let entries: Vec<&Entry> =
-        plan.queue.entries.iter().chain(plan.archive.entries.iter().map(|a| &a.row)).collect();
+    let entries: Vec<&Entry> = plan
+        .queue
+        .entries
+        .iter()
+        .chain(plan.archive.entries.iter().map(|a| &a.row))
+        .collect();
     plan.open_calls()
         .filter(|c| c.key.class == CallClass::StackBase)
         .filter_map(|call| {
             let id = call.key.subject.as_str();
             let entry = plan.queue.entries.iter().find(|e| e.id == id)?;
-            let project = plan.queue.projects.iter().find(|p| p.name == entry.project)?;
-            let named = call.proposed.split_whitespace().find_map(|w| w.strip_prefix("parent=")).unwrap_or_default();
+            let project = plan
+                .queue
+                .projects
+                .iter()
+                .find(|p| p.name == entry.project)?;
+            let named = call
+                .proposed
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix("parent="))
+                .unwrap_or_default();
             let found = entries.iter().find(|e| e.id == named && e.id != id);
             let (parent, stray_parent) = match (named, found) {
                 ("", _) => (None, None),
                 (_, Some(p)) => (Some((p.id.clone(), p.branch.clone())), None),
                 (named, None) => (None, Some(named.to_string())),
             };
-            let branch_open = plan.open_calls().any(|c| c.key.class == CallClass::Branch && c.key.subject == id);
+            let branch_open = plan
+                .open_calls()
+                .any(|c| c.key.class == CallClass::Branch && c.key.subject == id);
             Some(StackBaseQuestion {
                 id: id.to_string(),
                 branch: entry.branch.clone(),
@@ -1106,8 +1325,15 @@ pub fn stack_base_questions(plan: &MigrationPlan) -> Vec<StackBaseQuestion> {
 
 fn plan_not_before(p: &mut Planner, id: &str, value: Option<&str>) -> Option<String> {
     let value = value?;
-    let Err(why) = fleet::parse_not_before(value) else { return Some(value.to_string()) };
-    let answer = p.decide(CallClass::NotBefore, id, format!("`> Not before: {value}`: {why}"), value.to_string());
+    let Err(why) = fleet::parse_not_before(value) else {
+        return Some(value.to_string());
+    };
+    let answer = p.decide(
+        CallClass::NotBefore,
+        id,
+        format!("`> Not before: {value}`: {why}"),
+        value.to_string(),
+    );
     if answer == "none" {
         return None;
     }
@@ -1127,36 +1353,71 @@ fn plan_model(p: &mut Planner, id: &str, value: Option<&str>) {
         Ok(Declaration::List(list)) => format!("a {}-entry list", list.entries().len()),
         Err(e) => format!("{e:#}"),
     };
-    p.call(CallClass::Model, id, format!("`> Model: {value}`: {problem}"), "keep".to_string());
+    p.call(
+        CallClass::Model,
+        id,
+        format!("`> Model: {value}`: {problem}"),
+        "keep".to_string(),
+    );
 }
 
 /// A live milestone's `slices.toml`; `None` when the folder cannot be
 /// represented (a refusal is recorded).
-fn plan_slices(p: &mut Planner, item: &LegacyItem, status: EntryStatus, started: bool) -> Option<SlicesToml> {
+fn plan_slices(
+    p: &mut Planner,
+    item: &LegacyItem,
+    status: EntryStatus,
+    started: bool,
+) -> Option<SlicesToml> {
     let id = item.id.as_str();
     if !item.subs.is_empty() {
-        p.refuse(id, format!("`subs/` under a legacy milestone ({}); legacy never writes one", item.subs.join(", ")));
+        p.refuse(
+            id,
+            format!(
+                "`subs/` under a legacy milestone ({}); legacy never writes one",
+                item.subs.join(", ")
+            ),
+        );
         return None;
     }
     let mut seen = BTreeSet::new();
     if let Some(dup) = item.slices.iter().find(|n| !seen.insert(n.as_str())) {
-        p.refuse(id, format!("two `slices/{dup}-*.md` docs; v2 cannot hold one number twice"));
+        p.refuse(
+            id,
+            format!("two `slices/{dup}-*.md` docs; v2 cannot hold one number twice"),
+        );
         return None;
     }
     let mut statuses = vec![SliceStatus::Queued; item.slices.len()];
     if started && !item.slices.is_empty() {
-        let proposed = if status == EntryStatus::Deferred { "done" } else { "" };
-        let evidence = format!("{} slices ({}); legacy records no per-slice status", item.slices.len(), item.slices.join(", "));
+        let proposed = if status == EntryStatus::Deferred {
+            "done"
+        } else {
+            ""
+        };
+        let evidence = format!(
+            "{} slices ({}); legacy records no per-slice status",
+            item.slices.len(),
+            item.slices.join(", ")
+        );
         let answer = p.decide(CallClass::SliceProgress, id, evidence, proposed.to_string());
         if !answer.is_empty() && !apply_slice_progress(&answer, &item.slices, &mut statuses) {
-            p.refuse(id, format!("slice_progress answer `{answer}` is not `<status>` or `NNN=<status>, …`"));
+            p.refuse(
+                id,
+                format!("slice_progress answer `{answer}` is not `<status>` or `NNN=<status>, …`"),
+            );
         }
     }
     let items = item
         .slices
         .iter()
         .zip(statuses)
-        .map(|(n, status)| SliceItem { kind: SliceKind::Slice, id: n.clone(), status, follow_ups: Some(0) })
+        .map(|(n, status)| SliceItem {
+            kind: SliceKind::Slice,
+            id: n.clone(),
+            status,
+            follow_ups: Some(0),
+        })
         .collect();
     Some(SlicesToml::new(id.to_string(), items))
 }
@@ -1180,9 +1441,13 @@ fn apply_slice_progress(answer: &str, slices: &[String], statuses: &mut [SliceSt
         return true;
     }
     for pair in answer.split(',').map(str::trim) {
-        let Some((n, word)) = pair.split_once('=') else { return false };
-        let (Some(i), Some(status)) = (slices.iter().position(|s| s == n.trim()), parse_slice_status(word.trim()))
-        else {
+        let Some((n, word)) = pair.split_once('=') else {
+            return false;
+        };
+        let (Some(i), Some(status)) = (
+            slices.iter().position(|s| s == n.trim()),
+            parse_slice_status(word.trim()),
+        ) else {
             return false;
         };
         statuses[i] = status;
@@ -1193,19 +1458,37 @@ fn apply_slice_progress(answer: &str, slices: &[String], statuses: &mut [SliceSt
 /// §3.1 invariant 5: at most one `active` normal-lane entry per repo. More is
 /// `active_per_repo`, answered with the id that stays active; the rest queue.
 fn active_per_repo(p: &mut Planner, projects: &[Project], entries: &mut [Entry]) {
-    let repo_of = |project: &str| projects.iter().find(|pr| pr.name == project).map(|pr| pr.repo.clone());
+    let repo_of = |project: &str| {
+        projects
+            .iter()
+            .find(|pr| pr.name == project)
+            .map(|pr| pr.repo.clone())
+    };
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         if e.lane == Lane::Normal && matches!(e.status, EntryStatus::Active | EntryStatus::Paused) {
-            let repo = repo_of(&e.project).filter(|r| !r.is_empty()).unwrap_or_else(|| format!("project:{}", e.project));
+            let repo = repo_of(&e.project)
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| format!("project:{}", e.project));
             groups.entry(normalized_repo(&repo)).or_default().push(i);
         }
     }
     for (repo, members) in groups.into_iter().filter(|(_, m)| m.len() > 1) {
         let ids: Vec<String> = members.iter().map(|&i| entries[i].id.clone()).collect();
-        let keep = p.decide(CallClass::ActivePerRepo, &repo, format!("active: {}", ids.join(", ")), ids[0].clone());
+        let keep = p.decide(
+            CallClass::ActivePerRepo,
+            &repo,
+            format!("active: {}", ids.join(", ")),
+            ids[0].clone(),
+        );
         if !ids.contains(&keep) {
-            p.refuse(&repo, format!("active_per_repo answer `{keep}` is not one of {}", ids.join(", ")));
+            p.refuse(
+                &repo,
+                format!(
+                    "active_per_repo answer `{keep}` is not one of {}",
+                    ids.join(", ")
+                ),
+            );
         }
         for &i in &members {
             if entries[i].id != keep {
@@ -1224,7 +1507,10 @@ fn plan_batons(p: &mut Planner, batons: &[LegacyBaton], entries: &[Entry]) -> Ve
         let namesakes = batons.iter().filter(|o| o.item == b.item).count();
         let status = b.status.as_deref().unwrap_or("");
         if live && namesakes == 1 && status == "IN_PROGRESS" {
-            moves.push(BatonMove { from: b.path.clone(), entry: b.item.clone() });
+            moves.push(BatonMove {
+                from: b.path.clone(),
+                entry: b.item.clone(),
+            });
             continue;
         }
         let mut why = Vec::new();
@@ -1238,14 +1524,29 @@ fn plan_batons(p: &mut Planner, batons: &[LegacyBaton], entries: &[Entry]) -> Ve
             why.push(format!("status `{status}`"));
         }
         let evidence = format!("item `{}`: {}", b.item, why.join("; "));
-        match p.call(CallClass::Baton, &b.path, evidence, "skip".to_string()).as_deref() {
-            Some("copy") if !live => p.refuse(&b.path, format!("baton answer `copy`, but `{}` is not live", b.item)),
+        match p
+            .call(CallClass::Baton, &b.path, evidence, "skip".to_string())
+            .as_deref()
+        {
+            Some("copy") if !live => p.refuse(
+                &b.path,
+                format!("baton answer `copy`, but `{}` is not live", b.item),
+            ),
             Some("copy") if moves.iter().any(|m| m.entry == b.item) => {
-                p.refuse(&b.path, format!("a second baton copied to `entries/{}/baton.md`", b.item));
+                p.refuse(
+                    &b.path,
+                    format!("a second baton copied to `entries/{}/baton.md`", b.item),
+                );
             }
-            Some("copy") => moves.push(BatonMove { from: b.path.clone(), entry: b.item.clone() }),
+            Some("copy") => moves.push(BatonMove {
+                from: b.path.clone(),
+                entry: b.item.clone(),
+            }),
             None | Some("skip") => {}
-            Some(bad) => p.refuse(&b.path, format!("baton answer `{bad}` is not `copy` or `skip`")),
+            Some(bad) => p.refuse(
+                &b.path,
+                format!("baton answer `{bad}` is not `copy` or `skip`"),
+            ),
         }
     }
     moves
@@ -1257,15 +1558,26 @@ mod tests {
 
     fn files(garden: &[(&str, &str)], batons: &[(&str, &str)]) -> LegacyFiles {
         let map = |pairs: &[(&str, &str)]| {
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
         };
-        LegacyFiles { garden: map(garden), batons: map(batons) }
+        LegacyFiles {
+            garden: map(garden),
+            batons: map(batons),
+        }
     }
 
     fn table(tag: &str, rows: &[(&str, &str, &str)]) -> String {
-        let mut s = format!("<!-- softfig:{tag} -->\n\n| # | id | type | title | status |\n|---|---|---|---|---|");
+        let mut s = format!(
+            "<!-- softfig:{tag} -->\n\n| # | id | type | title | status |\n|---|---|---|---|---|"
+        );
         for (i, (id, kind, title)) in rows.iter().enumerate() {
-            s.push_str(&format!("\n| {} | {id} | {kind} | {title} | queued |", i + 1));
+            s.push_str(&format!(
+                "\n| {} | {id} | {kind} | {title} | queued |",
+                i + 1
+            ));
         }
         s + &format!("\n\n<!-- /softfig:{tag} -->\n")
     }
@@ -1275,35 +1587,61 @@ mod tests {
     #[test]
     fn digest_moves_with_any_member_of_the_snapshot() {
         let item = "growlight/backlog/milestones/m/CLAUDE.md";
-        let base = files(&[(BACKLOG_DOC, "doc"), (item, "> Fleet: no\n")], &[("baton.md", "b")]);
+        let base = files(
+            &[(BACKLOG_DOC, "doc"), (item, "> Fleet: no\n")],
+            &[("baton.md", "b")],
+        );
         assert_eq!(base.digest(), base.clone().digest(), "deterministic");
         assert_eq!(base.digest().len(), 64);
         let moved = [
             files(&[(BACKLOG_DOC, "doc"), (item, "")], &[("baton.md", "b")]),
             files(&[(BACKLOG_DOC, "doc")], &[("baton.md", "b")]),
             files(
-                &[(BACKLOG_DOC, "doc"), (item, "> Fleet: no\n"), ("growlight/backlog/milestones/m/slices/001-a.md", "")],
+                &[
+                    (BACKLOG_DOC, "doc"),
+                    (item, "> Fleet: no\n"),
+                    ("growlight/backlog/milestones/m/slices/001-a.md", ""),
+                ],
                 &[("baton.md", "b")],
             ),
-            files(&[(BACKLOG_DOC, "doc"), (item, "> Fleet: no\n")], &[("baton.md", "b2")]),
+            files(
+                &[(BACKLOG_DOC, "doc"), (item, "> Fleet: no\n")],
+                &[("baton.md", "b2")],
+            ),
             files(&[(BACKLOG_DOC, "doc"), (item, "> Fleet: no\n")], &[]),
         ];
         for m in &moved {
             assert_ne!(m.digest(), base.digest(), "{m:?}");
         }
         // Bytes shifted between a path and its body, or between the halves.
-        assert_ne!(files(&[("ab", "c")], &[]).digest(), files(&[("a", "bc")], &[]).digest());
-        assert_ne!(files(&[("a", "b")], &[]).digest(), files(&[], &[("a", "b")]).digest());
+        assert_ne!(
+            files(&[("ab", "c")], &[]).digest(),
+            files(&[("a", "bc")], &[]).digest()
+        );
+        assert_ne!(
+            files(&[("a", "b")], &[]).digest(),
+            files(&[], &[("a", "b")]).digest()
+        );
     }
 
     #[test]
     fn no_backlog_doc_is_an_error() {
-        assert_eq!(read_legacy(&LegacyFiles::default()), Err(ReadError::NoBacklogDoc));
+        assert_eq!(
+            read_legacy(&LegacyFiles::default()),
+            Err(ReadError::NoBacklogDoc)
+        );
     }
 
     #[test]
     fn task_docs_are_every_numbered_file_and_meta_needs_exactly_one() {
-        let doc = table("queue", &[("007", "task", "T"), ("008", "task", "T"), ("009", "task", "T")]);
+        let doc = table(
+            "queue",
+            &[
+                ("007", "task", "T"),
+                ("008", "task", "T"),
+                ("009", "task", "T"),
+            ],
+        );
         let read = read_legacy(&files(
             &[
                 (BACKLOG_DOC, &doc),
@@ -1318,14 +1656,23 @@ mod tests {
         let items = &read.queues[0].items;
         assert_eq!(items[0].docs, vec!["growlight/backlog/tasks/007-a.md"]);
         assert_eq!(items[0].meta.fleet.as_deref(), Some("no"));
-        assert_eq!(items[1].docs.len(), 2, "two docs for one number are both kept");
-        assert_eq!(items[1].meta, ItemMeta::default(), "no meta is read from an ambiguous doc");
+        assert_eq!(
+            items[1].docs.len(),
+            2,
+            "two docs for one number are both kept"
+        );
+        assert_eq!(
+            items[1].meta,
+            ItemMeta::default(),
+            "no meta is read from an ambiguous doc"
+        );
         assert!(items[2].docs.is_empty());
     }
 
     #[test]
     fn slices_sort_by_number_and_subs_and_orphan_tables_are_recorded() {
-        let doc = table("queue", &[("m", "milestone", "M")]) + &table("queue:ghost", &[("g", "task", "G")]);
+        let doc = table("queue", &[("m", "milestone", "M")])
+            + &table("queue:ghost", &[("g", "task", "G")]);
         let dir = "growlight/backlog/milestones/m";
         let read = read_legacy(&files(
             &[
@@ -1352,10 +1699,10 @@ mod tests {
 
     #[test]
     fn title_tags_skip_links_and_keep_order() {
-        assert_eq!(title_tags("[blocked on x] see [the doc](a.md) [human/semi-auto]"), vec![
-            "blocked on x",
-            "human/semi-auto"
-        ]);
+        assert_eq!(
+            title_tags("[blocked on x] see [the doc](a.md) [human/semi-auto]"),
+            vec!["blocked on x", "human/semi-auto"]
+        );
         assert!(title_tags("unclosed [tag").is_empty());
     }
 
@@ -1380,26 +1727,47 @@ mod tests {
             "## Branch policy: stacked",
         ] {
             let doc = format!("# t\n\n{heading}\n\nCut `feat/x` off `feat/w`.\n\n## Next\nno");
-            assert_eq!(section(&doc, "Branch policy").as_deref(), Some("Cut `feat/x` off `feat/w`."), "{heading}");
+            assert_eq!(
+                section(&doc, "Branch policy").as_deref(),
+                Some("Cut `feat/x` off `feat/w`."),
+                "{heading}"
+            );
         }
-        assert_eq!(section("## Branch policy notes\n\nx\n", "Branch policy"), None);
+        assert_eq!(
+            section("## Branch policy notes\n\nx\n", "Branch policy"),
+            None
+        );
         assert_eq!(section("## Branch policyx\n\nx\n", "Branch policy"), None);
     }
 
     #[test]
     fn batons_are_root_and_member_batons_that_name_an_item() {
         let head = |item: &str| format!("---\nstatus: IN_PROGRESS\nitem: {item}\n---\n");
-        let read = read_legacy(&files(&[(BACKLOG_DOC, "")], &[
-            ("baton.md", &head("a")),
-            ("agents/b/baton.md", &head("b")),
-            ("agents/q/baton.md", &head("\"028\"")),
-            ("agents/c/baton.md", "---\nstatus: IN_PROGRESS\n---\n"),
-            ("agents/d/scratch/baton.md", &head("d")),
-            ("baton.e.parked.md", &head("e")),
-        ]))
+        let read = read_legacy(&files(
+            &[(BACKLOG_DOC, "")],
+            &[
+                ("baton.md", &head("a")),
+                ("agents/b/baton.md", &head("b")),
+                ("agents/q/baton.md", &head("\"028\"")),
+                ("agents/c/baton.md", "---\nstatus: IN_PROGRESS\n---\n"),
+                ("agents/d/scratch/baton.md", &head("d")),
+                ("baton.e.parked.md", &head("e")),
+            ],
+        ))
         .unwrap();
-        let named: Vec<_> = read.batons.iter().map(|b| (b.path.as_str(), b.item.as_str())).collect();
-        assert_eq!(named, vec![("agents/b/baton.md", "b"), ("agents/q/baton.md", "028"), ("baton.md", "a")]);
+        let named: Vec<_> = read
+            .batons
+            .iter()
+            .map(|b| (b.path.as_str(), b.item.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                ("agents/b/baton.md", "b"),
+                ("agents/q/baton.md", "028"),
+                ("baton.md", "a")
+            ]
+        );
         assert_eq!(read.batons[0].status.as_deref(), Some("IN_PROGRESS"));
     }
 
@@ -1421,14 +1789,24 @@ mod tests {
         }
     }
 
-    fn backlog(default: Vec<LegacyItem>, named: Vec<(&str, &str, Vec<LegacyItem>)>) -> LegacyBacklog {
-        let mut queues = vec![LegacyQueue { name: DEFAULT_QUEUE.to_string(), repo: None, items: default }];
+    fn backlog(
+        default: Vec<LegacyItem>,
+        named: Vec<(&str, &str, Vec<LegacyItem>)>,
+    ) -> LegacyBacklog {
+        let mut queues = vec![LegacyQueue {
+            name: DEFAULT_QUEUE.to_string(),
+            repo: None,
+            items: default,
+        }];
         queues.extend(named.into_iter().map(|(name, repo, items)| LegacyQueue {
             name: name.to_string(),
             repo: Some(repo.to_string()),
             items,
         }));
-        LegacyBacklog { queues, ..LegacyBacklog::default() }
+        LegacyBacklog {
+            queues,
+            ..LegacyBacklog::default()
+        }
     }
 
     /// Answers that settle the three calls every backlog raises.
@@ -1439,7 +1817,10 @@ mod tests {
                 (CallClass::ListOrder, LIST_ORDER_PROPOSAL.to_string()),
                 (CallClass::ProjectMain, "main".to_string()),
             ]),
-            call: BTreeMap::from([("project_repo:softfig".to_string(), "/srv/softfig".to_string())]),
+            call: BTreeMap::from([(
+                "project_repo:softfig".to_string(),
+                "/srv/softfig".to_string(),
+            )]),
         }
     }
 
@@ -1459,60 +1840,122 @@ mod tests {
         let done = item("old", "milestone", "done");
         let plan = plan(&backlog(vec![m, t, done], vec![]), &base_answers(), NOW);
         assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
-        assert!(plan.applicable(), "open: {:?}", plan.open_calls().collect::<Vec<_>>());
+        assert!(
+            plan.applicable(),
+            "open: {:?}",
+            plan.open_calls().collect::<Vec<_>>()
+        );
 
-        let [m, t] = plan.queue.entries.as_slice() else { panic!("{:?}", plan.queue.entries) };
-        assert_eq!((m.branch.as_str(), m.fleet, m.status), ("feat/m", false, EntryStatus::Queued));
-        assert_eq!((t.branch.as_str(), t.title.as_str(), t.after.as_slice()), ("fix/007", "fix it", &["m".to_string()][..]));
+        let [m, t] = plan.queue.entries.as_slice() else {
+            panic!("{:?}", plan.queue.entries)
+        };
+        assert_eq!(
+            (m.branch.as_str(), m.fleet, m.status),
+            ("feat/m", false, EntryStatus::Queued)
+        );
+        assert_eq!(
+            (t.branch.as_str(), t.title.as_str(), t.after.as_slice()),
+            ("fix/007", "fix it", &["m".to_string()][..])
+        );
         assert_eq!(t.not_before.as_deref(), Some("2026-11-02 02:00 -04:00"));
-        assert_eq!((t.added.as_str(), t.base.as_str(), t.claimed.as_str()), (NOW, "", ""));
-        assert_eq!(plan.queue.projects[0], Project { name: "softfig".into(), repo: "/srv/softfig".into(), main: "main".into() });
+        assert_eq!(
+            (t.added.as_str(), t.base.as_str(), t.claimed.as_str()),
+            (NOW, "", "")
+        );
+        assert_eq!(
+            plan.queue.projects[0],
+            Project {
+                name: "softfig".into(),
+                repo: "/srv/softfig".into(),
+                main: "main".into()
+            }
+        );
         assert_eq!(plan.archive.entries[0].row.id, "old");
         assert_eq!(plan.archive.entries[0].finished, NOW);
 
-        let [(id, slices)] = plan.slices.as_slice() else { panic!("{:?}", plan.slices) };
+        let [(id, slices)] = plan.slices.as_slice() else {
+            panic!("{:?}", plan.slices)
+        };
         assert_eq!(id, "m");
-        assert!(slices.items.iter().all(|s| s.status == SliceStatus::Queued && s.follow_ups == Some(0)));
+        assert!(
+            slices
+                .items
+                .iter()
+                .all(|s| s.status == SliceStatus::Queued && s.follow_ups == Some(0))
+        );
     }
 
     #[test]
     fn every_backlog_raises_order_repo_and_main_and_stays_unapplicable_until_answered() {
-        let none = Answers { schema: ANSWERS_SCHEMA_VERSION, class: BTreeMap::new(), call: BTreeMap::new() };
-        let plan = plan(&backlog(vec![], vec![("psy", "/home/u/psy", vec![])]), &none, NOW);
-        assert_eq!(classes(&plan), vec![
-            "project_repo:softfig",
-            "project_main:softfig",
-            "project_main:psy",
-            "list_order:list"
-        ]);
+        let none = Answers {
+            schema: ANSWERS_SCHEMA_VERSION,
+            class: BTreeMap::new(),
+            call: BTreeMap::new(),
+        };
+        let plan = plan(
+            &backlog(vec![], vec![("psy", "/home/u/psy", vec![])]),
+            &none,
+            NOW,
+        );
+        assert_eq!(
+            classes(&plan),
+            vec![
+                "project_repo:softfig",
+                "project_main:softfig",
+                "project_main:psy",
+                "list_order:list"
+            ]
+        );
         assert!(!plan.applicable());
-        assert_eq!(plan.queue.projects[1].repo, "/home/u/psy", "a clean registry cell is mechanical");
+        assert_eq!(
+            plan.queue.projects[1].repo, "/home/u/psy",
+            "a clean registry cell is mechanical"
+        );
     }
 
     #[test]
     fn repo_prose_and_two_spellings_are_calls() {
         let home = std::env::var("HOME").unwrap_or_default();
-        let b = backlog(vec![], vec![
-            ("road", "phone:/p/road (REMOTE — ssh phone)", vec![]),
-            ("a", "~/code", vec![]),
-            ("b", &format!("{home}/code/"), vec![]),
-        ]);
+        let b = backlog(
+            vec![],
+            vec![
+                ("road", "phone:/p/road (REMOTE — ssh phone)", vec![]),
+                ("a", "~/code", vec![]),
+                ("b", &format!("{home}/code/"), vec![]),
+            ],
+        );
         let plan = plan(&b, &base_answers(), NOW);
         let keys = classes(&plan);
         assert!(keys.contains(&"project_repo:road".to_string()));
-        assert_eq!(plan.queue.projects[1].repo, "phone:/p/road", "prose proposal = the first token");
+        assert_eq!(
+            plan.queue.projects[1].repo, "phone:/p/road",
+            "prose proposal = the first token"
+        );
         assert!(keys.contains(&"same_repo:a+b".to_string()), "{keys:?}");
-        assert_eq!(plan.queue.projects[3].repo, "~/code", "both spell it the first project's way");
+        assert_eq!(
+            plan.queue.projects[3].repo, "~/code",
+            "both spell it the first project's way"
+        );
     }
 
     /// A `/tmp` repo cell is a smoke target a reboot empties (F5): the owner
     /// says whether it is still the project's repo.
     #[test]
     fn a_tmp_repo_cell_is_a_call() {
-        let b = backlog(vec![], vec![("smoke", "/tmp/sf-smoke-repo", vec![]), ("tmpdir", "/tmp", vec![])]);
+        let b = backlog(
+            vec![],
+            vec![
+                ("smoke", "/tmp/sf-smoke-repo", vec![]),
+                ("tmpdir", "/tmp", vec![]),
+            ],
+        );
         let plan = plan(&b, &base_answers(), NOW);
         for name in ["smoke", "tmpdir"] {
-            let call = plan.calls.iter().find(|c| c.key.to_string() == format!("project_repo:{name}")).unwrap();
+            let call = plan
+                .calls
+                .iter()
+                .find(|c| c.key.to_string() == format!("project_repo:{name}"))
+                .unwrap();
             assert!(call.evidence.contains("under /tmp"), "{}", call.evidence);
             assert!(call.settled.is_none());
         }
@@ -1527,16 +1970,39 @@ mod tests {
         a.slices = vec!["001".into()];
         let mut answers = base_answers();
         let open = plan(&backlog(vec![a.clone()], vec![]), &answers, NOW);
-        let call = open.calls.iter().find(|c| c.key.class == CallClass::StackBase).unwrap();
+        let call = open
+            .calls
+            .iter()
+            .find(|c| c.key.class == CallClass::StackBase)
+            .unwrap();
         assert_eq!(call.proposed, "parent= base=abc1234");
-        assert_eq!(open.queue.entries[0].base, "", "a proposal is never applied unasked");
-        assert!(open.calls.iter().any(|c| c.key.to_string() == "slice_progress:a"));
+        assert_eq!(
+            open.queue.entries[0].base, "",
+            "a proposal is never applied unasked"
+        );
+        assert!(
+            open.calls
+                .iter()
+                .any(|c| c.key.to_string() == "slice_progress:a")
+        );
 
-        answers.call.insert("stack_base:a".into(), "parent= base=abc1234".into());
-        answers.call.insert("slice_progress:a".into(), "queued".into());
+        answers
+            .call
+            .insert("stack_base:a".into(), "parent= base=abc1234".into());
+        answers
+            .call
+            .insert("slice_progress:a".into(), "queued".into());
         let settled = plan(&backlog(vec![a], vec![]), &answers, NOW);
         let e = &settled.queue.entries[0];
-        assert_eq!((e.branch.as_str(), e.parent.as_str(), e.base.as_str(), e.claimed.as_str()), ("feat/a", "", "abc1234", NOW));
+        assert_eq!(
+            (
+                e.branch.as_str(),
+                e.parent.as_str(),
+                e.base.as_str(),
+                e.claimed.as_str()
+            ),
+            ("feat/a", "", "abc1234", NOW)
+        );
         assert!(settled.applicable(), "{:?}", settled.refusals);
     }
 
@@ -1549,15 +2015,28 @@ mod tests {
         let live = "**Branch:** `feat/psy-events`, **stacked on purpose on `feat/psy-design-system`** (tip \
                     `15dde47`, which is itself off `main` = `a52e9ea`). The design-system branch is parked \
                     `deferred` and not merged.";
-        assert_eq!(stack_proposal(live), "parent=psy-design-system base=15dde47");
-        assert_eq!(stack_proposal("Stacked on `feat/y`."), "parent=y base=", "no tip given: explicit unknown");
+        assert_eq!(
+            stack_proposal(live),
+            "parent=psy-design-system base=15dde47"
+        );
+        assert_eq!(
+            stack_proposal("Stacked on `feat/y`."),
+            "parent=y base=",
+            "no tip given: explicit unknown"
+        );
         assert_eq!(
             stack_proposal("Stacked on `feat/y`, which is off `main` `abc1234`."),
             "parent=y base=",
             "main's sha is not the parent's tip"
         );
-        assert_eq!(stack_proposal("An unmerged stacked chain. Cut `feat/z` off `main` `abc1234`."), "parent= base=abc1234");
-        assert_eq!(stack_proposal("Branch `feat/a` off `main` `abc1234`."), "parent= base=abc1234");
+        assert_eq!(
+            stack_proposal("An unmerged stacked chain. Cut `feat/z` off `main` `abc1234`."),
+            "parent= base=abc1234"
+        );
+        assert_eq!(
+            stack_proposal("Branch `feat/a` off `main` `abc1234`."),
+            "parent= base=abc1234"
+        );
     }
 
     /// F4 (owner ruling): `base=` empty is an explicit unknown and settles the
@@ -1570,12 +2049,23 @@ mod tests {
             e
         };
         let mut answers = base_answers();
-        answers.call.insert("stack_base:a".into(), "parent=b base=".into());
-        answers.call.insert("stack_base:b".into(), "parent= base=".into());
-        let ok = plan(&backlog(vec![started("a"), started("b")], vec![]), &answers, NOW);
+        answers
+            .call
+            .insert("stack_base:a".into(), "parent=b base=".into());
+        answers
+            .call
+            .insert("stack_base:b".into(), "parent= base=".into());
+        let ok = plan(
+            &backlog(vec![started("a"), started("b")], vec![]),
+            &answers,
+            NOW,
+        );
         assert!(ok.refusals.is_empty(), "{:?}", ok.refusals);
         let a = ok.queue.entries.iter().find(|e| e.id == "a").unwrap();
-        assert_eq!((a.parent.as_str(), a.base.as_str(), a.claimed.as_str()), ("b", "", NOW));
+        assert_eq!(
+            (a.parent.as_str(), a.base.as_str(), a.claimed.as_str()),
+            ("b", "", NOW)
+        );
 
         for (bad, why) in [
             ("parent=ghost base=", "not another item"),
@@ -1586,8 +2076,16 @@ mod tests {
             ("parent=b base= extra", "stray word `extra`"),
         ] {
             answers.call.insert("stack_base:a".into(), bad.into());
-            let refused = plan(&backlog(vec![started("a"), started("b")], vec![]), &answers, NOW);
-            let r = refused.refusals.iter().find(|r| r.subject == "a").unwrap_or_else(|| panic!("{bad}"));
+            let refused = plan(
+                &backlog(vec![started("a"), started("b")], vec![]),
+                &answers,
+                NOW,
+            );
+            let r = refused
+                .refusals
+                .iter()
+                .find(|r| r.subject == "a")
+                .unwrap_or_else(|| panic!("{bad}"));
             assert!(r.reason.contains(why), "{bad}: {}", r.reason);
         }
     }
@@ -1597,8 +2095,15 @@ mod tests {
         let mut t = item("009", "task", "queued");
         t.branch_policy = Some("Work on `fix/009-long-name` stacked on `feat/x`.".into());
         let plan = plan(&backlog(vec![t], vec![]), &base_answers(), NOW);
-        let call = plan.calls.iter().find(|c| c.key.class == CallClass::Branch).unwrap();
-        assert_eq!(call.evidence, "`## Branch policy` names fix/009-long-name, feat/x");
+        let call = plan
+            .calls
+            .iter()
+            .find(|c| c.key.class == CallClass::Branch)
+            .unwrap();
+        assert_eq!(
+            call.evidence,
+            "`## Branch policy` names fix/009-long-name, feat/x"
+        );
         assert_eq!(plan.queue.entries[0].branch, "fix/009");
     }
 
@@ -1610,7 +2115,11 @@ mod tests {
         d.branch_policy = Some("Commit on `feat/d-real`, never `main`.".into());
         let mut answers = base_answers();
         let open = plan(&backlog(vec![d.clone()], vec![]), &answers, NOW);
-        assert!(classes(&open).contains(&"branch:d".to_string()), "{:?}", classes(&open));
+        assert!(
+            classes(&open).contains(&"branch:d".to_string()),
+            "{:?}",
+            classes(&open)
+        );
         answers.call.insert("branch:d".into(), "feat/d-real".into());
         let settled = plan(&backlog(vec![d], vec![]), &answers, NOW);
         assert_eq!(settled.archive.entries[0].row.branch, "feat/d-real");
@@ -1640,32 +2149,81 @@ mod tests {
         odd.meta.not_before = Some("tomorrow".into());
         odd.meta.model = Some("claude, flash".into());
         let two = item("w", "task", "queued");
-        let plan = plan(&backlog(vec![odd, two.clone()], vec![("q", "/r", vec![two])]), &base_answers(), NOW);
+        let plan = plan(
+            &backlog(vec![odd, two.clone()], vec![("q", "/r", vec![two])]),
+            &base_answers(),
+            NOW,
+        );
         let keys = classes(&plan);
-        for key in ["unknown_cell:o.type", "unknown_cell:o.status", "item_doc:o", "blocked_on:o", "not_before:o", "model:o", "duplicate_id:w"] {
-            assert!(keys.contains(&key.to_string()), "{key} missing from {keys:?}");
+        for key in [
+            "unknown_cell:o.type",
+            "unknown_cell:o.status",
+            "item_doc:o",
+            "blocked_on:o",
+            "not_before:o",
+            "model:o",
+            "duplicate_id:w",
+        ] {
+            assert!(
+                keys.contains(&key.to_string()),
+                "{key} missing from {keys:?}"
+            );
         }
         assert_eq!(plan.queue.entries.iter().filter(|e| e.id == "w").count(), 1);
-        let dup = plan.calls.iter().find(|c| c.key.to_string() == "duplicate_id:w").unwrap();
-        assert_eq!(dup.evidence, "default: `| w | task | T w | queued |`; q: `| w | task | T w | queued |`");
-        assert_eq!(plan.queue.entries[0].title, "[blocked on …] odd", "an unresolved tag stays");
+        let dup = plan
+            .calls
+            .iter()
+            .find(|c| c.key.to_string() == "duplicate_id:w")
+            .unwrap();
+        assert_eq!(
+            dup.evidence,
+            "default: `| w | task | T w | queued |`; q: `| w | task | T w | queued |`"
+        );
+        assert_eq!(
+            plan.queue.entries[0].title, "[blocked on …] odd",
+            "an unresolved tag stays"
+        );
     }
 
     #[test]
     fn two_actives_in_one_repo_and_odd_batons_are_calls() {
         let b = LegacyBacklog {
             batons: vec![
-                LegacyBaton { path: "agents/a/baton.md".into(), item: "x".into(), status: Some("IN_PROGRESS".into()) },
-                LegacyBaton { path: "agents/b/baton.md".into(), item: "gone".into(), status: Some("IN_PROGRESS".into()) },
+                LegacyBaton {
+                    path: "agents/a/baton.md".into(),
+                    item: "x".into(),
+                    status: Some("IN_PROGRESS".into()),
+                },
+                LegacyBaton {
+                    path: "agents/b/baton.md".into(),
+                    item: "gone".into(),
+                    status: Some("IN_PROGRESS".into()),
+                },
             ],
-            ..backlog(vec![item("x", "task", "active"), item("y", "task", "active")], vec![])
+            ..backlog(
+                vec![item("x", "task", "active"), item("y", "task", "active")],
+                vec![],
+            )
         };
         let plan = plan(&b, &base_answers(), NOW);
         let keys = classes(&plan);
-        assert!(keys.contains(&"active_per_repo:/srv/softfig".to_string()), "{keys:?}");
+        assert!(
+            keys.contains(&"active_per_repo:/srv/softfig".to_string()),
+            "{keys:?}"
+        );
         assert!(keys.contains(&"baton:agents/b/baton.md".to_string()));
-        assert_eq!(plan.queue.entries[1].status, EntryStatus::Queued, "the proposal keeps the first active");
-        assert_eq!(plan.batons, vec![BatonMove { from: "agents/a/baton.md".into(), entry: "x".into() }]);
+        assert_eq!(
+            plan.queue.entries[1].status,
+            EntryStatus::Queued,
+            "the proposal keeps the first active"
+        );
+        assert_eq!(
+            plan.batons,
+            vec![BatonMove {
+                from: "agents/a/baton.md".into(),
+                entry: "x".into()
+            }]
+        );
     }
 
     #[test]
@@ -1677,7 +2235,10 @@ mod tests {
             ApplyRefusal::LegacyChanged,
             ApplyRefusal::NotApplicable,
         ] {
-            assert_eq!(serde_json::to_value(&r).unwrap(), serde_json::json!(r.code()));
+            assert_eq!(
+                serde_json::to_value(&r).unwrap(),
+                serde_json::json!(r.code())
+            );
         }
     }
 }

@@ -150,7 +150,12 @@ impl GitMemo {
 impl Git {
     /// A handle over `repo`, used only for read-only queries.
     pub fn new(repo: impl Into<PathBuf>) -> Self {
-        Self { repo: repo.into(), program: PathBuf::from("git"), deadline: None, memo: None }
+        Self {
+            repo: repo.into(),
+            program: PathBuf::from("git"),
+            deadline: None,
+            memo: None,
+        }
     }
 
     /// Run `program` instead of `git` (tests point it at a slow fake).
@@ -174,7 +179,12 @@ impl Git {
     /// A handle over another worktree of the same repo, bound by the same
     /// deadline (its answers are not shared: they differ per path).
     fn at(&self, path: PathBuf) -> Self {
-        Self { repo: path, program: self.program.clone(), deadline: self.deadline, memo: None }
+        Self {
+            repo: path,
+            program: self.program.clone(),
+            deadline: self.deadline,
+            memo: None,
+        }
     }
 
     /// `git rev-parse --git-dir`: is this handle's path a git repo (or a
@@ -189,7 +199,9 @@ impl Git {
         match status.code() {
             Some(0) => Ok(true),
             Some(128) if stderr_says_dubious_ownership(&stderr) => {
-                Err(GitError::DubiousOwnership { repo: self.repo.clone() })
+                Err(GitError::DubiousOwnership {
+                    repo: self.repo.clone(),
+                })
             }
             Some(128) => Ok(false),
             _ => Err(GitError::Run {
@@ -204,8 +216,13 @@ impl Git {
     /// reachable from `descendant`? Exit 0 = yes, exit 1 = no, anything else is
     /// an error (a non-commit, a bad repo, a timeout).
     pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, GitError> {
-        let (status, _) =
-            self.run(&["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])?;
+        let (status, _) = self.run(&[
+            "merge-base",
+            "--is-ancestor",
+            "--end-of-options",
+            ancestor,
+            descendant,
+        ])?;
         match status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -337,7 +354,10 @@ impl Git {
                 let branch = std::fs::read_to_string(state.join("head-name"))
                     .ok()
                     .and_then(|s| s.trim().strip_prefix("refs/heads/").map(str::to_string));
-                found.push(Rebasing { worktree: path.clone(), branch });
+                found.push(Rebasing {
+                    worktree: path.clone(),
+                    branch,
+                });
                 break;
             }
         }
@@ -346,7 +366,8 @@ impl Git {
 
     /// Run one git command, from the per-tick memo when it already ran.
     fn run(&self, args: &[&str]) -> Result<(ExitStatus, Vec<u8>), GitError> {
-        self.run_inner(args, false).map(|(status, out, _)| (status, out))
+        self.run_inner(args, false)
+            .map(|(status, out, _)| (status, out))
     }
 
     /// [`run`](Self::run) plus git's stderr, for the one call whose exit code
@@ -399,7 +420,10 @@ impl Git {
         if let Some(overall) = self.deadline {
             deadline = deadline.min(overall);
         }
-        let secs = deadline.saturating_duration_since(start).as_secs_f64().ceil() as u64;
+        let secs = deadline
+            .saturating_duration_since(start)
+            .as_secs_f64()
+            .ceil() as u64;
         let timed_out = || GitError::Timeout {
             cmd: args[0].into(),
             repo: self.repo.clone(),
@@ -417,7 +441,11 @@ impl Git {
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(if capture_stderr { Stdio::piped() } else { Stdio::null() })
+            .stderr(if capture_stderr {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .map_err(|e| GitError::Run {
                 cmd: args[0].into(),
@@ -442,9 +470,7 @@ impl Git {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(5))
-                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
                 Ok(None) => {
                     // Runs on a probe worker, never the drive loop: a git in
                     // D-state that outlives this kill only parks the worker, and
@@ -466,13 +492,11 @@ impl Git {
                 }
             }
         };
-        let out = reader
-            .join()
-            .map_err(|_| GitError::Run {
-                cmd: args[0].into(),
-                repo: self.repo.clone(),
-                cause: "stdout reader panicked".into(),
-            })?;
+        let out = reader.join().map_err(|_| GitError::Run {
+            cmd: args[0].into(),
+            repo: self.repo.clone(),
+            cause: "stdout reader panicked".into(),
+        })?;
         let stderr = err_reader.and_then(|r| r.join().ok()).unwrap_or_default();
         Ok((status, out, stderr))
     }
@@ -549,7 +573,10 @@ impl Stack {
     /// stack holds none — then the next branch is cut from `main`. An urgent
     /// candidate is never the top: nothing stacks on an urgent branch (§8).
     pub fn top(&self) -> Option<&StackEntry> {
-        self.candidates.iter().rev().find(|c| c.lane == Lane::Normal)
+        self.candidates
+            .iter()
+            .rev()
+            .find(|c| c.lane == Lane::Normal)
     }
 }
 
@@ -629,7 +656,11 @@ pub fn claim_base(
         Repo::Local(_) => git.rev_parse(&base_ref)?,
         Repo::Remote => base_ref,
     };
-    Ok(ClaimBase { parent, base, existing: false })
+    Ok(ClaimBase {
+        parent,
+        base,
+        existing: false,
+    })
 }
 
 /// What a first claim records for an entry whose `branch` **already exists** in
@@ -661,7 +692,11 @@ pub fn existing_branch_base(
         _ => (String::new(), main.to_string()),
     };
     let base = git.merge_base(branch, &onto)?;
-    Ok(Some(ClaimBase { parent: parent_id, base, existing: true }))
+    Ok(Some(ClaimBase {
+        parent: parent_id,
+        base,
+        existing: true,
+    }))
 }
 
 /// One live entry reduced to what restack detection reads: the §8 first-claim
@@ -702,9 +737,12 @@ fn restackable_candidates(
         })
         .collect();
     let mut stack = stack_candidates(repo, main, &stack_input, git)?;
-    stack
-        .candidates
-        .retain(|c| entries.iter().find(|e| e.id == c.id).is_none_or(|e| e.auto_restack));
+    stack.candidates.retain(|c| {
+        entries
+            .iter()
+            .find(|e| e.id == c.id)
+            .is_none_or(|e| e.auto_restack)
+    });
     Ok(stack)
 }
 
@@ -803,11 +841,7 @@ pub fn detect_restack(
             onto,
         });
     }
-    if stale {
-        Ok(Some(out))
-    } else {
-        Ok(None)
-    }
+    if stale { Ok(Some(out)) } else { Ok(None) }
 }
 
 /// The first branch of a detected restack that tracks an upstream, if any.
@@ -974,7 +1008,11 @@ mod tests {
     fn fake_git(dir: &Path, code: i32, stderr_text: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join(format!("fake-git-{code}-{}", stderr_text.len()));
-        fs::write(&script, format!("#!/bin/sh\necho \"{stderr_text}\" >&2\nexit {code}\n")).unwrap();
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"{stderr_text}\" >&2\nexit {code}\n"),
+        )
+        .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         script
     }
@@ -993,15 +1031,24 @@ mod tests {
             128,
             "fatal: detected dubious ownership in repository at '/x'",
         );
-        let err = Git::new(&repo).with_program(&dubious).is_repo().unwrap_err();
-        assert!(matches!(&err, GitError::DubiousOwnership { repo: r } if *r == repo), "{err:?}");
+        let err = Git::new(&repo)
+            .with_program(&dubious)
+            .is_repo()
+            .unwrap_err();
+        assert!(
+            matches!(&err, GitError::DubiousOwnership { repo: r } if *r == repo),
+            "{err:?}"
+        );
         assert!(err.to_string().contains("safe.directory"), "{err}");
 
         // Through the per-tick memo the answer is the same.
         let memo = Arc::new(GitMemo::default());
         let git = Git::new(&repo).with_program(&dubious).with_memo(memo);
         for _ in 0..2 {
-            assert!(matches!(git.is_repo(), Err(GitError::DubiousOwnership { .. })));
+            assert!(matches!(
+                git.is_repo(),
+                Err(GitError::DubiousOwnership { .. })
+            ));
         }
 
         let not_a_repo = fake_git(
@@ -1013,7 +1060,10 @@ mod tests {
 
         // Any other code is still an error, not an answer.
         let other = fake_git(dir.path(), 2, "dubious ownership");
-        assert!(matches!(Git::new(&repo).with_program(&other).is_repo(), Err(GitError::Run { .. })));
+        assert!(matches!(
+            Git::new(&repo).with_program(&other).is_repo(),
+            Err(GitError::Run { .. })
+        ));
     }
 
     /// A repo on `main` with one commit. Returns the temp dir and `main`'s tip.
@@ -1067,7 +1117,12 @@ mod tests {
 
         let entries = vec![
             entry("one", "feat/one", Lane::Normal, "2026-10-01T00:00:00Z"),
-            entry("merged", "feat/merged", Lane::Normal, "2026-10-02T00:00:00Z"),
+            entry(
+                "merged",
+                "feat/merged",
+                Lane::Normal,
+                "2026-10-02T00:00:00Z",
+            ),
             // never claimed — not started, never pins the stack
             entry("unclaimed", "feat/unclaimed", Lane::Normal, ""),
             // a restack has no branch
@@ -1075,8 +1130,8 @@ mod tests {
         ];
 
         let git = Git::new(repo.to_path_buf());
-        let stack = stack_candidates(&Repo::Local(repo.to_path_buf()), "main", &entries, &git)
-            .unwrap();
+        let stack =
+            stack_candidates(&Repo::Local(repo.to_path_buf()), "main", &entries, &git).unwrap();
         let ids: Vec<&str> = stack.candidates.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["one"]);
     }
@@ -1107,7 +1162,12 @@ mod tests {
         // Only an absent branch is benign: a repo that is not a repo at all is
         // a real error and must still surface.
         let not_a_repo = tempfile::tempdir().unwrap();
-        let entries = vec![entry("one", "feat/one", Lane::Normal, "2026-10-01T00:00:00Z")];
+        let entries = vec![entry(
+            "one",
+            "feat/one",
+            Lane::Normal,
+            "2026-10-01T00:00:00Z",
+        )];
         let git = Git::new(not_a_repo.path().to_path_buf());
         let res = stack_candidates(
             &Repo::Local(not_a_repo.path().to_path_buf()),
@@ -1115,7 +1175,10 @@ mod tests {
             &entries,
             &git,
         );
-        assert!(res.is_err(), "a non-repo is a git error, not an absent branch");
+        assert!(
+            res.is_err(),
+            "a non-repo is a git error, not an absent branch"
+        );
     }
 
     #[test]
@@ -1134,11 +1197,15 @@ mod tests {
         ];
 
         let git = Git::new(repo.to_path_buf());
-        let stack = stack_candidates(&Repo::Local(repo.to_path_buf()), "main", &entries, &git)
-            .unwrap();
+        let stack =
+            stack_candidates(&Repo::Local(repo.to_path_buf()), "main", &entries, &git).unwrap();
         let ids: Vec<&str> = stack.candidates.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b", "c"], "claim order, oldest first");
-        assert_eq!(stack_top(&stack).unwrap().id, "c", "newest claimed is the top");
+        assert_eq!(
+            stack_top(&stack).unwrap().id,
+            "c",
+            "newest claimed is the top"
+        );
     }
 
     #[test]
@@ -1196,11 +1263,18 @@ mod tests {
 
         let stack = stack_candidates(&repo_kind, "main", &entries, &git).unwrap();
         let ids: Vec<&str> = stack.candidates.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["one", "two", "x"], "every claimed entry pins the stack");
+        assert_eq!(
+            ids,
+            vec!["one", "two", "x"],
+            "every claimed entry pins the stack"
+        );
 
         let base = claim_base(&repo_kind, "main", Lane::Normal, &stack, &git).unwrap();
         assert_eq!(base.parent, "x", "newest claimed");
-        assert_eq!(base.base, "feat/x", "remote base is the branch name, not a commit");
+        assert_eq!(
+            base.base, "feat/x",
+            "remote base is the branch name, not a commit"
+        );
 
         let urgent = claim_base(&repo_kind, "main", Lane::Urgent, &stack, &git).unwrap();
         assert_eq!(urgent.parent, "");
@@ -1226,15 +1300,25 @@ mod tests {
             Repo::of(&project, home, Some("u"))
         };
         let home = Some(Path::new("/home/u"));
-        assert_eq!(of("~/p/repo", home), Repo::Local(PathBuf::from("/home/u/p/repo")));
+        assert_eq!(
+            of("~/p/repo", home),
+            Repo::Local(PathBuf::from("/home/u/p/repo"))
+        );
         assert_eq!(of("~", home), Repo::Local(PathBuf::from("/home/u")));
         assert_eq!(of("~u/p", home), Repo::Local(PathBuf::from("/home/u/p")));
-        assert_eq!(of("/abs/repo", home), Repo::Local(PathBuf::from("/abs/repo")));
+        assert_eq!(
+            of("/abs/repo", home),
+            Repo::Local(PathBuf::from("/abs/repo"))
+        );
         assert_eq!(of("/srv/a:b", home), Repo::Local(PathBuf::from("/srv/a:b")));
         assert_eq!(of("otg-travel:/home/x", home), Repo::Remote);
         assert_eq!(of("host:path", home), Repo::Remote);
         assert_eq!(of("relative/repo", home), Repo::Remote);
-        assert_eq!(of("~other/x", home), Repo::Remote, "another user's home is ambiguous");
+        assert_eq!(
+            of("~other/x", home),
+            Repo::Remote,
+            "another user's home is ambiguous"
+        );
         assert_eq!(of("~/x", None), Repo::Remote, "no home to expand against");
     }
 
@@ -1281,7 +1365,13 @@ mod tests {
         rev_parse_sh(repo, "main")
     }
 
-    fn restack_entry(id: &str, branch: &str, parent: &str, base: &str, claimed: &str) -> RestackEntry {
+    fn restack_entry(
+        id: &str,
+        branch: &str,
+        parent: &str,
+        base: &str,
+        claimed: &str,
+    ) -> RestackEntry {
         RestackEntry {
             id: id.into(),
             branch: branch.into(),
@@ -1295,7 +1385,10 @@ mod tests {
 
     /// A branch a first claim resumed rather than cut (review 061 F1).
     fn resumed_entry(id: &str, branch: &str, base: &str, claimed: &str) -> RestackEntry {
-        RestackEntry { auto_restack: false, ..restack_entry(id, branch, "", base, claimed) }
+        RestackEntry {
+            auto_restack: false,
+            ..restack_entry(id, branch, "", base, claimed)
+        }
     }
 
     /// Review 061 F1 (report 178): a branch the claim resumed is behind `main`
@@ -1310,12 +1403,26 @@ mod tests {
         let git = Git::new(repo.to_path_buf());
         let repo_kind = Repo::Local(repo.to_path_buf());
 
-        let resumed = vec![resumed_entry("r", "feat/resumed", &main_commit, "2026-10-01T00:00:00Z")];
+        let resumed = vec![resumed_entry(
+            "r",
+            "feat/resumed",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
         let need = detect_restack(&repo_kind, "main", &resumed, &Default::default(), &git).unwrap();
-        assert!(need.is_none(), "a resumed stale branch enqueues no restack: {need:?}");
+        assert!(
+            need.is_none(),
+            "a resumed stale branch enqueues no restack: {need:?}"
+        );
 
         // The same branch, fleet-cut, is stale and does restack.
-        let cut = vec![restack_entry("r", "feat/resumed", "", &main_commit, "2026-10-01T00:00:00Z")];
+        let cut = vec![restack_entry(
+            "r",
+            "feat/resumed",
+            "",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
         let need = detect_restack(&repo_kind, "main", &cut, &Default::default(), &git).unwrap();
         assert_eq!(need.expect("a fleet-cut stale branch restacks").len(), 1);
     }
@@ -1338,11 +1445,24 @@ mod tests {
             restack_entry("c", "feat/child", "r", &resumed_tip, "2026-10-02T00:00:00Z"),
             restack_entry("k", "feat/cut", "", &main_commit, "2026-10-03T00:00:00Z"),
         ];
-        let need = detect_restack(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git)
-            .unwrap()
-            .expect("the fleet-cut branch is stale");
-        let names: Vec<(&str, &str)> = need.iter().map(|b| (b.branch.as_str(), b.onto.as_str())).collect();
-        assert_eq!(names, vec![("feat/child", "feat/resumed"), ("feat/cut", "main")], "{need:?}");
+        let need = detect_restack(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap()
+        .expect("the fleet-cut branch is stale");
+        let names: Vec<(&str, &str)> = need
+            .iter()
+            .map(|b| (b.branch.as_str(), b.onto.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("feat/child", "feat/resumed"), ("feat/cut", "main")],
+            "{need:?}"
+        );
     }
 
     /// The re-record never touches a held-out branch either (it would block on
@@ -1357,10 +1477,26 @@ mod tests {
         sh_git(repo, &["checkout", "-q", "main"]);
         let git = Git::new(repo.to_path_buf());
         let repo_kind = Repo::Local(repo.to_path_buf());
-        let held = vec![resumed_entry("r", "feat/resumed", &main_commit, "2026-10-01T00:00:00Z")];
-        let held_out = re_record_bases(&repo_kind, "main", &held, &Default::default(), &git).unwrap();
-        assert_eq!(held_out, ReRecord::Bases(Vec::new()), "a held-out branch records nothing");
-        let cut = vec![restack_entry("r", "feat/resumed", "", &main_commit, "2026-10-01T00:00:00Z")];
+        let held = vec![resumed_entry(
+            "r",
+            "feat/resumed",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
+        let held_out =
+            re_record_bases(&repo_kind, "main", &held, &Default::default(), &git).unwrap();
+        assert_eq!(
+            held_out,
+            ReRecord::Bases(Vec::new()),
+            "a held-out branch records nothing"
+        );
+        let cut = vec![restack_entry(
+            "r",
+            "feat/resumed",
+            "",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
         match re_record_bases(&repo_kind, "main", &cut, &Default::default(), &git).unwrap() {
             ReRecord::Bases(b) => assert_eq!(b.len(), 1, "{b:?}"),
             other => panic!("{other:?}"),
@@ -1390,9 +1526,15 @@ mod tests {
         ];
 
         let git = Git::new(repo.to_path_buf());
-        let need = detect_restack(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git)
-            .unwrap()
-            .expect("a restack is needed");
+        let need = detect_restack(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap()
+        .expect("a restack is needed");
         // The whole stack, in claim order, with each branch's parent/base/onto.
         assert_eq!(need.len(), 2, "{need:?}");
         assert_eq!(need[0].branch, "feat/one");
@@ -1419,7 +1561,10 @@ mod tests {
         open_branch_from(repo, "feat/two", "feat/one");
         ff_main(repo);
         sh_git(repo, &["rebase", "-q", "main", "feat/one"]);
-        sh_git(repo, &["rebase", "-q", "--onto", "feat/one", &one_tip, "feat/two"]);
+        sh_git(
+            repo,
+            &["rebase", "-q", "--onto", "feat/one", &one_tip, "feat/two"],
+        );
         sh_git(repo, &["checkout", "-q", "main"]);
 
         let entries = vec![
@@ -1427,7 +1572,14 @@ mod tests {
             restack_entry("two", "feat/two", "one", &one_tip, "2026-10-02T00:00:00Z"),
         ];
         let git = Git::new(repo.to_path_buf());
-        let need = detect_restack(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git).unwrap();
+        let need = detect_restack(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap();
         assert!(need.is_none(), "a restacked stack is healthy: {need:?}");
     }
 
@@ -1439,13 +1591,29 @@ mod tests {
         let _two_tip = open_branch_from(repo, "feat/two", "feat/one");
 
         let entries = vec![
-            restack_entry("one", "feat/one", "", &rev_parse_sh(repo, "main"), "2026-10-01T00:00:00Z"),
+            restack_entry(
+                "one",
+                "feat/one",
+                "",
+                &rev_parse_sh(repo, "main"),
+                "2026-10-01T00:00:00Z",
+            ),
             restack_entry("two", "feat/two", "one", &one_tip, "2026-10-02T00:00:00Z"),
         ];
 
         let git = Git::new(repo.to_path_buf());
-        let need = detect_restack(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git).unwrap();
-        assert!(need.is_none(), "no false positive when main is unchanged: {need:?}");
+        let need = detect_restack(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap();
+        assert!(
+            need.is_none(),
+            "no false positive when main is unchanged: {need:?}"
+        );
     }
 
     #[test]
@@ -1453,10 +1621,15 @@ mod tests {
         // A remote repo runs no git — point the handle at a non-repo; if the
         // detection ever touched it, these calls would fail. They must not.
         let git = Git::new("/nonexistent/not-a-repo");
-        let entries = vec![
-            restack_entry("one", "feat/one", "", "deadbeef", "2026-10-01T00:00:00Z"),
-        ];
-        let need = detect_restack(&Repo::Remote, "main", &entries, &Default::default(), &git).unwrap();
+        let entries = vec![restack_entry(
+            "one",
+            "feat/one",
+            "",
+            "deadbeef",
+            "2026-10-01T00:00:00Z",
+        )];
+        let need =
+            detect_restack(&Repo::Remote, "main", &entries, &Default::default(), &git).unwrap();
         assert!(need.is_none(), "a remote repo never auto-enqueues");
     }
 
@@ -1557,13 +1730,21 @@ mod tests {
         let need = detect_restack(&local, "main", &entries, &archived, &Git::new(repo))
             .expect("a deleted live parent must not fail detection")
             .expect("both branches lack the urgent fix");
-        let onto: Vec<(&str, &str)> =
-            need.iter().map(|b| (b.branch.as_str(), b.onto.as_str())).collect();
+        let onto: Vec<(&str, &str)> = need
+            .iter()
+            .map(|b| (b.branch.as_str(), b.onto.as_str()))
+            .collect();
         assert_eq!(onto, [("feat/b", "main"), ("feat/c", "main")]);
 
         let nowhere = tempfile::tempdir().unwrap();
-        detect_restack(&local, "main", &entries, &archived, &Git::new(nowhere.path()))
-            .expect_err("a real git failure stays an error");
+        detect_restack(
+            &local,
+            "main",
+            &entries,
+            &archived,
+            &Git::new(nowhere.path()),
+        )
+        .expect_err("a real git failure stays an error");
     }
 
     /// V20: a value spelled like an option is a rev that doesn't resolve. Bare,
@@ -1574,8 +1755,10 @@ mod tests {
         let (dir, _main) = seeded_repo();
         let git = Git::new(dir.path());
         git.rev_parse("--show-toplevel").expect_err("not a rev");
-        git.merge_base("--independent", "main").expect_err("not a rev");
-        git.is_ancestor("--independent", "main").expect_err("not a rev");
+        git.merge_base("--independent", "main")
+            .expect_err("not a rev");
+        git.is_ancestor("--independent", "main")
+            .expect_err("not a rev");
     }
 
     /// V20: an inherited `GIT_DIR` outranks `-C`. Setting it here would race
@@ -1585,8 +1768,14 @@ mod tests {
         const REPO: &str = "SOFTFIG_TEST_PROBE_REPO";
         if let Some(repo) = std::env::var_os(REPO) {
             let git = Git::new(PathBuf::from(repo));
-            assert!(git.branch_exists("feat/here").unwrap(), "probed the repo it named");
-            assert!(!git.branch_exists("feat/elsewhere").unwrap(), "not the inherited one");
+            assert!(
+                git.branch_exists("feat/here").unwrap(),
+                "probed the repo it named"
+            );
+            assert!(
+                !git.branch_exists("feat/elsewhere").unwrap(),
+                "not the inherited one"
+            );
             return;
         }
         let (here, _) = seeded_repo();
@@ -1595,14 +1784,20 @@ mod tests {
         open_branch_from(elsewhere.path(), "feat/elsewhere", "main");
 
         let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "git_stack::tests::an_inherited_git_dir_does_not_redirect_a_probe"])
+            .args([
+                "--exact",
+                "git_stack::tests::an_inherited_git_dir_does_not_redirect_a_probe",
+            ])
             .env(REPO, here.path())
             .env("GIT_DIR", elsewhere.path().join(".git"))
             .env("GIT_WORK_TREE", elsewhere.path())
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}");
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 
     #[test]
@@ -1679,18 +1874,33 @@ mod tests {
         sh_git(repo, &["checkout", "-q", "main"]);
 
         let entries = vec![
-            restack_entry("one", "feat/one", "", &rev_parse_sh(repo, "main"), "2026-10-01T00:00:00Z"),
+            restack_entry(
+                "one",
+                "feat/one",
+                "",
+                &rev_parse_sh(repo, "main"),
+                "2026-10-01T00:00:00Z",
+            ),
             restack_entry("two", "feat/two", "one", &two_tip, "2026-10-02T00:00:00Z"),
         ];
 
         let git = Git::new(repo.to_path_buf());
-        let need = detect_restack(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git)
-            .unwrap()
-            .expect("a restack is needed");
+        let need = detect_restack(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap()
+        .expect("a restack is needed");
         assert_eq!(need.len(), 2, "{need:?}");
         assert_eq!(need[0].branch, "feat/one");
         assert_eq!(need[1].branch, "feat/two");
-        assert_eq!(need[1].base, two_tip, "feat/two's recorded base is feat/one's old tip");
+        assert_eq!(
+            need[1].base, two_tip,
+            "feat/two's recorded base is feat/one's old tip"
+        );
         assert_eq!(need[1].onto, "feat/one");
     }
 
@@ -1706,7 +1916,10 @@ mod tests {
         // Register the remote so `--set-upstream-to` maps refs/heads/<remote>
         // to refs/remotes/origin/<remote> (a bare config `remote.origin.url`
         // alone is not enough — git requires the remote to be a real remote).
-        sh_git(repo, &["remote", "add", "origin", "https://example.invalid/origin"]);
+        sh_git(
+            repo,
+            &["remote", "add", "origin", "https://example.invalid/origin"],
+        );
         let upstream = format!("origin/{remote_branch}");
         sh_git(repo, &["branch", "--set-upstream-to", &upstream, branch]);
     }
@@ -1724,9 +1937,14 @@ mod tests {
         ];
 
         let git = Git::new(repo.to_path_buf());
-        let ReRecord::Bases(bases) =
-            re_record_bases(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git).unwrap()
-        else {
+        let ReRecord::Bases(bases) = re_record_bases(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap() else {
             panic!("expected re-recorded bases");
         };
         assert_eq!(bases.len(), 2, "{bases:?}");
@@ -1764,15 +1982,24 @@ mod tests {
             restack_entry("two", "feat/two", "one", &one_tip, "2026-10-02T00:00:00Z"),
         ];
         let git = Git::new(repo.to_path_buf());
-        let ReRecord::Bases(bases) =
-            re_record_bases(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git).unwrap()
-        else {
+        let ReRecord::Bases(bases) = re_record_bases(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap() else {
             panic!("expected re-recorded bases");
         };
         assert_eq!(bases.len(), 1, "only the restacked branch: {bases:?}");
         assert_eq!(bases[0].entry, "one");
         assert_eq!(bases[0].base, new_main, "feat/one now sits on the new main");
-        assert_eq!(rev_parse_sh(repo, "feat/two"), two_tip, "feat/two is untouched");
+        assert_eq!(
+            rev_parse_sh(repo, "feat/two"),
+            two_tip,
+            "feat/two is untouched"
+        );
     }
 
     #[test]
@@ -1782,13 +2009,23 @@ mod tests {
         let one_tip = open_branch_from(repo, "feat/one", "main");
         track_upstream(repo, "feat/one", "main");
 
-        let entries = vec![
-            restack_entry("one", "feat/one", "", &main_commit, "2026-10-01T00:00:00Z"),
-        ];
+        let entries = vec![restack_entry(
+            "one",
+            "feat/one",
+            "",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
 
         let git = Git::new(repo.to_path_buf());
-        let outcome =
-            re_record_bases(&Repo::Local(repo.to_path_buf()), "main", &entries, &Default::default(), &git).unwrap();
+        let outcome = re_record_bases(
+            &Repo::Local(repo.to_path_buf()),
+            "main",
+            &entries,
+            &Default::default(),
+            &git,
+        )
+        .unwrap();
         assert_eq!(
             outcome,
             ReRecord::Upstream {
@@ -1796,7 +2033,11 @@ mod tests {
             },
             "an upstream branch is never rewritten: block for the human",
         );
-        assert_eq!(rev_parse_sh(repo, "feat/one"), one_tip, "the tip is untouched");
+        assert_eq!(
+            rev_parse_sh(repo, "feat/one"),
+            one_tip,
+            "the tip is untouched"
+        );
     }
 
     /// Leave `repo` mid-rebase (V4): `branch` adds `c.txt` one way, `main`
@@ -1812,7 +2053,14 @@ mod tests {
         sh_git(repo, &["add", "."]);
         sh_git(repo, &["commit", "-q", "-m", "main moved"]);
         let stopped = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .arg("-C")
             .arg(repo)
             .args(["rebase", "main", branch])
@@ -1833,7 +2081,10 @@ mod tests {
         stop_mid_rebase(repo, "feat/one");
         let found = git.rebasing_worktrees().unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].worktree.canonicalize().unwrap(), repo.canonicalize().unwrap());
+        assert_eq!(
+            found[0].worktree.canonicalize().unwrap(),
+            repo.canonicalize().unwrap()
+        );
         assert_eq!(found[0].branch.as_deref(), Some("feat/one"));
     }
 
@@ -1846,7 +2097,10 @@ mod tests {
         sh_git(repo, &["branch", "feat/one"]);
         let linked = tempfile::tempdir().unwrap();
         let wt = linked.path().join("one");
-        sh_git(repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "feat/one"]);
+        sh_git(
+            repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "feat/one"],
+        );
         fs::write(wt.join("c.txt"), "branch\n").unwrap();
         sh_git(&wt, &["add", "."]);
         sh_git(&wt, &["commit", "-q", "-m", "one"]);
@@ -1854,7 +2108,14 @@ mod tests {
         sh_git(repo, &["add", "."]);
         sh_git(repo, &["commit", "-q", "-m", "main moved"]);
         let stopped = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .arg("-C")
             .arg(&wt)
             .args(["rebase", "main"])
@@ -1866,7 +2127,10 @@ mod tests {
 
         let found = Git::new(repo.to_path_buf()).rebasing_worktrees().unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].worktree.canonicalize().unwrap(), wt.canonicalize().unwrap());
+        assert_eq!(
+            found[0].worktree.canonicalize().unwrap(),
+            wt.canonicalize().unwrap()
+        );
         assert_eq!(found[0].branch.as_deref(), Some("feat/one"));
     }
 
@@ -1877,8 +2141,13 @@ mod tests {
         let (dir, main_commit) = seeded_repo();
         let repo = dir.path();
         stop_mid_rebase(repo, "feat/one");
-        let entries =
-            vec![restack_entry("one", "feat/one", "", &main_commit, "2026-10-01T00:00:00Z")];
+        let entries = vec![restack_entry(
+            "one",
+            "feat/one",
+            "",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
 
         let git = Git::new(repo.to_path_buf());
         let outcome = re_record_bases(
@@ -1904,8 +2173,13 @@ mod tests {
         let repo = dir.path();
         let two_tip = open_branch(repo, "feat/two");
         stop_mid_rebase(repo, "scratch/other");
-        let entries =
-            vec![restack_entry("two", "feat/two", "", &main_commit, "2026-10-01T00:00:00Z")];
+        let entries = vec![restack_entry(
+            "two",
+            "feat/two",
+            "",
+            &main_commit,
+            "2026-10-01T00:00:00Z",
+        )];
 
         let git = Git::new(repo.to_path_buf());
         let outcome = re_record_bases(
@@ -1974,10 +2248,19 @@ mod tests {
     #[test]
     fn re_record_is_empty_for_a_remote_repo() {
         let git = Git::new("/nonexistent/not-a-repo");
-        let entries = vec![
-            restack_entry("one", "feat/one", "", "deadbeef", "2026-10-01T00:00:00Z"),
-        ];
-        let outcome = re_record_bases(&Repo::Remote, "main", &entries, &Default::default(), &git).unwrap();
-        assert_eq!(outcome, ReRecord::Bases(Vec::new()), "no git against a remote repo");
+        let entries = vec![restack_entry(
+            "one",
+            "feat/one",
+            "",
+            "deadbeef",
+            "2026-10-01T00:00:00Z",
+        )];
+        let outcome =
+            re_record_bases(&Repo::Remote, "main", &entries, &Default::default(), &git).unwrap();
+        assert_eq!(
+            outcome,
+            ReRecord::Bases(Vec::new()),
+            "no git against a remote repo"
+        );
     }
 }

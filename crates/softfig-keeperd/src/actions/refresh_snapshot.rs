@@ -5,13 +5,15 @@
 
 use std::path::Path;
 
-use softfig_vcs::Intent;
-use softfig_ipc::verbs::{RefreshSnapshotArgs, RefreshSnapshotReply};
 use softfig_ipc::ErrorKind;
+use softfig_ipc::verbs::{RefreshSnapshotArgs, RefreshSnapshotReply};
+use softfig_vcs::Intent;
 
-use super::{commit_now, WorkTree};
+use super::{WorkTree, commit_now};
 use crate::daemon::Daemon;
-use crate::handlers::{path_to_repo_rel_string, require_unlocked, validate_repo_path, HandlerResult};
+use crate::handlers::{
+    HandlerResult, path_to_repo_rel_string, require_unlocked, validate_repo_path,
+};
 
 pub fn refresh_snapshot(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let args: RefreshSnapshotArgs = serde_json::from_value(args)
@@ -23,8 +25,10 @@ pub fn refresh_snapshot(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
 
     let abs = validate_repo_path(&garden_root, &args.path)
         .map_err(|m| (ErrorKind::InvalidSnapshotPath, m))?;
-    let rel = path_to_repo_rel_string(&garden_root, &abs)
-        .ok_or((ErrorKind::InvalidSnapshotPath, "path outside garden root".into()))?;
+    let rel = path_to_repo_rel_string(&garden_root, &abs).ok_or((
+        ErrorKind::InvalidSnapshotPath,
+        "path outside garden root".into(),
+    ))?;
     if !rel.starts_with("snapshots/") {
         return Err((
             ErrorKind::InvalidSnapshotPath,
@@ -37,7 +41,10 @@ pub fn refresh_snapshot(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         // Require the parent dir to already exist (decision lean): refuse to
         // mint a snapshot subtree from a typo. The matching `snapshots/<area>/`
         // should already be in place.
-        let parent_rel = Path::new(&rel).parent().and_then(|p| p.to_str()).unwrap_or("");
+        let parent_rel = Path::new(&rel)
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or("");
         if !wt.is_dir(parent_rel) {
             return Err((
                 ErrorKind::InvalidSnapshotPath,
@@ -47,8 +54,11 @@ pub fn refresh_snapshot(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         wt.write(&rel, args.content.as_bytes())?;
     }
 
-    let intent = Intent::new("snapshot_refresh", serde_json::json!({ "path": rel.clone() }))
-        .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
+    let intent = Intent::new(
+        "snapshot_refresh",
+        serde_json::json!({ "path": rel.clone() }),
+    )
+    .map_err(|e| (ErrorKind::Internal, e.to_string()))?;
     let inner = &mut *inner;
     let hash = commit_now(inner, intent)?;
 

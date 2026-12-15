@@ -211,12 +211,35 @@ mod tests {
     fn field_is_the_first_blockquote_line_outside_a_fence() {
         let doc = "# t\n\n> Last reviewed: 2026-10-20\n> Worktree: /a\n> Worktree: /b\n";
         assert_eq!(field(doc, WORKTREE), Some("/a"), "the first line wins");
-        assert_eq!(field("  >  WORKTREE :  /a  \n", WORKTREE), Some("/a"), "case and spacing");
-        assert_eq!(field("```\n> Model: flash\n```\n", MODEL), None, "a fenced example");
-        assert_eq!(field("~~~\n> Fleet: no\n~~~\n> Fleet: yes\n", FLEET), Some("yes"));
-        assert_eq!(field("```\n> Fleet: no\n", FLEET), None, "an unterminated fence runs to the end");
-        assert_eq!(field("Model: flash in prose\n`> Model: x`\n", MODEL), None, "prose and inline code");
-        assert_eq!(field("> Model:\n> Model: flash\n", MODEL), Some(""), "an empty first line still wins");
+        assert_eq!(
+            field("  >  WORKTREE :  /a  \n", WORKTREE),
+            Some("/a"),
+            "case and spacing"
+        );
+        assert_eq!(
+            field("```\n> Model: flash\n```\n", MODEL),
+            None,
+            "a fenced example"
+        );
+        assert_eq!(
+            field("~~~\n> Fleet: no\n~~~\n> Fleet: yes\n", FLEET),
+            Some("yes")
+        );
+        assert_eq!(
+            field("```\n> Fleet: no\n", FLEET),
+            None,
+            "an unterminated fence runs to the end"
+        );
+        assert_eq!(
+            field("Model: flash in prose\n`> Model: x`\n", MODEL),
+            None,
+            "prose and inline code"
+        );
+        assert_eq!(
+            field("> Model:\n> Model: flash\n", MODEL),
+            Some(""),
+            "an empty first line still wins"
+        );
     }
 
     #[test]
@@ -235,7 +258,10 @@ mod tests {
     fn a_fence_hides_a_declaration_without_moving_any_raw_line() {
         let before = "# t\n> Worktree: /a\n";
         let after = "# t\n```\n> Worktree: /a\n";
-        assert_eq!(reserved_lines(before, &[WORKTREE]), reserved_lines(after, &[WORKTREE]));
+        assert_eq!(
+            reserved_lines(before, &[WORKTREE]),
+            reserved_lines(after, &[WORKTREE])
+        );
         assert_eq!(field(before, WORKTREE), Some("/a"));
         assert_eq!(field(after, WORKTREE), None);
     }

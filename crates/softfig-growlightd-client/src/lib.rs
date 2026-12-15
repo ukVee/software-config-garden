@@ -15,13 +15,19 @@
 //! sleep ([`Sleeper`]). The driver is therefore provable end to end against a
 //! scripted in-memory stream with no live socket, no real time, and no window.
 //! The only non-pure piece is [`UnixConnector`], the thin live binding.
+//!
+//! A frontend that must stop the stream promptly (the TUI leaving its tab) takes
+//! a [`Canceller`] from the connector: `stop()` alone is only checked between
+//! lines, so a quiet stream would hold the thread in a blocked read.
 
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use softfig_protocol_growlightd::{op, Event};
+use softfig_protocol_growlightd::{Event, op};
 use softfig_protocol_keeperd::Request;
 
 // ---------------------------------------------------------------------------
@@ -118,9 +124,10 @@ impl ReconnectPolicy {
     /// Exponential: `initial * 2^(attempt-1)`, capped at `max_backoff`.
     pub fn backoff_for(&self, attempt: u32) -> Option<Duration> {
         if let Some(max) = self.max_consecutive
-            && attempt > max {
-                return None;
-            }
+            && attempt > max
+        {
+            return None;
+        }
         let shift = attempt.saturating_sub(1).min(31);
         let scaled = self
             .initial_backoff
@@ -148,11 +155,7 @@ impl<R: BufRead> LineSource for R {
     fn next_line(&mut self) -> io::Result<Option<String>> {
         let mut line = String::new();
         let n = self.read_line(&mut line)?;
-        if n == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(line))
-        }
+        if n == 0 { Ok(None) } else { Ok(Some(line)) }
     }
 }
 
@@ -255,8 +258,9 @@ fn stream_until_end(
                 Frame::Event(e) => sink(ClientEvent::Event(e)),
                 Frame::Undecodable(err) => sink(ClientEvent::Undecodable(err)),
             },
-            Ok(None) => return false,  // EOF: stream ended cleanly.
-            Err(_) => return false,    // read error: treat as a drop → reconnect.
+            // EOF or a read error is a drop → reconnect, unless a cancel caused
+            // it (the shutdown unblocks the read): then it is a stop.
+            Ok(None) | Err(_) => return stop(),
         }
     }
 }
@@ -271,6 +275,7 @@ fn stream_until_end(
 #[derive(Debug, Clone)]
 pub struct UnixConnector {
     socket: PathBuf,
+    canceller: Canceller,
 }
 
 impl UnixConnector {
@@ -278,6 +283,7 @@ impl UnixConnector {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
             socket: socket.into(),
+            canceller: Canceller::default(),
         }
     }
 
@@ -285,19 +291,115 @@ impl UnixConnector {
     pub fn socket(&self) -> &Path {
         &self.socket
     }
+
+    /// A handle that stops this connector's stream from another thread. Pass
+    /// `|| canceller.is_cancelled()` as [`run_subscribe`]'s `stop` and a
+    /// [`CancellableSleeper`] as its sleeper, and `cancel()` returns the driver
+    /// promptly whether it is reading or backing off (decision D8).
+    pub fn canceller(&self) -> Canceller {
+        self.canceller.clone()
+    }
+}
+
+/// Stops a [`UnixConnector`]'s stream from any thread (see
+/// [`UnixConnector::canceller`]). Clones share one state. Cancelling is final:
+/// a cancelled connector refuses to dial again.
+#[derive(Debug, Clone, Default)]
+pub struct Canceller {
+    inner: Arc<(Mutex<CancelState>, Condvar)>,
+}
+
+#[derive(Debug, Default)]
+struct CancelState {
+    cancelled: bool,
+    /// A `try_clone` of the current connection, refilled on each connect.
+    stream: Option<UnixStream>,
+}
+
+impl Canceller {
+    /// Set the stop flag, shut the current connection down so a blocked read
+    /// returns, and wake any [`CancellableSleeper`].
+    pub fn cancel(&self) {
+        let (state, wake) = &*self.inner;
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        state.cancelled = true;
+        if let Some(stream) = state.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        wake.notify_all();
+    }
+
+    /// Whether [`Canceller::cancel`] has been called.
+    pub fn is_cancelled(&self) -> bool {
+        self.inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancelled
+    }
+
+    /// Hold `stream` as the connection a cancel shuts down. One that arrives
+    /// after the cancel is shut down at once, so a cancel landing mid-connect
+    /// isn't lost.
+    fn hold(&self, stream: &UnixStream) -> io::Result<()> {
+        let held = stream.try_clone()?;
+        let mut state = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled {
+            let _ = held.shutdown(Shutdown::Both);
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        state.stream = Some(held);
+        Ok(())
+    }
+}
+
+/// A [`Sleeper`] that [`Canceller::cancel`] wakes, so the reconnect backoff
+/// (up to 5 s by default) never holds a cancelled driver.
+#[derive(Debug, Clone)]
+pub struct CancellableSleeper {
+    canceller: Canceller,
+}
+
+impl CancellableSleeper {
+    /// A sleeper `canceller` wakes.
+    pub fn new(canceller: Canceller) -> Self {
+        Self { canceller }
+    }
+}
+
+impl Sleeper for CancellableSleeper {
+    fn sleep(&mut self, dur: Duration) {
+        let deadline = Instant::now() + dur;
+        let (state, wake) = &*self.canceller.inner;
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.cancelled {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = wake
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
 }
 
 impl Connector for UnixConnector {
     type Source = BufReader<UnixStream>;
 
     fn connect(&mut self) -> io::Result<Self::Source> {
+        if self.canceller.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let mut stream = UnixStream::connect(&self.socket)?;
+        self.canceller.hold(&stream)?;
         // Stamped like every softfig-client send, so a growlightd of another
         // build refuses the subscription instead of streaming to a client it
         // may not decode (release-pipeline slice 002).
         let req = Request::new(op::SUBSCRIBE, serde_json::Value::Null);
-        let mut framed = serde_json::to_vec(&softfig_client::compat::stamped(&req))
-            .map_err(io::Error::other)?;
+        let mut framed =
+            serde_json::to_vec(&softfig_client::compat::stamped(&req)).map_err(io::Error::other)?;
         framed.push(b'\n');
         stream.write_all(&framed)?;
         stream.flush()?;
@@ -412,13 +514,9 @@ mod tests {
         let mut connector = ScriptedConnector::new(scripts);
         let mut sleeper = RecordingSleeper::default();
         let mut out = Vec::new();
-        run_subscribe(
-            &mut connector,
-            policy,
-            &mut sleeper,
-            &|| false,
-            &mut |e| out.push(e),
-        );
+        run_subscribe(&mut connector, policy, &mut sleeper, &|| false, &mut |e| {
+            out.push(e)
+        });
         out
     }
 
@@ -511,7 +609,10 @@ mod tests {
             &|| true,
             &mut |e| out.push(e),
         );
-        assert!(out.is_empty(), "stop before any dial emits nothing: {out:?}");
+        assert!(
+            out.is_empty(),
+            "stop before any dial emits nothing: {out:?}"
+        );
     }
 
     #[test]
@@ -523,14 +624,89 @@ mod tests {
             max_backoff: Duration::from_millis(1),
         };
         let out = drive(
-            vec![Ok(vec![
-                "{garbage}\n".to_string(),
-                line(&good),
-            ])],
+            vec![Ok(vec!["{garbage}\n".to_string(), line(&good)])],
             policy,
         );
         assert!(matches!(out.get(1), Some(ClientEvent::Undecodable(_))));
         assert_eq!(out.get(2), Some(&ClientEvent::Event(good)));
         assert_eq!(out.last(), Some(&ClientEvent::GaveUp));
+    }
+
+    #[test]
+    fn canceller_unblocks_a_quiet_stream() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+
+        let socket = std::env::temp_dir().join(format!(
+            "growlightd-client-cancel-{}-{:?}.sock",
+            std::process::id(),
+            std::time::SystemTime::now(),
+        ));
+        let listener = UnixListener::bind(&socket).unwrap();
+        // A daemon that accepts and then never writes a frame.
+        let server = std::thread::spawn(move || listener.accept().map(|(conn, _)| conn));
+
+        let mut connector = UnixConnector::new(&socket);
+        let canceller = connector.canceller();
+        let stop = canceller.clone();
+        let mut sleeper = CancellableSleeper::new(canceller.clone());
+        let (tx, rx) = mpsc::channel();
+        let driver = std::thread::spawn(move || {
+            run_subscribe(
+                &mut connector,
+                ReconnectPolicy::default(),
+                &mut sleeper,
+                &|| stop.is_cancelled(),
+                &mut |e| tx.send(e).unwrap(),
+            );
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            ClientEvent::Connected
+        );
+        let _held = server.join().unwrap().unwrap();
+
+        let cancelled_at = Instant::now();
+        canceller.cancel();
+        driver.join().unwrap();
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            cancelled_at.elapsed()
+        );
+        // A cancel is a stop, not a drop: no Disconnected/Reconnecting after it.
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![]);
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn cancellable_sleeper_wakes_on_cancel() {
+        let canceller = Canceller::default();
+        let mut sleeper = CancellableSleeper::new(canceller.clone());
+
+        // Uncancelled, it sleeps the full duration.
+        let start = Instant::now();
+        sleeper.sleep(Duration::from_millis(30));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+
+        let waker = canceller.clone();
+        let cancel = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            waker.cancel();
+        });
+        let start = Instant::now();
+        sleeper.sleep(Duration::from_secs(30));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(canceller.is_cancelled());
+        cancel.join().unwrap();
+
+        // Once cancelled, a sleep returns at once.
+        let start = Instant::now();
+        sleeper.sleep(Duration::from_secs(30));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

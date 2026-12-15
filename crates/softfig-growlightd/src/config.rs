@@ -166,9 +166,7 @@ pub fn is_valid_cpu_quota(value: &str) -> bool {
     let int = parts.next().unwrap_or("");
     let frac = parts.next();
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    digits(int)
-        && frac.is_none_or(digits)
-        && pct.bytes().any(|b| (b'1'..=b'9').contains(&b))
+    digits(int) && frac.is_none_or(digits) && pct.bytes().any(|b| (b'1'..=b'9').contains(&b))
 }
 
 /// systemd's valid `CPUWeight` range (inclusive). A value outside it is a
@@ -279,7 +277,9 @@ impl BuildCaps {
     pub fn with_update(&self, args: &SetResourcesArgs) -> Result<BuildCaps, String> {
         if let Some(jobs) = args.build_jobs {
             if jobs < 1 {
-                return Err("build_jobs must be >= 1 (a 0 parallel-rustc cap stalls the build)".into());
+                return Err(
+                    "build_jobs must be >= 1 (a 0 parallel-rustc cap stalls the build)".into(),
+                );
             }
             if jobs > BUILD_JOBS_MAX {
                 return Err(format!(
@@ -289,19 +289,21 @@ impl BuildCaps {
             }
         }
         if let Some(weight) = args.cpu_weight
-            && !(CPU_WEIGHT_MIN..=CPU_WEIGHT_MAX).contains(&weight) {
-                return Err(format!(
-                    "cpu_weight must be {CPU_WEIGHT_MIN}..={CPU_WEIGHT_MAX}, got {weight}"
-                ));
-            }
+            && !(CPU_WEIGHT_MIN..=CPU_WEIGHT_MAX).contains(&weight)
+        {
+            return Err(format!(
+                "cpu_weight must be {CPU_WEIGHT_MIN}..={CPU_WEIGHT_MAX}, got {weight}"
+            ));
+        }
         if let Some(high) = &args.memory_high
-            && !is_valid_memory_high(high) {
-                return Err(format!(
-                    "memory_high {high:?} is not a valid systemd MemoryHigh value \
+            && !is_valid_memory_high(high)
+        {
+            return Err(format!(
+                "memory_high {high:?} is not a valid systemd MemoryHigh value \
                      (want bytes, a 1024-base suffix like 3G/512M, a percentage like 70%, \
                      or infinity)"
-                ));
-            }
+            ));
+        }
         let mut merged = self.clone();
         if let Some(jobs) = args.build_jobs {
             merged.cargo_build_jobs = Some(jobs);
@@ -418,6 +420,11 @@ pub struct GrowlightdConfig {
     /// (spec §7). Static per-device config, defaults-only today (see
     /// [`RateLimits`]); not part of the wire `set_policy`/`status` surface.
     pub rate_limits: RateLimits,
+    /// The growlight runtime dir the default baton is read from (the `baton`
+    /// verb, a subscription's first frame and the state feed). Defaults to
+    /// [`runtime_growlight_dir`](crate::fleet::runtime_growlight_dir); tests
+    /// point it at a tempdir.
+    pub runtime_dir: PathBuf,
 }
 
 impl GrowlightdConfig {
@@ -428,7 +435,14 @@ impl GrowlightdConfig {
             garden_root,
             policy: Policy::default(),
             rate_limits: RateLimits::default(),
+            runtime_dir: crate::fleet::runtime_growlight_dir(),
         }
+    }
+
+    /// Read the runtime baton from `dir` instead of the environment's.
+    pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
+        self.runtime_dir = dir;
+        self
     }
 
     /// Override the policy (builder-style).
@@ -457,9 +471,21 @@ mod tests {
         // Conservative for the 7.7 GB tablet: a low parallel-rustc cap + a SOFT
         // MemoryHigh + a deprioritizing CPUWeight — every one a THROTTLE.
         let c = BuildCaps::default();
-        assert_eq!(c.cargo_build_jobs, Some(2), "few parallel rustc → lower peak RAM");
-        assert_eq!(c.memory_high.as_deref(), Some("3G"), "SOFT throttle, not a hard cap");
-        assert_eq!(c.cpu_weight, Some(50), "deprioritized vs growlightd (default 100)");
+        assert_eq!(
+            c.cargo_build_jobs,
+            Some(2),
+            "few parallel rustc → lower peak RAM"
+        );
+        assert_eq!(
+            c.memory_high.as_deref(),
+            Some("3G"),
+            "SOFT throttle, not a hard cap"
+        );
+        assert_eq!(
+            c.cpu_weight,
+            Some(50),
+            "deprioritized vs growlightd (default 100)"
+        );
     }
 
     #[test]
@@ -484,9 +510,9 @@ mod tests {
         assert_eq!(
             merged,
             BuildCaps {
-                cargo_build_jobs: Some(2), // untouched
+                cargo_build_jobs: Some(2),           // untouched
                 memory_high: Some("6G".to_string()), // set
-                cpu_weight: Some(50), // untouched
+                cpu_weight: Some(50),                // untouched
                 cpu_quota: None,
                 test_threads: Some(2),
             },
@@ -523,18 +549,30 @@ mod tests {
         for good in ["50%", "12.5%", "200%", "100%", "0.5%"] {
             assert!(is_valid_cpu_quota(good), "{good:?} is a valid CPUQuota");
         }
-        for bad in ["", "50", "%", "0%", "0.0%", "50 %", " 50%", "abc%", "-5%", "5.%", ".5%", "50%%"] {
+        for bad in [
+            "", "50", "%", "0%", "0.0%", "50 %", " 50%", "abc%", "-5%", "5.%", ".5%", "50%%",
+        ] {
             assert!(!is_valid_cpu_quota(bad), "{bad:?} is NOT a valid CPUQuota");
         }
     }
 
     #[test]
     fn with_update_keeps_the_config_cpu_quota() {
-        let base = BuildCaps { cpu_quota: Some("50%".into()), ..BuildCaps::default() };
+        let base = BuildCaps {
+            cpu_quota: Some("50%".into()),
+            ..BuildCaps::default()
+        };
         let merged = base
-            .with_update(&SetResourcesArgs { cpu_weight: Some(80), ..SetResourcesArgs::default() })
+            .with_update(&SetResourcesArgs {
+                cpu_weight: Some(80),
+                ..SetResourcesArgs::default()
+            })
             .unwrap();
-        assert_eq!(merged.cpu_quota.as_deref(), Some("50%"), "a live update never drops it");
+        assert_eq!(
+            merged.cpu_quota.as_deref(),
+            Some("50%"),
+            "a live update never drops it"
+        );
     }
 
     #[test]
@@ -543,8 +581,11 @@ mod tests {
 
         // build_jobs = 0 would stall the build → rejected (not clamped to 1).
         assert!(
-            base.with_update(&SetResourcesArgs { build_jobs: Some(0), ..Default::default() })
-                .is_err(),
+            base.with_update(&SetResourcesArgs {
+                build_jobs: Some(0),
+                ..Default::default()
+            })
+            .is_err(),
             "a 0 parallel-rustc cap is rejected",
         );
 
@@ -561,9 +602,13 @@ mod tests {
             "the rejection names the ceiling: {over:?}",
         );
         // Both build_jobs bounds are themselves valid (the floor 1 and the ceiling).
-        assert!(base
-            .with_update(&SetResourcesArgs { build_jobs: Some(1), ..Default::default() })
-            .is_ok());
+        assert!(
+            base.with_update(&SetResourcesArgs {
+                build_jobs: Some(1),
+                ..Default::default()
+            })
+            .is_ok()
+        );
         assert!(
             base.with_update(&SetResourcesArgs {
                 build_jobs: Some(BUILD_JOBS_MAX),
@@ -574,38 +619,66 @@ mod tests {
         );
 
         // cpu_weight outside systemd's 1..=10000 → rejected on both ends.
-        assert!(base
-            .with_update(&SetResourcesArgs { cpu_weight: Some(0), ..Default::default() })
-            .is_err());
-        assert!(base
-            .with_update(&SetResourcesArgs {
+        assert!(
+            base.with_update(&SetResourcesArgs {
+                cpu_weight: Some(0),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            base.with_update(&SetResourcesArgs {
                 cpu_weight: Some(CPU_WEIGHT_MAX + 1),
                 ..Default::default()
             })
-            .is_err());
+            .is_err()
+        );
         // The bounds themselves are valid.
-        assert!(base
-            .with_update(&SetResourcesArgs { cpu_weight: Some(CPU_WEIGHT_MIN), ..Default::default() })
-            .is_ok());
-        assert!(base
-            .with_update(&SetResourcesArgs { cpu_weight: Some(CPU_WEIGHT_MAX), ..Default::default() })
-            .is_ok());
+        assert!(
+            base.with_update(&SetResourcesArgs {
+                cpu_weight: Some(CPU_WEIGHT_MIN),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            base.with_update(&SetResourcesArgs {
+                cpu_weight: Some(CPU_WEIGHT_MAX),
+                ..Default::default()
+            })
+            .is_ok()
+        );
 
         // An empty / whitespace memory_high is rejected (never a silent unset).
-        assert!(base
-            .with_update(&SetResourcesArgs { memory_high: Some("".into()), ..Default::default() })
-            .is_err());
-        assert!(base
-            .with_update(&SetResourcesArgs { memory_high: Some("  ".into()), ..Default::default() })
-            .is_err());
+        assert!(
+            base.with_update(&SetResourcesArgs {
+                memory_high: Some("".into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            base.with_update(&SetResourcesArgs {
+                memory_high: Some("  ".into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
 
         // Throttle-not-kill is STRUCTURAL: the only memory knob is the SOFT
         // `memory_high` — there is no field through which a `MemoryMax` OOM-kill cap
         // could be requested. A merged caps therefore can only ever slow a build.
         let merged = base
-            .with_update(&SetResourcesArgs { memory_high: Some("2G".into()), ..Default::default() })
+            .with_update(&SetResourcesArgs {
+                memory_high: Some("2G".into()),
+                ..Default::default()
+            })
             .unwrap();
-        assert_eq!(merged.memory_high.as_deref(), Some("2G"), "sets MemoryHigh, never MemoryMax");
+        assert_eq!(
+            merged.memory_high.as_deref(),
+            Some("2G"),
+            "sets MemoryHigh, never MemoryMax"
+        );
     }
 
     #[test]
@@ -615,25 +688,46 @@ mod tests {
         // later spawn. The accept/reject set mirrors systemd `parse_size(., 1024)`.
         let base = BuildCaps::default();
         let ok = |v: &str| {
-            base.with_update(&SetResourcesArgs { memory_high: Some(v.into()), ..Default::default() })
+            base.with_update(&SetResourcesArgs {
+                memory_high: Some(v.into()),
+                ..Default::default()
+            })
         };
 
         for good in ["3G", "512M", "70%", "1500000000", "infinity"] {
-            assert!(ok(good).is_ok(), "{good:?} is a valid systemd MemoryHigh value");
+            assert!(
+                ok(good).is_ok(),
+                "{good:?} is a valid systemd MemoryHigh value"
+            );
         }
         for bad in ["3GB", "banana", "3 G", "", "  "] {
-            assert!(ok(bad).is_err(), "{bad:?} is NOT a valid systemd MemoryHigh value");
+            assert!(
+                ok(bad).is_err(),
+                "{bad:?} is NOT a valid systemd MemoryHigh value"
+            );
         }
 
         // Direct grammar coverage of the edges (chained groups, byte suffix, decimal %).
-        assert!(is_valid_memory_high("4G512M"), "systemd sums chained groups");
+        assert!(
+            is_valid_memory_high("4G512M"),
+            "systemd sums chained groups"
+        );
         assert!(is_valid_memory_high("4096B"), "bare byte suffix is valid");
         assert!(is_valid_memory_high("70%"));
-        assert!(is_valid_memory_high("70.5%"), "permyriad decimal percentage");
-        assert!(!is_valid_memory_high("3Gi"), "no IEC i-variant in systemd parse_size");
+        assert!(
+            is_valid_memory_high("70.5%"),
+            "permyriad decimal percentage"
+        );
+        assert!(
+            !is_valid_memory_high("3Gi"),
+            "no IEC i-variant in systemd parse_size"
+        );
         assert!(!is_valid_memory_high(" 3G"), "no surrounding whitespace");
         assert!(!is_valid_memory_high("3G "), "no trailing whitespace");
-        assert!(!is_valid_memory_high("%"), "a bare percent sign is not a percentage");
+        assert!(
+            !is_valid_memory_high("%"),
+            "a bare percent sign is not a percentage"
+        );
         assert!(!is_valid_memory_high("G"), "a bare unit is not a value");
     }
 
@@ -736,11 +830,17 @@ mod tests {
         // A cap past the defensive ceiling is a runaway nonsense value.
         let mut huge_cap = base;
         huge_cap.max_concurrent_agents = MAX_CONCURRENT_AGENTS_CEILING + 1;
-        assert!(Policy::from_summary(huge_cap).is_err(), "over-ceiling cap rejected");
+        assert!(
+            Policy::from_summary(huge_cap).is_err(),
+            "over-ceiling cap rejected"
+        );
         // Exactly at the ceiling is fine.
         let mut at_ceiling = base;
         at_ceiling.max_concurrent_agents = MAX_CONCURRENT_AGENTS_CEILING;
-        assert!(Policy::from_summary(at_ceiling).is_ok(), "the ceiling itself is valid");
+        assert!(
+            Policy::from_summary(at_ceiling).is_ok(),
+            "the ceiling itself is valid"
+        );
 
         // A 0 pct and an over-100 pct are both out of range, on every rail.
         for set in [
@@ -751,7 +851,10 @@ mod tests {
         ] {
             let mut bad = base;
             set(&mut bad);
-            assert!(Policy::from_summary(bad).is_err(), "an out-of-range pct is rejected");
+            assert!(
+                Policy::from_summary(bad).is_err(),
+                "an out-of-range pct is rejected"
+            );
         }
     }
 }

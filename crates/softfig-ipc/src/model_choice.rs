@@ -284,9 +284,9 @@ pub fn parse_model_spec(spec: &str) -> Result<ModelSpec> {
 
     let mut variant: Option<String> = None;
     for pair in words {
-        let (key, value) = pair
-            .split_once('=')
-            .ok_or_else(|| anyhow::anyhow!("model spec: expected `key=value`, got `{pair}` in `{spec}`"))?;
+        let (key, value) = pair.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("model spec: expected `key=value`, got `{pair}` in `{spec}`")
+        })?;
         match key {
             // `effort` is accepted as an alias so the field reads naturally for
             // either mental model; on opencode they land on the one `variant`
@@ -302,7 +302,9 @@ pub fn parse_model_spec(spec: &str) -> Result<ModelSpec> {
                 bail!("model spec: `{key}={value}` contains '#' in `{spec}`")
             }
             "variant" | "effort" => variant = Some(value.to_string()),
-            _ => bail!("model spec: unknown key `{key}` in `{spec}` (expected `variant=` / `effort=`)"),
+            _ => bail!(
+                "model spec: unknown key `{key}` in `{spec}` (expected `variant=` / `effort=`)"
+            ),
         }
     }
 
@@ -563,7 +565,9 @@ pub fn item_doc_candidates_listed(
         // A task (or restack) doc: the single file for the whole chain. A
         // restack's generated doc is numbered like a task, so the task
         // lookup covers both non-milestone shapes.
-        return Ok(find_by_number(list, &backlog.join("tasks"), item)?.into_iter().collect());
+        return Ok(find_by_number(list, &backlog.join("tasks"), item)?
+            .into_iter()
+            .collect());
     }
 
     let mut candidates = Vec::new();
@@ -579,7 +583,11 @@ pub fn item_doc_candidates_listed(
     let parts: Vec<&str> = item.split('/').collect();
     for depth in (0..parts.len()).rev() {
         let identity = parts[..=depth].join("/");
-        candidates.push(garden_root.join(milestone_path(&identity)).join("CLAUDE.md"));
+        candidates.push(
+            garden_root
+                .join(milestone_path(&identity))
+                .join("CLAUDE.md"),
+        );
     }
     Ok(candidates)
 }
@@ -702,14 +710,16 @@ mod tests {
 
     // ---- comma lists (§6.4 syntax) -------------------------------------
 
-
     /// Review 042 G74-4: a doc whose metadata the redacted read view hides is a
     /// resolution error. Read as "undeclared", the chain would walk past a
     /// sealed slice doc to the milestone's declaration.
     #[test]
     fn a_sealed_doc_is_a_resolution_error_not_undeclared() {
         let docs = [
-            ("005-x.md", Some("# s\n<vault id=\"h\">[encrypted]</vault>\n")),
+            (
+                "005-x.md",
+                Some("# s\n<vault id=\"h\">[encrypted]</vault>\n"),
+            ),
             ("CLAUDE.md", Some("> Model: claude\n")),
         ];
         let err = resolve_item_models(docs).unwrap_err().to_string();
@@ -720,8 +730,16 @@ mod tests {
     /// naming every match when two docs claim the number.
     #[test]
     fn unique_numbered_fails_closed_on_two_docs_for_one_number() {
-        let names = ["066-loop-self-extend.md", "067-wifi.md", "0660-other.md", "066-notes.txt"];
-        assert_eq!(unique_numbered(names, "066"), Ok(Some("066-loop-self-extend.md")));
+        let names = [
+            "066-loop-self-extend.md",
+            "067-wifi.md",
+            "0660-other.md",
+            "066-notes.txt",
+        ];
+        assert_eq!(
+            unique_numbered(names, "066"),
+            Ok(Some("066-loop-self-extend.md"))
+        );
         assert_eq!(unique_numbered(names, "068"), Ok(None));
         let shadowed = ["066-loop-self-extend.md", "066-0.md"];
         let err = unique_numbered(shadowed, "066").unwrap_err();
@@ -778,8 +796,14 @@ mod tests {
         };
         assert!(mixed.backend_can_run(Backend::Claude));
         assert!(mixed.backend_can_run(Backend::Opencode));
-        assert_eq!(mixed.first_for_backend(Backend::Claude), Some(&ModelChoice::claude()));
-        assert_eq!(mixed.first_for_backend(Backend::Opencode), Some(&fixed("reasoning")));
+        assert_eq!(
+            mixed.first_for_backend(Backend::Claude),
+            Some(&ModelChoice::claude())
+        );
+        assert_eq!(
+            mixed.first_for_backend(Backend::Opencode),
+            Some(&fixed("reasoning"))
+        );
 
         // A list with no claude entry gates a claude member out.
         let opencode_only = match parse_declaration("flash, reasoning").unwrap() {
@@ -805,11 +829,18 @@ mod tests {
         let claude_pinned = member_default(Backend::Claude, Some("claude-opus-4-7"), Some("high"));
         assert_eq!(
             claude_pinned.entries(),
-            &[ModelChoice::claude_on(Some("claude-opus-4-7".into()), Some("high".into()))],
+            &[ModelChoice::claude_on(
+                Some("claude-opus-4-7".into()),
+                Some("high".into())
+            )],
         );
 
         // opencode member with a roster model+variant → that model+variant.
-        let with_roster = member_default(Backend::Opencode, Some("deepseek/deepseek-flash"), Some("high"));
+        let with_roster = member_default(
+            Backend::Opencode,
+            Some("deepseek/deepseek-flash"),
+            Some("high"),
+        );
         let mut expected = ModelChoice::opencode(DEEPSEEK_FLASH);
         expected.variant = Some("high".into());
         assert_eq!(with_roster.entries(), &[expected]);
@@ -912,10 +943,7 @@ mod tests {
 
     #[test]
     fn the_chain_walks_slice_then_innermost_sub_then_the_milestone() {
-        let root = std::env::temp_dir().join(format!(
-            "sf-modelchain-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("sf-modelchain-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let m = root.join("growlight/backlog/milestones/m");
         std::fs::create_dir_all(m.join("slices")).unwrap();
@@ -969,10 +997,19 @@ mod tests {
         // lookup fails closed rather than trust whichever sorts first.
         std::fs::write(tasks.join("047-0.md"), "> Model: claude\n").unwrap();
         let err = item_doc_candidates(&root, "047", None).unwrap_err();
-        assert!(err.contains("047-0.md") && err.contains("047-a-task.md"), "{err}");
+        assert!(
+            err.contains("047-0.md") && err.contains("047-a-task.md"),
+            "{err}"
+        );
         std::fs::write(m.join("slices/005-shadow.md"), "").unwrap();
-        assert!(item_doc_candidates(&root, "m", Some("5")).is_err(), "a shadow slice doc");
-        assert!(item_doc_candidates(&root, "m", None).is_ok(), "no slice asked, no slice read");
+        assert!(
+            item_doc_candidates(&root, "m", Some("5")).is_err(),
+            "a shadow slice doc"
+        );
+        assert!(
+            item_doc_candidates(&root, "m", None).is_ok(),
+            "no slice asked, no slice read"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1006,7 +1043,10 @@ mod tests {
         assert_eq!(resolved.origin, "CLAUDE.md");
 
         // Nothing anywhere → undeclared.
-        assert_eq!(resolve_item_models([("a", Some("# none\n"))]).unwrap(), None);
+        assert_eq!(
+            resolve_item_models([("a", Some("# none\n"))]).unwrap(),
+            None
+        );
 
         // A malformed declaration is an error carrying the declaring doc.
         let bad = resolve_item_models([("005-slice.md", Some("> Model: gpt-9\n"))]);
@@ -1066,7 +1106,9 @@ mod tests {
             );
         }
         // Anything else is refused with the closed set named.
-        let err = parse_model_spec("claude effort=insane").unwrap_err().to_string();
+        let err = parse_model_spec("claude effort=insane")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("closed set") && err.contains("xhigh"), "{err}");
         // `variant=` is an accepted alias on claude too.
         assert_eq!(
@@ -1102,9 +1144,14 @@ mod tests {
         assert!(one_m_only.contains("[1m]"), "{one_m_only}");
 
         let unknown = parse_model_spec("claude:gpt").unwrap_err().to_string();
-        assert!(unknown.contains("neither an alias") && unknown.contains("fable"), "{unknown}");
+        assert!(
+            unknown.contains("neither an alias") && unknown.contains("fable"),
+            "{unknown}"
+        );
 
-        let slash = parse_model_spec("claude:provider/model").unwrap_err().to_string();
+        let slash = parse_model_spec("claude:provider/model")
+            .unwrap_err()
+            .to_string();
         assert!(slash.contains("'/'"), "{slash}");
 
         let hash = parse_model_spec("claude:opus#x").unwrap_err().to_string();
@@ -1112,7 +1159,11 @@ mod tests {
 
         // A plausible-looking id that fails the full-id regex (bare `claude-`,
         // trailing dash, doubled dash) is also refused as "neither an alias…".
-        for bad in ["claude:claude-", "claude:claude-opus-", "claude:claude--opus"] {
+        for bad in [
+            "claude:claude-",
+            "claude:claude-opus-",
+            "claude:claude--opus",
+        ] {
             assert!(parse_model_spec(bad).is_err(), "{bad} must not parse");
         }
 
@@ -1151,10 +1202,11 @@ mod tests {
     #[test]
     fn model_change_and_subset_hold_over_claude_ids() {
         // A declared allowed list naming two claude models + opencode flash.
-        let allowed = match parse_declaration("claude:opus, claude:claude-sonnet-5-5, flash").unwrap() {
-            Declaration::List(list) => list,
-            Declaration::Auto => panic!("a list"),
-        };
+        let allowed =
+            match parse_declaration("claude:opus, claude:claude-sonnet-5-5, flash").unwrap() {
+                Declaration::List(list) => list,
+                Declaration::Auto => panic!("a list"),
+            };
 
         // Each listed claude id is allowed; a listed opencode entry is too.
         assert!(validate_model_change(&allowed, &fixed("claude:opus"), true).is_ok());

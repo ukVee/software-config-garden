@@ -3,12 +3,12 @@
 
 use std::fs;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey, SECRET_KEY_LENGTH};
+use ed25519_dalek::{SECRET_KEY_LENGTH, Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::rngs::OsRng;
 use zeroize::Zeroizing;
 
 use crate::error::{Result, VaultError};
-use crate::kek::{unwrap_under_kek, wrap_under_kek, Kek};
+use crate::kek::{Kek, unwrap_under_kek, wrap_under_kek};
 use crate::params::aad;
 use crate::storage::VaultPaths;
 

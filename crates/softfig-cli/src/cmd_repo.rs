@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::Args;
 use softfig_ipc::verbs::{
-    op, CommitArgs as IpcCommitArgs, FsckReply, LogArgs as IpcLogArgs, LogReply,
-    ShowArgs as IpcShowArgs, ShowReply,
+    CommitArgs as IpcCommitArgs, FsckReply, LogArgs as IpcLogArgs, LogReply,
+    ShowArgs as IpcShowArgs, ShowReply, op,
 };
 use softfig_store::{Hash, TreeEntryKind};
-use softfig_vault::{discover_garden, Vault};
-use softfig_vcs::{fsck as run_fsck, log_collect, FsckReport, Intent, Repo, KNOWN_INTENTS};
+use softfig_vault::{Vault, discover_garden};
+use softfig_vcs::{FsckReport, Intent, KNOWN_INTENTS, Repo, fsck as run_fsck, log_collect};
 
 use crate::cmd_daemon::try_daemon_call;
 

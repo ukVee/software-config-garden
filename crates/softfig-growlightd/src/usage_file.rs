@@ -236,8 +236,18 @@ mod tests {
         let path = dir.path().join("growlight").join("usage.json");
         let cap = UsageCapture::new(path.clone());
 
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000, None);
-        cap.record(BudgetWindow::SevenDay, window("warning", 9_000), 1_001, None);
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000,
+            None,
+        );
+        cap.record(
+            BudgetWindow::SevenDay,
+            window("warning", 9_000),
+            1_001,
+            None,
+        );
 
         let raw = std::fs::read_to_string(&path).expect("the capture created the file");
         assert!(
@@ -248,12 +258,23 @@ mod tests {
             !raw.contains("context_window"),
             "a fleet has no single context window to report: {raw}",
         );
-        let back = UsageSnapshot::load(&path).unwrap().expect("the file exists");
-        assert_eq!(back.rate_limits.five_hour.status.as_deref(), Some("allowed"));
+        let back = UsageSnapshot::load(&path)
+            .unwrap()
+            .expect("the file exists");
+        assert_eq!(
+            back.rate_limits.five_hour.status.as_deref(),
+            Some("allowed")
+        );
         assert_eq!(back.rate_limits.five_hour.resets_at, Some(2_000));
-        assert_eq!(back.rate_limits.seven_day.status.as_deref(), Some("warning"));
+        assert_eq!(
+            back.rate_limits.seven_day.status.as_deref(),
+            Some("warning")
+        );
         assert_eq!(back.rate_limits.seven_day.resets_at, Some(9_000));
-        assert_eq!(back.ts, 1_001.0, "the file is stamped with the reading's clock");
+        assert_eq!(
+            back.ts, 1_001.0,
+            "the file is stamped with the reading's clock"
+        );
     }
 
     /// An unchanged reading is not re-written per event (this is an eMMC tablet),
@@ -265,12 +286,22 @@ mod tests {
         let path = dir.path().join("usage.json");
         let cap = UsageCapture::new(path.clone());
 
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000, None);
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000,
+            None,
+        );
         let mtime = |p: &std::path::Path| std::fs::metadata(p).unwrap().modified().unwrap();
         let first = mtime(&path);
 
         // Re-reported unchanged a minute later: no write, so `ts` still reads 1_000.
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_060, None);
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_060,
+            None,
+        );
         assert_eq!(
             UsageSnapshot::load(&path).unwrap().unwrap().ts,
             1_000.0,
@@ -279,16 +310,29 @@ mod tests {
         assert_eq!(mtime(&path), first, "…and the file was not touched at all");
 
         // Past the floor: the same reading is re-stamped so its age stays honest.
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000 + REFRESH_FLOOR_SECS, None);
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000 + REFRESH_FLOOR_SECS,
+            None,
+        );
         assert_eq!(
             UsageSnapshot::load(&path).unwrap().unwrap().ts,
             (1_000 + REFRESH_FLOOR_SECS) as f64,
         );
 
         // A changed status is written immediately, floor or no floor.
-        cap.record(BudgetWindow::FiveHour, window("rejected", 2_000), 1_000 + REFRESH_FLOOR_SECS + 1, None);
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("rejected", 2_000),
+            1_000 + REFRESH_FLOOR_SECS + 1,
+            None,
+        );
         let back = UsageSnapshot::load(&path).unwrap().unwrap();
-        assert_eq!(back.rate_limits.five_hour.status.as_deref(), Some("rejected"));
+        assert_eq!(
+            back.rate_limits.five_hour.status.as_deref(),
+            Some("rejected")
+        );
         assert_eq!(back.ts, (1_000 + REFRESH_FLOOR_SECS + 1) as f64);
     }
 
@@ -302,7 +346,12 @@ mod tests {
         let path = dir.path().join("usage.json");
         let cap = UsageCapture::new(path.clone());
 
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&path).unwrap().unwrap();
         assert_eq!(back.profile.as_deref(), Some("slot1"));
         assert_eq!(back.ts, 1_000.0);
@@ -310,7 +359,12 @@ mod tests {
         // Same reading, different slot, inside the floor — no write (slice 009
         // S8 removed the `profile_changed` forced write; the file still reads
         // the first writer's content).
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_030, Some("slot2"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_030,
+            Some("slot2"),
+        );
         let back = UsageSnapshot::load(&path).unwrap().unwrap();
         assert_eq!(
             back.profile.as_deref(),
@@ -321,7 +375,12 @@ mod tests {
 
         // Past the floor, the same reading is re-stamped; state has slot2 by
         // now, so a floor refresh promotes the tag honestly.
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000 + REFRESH_FLOOR_SECS, Some("slot2"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000 + REFRESH_FLOOR_SECS,
+            Some("slot2"),
+        );
         let back = UsageSnapshot::load(&path).unwrap().unwrap();
         assert_eq!(back.profile.as_deref(), Some("slot2"));
     }
@@ -349,17 +408,33 @@ mod tests {
         // Fresh daemon, same slot: seed loads the file. A 5h unchanged event
         // inside the floor is a no-op (no disk churn), and the 7d data stays.
         let cap = UsageCapture::seeded(path.clone());
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 600, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            600,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&path).unwrap().unwrap();
-        assert_eq!(back.rate_limits.seven_day.status.as_deref(), Some("allowed_warning"));
+        assert_eq!(
+            back.rate_limits.seven_day.status.as_deref(),
+            Some("allowed_warning")
+        );
         assert_eq!(back.rate_limits.seven_day.resets_at, Some(90_000));
         assert_eq!(back.ts, 500.0, "unchanged inside the floor ⇒ no write");
 
         // A changed 5h reading writes — and still carries the seeded 7d data,
         // because state was seeded, not empty.
-        cap.record(BudgetWindow::FiveHour, window("rejected", 2_000), 601, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("rejected", 2_000),
+            601,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&path).unwrap().unwrap();
-        assert_eq!(back.rate_limits.five_hour.status.as_deref(), Some("rejected"));
+        assert_eq!(
+            back.rate_limits.five_hour.status.as_deref(),
+            Some("rejected")
+        );
         assert_eq!(
             back.rate_limits.seven_day.status.as_deref(),
             Some("allowed_warning"),
@@ -373,7 +448,8 @@ mod tests {
     /// in [`UsageSnapshot::write_atomic`] mean concurrent writers no longer
     /// collide on one `*.json.tmp`.
     #[test]
-    fn two_interleaved_writers_to_one_slot_leave_no_torn_file_and_a_stale_temp_does_not_block_the_next_write() {
+    fn two_interleaved_writers_to_one_slot_leave_no_torn_file_and_a_stale_temp_does_not_block_the_next_write()
+     {
         use std::sync::Arc;
 
         let dir = tempfile::tempdir().unwrap();
@@ -427,7 +503,10 @@ mod tests {
             "file is intact JSON after 400 interleaved writes",
         );
         // The stale temp is harmless (left on disk; the next write doesn't need it).
-        assert!(stale.exists(), "stale temp still there, no block, no corruption");
+        assert!(
+            stale.exists(),
+            "stale temp still there, no block, no corruption"
+        );
     }
 
     /// With the shared capture's active-slot gate installed, interleaved
@@ -435,7 +514,8 @@ mod tests {
     /// holding slot1 only, and the eMMC floor is respected
     /// (claude-login-switcher slice 009 S8).
     #[test]
-    fn interleaved_slot1_slot2_events_leave_the_shared_file_slot1_only_and_respect_the_300s_floor() {
+    fn interleaved_slot1_slot2_events_leave_the_shared_file_slot1_only_and_respect_the_300s_floor()
+    {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store");
         std::fs::create_dir_all(store.join("slot1")).unwrap();
@@ -447,14 +527,27 @@ mod tests {
         let cap = UsageCapture::new_shared_with_active_gate(shared.clone(), store.clone());
 
         // slot1 event ⇒ written (first write).
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&shared).unwrap().unwrap();
         assert_eq!(back.profile.as_deref(), Some("slot1"));
-        assert_eq!(back.rate_limits.five_hour.status.as_deref(), Some("allowed"));
+        assert_eq!(
+            back.rate_limits.five_hour.status.as_deref(),
+            Some("allowed")
+        );
         assert_eq!(back.ts, 1_000.0);
 
         // slot2 event ⇒ dropped entirely by the gate (state untouched, no write).
-        cap.record(BudgetWindow::FiveHour, window("rejected", 2_000), 1_010, Some("slot2"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("rejected", 2_000),
+            1_010,
+            Some("slot2"),
+        );
         let back = UsageSnapshot::load(&shared).unwrap().unwrap();
         assert_eq!(
             back.profile.as_deref(),
@@ -469,12 +562,25 @@ mod tests {
         assert_eq!(back.ts, 1_000.0);
 
         // slot1 same reading, inside the floor ⇒ no write (floor respected).
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_060, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_060,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&shared).unwrap().unwrap();
-        assert_eq!(back.ts, 1_000.0, "floor still respected (same slot, same reading)");
+        assert_eq!(
+            back.ts, 1_000.0,
+            "floor still respected (same slot, same reading)"
+        );
 
         // slot1 past the floor ⇒ written (refresh).
-        cap.record(BudgetWindow::FiveHour, window("allowed", 2_000), 1_000 + REFRESH_FLOOR_SECS, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("allowed", 2_000),
+            1_000 + REFRESH_FLOOR_SECS,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&shared).unwrap().unwrap();
         assert_eq!(back.ts, (1_000 + REFRESH_FLOOR_SECS) as f64);
 
@@ -483,17 +589,30 @@ mod tests {
         std::fs::remove_file(store.join("active")).unwrap();
         std::os::unix::fs::symlink("slot2", store.join("active")).unwrap();
         let later = 1_000 + REFRESH_FLOOR_SECS * 3;
-        cap.record(BudgetWindow::FiveHour, window("rejected", 5_555), later, Some("slot1"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("rejected", 5_555),
+            later,
+            Some("slot1"),
+        );
         let back = UsageSnapshot::load(&shared).unwrap().unwrap();
         assert_eq!(
             back.rate_limits.five_hour.status.as_deref(),
             Some("allowed"),
             "slot1 is no longer active ⇒ its reading is dropped",
         );
-        cap.record(BudgetWindow::FiveHour, window("rejected", 5_555), later, Some("slot2"));
+        cap.record(
+            BudgetWindow::FiveHour,
+            window("rejected", 5_555),
+            later,
+            Some("slot2"),
+        );
         let back = UsageSnapshot::load(&shared).unwrap().unwrap();
         assert_eq!(back.profile.as_deref(), Some("slot2"));
-        assert_eq!(back.rate_limits.five_hour.status.as_deref(), Some("rejected"));
+        assert_eq!(
+            back.rate_limits.five_hour.status.as_deref(),
+            Some("rejected")
+        );
     }
 
     /// A disabled capture folds readings in memory and never creates a file — the

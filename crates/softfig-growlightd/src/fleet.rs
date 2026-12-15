@@ -53,28 +53,34 @@ use softfig_ipc as ipc;
 use softfig_ipc::claude_profiles::{self, SlotDir};
 
 use crate::admission::AdmissionGovernor;
+use crate::agent_harness::GuardCheck;
 use crate::backend_router::{BackendHandle, BackendRouter};
-use crate::baton_store::{runtime_entries_dir, FsBatonStore, FsEntryBatonStore};
-use crate::config::BuildCaps;
-use crate::claim::{KeeperdItemParker, KeeperdPartClaimer, KeeperdV2BaseReRecorder, KeeperdV2Claimer, KeeperdV2ItemParker, KeeperdV2RestackEnqueuer};
+use crate::baton_store::{FsBatonStore, FsEntryBatonStore, runtime_entries_dir};
+use crate::claim::{
+    KeeperdItemParker, KeeperdPartClaimer, KeeperdV2BaseReRecorder, KeeperdV2Claimer,
+    KeeperdV2ItemParker, KeeperdV2RestackEnqueuer,
+};
 use crate::claude_backend::ClaudeBackend;
+use crate::config::BuildCaps;
 use crate::daemon::Daemon;
 use crate::drive_loop::{
-    spawn_drive_loop, DriveLoop, FleetMember, LiveRate, ProfileResolver, RateMeter,
-    RouteConnectivity, SystemExeProbe, V2Seams, DRIVE_POLL_MS,
+    DRIVE_POLL_MS, DriveLoop, FleetMember, LiveRate, ProfileResolver, RateMeter, RouteConnectivity,
+    SystemExeProbe, V2Seams, spawn_drive_loop,
 };
 use crate::handshake::KeeperdTipProbe;
 use crate::notify_dispatch::{GuiNotifier, LogNotifier, NotifyDispatcher};
-use crate::opencode_backend::{OpencodeBackend, OpencodeLaunch};
 use crate::opencode_backend::ModelSelection;
-use softfig_ipc::model_choice::{parse_model_spec, Backend as IpcBackend, CLAUDE_EFFORTS, ModelSpec};
+use crate::opencode_backend::{OpencodeBackend, OpencodeLaunch};
 use crate::opencode_ledger::OpencodeDb;
 use crate::opencode_preapproval::OpencodePreApproval;
-use crate::preapproval::{agent_paths, PreApproval};
+use crate::preapproval::{PreApproval, agent_paths};
 use crate::queue_source::{KeeperdQueueSource, KeeperdRepoProbe};
 use crate::supervisor::{AgentSpec, Supervisor};
 use crate::usage_file::UsageCapture;
 use crate::v2_source::V2Source;
+use softfig_ipc::model_choice::{
+    Backend as IpcBackend, CLAUDE_EFFORTS, ModelSpec, parse_model_spec,
+};
 
 /// The `claude` binary the backend shells when the config omits `claude_bin`.
 pub const DEFAULT_CLAUDE_BIN: &str = "claude";
@@ -275,7 +281,7 @@ impl FleetMemberDoc {
                      {BACKEND_CLAUDE:?} or {BACKEND_OPENCODE:?}. Refused rather than defaulted: \
                      a member the operator believes is on {BACKEND_OPENCODE} must never quietly \
                      spawn claude and burn the Anthropic pool"
-                ))
+                ));
             }
         };
         let profile_pool = validate_profile_pool_shape(&agent, self.profile_pool)?;
@@ -457,14 +463,11 @@ impl FleetMemberConfig {
         // but keeping `AgentSpec.model = None` preserves the fingerprint the
         // `parses_a_growlight_fleet_table_into_members` test asserts).
         let spec = match &self.backend {
-            MemberBackend::Claude { model, effort }
-                if model.is_some() || effort.is_some() =>
-            {
-                base.with_model(ipc::model_choice::ModelChoice::claude_on(
+            MemberBackend::Claude { model, effort } if model.is_some() || effort.is_some() => base
+                .with_model(ipc::model_choice::ModelChoice::claude_on(
                     model.clone(),
                     effort.clone(),
-                ))
-            }
+                )),
             _ => base,
         };
         let member = match &self.pin {
@@ -681,7 +684,9 @@ impl FleetConfig {
             .transpose()?;
         Ok(Self {
             enabled: doc.fleet_enabled,
-            bin: doc.claude_bin.unwrap_or_else(|| DEFAULT_CLAUDE_BIN.to_string()),
+            bin: doc
+                .claude_bin
+                .unwrap_or_else(|| DEFAULT_CLAUDE_BIN.to_string()),
             opencode_bin: doc
                 .opencode_bin
                 .unwrap_or_else(|| DEFAULT_OPENCODE_BIN.to_string()),
@@ -723,8 +728,8 @@ impl FleetConfig {
             let gone = pool.iter().find_map(|slot| {
                 match claude_profiles::slot_dir(store, slot) {
                     Ok(SlotDir::Home) => None,
-                    Ok(SlotDir::Store(dir)) if std::fs::symlink_metadata(&dir)
-                        .is_ok_and(|md| md.is_dir()) =>
+                    Ok(SlotDir::Store(dir))
+                        if std::fs::symlink_metadata(&dir).is_ok_and(|md| md.is_dir()) =>
                     {
                         None
                     }
@@ -950,8 +955,7 @@ pub fn assemble_fleet(
     // a stdout-only 429 (no on-disk `rate_limit_event`) immediately deprioritises
     // the held slot in the next pick — not just once `member_fully_held` short-
     // circuits the whole member.
-    let rate_limit_holds =
-        Arc::new(Mutex::new(crate::rate_limit_holds::RateLimitHolds::new()));
+    let rate_limit_holds = Arc::new(Mutex::new(crate::rate_limit_holds::RateLimitHolds::new()));
     // The reserve-held slot set (growlight-schedule slice 004): the DriveLoop
     // rewrites it from each tick's schedule verdict and the same pool-slot
     // picker skips its slots, so the weekly reserve and the pick agree.
@@ -995,46 +999,50 @@ pub fn assemble_fleet(
     // the merged iteration-4 crate landing was functionally dark in prod.
     let profile_resolver = FleetProfileResolver::from_fleet(fleet);
 
-    Some(DriveLoop::new(
-        daemon.clone(),
-        supervisor,
-        Box::new(Arc::clone(&router)), // health  — the member's own backend (slice 001; routed by slice 005)
-        Box::new(Arc::clone(&router)), // stderr — live in-memory ring (crash-diagnostics slice 001)
-        Box::new(Arc::clone(&router)), // stream_errs — latched in-band stdout error (task 070; routed by slice 005)
-        Box::new(baton_store.clone()), // baton  — live per-member read-back (fleet-loop-spin slice 002)
-        Box::new(baton_store), // seeder — fresh-start baton seed (fleet-loop-spin slice 002)
-        Box::new(KeeperdQueueSource::new(keeperd_socket.to_path_buf())), // queues — live (slice 002)
-        Box::new(KeeperdPartClaimer::new(keeperd_socket.to_path_buf())), // claimer — live (slice 003)
-        Box::new(KeeperdItemParker::new(keeperd_socket.to_path_buf())), // parker — live item-park (fleet-member-model slice 003)
-        Box::new(Arc::clone(&router)), // samples — live budget cell, claude-only by construction (drive-loop 003)
-        Box::new(LiveRate::new(rate_meter, daemon.rate_limits())), // rate — live TPM/RPM meter summed over every backend (slice 006)
-        Box::new(RouteConnectivity), // connectivity — live kernel routing-table probe (network-failsafe slice 001)
-        Box::new(SystemExeProbe::capture()), // exe_probe — re-stat growlightd's own launch binary (stale-binary guard, task 039)
-        dispatcher,
-        members,
+    Some(
+        DriveLoop::new(
+            daemon.clone(),
+            supervisor,
+            Box::new(Arc::clone(&router)), // health  — the member's own backend (slice 001; routed by slice 005)
+            Box::new(Arc::clone(&router)), // stderr — live in-memory ring (crash-diagnostics slice 001)
+            Box::new(Arc::clone(&router)), // stream_errs — latched in-band stdout error (task 070; routed by slice 005)
+            Box::new(baton_store.clone()), // baton  — live per-member read-back (fleet-loop-spin slice 002)
+            Box::new(baton_store), // seeder — fresh-start baton seed (fleet-loop-spin slice 002)
+            Box::new(KeeperdQueueSource::new(keeperd_socket.to_path_buf())), // queues — live (slice 002)
+            Box::new(KeeperdPartClaimer::new(keeperd_socket.to_path_buf())), // claimer — live (slice 003)
+            Box::new(KeeperdItemParker::new(keeperd_socket.to_path_buf())), // parker — live item-park (fleet-member-model slice 003)
+            Box::new(Arc::clone(&router)), // samples — live budget cell, claude-only by construction (drive-loop 003)
+            Box::new(LiveRate::new(rate_meter, daemon.rate_limits())), // rate — live TPM/RPM meter summed over every backend (slice 006)
+            Box::new(RouteConnectivity), // connectivity — live kernel routing-table probe (network-failsafe slice 001)
+            Box::new(SystemExeProbe::capture()), // exe_probe — re-stat growlightd's own launch binary (stale-binary guard, task 039)
+            dispatcher,
+            members,
+        )
+        // Bounded-run knob (task 040): honor `config/growlight.toml`'s `max_iterations`
+        // (`None` = unbounded, the default). Read once here at arm time — a bounded run's
+        // bound must not move mid-run.
+        .with_max_iterations(fleet.max_iterations)
+        // Repo progress (task 069): the spin guard reads each part's repo through the
+        // same keeperd docs the queue source pulls.
+        .with_repo_probe(Box::new(KeeperdRepoProbe::new(
+            keeperd_socket.to_path_buf(),
+        )))
+        // Per-member admission profiles (slice 009): see the construction above.
+        .with_profile_resolver(Box::new(profile_resolver))
+        // On-disk per-slot rate-limit holds (claude-login-pool-wiring slice 002
+        // M-B part 1): the drive loop seeds the hold map from
+        // `usage.by-profile/<slot>.json` on its first tick and re-scans every N
+        // ticks, so a daemon restart with an exhausted account picks the hold up
+        // instead of spinning the picker's `PickResult::Stall` on every tick.
+        .with_usage_by_profile_dir(Some(runtime_growlight_dir().join(BY_PROFILE_SUBDIR)))
+        // Shared rate-limit hold map (claude-login-pool-wiring slice 003 M-C): the
+        // DriveLoop extends through the SAME `Arc<Mutex<RateLimitHolds>>` the
+        // claude backend's pool-slot picker reads. Without this call the DriveLoop
+        // keeps its own owned map (the pre-slice-003 posture) and the backend's
+        // pre-filter degrades to credential-only.
+        .with_rate_limit_holds(rate_limit_holds)
+        .with_reserve_view(reserve_held),
     )
-    // Bounded-run knob (task 040): honor `config/growlight.toml`'s `max_iterations`
-    // (`None` = unbounded, the default). Read once here at arm time — a bounded run's
-    // bound must not move mid-run.
-    .with_max_iterations(fleet.max_iterations)
-    // Repo progress (task 069): the spin guard reads each part's repo through the
-    // same keeperd docs the queue source pulls.
-    .with_repo_probe(Box::new(KeeperdRepoProbe::new(keeperd_socket.to_path_buf())))
-    // Per-member admission profiles (slice 009): see the construction above.
-    .with_profile_resolver(Box::new(profile_resolver))
-    // On-disk per-slot rate-limit holds (claude-login-pool-wiring slice 002
-    // M-B part 1): the drive loop seeds the hold map from
-    // `usage.by-profile/<slot>.json` on its first tick and re-scans every N
-    // ticks, so a daemon restart with an exhausted account picks the hold up
-    // instead of spinning the picker's `PickResult::Stall` on every tick.
-    .with_usage_by_profile_dir(Some(runtime_growlight_dir().join(BY_PROFILE_SUBDIR)))
-    // Shared rate-limit hold map (claude-login-pool-wiring slice 003 M-C): the
-    // DriveLoop extends through the SAME `Arc<Mutex<RateLimitHolds>>` the
-    // claude backend's pool-slot picker reads. Without this call the DriveLoop
-    // keeps its own owned map (the pre-slice-003 posture) and the backend's
-    // pre-filter degrades to credential-only.
-    .with_rate_limit_holds(rate_limit_holds)
-    .with_reserve_view(reserve_held))
     .map(|drive| {
         // The queue-v2 scheduling seams (queue-v2-scheduling slice 006): installed
         // whatever the mode — the tick consults them ONLY when `queue = "v2"`, so a
@@ -1099,8 +1107,8 @@ fn build_member_backends(
     let mut claude: Option<Arc<ClaudeBackend>> = None;
     for member in &fleet.members {
         let handle = match &member.backend {
-            MemberBackend::Claude { .. } => BackendHandle::Claude(Arc::clone(claude.get_or_insert_with(
-                || {
+            MemberBackend::Claude { .. } => {
+                BackendHandle::Claude(Arc::clone(claude.get_or_insert_with(|| {
                     Arc::new(build_claude_backend(
                         daemon,
                         fleet,
@@ -1109,8 +1117,8 @@ fn build_member_backends(
                         Arc::clone(&rate_limit_holds),
                         Arc::clone(&reserve_held),
                     ))
-                },
-            ))),
+                })))
+            }
             MemberBackend::Opencode(model) => BackendHandle::Opencode(Arc::new(
                 build_opencode_backend(daemon, fleet, agents_dir, garden_root, model),
             )),
@@ -1198,6 +1206,9 @@ fn build_claude_backend(
     // Token telemetry (token-telemetry-p1 slice 004): one row per API request
     // into the daemon's recorder; the default sink when `main` installed none.
     .with_telemetry(daemon.telemetry())
+    // Launch-time guard verification (review 064 D3): a tampered or absent depth
+    // guard refuses to spawn the member, never runs it unguarded.
+    .with_guard(guard_check_for(garden_root))
 }
 
 /// Collect the claude members' `profile_pool` roster into a
@@ -1365,6 +1376,12 @@ fn build_opencode_backend(
             softfig_mcp_path(),
             claude_dir(),
             opencode_data.clone(),
+        )
+        // review 064 D10: the member config turns compaction off only where the
+        // depth plugin the launch check verifies is current.
+        .with_plugin(
+            ipc::agents::opencode_config_dir().unwrap_or_default(),
+            softfig_bin_path(),
         ),
         Arc::new(OpencodeDb::in_data_dir(&opencode_data)),
         Arc::clone(&daemon.build_caps),
@@ -1373,6 +1390,9 @@ fn build_opencode_backend(
     )
     // Token telemetry (token-telemetry-p1 slice 004), the claude backend's sink.
     .with_telemetry(daemon.telemetry())
+    // Launch-time guard verification (review 064 D3): a tampered or absent depth
+    // guard refuses to spawn the member, never runs it unguarded.
+    .with_guard(guard_check_for(garden_root))
 }
 
 /// The runtime growlight namespace root `$XDG_CONFIG_HOME/softfig/growlight`
@@ -1428,18 +1448,48 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Resolve the `softfig` CLI binary the scaffold rendered the installed depth
+/// plugin with: prefer the sibling of the running exe (a dev build points at its
+/// own `softfig`, not a stale PATH copy), falling back to a bare `softfig` (PATH
+/// lookup). Mirrors [`softfig_mcp_path`], and the single-agent launcher's resolver.
+fn softfig_bin_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("softfig");
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("softfig")
+}
+
+/// The launch-time guard verification (review 064 D3) every member spawn runs:
+/// the installed opencode plugin and the garden `opencode.json`, byte-compared
+/// against a fresh render. `expect_plugin` is false on a claude-only device (no
+/// plugin to guard), so a claude fleet there still launches.
+fn guard_check_for(garden_root: &Path) -> GuardCheck {
+    GuardCheck {
+        garden_root: garden_root.to_path_buf(),
+        softfig_bin: softfig_bin_path(),
+        opencode_dir: ipc::agents::opencode_config_dir().unwrap_or_default(),
+        expect_plugin: ipc::agents::opencode_plugin_expected(),
+    }
+}
+
 /// Resolve the `softfig-mcp` bridge binary `mcp.json` attaches: prefer the sibling
 /// of the running exe (a dev build points at its own freshly-built bridge, not a
 /// stale PATH copy), falling back to a bare `softfig-mcp` (PATH lookup by Claude
 /// Code's stdio launcher). Mirrors the single-agent `growlight start` resolver.
 fn softfig_mcp_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent() {
-            let sibling = dir.join("softfig-mcp");
-            if sibling.is_file() {
-                return sibling;
-            }
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("softfig-mcp");
+        if sibling.is_file() {
+            return sibling;
         }
+    }
     PathBuf::from("softfig-mcp")
 }
 
@@ -1513,7 +1563,10 @@ mod tests {
     use crate::usage::{UsageAggregator, UsageSample};
 
     fn daemon() -> Daemon {
-        Daemon::new(GrowlightdConfig::new("/run/g.sock".into(), "/garden".into()))
+        Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            "/garden".into(),
+        ))
     }
 
     /// A fresh shared hold handle for `build_member_backends` tests
@@ -1590,11 +1643,9 @@ mod tests {
         );
         // An explicit `fleet_enabled = false` with a member present is still off —
         // a configured-but-disarmed fleet spawns nothing.
-        let cfg = FleetConfig::from_growlight_toml(&format!(
-            "fleet_enabled = false\n{}",
-            member_toml()
-        ))
-        .unwrap();
+        let cfg =
+            FleetConfig::from_growlight_toml(&format!("fleet_enabled = false\n{}", member_toml()))
+                .unwrap();
         assert!(!cfg.enabled);
         assert_eq!(cfg.members.len(), 1, "members still parse while disarmed");
         assert!(
@@ -1606,11 +1657,9 @@ mod tests {
     #[test]
     fn gate_on_assembles_a_loop_over_the_live_keeperd_queue_source() {
         let d = daemon();
-        let cfg = FleetConfig::from_growlight_toml(&format!(
-            "fleet_enabled = true\n{}",
-            member_toml()
-        ))
-        .unwrap();
+        let cfg =
+            FleetConfig::from_growlight_toml(&format!("fleet_enabled = true\n{}", member_toml()))
+                .unwrap();
         // Gate on ⇒ a live DriveLoop is assembled over the keeperd-backed
         // QueueSource (slice 002). We deliberately do NOT `tick` here: a tick pulls
         // the backlog doc over the socket (`call_reconnecting`, ~3s budget against a
@@ -1651,13 +1700,19 @@ agent = "reviewer"
                 FleetMemberConfig {
                     agent: "builder".into(),
                     pin: Some("queue:build".into()),
-                    backend: MemberBackend::Claude { model: None, effort: None },
+                    backend: MemberBackend::Claude {
+                        model: None,
+                        effort: None
+                    },
                     profile_pool: None,
                 },
                 FleetMemberConfig {
                     agent: "reviewer".into(),
                     pin: None,
-                    backend: MemberBackend::Claude { model: None, effort: None },
+                    backend: MemberBackend::Claude {
+                        model: None,
+                        effort: None
+                    },
                     profile_pool: None,
                 },
             ],
@@ -1669,7 +1724,10 @@ agent = "reviewer"
         // same scheme PreApproval::generate writes), never read from the config.
         let agents = Path::new("/cfg/agents");
         assert_eq!(
-            cfg.members.iter().map(|m| m.to_member(agents)).collect::<Vec<_>>(),
+            cfg.members
+                .iter()
+                .map(|m| m.to_member(agents))
+                .collect::<Vec<_>>(),
             vec![
                 FleetMember::pinned(
                     AgentSpec::new(
@@ -1693,7 +1751,10 @@ agent = "reviewer"
     fn an_empty_config_is_the_disabled_default() {
         // An empty (or comment-only) config file — every field defaults — is the
         // off-by-default fleet, identical to `disabled()`.
-        assert_eq!(FleetConfig::from_growlight_toml("").unwrap(), FleetConfig::disabled());
+        assert_eq!(
+            FleetConfig::from_growlight_toml("").unwrap(),
+            FleetConfig::disabled()
+        );
         assert_eq!(
             FleetConfig::from_growlight_toml("# just a comment\n").unwrap(),
             FleetConfig::disabled()
@@ -1779,21 +1840,23 @@ agent = "reviewer"
         // the mode the live garden runs on today.
         let cfg = FleetConfig::from_growlight_toml("fleet_enabled = true\n").unwrap();
         assert_eq!(cfg.queue, QueueMode::Legacy, "the key omitted ⇒ legacy");
-        assert_eq!(cfg.roll_grace_secs, DEFAULT_ROLL_GRACE_SECS, "the grace omitted ⇒ 20 s");
+        assert_eq!(
+            cfg.roll_grace_secs, DEFAULT_ROLL_GRACE_SECS,
+            "the grace omitted ⇒ 20 s"
+        );
         assert_eq!(FleetConfig::disabled().queue, QueueMode::Legacy);
 
         // `queue = "v2"` parses — growlightd schedules from the v2 files (slice 006
         // consumes it; this slice only parses and stores the mode).
-        let v2 = FleetConfig::from_growlight_toml("fleet_enabled = true\nqueue = \"v2\"\n")
-            .unwrap();
+        let v2 =
+            FleetConfig::from_growlight_toml("fleet_enabled = true\nqueue = \"v2\"\n").unwrap();
         assert_eq!(v2.queue, QueueMode::V2);
         let graced = FleetConfig::from_growlight_toml("roll_grace_secs = 5\n").unwrap();
         assert_eq!(graced.roll_grace_secs, 5, "an explicit grace is kept");
 
         // `queue = "legacy"` is explicit-but-equivalent.
         let legacy =
-            FleetConfig::from_growlight_toml("fleet_enabled = true\nqueue = \"legacy\"\n")
-                .unwrap();
+            FleetConfig::from_growlight_toml("fleet_enabled = true\nqueue = \"legacy\"\n").unwrap();
         assert_eq!(legacy.queue, QueueMode::Legacy);
     }
 
@@ -1802,9 +1865,13 @@ agent = "reviewer"
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "fleet_enabled = true\nqueue = \"v2\"\n");
 
-        let cfg = FleetConfig::from_growlight_toml("fleet_enabled = true\nqueue = \"v2\"\n").unwrap();
+        let cfg =
+            FleetConfig::from_growlight_toml("fleet_enabled = true\nqueue = \"v2\"\n").unwrap();
         let refusal = v2_protocol_refusal(&cfg, dir.path()).expect("the file is missing");
-        assert!(refusal.contains("growlight/protocol-fleet-v2.md"), "{refusal}");
+        assert!(
+            refusal.contains("growlight/protocol-fleet-v2.md"),
+            "{refusal}"
+        );
         assert!(!load_fleet_config(dir.path()).enabled, "fail closed");
 
         let pillar = dir.path().join(PILLAR);
@@ -1816,7 +1883,10 @@ agent = "reviewer"
     #[test]
     fn the_v2_protocol_is_only_required_of_an_armed_v2_fleet() {
         let dir = tempfile::tempdir().unwrap();
-        for toml in ["fleet_enabled = true\n", "fleet_enabled = false\nqueue = \"v2\"\n"] {
+        for toml in [
+            "fleet_enabled = true\n",
+            "fleet_enabled = false\nqueue = \"v2\"\n",
+        ] {
             let cfg = FleetConfig::from_growlight_toml(toml).unwrap();
             assert_eq!(v2_protocol_refusal(&cfg, dir.path()), None, "{toml}");
         }
@@ -1900,7 +1970,11 @@ agent = "reviewer"
         )
         .unwrap();
         assert_eq!(cfg.build_caps.cpu_quota.as_deref(), Some("50%"));
-        assert_eq!(cfg.build_caps.cargo_build_jobs, Some(2), "the rest keep their defaults");
+        assert_eq!(
+            cfg.build_caps.cargo_build_jobs,
+            Some(2),
+            "the rest keep their defaults"
+        );
 
         let err = FleetConfig::from_growlight_toml(
             "fleet_enabled = true\n[build_caps]\ncpu_quota = \"50\"\n",
@@ -1929,7 +2003,10 @@ agent = "reviewer"
         // `fleet_enabled` as a string, not a bool — the loader treats Err as
         // fail-closed, so this never enables the fleet.
         let r = FleetConfig::from_growlight_toml("fleet_enabled = \"yes\"\n");
-        assert!(r.is_err(), "an out-of-shape config is rejected, not silently on");
+        assert!(
+            r.is_err(),
+            "an out-of-shape config is rejected, not silently on"
+        );
     }
 
     #[test]
@@ -1950,7 +2027,10 @@ agent = "reviewer"
     #[test]
     fn load_reads_an_armed_config() {
         let dir = tempfile::tempdir().unwrap();
-        write_config(dir.path(), &format!("fleet_enabled = true\n{}", member_toml()));
+        write_config(
+            dir.path(),
+            &format!("fleet_enabled = true\n{}", member_toml()),
+        );
         let cfg = load_fleet_config(dir.path());
         assert!(cfg.enabled);
         assert_eq!(cfg.members.len(), 1);
@@ -1961,7 +2041,14 @@ agent = "reviewer"
         // slice 005 (reject-not-clamp): an id that scope_base_name would sanitize
         // many-to-one is refused at load, not silently collapsed into a colliding
         // scope unit. A `.`, `/`, an empty id, or UPPERCASE each fail closed.
-        for bad in ["build.a", "build/a", "", "UPPER", "has space", "under_score"] {
+        for bad in [
+            "build.a",
+            "build/a",
+            "",
+            "UPPER",
+            "has space",
+            "under_score",
+        ] {
             let toml = format!("fleet_enabled = true\n[[fleet]]\nagent = \"{bad}\"\n");
             assert!(
                 FleetConfig::from_growlight_toml(&toml).is_err(),
@@ -2022,17 +2109,21 @@ agent = "reviewer"
         // The no-migration guarantee: the shipped `config/growlight.toml` says only
         // `agent = "a"`, and it must keep meaning exactly what it meant before this
         // slice — `claude -p`, on the default binary.
-        let cfg = FleetConfig::from_growlight_toml(&format!(
-            "fleet_enabled = true\n{}",
-            member_toml()
-        ))
-        .unwrap();
+        let cfg =
+            FleetConfig::from_growlight_toml(&format!("fleet_enabled = true\n{}", member_toml()))
+                .unwrap();
         assert_eq!(
             cfg.members[0].backend,
-            MemberBackend::Claude { model: None, effort: None }
+            MemberBackend::Claude {
+                model: None,
+                effort: None
+            }
         );
         assert_eq!(cfg.bin, DEFAULT_CLAUDE_BIN);
-        assert_eq!(cfg.opencode_bin, DEFAULT_OPENCODE_BIN, "unused, still defaulted");
+        assert_eq!(
+            cfg.opencode_bin, DEFAULT_OPENCODE_BIN,
+            "unused, still defaulted"
+        );
     }
 
     #[test]
@@ -2063,7 +2154,10 @@ agent = "reviewer"
             "[[fleet]]\nagent = \"a\"\nbackend = \"opencode\"\n",
         );
         let err = FleetConfig::from_growlight_toml(toml).unwrap_err();
-        assert!(err.contains("\"a\"") && err.contains("no model"), "names member + cause: {err}");
+        assert!(
+            err.contains("\"a\"") && err.contains("no model"),
+            "names member + cause: {err}"
+        );
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), toml);
         assert_eq!(load_fleet_config(dir.path()), FleetConfig::disabled());
@@ -2115,7 +2209,10 @@ agent = "reviewer"
         );
         let err = FleetConfig::from_growlight_toml(toml).unwrap_err();
         assert!(err.contains("\"a\""), "the message names the member: {err}");
-        assert!(err.contains("opencde"), "the message quotes the bad value: {err}");
+        assert!(
+            err.contains("opencde"),
+            "the message quotes the bad value: {err}"
+        );
         assert!(
             err.contains("claude") && err.contains("opencode"),
             "the message names the valid backends: {err}",
@@ -2170,7 +2267,10 @@ agent = "reviewer"
             },
             "claude member carries its model + effort",
         );
-        assert_eq!(cfg.members[0].backend.roster_model(), Some("claude-opus-4-7"));
+        assert_eq!(
+            cfg.members[0].backend.roster_model(),
+            Some("claude-opus-4-7")
+        );
         assert_eq!(cfg.members[0].backend.roster_variant(), Some("high"));
         // An alias resolves to the alias token (what `claude --model` takes),
         // not the full id — `parse_claude_model` is the canonicaliser.
@@ -2327,7 +2427,10 @@ agent = "reviewer"
             "[[fleet]]\nagent = \"a\"\nbackends = \"opencode\"\n",
         ))
         .unwrap_err();
-        assert!(err.contains("backends"), "the message names the stray key: {err}");
+        assert!(
+            err.contains("backends"),
+            "the message names the stray key: {err}"
+        );
     }
 
     #[test]
@@ -2335,7 +2438,14 @@ agent = "reviewer"
         let d = daemon();
         let cfg = mixed_roster();
         let agents = Path::new("/cfg/agents");
-        let router = build_member_backends(&d, &cfg, agents, Path::new("/garden"), test_holds(), Arc::default());
+        let router = build_member_backends(
+            &d,
+            &cfg,
+            agents,
+            Path::new("/garden"),
+            test_holds(),
+            Arc::default(),
+        );
 
         // 1. Each member's argv is its OWN backend's — the only honest proof that a
         //    member routes where the operator asked, short of spawning it.
@@ -2397,8 +2507,13 @@ agent = "reviewer"
             "every claude member shares ONE backend — its per-agent cells keep them \
              apart, and sharing keeps the claude path identical to before",
         );
-        let (b, c) = match (router.backend_for("b").unwrap(), router.backend_for("c").unwrap()) {
-            (BackendHandle::Opencode(b), BackendHandle::Opencode(c)) => (Arc::clone(b), Arc::clone(c)),
+        let (b, c) = match (
+            router.backend_for("b").unwrap(),
+            router.backend_for("c").unwrap(),
+        ) {
+            (BackendHandle::Opencode(b), BackendHandle::Opencode(c)) => {
+                (Arc::clone(b), Arc::clone(c))
+            }
             other => panic!("members b and c must route to opencode, got {other:?}"),
         };
         assert!(
@@ -2423,7 +2538,14 @@ agent = "reviewer"
         // silently, since nothing else observes them. Counting the daemon's Arc is
         // the structural proof: a fresh cell would not bump it.
         let d = daemon();
-        let router = build_member_backends(&d, &mixed_roster(), Path::new("/cfg/agents"), Path::new("/garden"), test_holds(), Arc::default());
+        let router = build_member_backends(
+            &d,
+            &mixed_roster(),
+            Path::new("/cfg/agents"),
+            Path::new("/garden"),
+            test_holds(),
+            Arc::default(),
+        );
         let backends = router.distinct().len();
         // The claude flavor reads `live_scopes` too (claude-login-switcher slice
         // 007: a live member's slot is demoted for the next pick), so each claude
@@ -2435,8 +2557,16 @@ agent = "reviewer"
             .count();
         for (name, count, expected) in [
             ("build_caps", Arc::strong_count(&d.build_caps), 1 + backends),
-            ("live_scopes", Arc::strong_count(&d.live_scopes), 1 + backends + claude),
-            ("kill_handles", Arc::strong_count(&d.kill_handles), 1 + backends),
+            (
+                "live_scopes",
+                Arc::strong_count(&d.live_scopes),
+                1 + backends + claude,
+            ),
+            (
+                "kill_handles",
+                Arc::strong_count(&d.kill_handles),
+                1 + backends,
+            ),
         ] {
             assert_eq!(
                 count, expected,
@@ -2458,7 +2588,14 @@ agent = "reviewer"
             "[[fleet]]\nagent = \"b\"\nbackend = \"opencode\"\nmodel = \"deepseek/deepseek-flash\"\n",
         ))
         .unwrap();
-        let router = build_member_backends(&d, &cfg, Path::new("/cfg/agents"), Path::new("/garden"), test_holds(), Arc::default());
+        let router = build_member_backends(
+            &d,
+            &cfg,
+            Path::new("/cfg/agents"),
+            Path::new("/garden"),
+            test_holds(),
+            Arc::default(),
+        );
         assert_eq!(router.distinct().len(), 2);
         assert!(
             router
@@ -2472,7 +2609,10 @@ agent = "reviewer"
     /// Reach a mixed roster's opencode backend for `agent` — the metered half of
     /// the router, which the spend seam is the only reader of.
     fn opencode_backend_for(router: &BackendRouter, agent: &str) -> Arc<OpencodeBackend> {
-        match router.backend_for(agent).expect("a roster member is routed") {
+        match router
+            .backend_for(agent)
+            .expect("a roster member is routed")
+        {
             BackendHandle::Opencode(b) => Arc::clone(b),
             BackendHandle::Claude(_) => panic!("{agent} is configured as an opencode member"),
         }
@@ -2488,7 +2628,14 @@ agent = "reviewer"
         // member that is in fact burning the shared reserve: a precise inversion of
         // the bug this slice exists to fix.
         let d = daemon();
-        let router = build_member_backends(&d, &mixed_roster(), Path::new("/cfg/agents"), Path::new("/garden"), test_holds(), Arc::default());
+        let router = build_member_backends(
+            &d,
+            &mixed_roster(),
+            Path::new("/cfg/agents"),
+            Path::new("/garden"),
+            test_holds(),
+            Arc::default(),
+        );
 
         // Both metered members do real work (folded through the same
         // `AgentSpendState` methods a streamed step drives).
@@ -2497,9 +2644,23 @@ agent = "reviewer"
 
         // The metered members read as metered...
         let b = router.spend("b").expect("an opencode member is metered");
-        assert_eq!(b, AgentSpend { micro_usd: 43, steps: 1 }, "b's accrual is its own");
+        assert_eq!(
+            b,
+            AgentSpend {
+                micro_usd: 43,
+                steps: 1
+            },
+            "b's accrual is its own"
+        );
         let c = router.spend("c").expect("an opencode member is metered");
-        assert_eq!(c, AgentSpend { micro_usd: 120_000, steps: 1 }, "c's accrual is its own");
+        assert_eq!(
+            c,
+            AgentSpend {
+                micro_usd: 120_000,
+                steps: 1
+            },
+            "c's accrual is its own"
+        );
 
         // ...and the claude members read as NOT metered — `None`, not zero.
         for claude_member in ["a", "d"] {
@@ -2525,7 +2686,14 @@ agent = "reviewer"
         // actively billing at the time — so what is proven is the mechanism, not a
         // restatement of the posture.
         let d = daemon();
-        let router = Arc::new(build_member_backends(&d, &mixed_roster(), Path::new("/cfg/agents"), Path::new("/garden"), test_holds(), Arc::default()));
+        let router = Arc::new(build_member_backends(
+            &d,
+            &mixed_roster(),
+            Path::new("/cfg/agents"),
+            Path::new("/garden"),
+            test_holds(),
+            Arc::default(),
+        ));
         opencode_backend_for(&router, "b").accrue_spend_for_test("b", 0.07);
         opencode_backend_for(&router, "c").accrue_spend_for_test("c", 2.5);
         assert!(
@@ -2565,7 +2733,10 @@ agent = "reviewer"
         // And the seam itself: no metered member offers a reading to offer.
         for metered in ["b", "c"] {
             assert_eq!(BudgetSampleSource::budget(&router, metered), None);
-            assert_eq!(BudgetSampleSource::rate_limit_reopen(&router, metered), None);
+            assert_eq!(
+                BudgetSampleSource::rate_limit_reopen(&router, metered),
+                None
+            );
         }
     }
 
@@ -2639,7 +2810,11 @@ agent = "reviewer"
         std::fs::create_dir(store.path().join("slot1")).unwrap();
         let lines = cfg.disable_members_with_missing_slots(Some(store.path()));
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("\"a\"") && lines[0].contains("\"ghost\""), "{}", lines[0]);
+        assert!(
+            lines[0].contains("\"a\"") && lines[0].contains("\"ghost\""),
+            "{}",
+            lines[0]
+        );
         let left: Vec<&str> = cfg.members.iter().map(|m| m.agent.as_str()).collect();
         assert_eq!(left, ["b", "d"]);
         assert!(cfg.enabled, "the gate is untouched");
@@ -2670,7 +2845,10 @@ agent = "reviewer"
             "[[fleet]]\nagent = \"a\"\nprofile_pool = []\n",
         );
         let err = FleetConfig::from_growlight_toml(toml).unwrap_err();
-        assert!(err.contains("profile_pool = []"), "cites the empty vec: {err}");
+        assert!(
+            err.contains("profile_pool = []"),
+            "cites the empty vec: {err}"
+        );
     }
 
     #[test]
@@ -2702,8 +2880,14 @@ agent = "reviewer"
         for slot in ["slot1", "slot2"] {
             std::fs::create_dir(store.path().join(slot)).unwrap();
         }
-        assert!(cfg.missing_profile_pool_slots(Some(store.path())).is_empty());
-        assert!(cfg.disable_members_with_missing_slots(Some(store.path())).is_empty());
+        assert!(
+            cfg.missing_profile_pool_slots(Some(store.path()))
+                .is_empty()
+        );
+        assert!(
+            cfg.disable_members_with_missing_slots(Some(store.path()))
+                .is_empty()
+        );
         assert_eq!(cfg.members.len(), 1);
 
         std::fs::remove_dir(store.path().join("slot2")).unwrap();
@@ -2724,15 +2908,23 @@ agent = "reviewer"
         let ok = cfg("{ slot1 = 20, home = 10, \"*\" = 5 }");
         assert_eq!(ok.unknown_reserve_slot(Some(store.path())), None);
         let typo = cfg("{ slot1 = 20, slott2 = 20 }");
-        let why = typo.unknown_reserve_slot(Some(store.path())).expect("a typo is named");
+        let why = typo
+            .unknown_reserve_slot(Some(store.path()))
+            .expect("a typo is named");
         assert!(why.contains("slott2"), "{why}");
         let shape = cfg("{ \"../x\" = 20 }");
         assert!(shape.unknown_reserve_slot(Some(store.path())).is_some());
         // With no store only `home` and `*` can be real.
-        assert_eq!(cfg("{ home = 10, \"*\" = 5 }").unknown_reserve_slot(None), None);
+        assert_eq!(
+            cfg("{ home = 10, \"*\" = 5 }").unknown_reserve_slot(None),
+            None
+        );
         assert!(cfg("{ slot1 = 20 }").unknown_reserve_slot(None).is_some());
         // No [schedule] table: nothing to check.
-        assert_eq!(FleetConfig::disabled().unknown_reserve_slot(Some(store.path())), None);
+        assert_eq!(
+            FleetConfig::disabled().unknown_reserve_slot(Some(store.path())),
+            None
+        );
     }
 
     #[test]

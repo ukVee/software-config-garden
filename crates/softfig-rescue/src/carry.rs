@@ -113,7 +113,9 @@ impl CarryFile {
             path: path.to_path_buf(),
             source,
         };
-        let name = path.file_name().ok_or_else(|| io_err(io::Error::other("no file name")))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| io_err(io::Error::other("no file name")))?;
         let mut tmp_name = std::ffi::OsString::from(".");
         tmp_name.push(name);
         tmp_name.push(format!(".tmp-{}", std::process::id()));
@@ -154,8 +156,8 @@ impl CarryFile {
         // Parse the raw table first so a *future* format (newer version, extra
         // fields) refuses with `NewerFormat` rather than a missing-field parse
         // error.
-        let table: toml::Table =
-            toml::from_str(text).map_err(|e| CarryError::Parse(format!("{}: {e}", path.display())))?;
+        let table: toml::Table = toml::from_str(text)
+            .map_err(|e| CarryError::Parse(format!("{}: {e}", path.display())))?;
         check_format(&table)?;
         let carry: CarryFile = toml::from_str(text)
             .map_err(|e| CarryError::Parse(format!("{}: {e}", path.display())))?;
@@ -206,11 +208,16 @@ impl fmt::Display for CarryFile {
 /// The format/version checks applied to a raw table *before* full
 /// deserialization, so a future format refuses cleanly.
 fn check_format(table: &toml::Table) -> Result<(), CarryError> {
-    let format = table.get("format").and_then(toml::Value::as_str).unwrap_or_default();
+    let format = table
+        .get("format")
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default();
     if format != CARRY_FORMAT {
         return Err(CarryError::NotCarryFile(format.to_string()));
     }
-    if let Some(v) = table.get("carry_format_version").and_then(toml::Value::as_integer)
+    if let Some(v) = table
+        .get("carry_format_version")
+        .and_then(toml::Value::as_integer)
         && v > CARRY_FORMAT_VERSION as i64
     {
         return Err(CarryError::NewerFormat {
@@ -264,8 +271,14 @@ mod tests {
 
         let doc = carry.to_document();
         assert!(doc.starts_with("# soft-fig carry-file"), "{doc}");
-        assert!(doc.contains("NOT encrypted"), "header must state plaintext-ness");
-        assert!(doc.contains("plaintext = true"), "field must state plaintext-ness");
+        assert!(
+            doc.contains("NOT encrypted"),
+            "header must state plaintext-ness"
+        );
+        assert!(
+            doc.contains("plaintext = true"),
+            "field must state plaintext-ness"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("carry.toml");
@@ -288,7 +301,10 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "mode {mode:o}");
         assert!(CarryFile::read_from(&path).is_ok());
-        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, ["carry.toml"], "a temp file was left behind");
     }
 
@@ -307,7 +323,11 @@ mod tests {
             }
             other => panic!("expected NewerFormat, got {other:?}"),
         }
-        assert!(err.to_string().contains("newer than this build understands"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("newer than this build understands"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -347,6 +367,9 @@ future_field_this_build_ignores = 123
         let path = dir.path().join("future.toml");
         std::fs::write(&path, raw).unwrap();
         let err = CarryFile::read_from(&path).unwrap_err();
-        assert!(matches!(err, CarryError::NewerFormat { found: 2, .. }), "{err:?}");
+        assert!(
+            matches!(err, CarryError::NewerFormat { found: 2, .. }),
+            "{err:?}"
+        );
     }
 }

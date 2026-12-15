@@ -20,15 +20,14 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use clap::Args;
 use softfig_ipc::{
-    runtime_socket_path,
+    Request, runtime_socket_path,
     verbs::{
-        op, DiscoverListReply, DiscoveredDevice, PairBeginArgs, PairBeginReply, PairConfirmArgs,
-        PairConfirmReply, PairListReply, PairRemoveArgs, PairRemoveReply, PendingPairing,
+        DiscoverListReply, DiscoveredDevice, PairBeginArgs, PairBeginReply, PairConfirmArgs,
+        PairConfirmReply, PairListReply, PairRemoveArgs, PairRemoveReply, PendingPairing, op,
     },
-    Request,
 };
 
 #[derive(Args, Debug)]

@@ -299,7 +299,11 @@ impl Daemon {
     /// Mark `entry` as being claimed: from before the keeperd claim until the
     /// assignment is recorded or the start fails ([`claim_ended`](Self::claim_ended)).
     pub fn claim_started(&self, entry: &str) {
-        self.v2_mirror.lock().unwrap().claiming.insert(entry.to_string());
+        self.v2_mirror
+            .lock()
+            .unwrap()
+            .claiming
+            .insert(entry.to_string());
     }
 
     /// The claim of `entry` is over: it is held through the overlay now, or
@@ -331,20 +335,31 @@ impl Daemon {
     /// `agent`'s live v2 assignment, if it holds one — the member verbs'
     /// assignment-match source (§6.3 step 2).
     pub fn v2_assignment(&self, agent: &str) -> Option<crate::drive_loop::V2Assignment> {
-        self.v2_mirror.lock().unwrap().assignments.get(agent).cloned()
+        self.v2_mirror
+            .lock()
+            .unwrap()
+            .assignments
+            .get(agent)
+            .cloned()
     }
 
     /// Start `agent`'s handoff (§6.3 step 3): atomically take its assignment
     /// out of the mirror, provided it is still exactly the one the call was
     /// validated against and no other handoff is under way. `false` means the
     /// session no longer holds that work — a concurrent or repeated verb.
-    pub fn begin_v2_handoff(&self, agent: &str, expected: &crate::drive_loop::V2Assignment) -> bool {
+    pub fn begin_v2_handoff(
+        &self,
+        agent: &str,
+        expected: &crate::drive_loop::V2Assignment,
+    ) -> bool {
         let mut mirror = self.v2_mirror.lock().unwrap();
         if mirror.handoffs.contains_key(agent) || mirror.assignments.get(agent) != Some(expected) {
             return false;
         }
         mirror.assignments.remove(agent);
-        mirror.handoffs.insert(agent.to_string(), HandoffState::InFlight);
+        mirror
+            .handoffs
+            .insert(agent.to_string(), HandoffState::InFlight);
         true
     }
 
@@ -360,11 +375,10 @@ impl Daemon {
 
     /// Record `agent`'s committed handoff for the drive loop.
     pub fn commit_v2_handoff(&self, agent: &str, handoff: crate::member_handoff::V2Handoff) {
-        self.v2_mirror
-            .lock()
-            .unwrap()
-            .handoffs
-            .insert(agent.to_string(), HandoffState::Committed(Box::new(handoff)));
+        self.v2_mirror.lock().unwrap().handoffs.insert(
+            agent.to_string(),
+            HandoffState::Committed(Box::new(handoff)),
+        );
     }
 
     /// `agent`'s committed handoff, if any (an in-flight one is not yet the
@@ -461,6 +475,12 @@ impl Daemon {
 
     pub fn socket_path(&self) -> PathBuf {
         self.inner.lock().unwrap().config.socket_path.clone()
+    }
+
+    /// The growlight runtime dir the default baton lives in
+    /// ([`GrowlightdConfig::runtime_dir`]). Brief-lock clone.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.inner.lock().unwrap().config.runtime_dir.clone()
     }
 
     /// The garden root growlightd serves — derived from the keeperd `status`
@@ -614,10 +634,7 @@ impl Daemon {
 
     /// Drive-loop boundary accessor: read **and clear** an agent's pending stop
     /// intent at a handoff. Honoured exactly once (spec §8 boundary semantics).
-    pub fn take_pending_stop(
-        &self,
-        agent: &str,
-    ) -> Option<softfig_ipc::growlightd::StopLevel> {
+    pub fn take_pending_stop(&self, agent: &str) -> Option<softfig_ipc::growlightd::StopLevel> {
         self.inner.lock().unwrap().control.take_pending_stop(agent)
     }
 
@@ -707,7 +724,13 @@ impl Daemon {
                 }
             }
             LeaseDecision::Queued { position } => {
-                let holder = self.inner.lock().unwrap().leases.holder(key).map(str::to_string);
+                let holder = self
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .leases
+                    .holder(key)
+                    .map(str::to_string);
                 self.hub.publish(Event::LeaseChanged {
                     lease: key.to_string(),
                     holder: holder.clone(),
@@ -748,7 +771,13 @@ impl Daemon {
             ReleaseOutcome::NotHolder => LeaseReply {
                 key: key.to_string(),
                 state: "denied".to_string(),
-                holder: self.inner.lock().unwrap().leases.holder(key).map(str::to_string),
+                holder: self
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .leases
+                    .holder(key)
+                    .map(str::to_string),
                 position: None,
                 reason: Some("only the lease holder may release it".to_string()),
             },
@@ -896,11 +925,14 @@ impl Drop for DaemonHandle {
 mod tests {
     use super::*;
     use crate::control::{AgentChild, LiveKill};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Weak;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn test_daemon() -> Daemon {
-        Daemon::new(GrowlightdConfig::new("/run/g.sock".into(), "/garden".into()))
+        Daemon::new(GrowlightdConfig::new(
+            "/run/g.sock".into(),
+            "/garden".into(),
+        ))
     }
 
     #[test]
@@ -930,7 +962,10 @@ mod tests {
         // A claim in flight is held before the overlay knows of it, and is gone
         // once the claim ends.
         daemon.claim_started("claiming");
-        assert_eq!(daemon.v2_live(), ["claiming", "rolled", "running", "sub-parent"]);
+        assert_eq!(
+            daemon.v2_live(),
+            ["claiming", "rolled", "running", "sub-parent"]
+        );
         daemon.claim_ended("claiming");
         assert_eq!(daemon.v2_live(), ["rolled", "running", "sub-parent"]);
     }
@@ -981,8 +1016,14 @@ mod tests {
             ),
         );
 
-        assert!(daemon.hard_kill_agent("a1"), "a live child was present + killed");
-        assert!(killed.load(Ordering::SeqCst), "the child was actually killed");
+        assert!(
+            daemon.hard_kill_agent("a1"),
+            "a live child was present + killed"
+        );
+        assert!(
+            killed.load(Ordering::SeqCst),
+            "the child was actually killed"
+        );
         assert!(
             killed_lock_free.load(Ordering::SeqCst),
             "the kill ran OUTSIDE the registry lock (kill-safety contract)",
@@ -995,7 +1036,10 @@ mod tests {
     #[test]
     fn hard_kill_on_an_agent_with_no_child_is_a_safe_no_op() {
         let daemon = test_daemon();
-        assert!(!daemon.hard_kill_agent("nobody"), "nothing to kill, no panic");
+        assert!(
+            !daemon.hard_kill_agent("nobody"),
+            "nothing to kill, no panic"
+        );
     }
 
     /// The strongest proof: a child spawned through the SUPERVISOR (via a backend
@@ -1007,9 +1051,7 @@ mod tests {
     fn hard_kill_reaches_a_supervised_agents_live_child() {
         use crate::admission::{AdmissionGovernor, BudgetUsage, RateState};
         use crate::config::Policy;
-        use crate::supervisor::{
-            AgentBackend, AgentSpec, SpawnKind, StartOutcome, Supervisor,
-        };
+        use crate::supervisor::{AgentBackend, AgentSpec, SpawnKind, StartOutcome, Supervisor};
 
         /// A backend mirroring `ClaudeBackend`: every spawn records a kill handle
         /// in the daemon-shared registry (and hands the supervisor its own). The
@@ -1101,7 +1143,10 @@ mod tests {
             .unwrap()
             .control
             .request_stop("a1", StopLevel::AfterIteration);
-        assert_eq!(daemon.take_pending_stop("a1"), Some(StopLevel::AfterIteration));
+        assert_eq!(
+            daemon.take_pending_stop("a1"),
+            Some(StopLevel::AfterIteration)
+        );
         assert_eq!(daemon.take_pending_stop("a1"), None, "honoured once");
 
         daemon
@@ -1184,7 +1229,10 @@ mod tests {
         let reply = daemon.request_restart("a", "b");
         assert_eq!(reply.state, "restarted");
         assert!(reply.performed, "a live child was present and killed");
-        assert!(killed.load(Ordering::SeqCst), "the DAEMON killed the target");
+        assert!(
+            killed.load(Ordering::SeqCst),
+            "the DAEMON killed the target"
+        );
 
         // THE FIX: the key is FREE. The buggy `release` would have promoted C to a
         // phantom holder (C already left), stranding `restart:b` forever.
@@ -1195,11 +1243,24 @@ mod tests {
 
         // Event-stream assertion: A's completion published `"released"` + holder
         // None (mirroring `release_lease`), NOT the old `"granted"`/holder=A.
-        match events.try_recv().expect("request_restart published a LeaseChanged") {
-            Event::LeaseChanged { lease, holder, state } => {
+        match events
+            .try_recv()
+            .expect("request_restart published a LeaseChanged")
+        {
+            Event::LeaseChanged {
+                lease,
+                holder,
+                state,
+            } => {
                 assert_eq!(lease, key);
-                assert_eq!(state, "released", "an action lease drains → released, not granted");
-                assert_eq!(holder, None, "drained → no holder (never a promoted phantom)");
+                assert_eq!(
+                    state, "released",
+                    "an action lease drains → released, not granted"
+                );
+                assert_eq!(
+                    holder, None,
+                    "drained → no holder (never a promoted phantom)"
+                );
             }
             other => panic!("expected a LeaseChanged event, got {other:?}"),
         }
@@ -1218,9 +1279,15 @@ mod tests {
             ),
         );
         let again = daemon.request_restart("d", "b");
-        assert_eq!(again.state, "restarted", "the lease was drained → repeatable");
+        assert_eq!(
+            again.state, "restarted",
+            "the lease was drained → repeatable"
+        );
         assert!(again.performed, "the re-registered child was killed");
-        assert!(killed_again.load(Ordering::SeqCst), "the later restart killed the fresh child");
+        assert!(
+            killed_again.load(Ordering::SeqCst),
+            "the later restart killed the fresh child"
+        );
     }
 
     #[test]
@@ -1259,7 +1326,11 @@ mod tests {
         let queued = daemon.request_lease("b", key);
         assert_eq!(queued.state, "waiting");
         assert_eq!(queued.position, Some(1));
-        assert_eq!(queued.holder.as_deref(), Some("a"), "the holder is reported");
+        assert_eq!(
+            queued.holder.as_deref(),
+            Some("a"),
+            "the holder is reported"
+        );
         assert_eq!(
             spy.cleared.lock().unwrap().len(),
             1,
@@ -1287,10 +1358,19 @@ mod tests {
 
         // A nonsense value is rejected AND leaves the live caps unchanged.
         let before = daemon.build_caps();
-        assert!(daemon
-            .apply_resources(&SetResourcesArgs { cpu_weight: Some(0), ..Default::default() })
-            .is_err());
-        assert_eq!(daemon.build_caps(), before, "a rejected update changes nothing");
+        assert!(
+            daemon
+                .apply_resources(&SetResourcesArgs {
+                    cpu_weight: Some(0),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(
+            daemon.build_caps(),
+            before,
+            "a rejected update changes nothing"
+        );
     }
 
     #[test]

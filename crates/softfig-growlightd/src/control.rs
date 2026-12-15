@@ -139,13 +139,20 @@ impl Control {
             !level.is_immediate(),
             "HardKill acts immediately and is never stored as a boundary intent",
         );
-        self.agents.entry(agent.to_string()).or_default().pending_stop = Some(level);
+        self.agents
+            .entry(agent.to_string())
+            .or_default()
+            .pending_stop = Some(level);
     }
 
     /// Queue a message onto `agent`'s boundary-async inject lane. Returns the
     /// lane depth after the append (the `queued` count the verb replies with).
     pub fn queue_inject(&mut self, agent: &str, message: String) -> usize {
-        let lane = &mut self.agents.entry(agent.to_string()).or_default().inject_lane;
+        let lane = &mut self
+            .agents
+            .entry(agent.to_string())
+            .or_default()
+            .inject_lane;
         lane.push_back(message);
         lane.len()
     }
@@ -238,8 +245,8 @@ mod tests {
 
     #[test]
     fn live_kill_pairs_a_child_with_its_stale_removal_token() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         #[derive(Debug)]
         struct Noop {
