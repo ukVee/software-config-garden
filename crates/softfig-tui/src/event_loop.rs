@@ -15,10 +15,10 @@ use crossterm::event::{Event, KeyEventKind};
 
 use crate::app::App;
 use crate::fleet_stream::FleetStream;
-use softfig_growlightd_client::ClientEvent;
 use crate::ipc::IpcClient;
 use crate::redraw::RedrawGate;
 use crate::stage::front::StageFront;
+use softfig_growlightd_client::ClientEvent;
 
 /// How long one iteration waits for input. It is also how often the reply
 /// channels and the fleet stream are drained, so it bounds the time from a

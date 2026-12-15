@@ -33,7 +33,9 @@ fn main() -> Result<()> {
     }
     let args = FrontArgs::parse(std::env::args().skip(1))?;
     let prefs_path = prefs::path();
-    let saved = prefs_path.as_deref().and_then(|p| prefs::load_from(p).front);
+    let saved = prefs_path
+        .as_deref()
+        .and_then(|p| prefs::load_from(p).front);
     let kind = args.resolve(saved);
     let socket = softfig_client::runtime_socket_path()?;
     // release-pipeline slice 002: refuse to start against a daemon of another
