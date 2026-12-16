@@ -4,10 +4,11 @@
 //! renders whatever comes back.
 //!
 //! Matching is by display name only, case-insensitively, and follows one rule
-//! the picker leans on for correctness: an exact match beats a prefix match.
-//! Without that, the router's `qwen3.6` alias (which resolves to
-//! `qwen3.6-128k-ub2048`) would never auto-select, because the longer id also
-//! starts with `qwen3.6`.
+//! the picker leans on for correctness: an exact match is listed first, but it
+//! is unique only when no longer name extends it. `claude` is a whole name and
+//! also the start of `claude:opus`; calling it unique launched plain claude on
+//! the final `e`, so no `claude:<alias>` could ever be typed. Listed first, the
+//! short name is still one Enter away.
 
 // growlight-model-picker slice 002: `match_models` is wired into the picker in
 // slice 003; until then it (and `MatchState`) is reachable only from the tests.
@@ -18,8 +19,9 @@ use crate::model_sources::ModelCandidate;
 /// The result of matching a typed prefix against the candidate list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchState {
-    /// The candidates whose `display` matches `prefix`, in input order (stable,
-    /// so the picker renders predictably).
+    /// The candidates whose `display` starts with `prefix`: an exact match
+    /// first, the rest in input order (stable, so the picker renders
+    /// predictably).
     pub matches: Vec<ModelCandidate>,
     /// True exactly when one candidate remains — the picker auto-selects it
     /// with no Enter.
@@ -28,10 +30,9 @@ pub struct MatchState {
 
 /// Match `prefix` against `candidates`' `display` names, case-insensitively.
 ///
-/// Exact matches win over prefix matches: when `prefix` equals one display
-/// (ignoring case) that candidate is the match even if other entries share it
-/// as a prefix — `qwen3.6` is the unique match over `qwen3.6-128k-ub2048`, so
-/// typing the full alias doesn't leave two ids ambiguous.
+/// An exact match (ignoring case) sorts ahead of the names it is a prefix of,
+/// so Enter takes it, while the longer names stay listed and reachable by
+/// typing on. Everything else keeps input order.
 ///
 /// With an empty `prefix` every candidate matches, so `unique` is true only when
 /// the whole list is a single candidate. The picker (slice 003) must not
@@ -39,20 +40,13 @@ pub struct MatchState {
 /// function's.
 pub fn match_models(candidates: &[ModelCandidate], prefix: &str) -> MatchState {
     let needle = prefix.to_lowercase();
-    let exact: Vec<ModelCandidate> = candidates
+    let mut matches: Vec<ModelCandidate> = candidates
         .iter()
-        .filter(|c| c.display.to_lowercase() == needle)
+        .filter(|c| c.display.to_lowercase().starts_with(&needle))
         .cloned()
         .collect();
-    let matches = if exact.is_empty() {
-        candidates
-            .iter()
-            .filter(|c| c.display.to_lowercase().starts_with(&needle))
-            .cloned()
-            .collect()
-    } else {
-        exact
-    };
+    // A stable sort: `false` (exact) ahead of `true`, input order within each.
+    matches.sort_by_key(|c| c.display.to_lowercase() != needle);
     MatchState {
         unique: matches.len() == 1,
         matches,
@@ -134,17 +128,20 @@ mod tests {
     }
 
     #[test]
-    fn exact_match_beats_prefix() {
-        // `qwen3.6` is an alias (candidate) AND a prefix of the longer id. An
-        // exact match must resolve to the alias alone, not leave both.
+    fn an_exact_match_is_listed_first_but_does_not_hide_longer_names() {
+        // `qwen3.6` is a candidate AND a prefix of two longer ids. It must come
+        // first (Enter takes it) without auto-selecting over the longer ones.
         let cands = [
             cand("qwen3.6-128k-ub2048"),
             cand("qwen3.6"),
             cand("qwen3.6-mtp-96k-ub1024"),
         ];
         let state = match_models(&cands, "qwen3.6");
-        assert_eq!(displays(&state), ["qwen3.6"]);
-        assert!(state.unique);
+        assert_eq!(
+            displays(&state),
+            ["qwen3.6", "qwen3.6-128k-ub2048", "qwen3.6-mtp-96k-ub1024"]
+        );
+        assert!(!state.unique);
     }
 
     #[test]
@@ -155,10 +152,9 @@ mod tests {
             displays(&match_models(&cands, "Qwen4-128K")),
             ["qwen4-128k"]
         );
-        // Exact match still wins when the case differs from the display.
-        let state = match_models(&[cand("qwen3.6"), cand("qwen3.6-128k-ub2048")], "QWEN3.6");
-        assert_eq!(displays(&state), ["qwen3.6"]);
-        assert!(state.unique);
+        // An exact match still leads when the case differs from the display.
+        let state = match_models(&[cand("qwen3.6-128k-ub2048"), cand("qwen3.6")], "QWEN3.6");
+        assert_eq!(displays(&state), ["qwen3.6", "qwen3.6-128k-ub2048"]);
     }
 
     #[test]

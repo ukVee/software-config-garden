@@ -41,6 +41,9 @@ pub struct Picker {
     prefix: String,
     matches: Vec<ModelCandidate>,
     unique: bool,
+    /// The highlighted row of `matches` — what Enter takes. Back to the top
+    /// whenever the filter changes.
+    selected: usize,
 }
 
 /// The candidate rows a frame renders. The list is small (claude + opencode +
@@ -56,6 +59,7 @@ impl Picker {
             prefix: String::new(),
             matches: Vec::new(),
             unique: false,
+            selected: 0,
         };
         picker.recompute();
         picker
@@ -65,6 +69,23 @@ impl Picker {
         let state = match_models(&self.candidates, &self.prefix);
         self.matches = state.matches;
         self.unique = state.unique;
+        self.selected = 0;
+    }
+
+    /// The highlighted row of [`Picker::matches`].
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Highlight row `to`, staying on the rows a frame actually draws.
+    fn highlight(&mut self, to: usize) -> Step {
+        let last = self.matches.len().min(MAX_ROWS).saturating_sub(1);
+        let to = to.min(last);
+        if to == self.selected {
+            return Step::Nothing;
+        }
+        self.selected = to;
+        Step::Redraw
     }
 
     /// The typed prefix so far.
@@ -87,8 +108,8 @@ impl Picker {
 
     /// Apply one keypress. Ctrl-C aborts regardless of the key code; a printable
     /// character narrows the filter (auto-selecting when it becomes unique);
-    /// Backspace pops the last character; Escape clears the prefix; Enter selects
-    /// the top match.
+    /// Backspace pops the last character; Escape clears the prefix; Up/Down move
+    /// the highlight; Enter selects the highlighted match.
     pub fn step(&mut self, key: &KeyEvent) -> Step {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Step::Abort;
@@ -126,9 +147,11 @@ impl Picker {
                 if self.matches.is_empty() {
                     Step::Nothing
                 } else {
-                    Step::Select(0)
+                    Step::Select(self.selected)
                 }
             }
+            KeyCode::Up => self.highlight(self.selected.saturating_sub(1)),
+            KeyCode::Down => self.highlight(self.selected + 1),
             _ => Step::Nothing,
         }
     }
@@ -166,27 +189,27 @@ fn run_loop(picker: &mut Picker, stdout: &mut io::Stdout) -> io::Result<Option<M
     }
 }
 
-/// Draw one frame: the prompt line, the live prefix, and the filtered list.
-fn render(stdout: &mut io::Stdout, picker: &Picker) -> io::Result<()> {
-    execute!(
-        stdout,
-        terminal::Clear(ClearType::All),
-        cursor::MoveTo(0, 0),
+/// Draw one frame: the prompt line, the live prefix, and the filtered list with
+/// the highlighted row marked.
+///
+/// Every line ends in `\r\n`, never `writeln!`'s bare `\n`: raw mode turns off
+/// the terminal's newline translation, so a lone `\n` moves down without going
+/// back to column 0 and the list stair-steps across the screen.
+fn render(out: &mut impl Write, picker: &Picker) -> io::Result<()> {
+    execute!(out, terminal::Clear(ClearType::All), cursor::MoveTo(0, 0),)?;
+    write!(
+        out,
+        "model — type to narrow, ↑/↓ move, Enter selects, Esc clears, Ctrl-C cancels:\r\n"
     )?;
-    writeln!(
-        stdout,
-        "model — type to narrow, Enter selects, Esc clears, Ctrl-C cancels:"
-    )?;
-    writeln!(stdout, "> {}", picker.prefix())?;
-    let mut rows = 0;
-    for candidate in picker.matches().iter().take(MAX_ROWS) {
-        writeln!(stdout, "  {}", candidate.display)?;
-        rows += 1;
+    write!(out, "> {}\r\n", picker.prefix())?;
+    for (i, candidate) in picker.matches().iter().take(MAX_ROWS).enumerate() {
+        let mark = if i == picker.selected() { "▸" } else { " " };
+        write!(out, "{mark} {}\r\n", candidate.display)?;
     }
-    if rows == 0 {
-        writeln!(stdout, "  (no match)")?;
+    if picker.matches().is_empty() {
+        write!(out, "  (no match)\r\n")?;
     }
-    stdout.flush()
+    out.flush()
 }
 
 #[cfg(test)]
@@ -220,6 +243,75 @@ mod tests {
         .iter()
         .map(|s| cand(s))
         .collect()
+    }
+
+    /// The claude rows `growlight start` really offers: the bare name plus the
+    /// aliases that extend it.
+    fn claude_cands() -> Vec<ModelCandidate> {
+        [
+            "growlight-auto(x)",
+            "claude",
+            "claude:opus",
+            "claude:sonnet",
+        ]
+        .iter()
+        .map(|s| cand(s))
+        .collect()
+    }
+
+    #[test]
+    fn typing_claude_waits_so_an_alias_can_still_be_typed() {
+        let mut p = Picker::new(&claude_cands());
+        for ch in "claude:".chars() {
+            assert_eq!(p.step(&key(KeyCode::Char(ch))), Step::Redraw, "at {ch:?}");
+        }
+        assert_eq!(p.step(&key(KeyCode::Char('o'))), Step::Select(0));
+        assert_eq!(p.matches()[0].display, "claude:opus");
+    }
+
+    #[test]
+    fn enter_on_the_bare_name_takes_it_over_the_aliases() {
+        let mut p = Picker::new(&claude_cands());
+        for ch in "claude".chars() {
+            p.step(&key(KeyCode::Char(ch)));
+        }
+        assert_eq!(p.step(&key(KeyCode::Enter)), Step::Select(0));
+        assert_eq!(p.matches()[0].display, "claude");
+    }
+
+    #[test]
+    fn arrows_move_the_highlight_within_the_list_and_enter_takes_it() {
+        let mut p = Picker::new(&claude_cands());
+        assert_eq!(
+            p.step(&key(KeyCode::Up)),
+            Step::Nothing,
+            "already at the top"
+        );
+        p.step(&key(KeyCode::Down));
+        p.step(&key(KeyCode::Down));
+        assert_eq!(p.step(&key(KeyCode::Enter)), Step::Select(2));
+        p.step(&key(KeyCode::Down));
+        assert_eq!(p.step(&key(KeyCode::Down)), Step::Nothing, "at the bottom");
+        assert_eq!(p.selected(), 3);
+        // Narrowing puts the highlight back on the top match.
+        p.step(&key(KeyCode::Char('c')));
+        assert_eq!(p.selected(), 0);
+    }
+
+    #[test]
+    fn a_frame_returns_to_column_zero_on_every_line() {
+        let mut p = Picker::new(&claude_cands());
+        p.step(&key(KeyCode::Down));
+        let mut out = Vec::new();
+        render(&mut out, &p).unwrap();
+        let frame = String::from_utf8(out).unwrap();
+        assert_eq!(frame.matches('\n').count(), 6);
+        assert_eq!(
+            frame.matches("\r\n").count(),
+            6,
+            "bare newline in {frame:?}"
+        );
+        assert!(frame.contains("▸ claude\r\n"), "{frame:?}");
     }
 
     #[test]
