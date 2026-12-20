@@ -873,6 +873,48 @@ impl<S: Copy + PartialEq> Pane<S> {
         self.cursor = (self.cursor as i32 + d).clamp(0, self.items.len() as i32 - 1) as usize;
         self.follow = true;
     }
+    /// Take where the drawing side put the items: each one's subject, top row
+    /// and height, the rows they all take and the rows they are seen through.
+    /// The cursor stays on the same subject when rows above it come and go,
+    /// and a pending follow brings it into sight.
+    pub fn fit(
+        &mut self,
+        items: impl IntoIterator<Item = (S, i32, u16)>,
+        content_h: i32,
+        view_h: u16,
+    ) {
+        let selected = self.current();
+        self.items.clear();
+        self.item_y.clear();
+        for (s, y, h) in items {
+            self.items.push(s);
+            self.item_y.push((y, h));
+        }
+        let kept = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| Some(**s) == selected)
+            .min_by_key(|(i, _)| i.abs_diff(self.cursor))
+            .map(|(i, _)| i);
+        self.cursor = kept.unwrap_or_else(|| self.cursor.min(self.items.len().saturating_sub(1)));
+        self.content_h = content_h;
+        self.view_h = view_h;
+        if self.follow {
+            self.follow = false;
+            if let Some(&(y, h)) = self.item_y.get(self.cursor) {
+                // Keep the heading above the first row in sight.
+                if y - 2 < self.scroll {
+                    self.scroll = y - 2;
+                } else if y + i32::from(h) > self.scroll + i32::from(view_h) {
+                    // A block taller than the view shows from its top.
+                    self.scroll = (y + i32::from(h) - i32::from(view_h)).min(y);
+                }
+            }
+        }
+        self.scroll_by(0);
+    }
+
     pub fn current(&self) -> Option<S> {
         self.items.get(self.cursor).copied()
     }
@@ -1166,5 +1208,38 @@ mod tests {
             })
         );
         assert_eq!(h.at(3, 0).map(|x| x.t), Some(Target::Open(7)));
+    }
+}
+
+#[cfg(test)]
+mod pane_fit_tests {
+    //! [`Pane::fit`], driven with made-up rows and no drawing.
+
+    use super::Pane;
+
+    #[test]
+    fn the_cursor_keeps_its_subject_when_rows_come_above_it() {
+        let mut p = Pane::new(0u8);
+        p.fit([(1, 2, 1), (2, 3, 1), (3, 4, 1)], 5, 10);
+        p.cursor = 1;
+        p.fit([(9, 2, 1), (1, 3, 1), (2, 4, 1), (3, 5, 1)], 6, 10);
+        assert_eq!(p.current(), Some(2));
+        p.fit([(1, 2, 1)], 3, 10);
+        assert_eq!(p.cursor, 0, "a lost subject leaves the cursor in range");
+    }
+
+    #[test]
+    fn a_follow_brings_the_cursor_into_sight_and_scroll_stays_in_range() {
+        let mut p = Pane::new(0u8);
+        let rows: Vec<_> = (0..20u8).map(|i| (i, 2 + i32::from(i) * 3, 3)).collect();
+        p.fit(rows.clone(), 62, 10);
+        p.cursor = 15;
+        p.follow = true;
+        p.fit(rows.clone(), 62, 10);
+        assert!(!p.follow);
+        assert_eq!(p.scroll, 47 + 3 - 10, "row 15 ends the view");
+        p.scroll = 99;
+        p.fit(rows, 62, 10);
+        assert_eq!(p.scroll, 52, "clamped to the content");
     }
 }

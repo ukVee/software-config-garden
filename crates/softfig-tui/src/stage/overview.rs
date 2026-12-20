@@ -125,9 +125,41 @@ fn layout(kinds: Vec<Kind>, x: u16, w: u16, v: &View) -> (Vec<Block>, u16) {
     (blocks, y)
 }
 
-/// Draw `pane`'s subject into `r` and record its hits. The pane's items follow
-/// what is on screen; the selection stays on the same subject when rows above
-/// it come and go.
+/// Where a pane's blocks go in a rect: what [`measure`] reports, for
+/// [`Pane::fit`] and then [`paint_fitted`].
+pub struct Placed {
+    blocks: Vec<Block>,
+    content_h: u16,
+}
+
+impl Placed {
+    /// The pane's items in order, each with its top row and height.
+    pub fn items(&self) -> impl Iterator<Item = (Subject, i32, u16)> + '_ {
+        self.blocks
+            .iter()
+            .filter_map(|b| Some((b.kind.subject()?, i32::from(b.r.y), b.r.height)))
+    }
+
+    /// The rows all the blocks take.
+    pub fn content_h(&self) -> i32 {
+        i32::from(self.content_h)
+    }
+}
+
+/// Lay out what `pane`'s subject shows in `r`, without drawing; `None` when
+/// `r` is too small to draw in.
+pub fn measure(r: Rect, pane: &Pane<Subject>, v: &View) -> Option<Placed> {
+    if r.width < 4 || r.height == 0 {
+        return None;
+    }
+    let mut content = Content::default();
+    detail::build(&mut content, &v.scene, pane.subject, pane.range);
+    let (blocks, content_h) = layout(content.kinds, r.x + 1, r.width - 3, v);
+    Some(Placed { blocks, content_h })
+}
+
+/// Draw `pane`'s subject into `r` and record its hits: [`measure`], fit the
+/// pane to it, then [`paint_fitted`].
 pub fn draw(
     buf: &mut Buffer,
     r: Rect,
@@ -135,54 +167,31 @@ pub fn draw(
     v: &View,
     hits: &mut Hits<Subject>,
 ) {
-    if r.width < 4 || r.height == 0 {
+    let Some(placed) = measure(r, pane, v) else {
         return;
-    }
+    };
+    pane.fit(placed.items(), placed.content_h(), r.height);
+    paint_fitted(buf, r, pane, &placed, v, hits);
+}
+
+/// Paint `placed` into `r`, as `pane` was last fitted to it, and record its
+/// hits.
+pub fn paint_fitted(
+    buf: &mut Buffer,
+    r: Rect,
+    pane: &Pane<Subject>,
+    placed: &Placed,
+    v: &View,
+    hits: &mut Hits<Subject>,
+) {
     let th = v.th;
-    let mut content = Content::default();
-    detail::build(&mut content, &v.scene, pane.subject, pane.range);
-    let (blocks, content_h) = layout(content.kinds, r.x + 1, r.width - 3, v);
-
-    let selected = pane.current();
-    pane.items.clear();
-    pane.item_y.clear();
-    for b in &blocks {
-        if let Some(s) = b.kind.subject() {
-            pane.items.push(s);
-            pane.item_y.push((i32::from(b.r.y), b.r.height));
-        }
-    }
-    let kept = pane
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| Some(**s) == selected)
-        .min_by_key(|(i, _)| i.abs_diff(pane.cursor))
-        .map(|(i, _)| i);
-    pane.cursor = kept.unwrap_or_else(|| pane.cursor.min(pane.items.len().saturating_sub(1)));
-
-    pane.content_h = i32::from(content_h);
-    pane.view_h = r.height;
-    if pane.follow {
-        pane.follow = false;
-        if let Some(&(y, h)) = pane.item_y.get(pane.cursor) {
-            // Keep the heading above the first row in sight.
-            if y - 2 < pane.scroll {
-                pane.scroll = y - 2;
-            } else if y + i32::from(h) > pane.scroll + i32::from(r.height) {
-                // A block taller than the view shows from its top.
-                pane.scroll = (y + i32::from(h) - i32::from(r.height)).min(y);
-            }
-        }
-    }
-    pane.scroll_by(0);
-
+    let (blocks, content_h) = (&placed.blocks, placed.content_h);
     let area = Rect::new(r.x, 0, r.width, content_h.max(r.height));
     let mut canvas = Buffer::empty(area);
     clear(&mut canvas, area, v.bg);
     let mut zones: Hits<Subject> = Hits::default();
     let mut item = 0;
-    for b in &blocks {
+    for b in blocks {
         let mut bg = v.bg;
         if let Some(s) = b.kind.subject() {
             let selected = v.scene.active
