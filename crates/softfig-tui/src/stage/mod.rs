@@ -8,13 +8,16 @@
 //! - [`model`]: what those feeds have said, and when; no timers and no IO.
 //! - [`front`]: the front's state, input and frame; the event loop drives it.
 //! - [`rail`]: the source pills and the notification bell.
-//! - [`overview`]: the stage column's body: NEEDS YOU, the cards, drilled views.
+//! - [`content`]: what the stage body and a sheet hold, and the state a frame
+//!   is built from; no drawing.
+//! - [`overview`]: how those blocks are drawn: NEEDS YOU, the cards, drilled views.
 //! - [`detail`]: what a view of each subject holds, on a sheet or the stage.
 //! - [`watch`]: the watch list's live tiles, beside the stage or under it.
 //! - [`sheet`]: the sheet chrome, and the stack that drills over the stage.
 //! - [`dock`]: the acts of what is in focus, then the palette and quit.
 //! - [`overlay`]: the confirm sheet, the help table and the `:` palette.
 
+pub mod content;
 pub mod detail;
 pub mod dock;
 pub mod front;

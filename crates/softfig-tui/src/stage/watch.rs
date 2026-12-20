@@ -383,12 +383,12 @@ impl WatchList {
             empty(buf, r, v);
             return;
         }
-        self.layout(v.model, v.now, !v.finger);
+        self.layout(v.scene.model, v.scene.now, !v.scene.finger);
         let area = tiles_area(r, shelf);
         if area.height == 0 {
             return;
         }
-        for s in self.order(v.model, v.now) {
+        for s in self.order(v.scene.model, v.scene.now) {
             let Some(i) = self.index(s) else {
                 continue;
             };
@@ -455,7 +455,7 @@ fn empty(buf: &mut Buffer, r: Rect, v: &View) {
     let y = r.y + r.height / 2;
     put_c(buf, r, y, "nothing watched yet", fg(th.sub));
     if y + 1 < r.y + r.height {
-        let how = match v.modality {
+        let how = match v.scene.modality {
             Modality::Touch => "hold a card and slide it here",
             Modality::Mouse => "drag a card here",
             Modality::Keys => "s watches the selected card",
@@ -536,7 +536,7 @@ impl TileView {
     }
 
     fn draw(&self, buf: &mut Buffer, r: Rect, v: &View, hits: &mut Hits<Subject>) {
-        let (m, th, s) = (v.model, v.th, self.subject);
+        let (m, th, s) = (v.scene.model, v.th, self.subject);
         let bg = if self.focused { th.sel } else { th.raised };
         clear(buf, r, bg);
         hits.push(r, self.hit(Target::Slot));
@@ -606,7 +606,7 @@ impl TileView {
     }
 
     fn body(&self, buf: &mut Buffer, r: Rect, v: &View, bg: Color) {
-        let (m, th, s) = (v.model, v.th, self.subject);
+        let (m, th, s) = (v.scene.model, v.th, self.subject);
         let row = |k: u16| Rect::new(r.x, r.y + k, r.width, 1);
         match s {
             Subject::Metric(i) => {
@@ -619,7 +619,7 @@ impl TileView {
                     th.source(d.source)
                 };
                 let plot = Rect::new(r.x, r.y + 1, r.width, r.height - 1);
-                let points = m.hist(i, v.now, CHART_SECS, usize::from(r.width));
+                let points = m.hist(i, v.scene.now, CHART_SECS, usize::from(r.width));
                 chart(buf, plot, &points, th, color, bg, &d, "-30m");
             }
             Subject::Source(src) => {

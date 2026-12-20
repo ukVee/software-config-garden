@@ -15,6 +15,7 @@ use softfig_client::usage::UsageSnapshot;
 use softfig_growlightd_client::ClientEvent;
 use softfig_protocol_keeperd::ErrorKind;
 
+use super::content::{self, Scene};
 use super::dock;
 use super::kit::{
     Hit, Hits, Pane, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put,
@@ -357,7 +358,7 @@ impl StageFront {
     /// ticked over.
     pub fn expire(&mut self, now: i64) -> bool {
         let at = self.model.as_of(Source::Keeperd);
-        let aged = overview::age(at, self.now) != overview::age(at, now);
+        let aged = content::age(at, self.now) != content::age(at, now);
         self.now = now;
         self.model.expire(now) || aged
     }
@@ -1238,13 +1239,15 @@ impl StageFront {
                 ..area
             };
             let view = View {
-                model: &self.model,
+                scene: Scene {
+                    model: &self.model,
+                    now: self.now,
+                    modality: m,
+                    finger,
+                    picked: None,
+                    active: true,
+                },
                 th: &th,
-                now: self.now,
-                modality: m,
-                finger,
-                picked: None,
-                active: true,
                 bg: th.raised,
             };
             overlay.draw(buf, over, &view, &mut self.hits);
@@ -1358,13 +1361,15 @@ impl StageFront {
             return;
         };
         let view = View {
-            model: &self.model,
+            scene: Scene {
+                model: &self.model,
+                now: self.now,
+                modality: self.rec.modality,
+                finger,
+                picked: self.picked,
+                active: !self.watch.active,
+            },
             th: &self.th,
-            now: self.now,
-            modality: self.rec.modality,
-            finger,
-            picked: self.picked,
-            active: !self.watch.active,
             bg: self.th.raised,
         };
         sheet.draw(buf, column, &view, &mut self.hits);
@@ -1415,7 +1420,7 @@ impl StageFront {
         }
         let room = (r.x + r.width).saturating_sub(x + 1);
         let subject = self.pane.subject;
-        let title = overview::heading(&self.model, subject);
+        let title = content::heading(&self.model, subject);
         put(buf, x, r.y, room, &title, fgb(th.text));
         if head > 2 {
             put(
@@ -1437,13 +1442,15 @@ impl StageFront {
             ..r
         };
         let view = View {
-            model: &self.model,
+            scene: Scene {
+                model: &self.model,
+                now: self.now,
+                modality,
+                finger,
+                picked: self.picked,
+                active: !self.watch.active,
+            },
             th: &th,
-            now: self.now,
-            modality,
-            finger,
-            picked: self.picked,
-            active: !self.watch.active,
             bg: th.surface,
         };
         overview::draw(buf, body, &mut self.pane, &view, &mut self.hits);
@@ -1452,13 +1459,15 @@ impl StageFront {
     fn draw_watch(&mut self, buf: &mut Buffer, r: Rect, shelf: bool) {
         let th = self.th;
         let view = View {
-            model: &self.model,
+            scene: Scene {
+                model: &self.model,
+                now: self.now,
+                modality: self.rec.modality,
+                finger: self.finger(),
+                picked: None,
+                active: self.watch.active,
+            },
             th: &th,
-            now: self.now,
-            modality: self.rec.modality,
-            finger: self.finger(),
-            picked: None,
-            active: self.watch.active,
             bg: th.surface,
         };
         let drag = match self.drag {
@@ -1491,6 +1500,7 @@ impl StageFront {
 #[cfg(test)]
 mod tests {
     mod audit;
+    mod split_guard;
 
     use super::*;
     use crate::stage::registry::{Level, metrics_of};

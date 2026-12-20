@@ -5,6 +5,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::content;
 use super::dock;
 use super::kit::{
     Anim, Hit, Hits, Pane, Target, Theme, UiCmd, bg_only, button, clear, fg, fgb, hrule, put,
@@ -224,7 +225,7 @@ impl Sheet {
         }
         let mut unheard = Hits::default();
         let hits = if self.closing { &mut unheard } else { hits };
-        let (th, m) = (v.th, v.modality);
+        let (th, m) = (v.th, v.scene.modality);
         let deep = self.panes.len() > 1;
         // Esc pops a level, so it is ✕ only on the last one.
         let close_key = (!deep).then_some("esc");
@@ -246,15 +247,15 @@ impl Sheet {
             title.width -= 11;
         }
         let pane = self.top_mut();
-        let name = overview::heading(v.model, pane.subject);
+        let name = content::heading(v.scene.model, pane.subject);
         let name = shorten(&name, title.width.into());
         put(buf, title.x, title.y, title.width, &name, fgb(th.text));
         let subject = pane.subject;
-        let acts = acts_of(v.model, subject);
+        let acts = acts_of(v.scene.model, subject);
         // The action row takes the foot of the sheet, under the thumb.
         let foot = match body.height {
             _ if acts.is_empty() => 0,
-            10.. if v.finger => 3,
+            10.. if v.scene.finger => 3,
             5.. => 1,
             _ => 0,
         };

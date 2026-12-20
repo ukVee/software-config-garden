@@ -383,7 +383,7 @@ impl Overlay {
 
     /// Draw over `area` and record the hits.
     pub fn draw(&mut self, buf: &mut Buffer, area: Rect, v: &View, hits: &mut Hits<Subject>) {
-        let (th, m) = (v.th, v.modality);
+        let (th, m) = (v.th, v.scene.modality);
         match self {
             Overlay::Confirm(a) => confirm(buf, area, *a, th, m, hits),
             Overlay::Unlock(u) => unlock(buf, area, u, th, m, hits),
@@ -538,7 +538,7 @@ fn answers(
 }
 
 fn palette(buf: &mut Buffer, area: Rect, p: &mut Palette, v: &View, hits: &mut Hits<Subject>) {
-    let (model, th, m) = (v.model, v.th, v.modality);
+    let (model, th, m) = (v.scene.model, v.th, v.scene.modality);
     let h = (area.height * 7 / 10).max(MARGINED);
     let title = if p.query.is_empty() {
         "commands · type to filter".to_string()
@@ -546,7 +546,11 @@ fn palette(buf: &mut Buffer, area: Rect, p: &mut Palette, v: &View, hits: &mut H
         format!("› {}▏", p.query)
     };
     let list = sheet(buf, area, h, &title, th, m, hits);
-    p.row_h = if v.finger && list.height >= 3 { 3 } else { 1 };
+    p.row_h = if v.scene.finger && list.height >= 3 {
+        3
+    } else {
+        1
+    };
     let items = p.items(model);
     p.cursor = p.cursor.min(items.len().saturating_sub(1));
     let vis = usize::from(list.height / p.row_h);
