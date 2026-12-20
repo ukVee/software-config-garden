@@ -1251,7 +1251,10 @@ mod tests {
     mod split_guard;
 
     use super::*;
-    use crate::stage::registry::{Level, metric_index, metrics_of};
+    use crate::stage::content::{Content, Kind};
+    use crate::stage::detail;
+    use crate::stage::model::Why;
+    use crate::stage::registry::{Level, key_metrics_of, metric_index, metrics_of};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1504,16 +1507,42 @@ mod tests {
         (usize::from(r.y), usize::from(r.x + 1))
     }
 
+    /// The blocks `subject` shows for the front's model, from the content
+    /// builder the views draw from, so a content check reads blocks, not rows.
+    fn blocks(front: &StageFront, subject: Subject) -> Vec<Kind> {
+        let scene = Scene {
+            model: &front.model,
+            now: front.now,
+            modality: front.rec.modality,
+            finger: front.finger(),
+            picked: front.picked,
+            active: true,
+        };
+        let mut c = Content::default();
+        detail::build(&mut c, &scene, subject, 0);
+        c.kinds
+    }
+
+    /// Whether `b` holds a text block saying `text`.
+    fn says(b: &[Kind], text: &str) -> bool {
+        b.iter()
+            .any(|k| matches!(k, Kind::Text { text: t, .. } if t == text))
+    }
+
     #[test]
     fn a_healthy_overview_is_all_clear_with_a_card_per_fed_source() {
         let mut front = healthy();
-        let rows = render(&mut front, 200, 62);
-        find(&rows, "NEEDS YOU");
-        find(&rows, "all clear");
-        find(&rows, "unlocked · tip 0123456");
-        find(&rows, "armed · 1/2 running");
-        find(&rows, "as of <1m");
+        render(&mut front, 200, 62);
+        let b = blocks(&front, Subject::Overview);
+        assert_eq!(b[0], Kind::Heading("NEEDS YOU", "0".into()));
+        assert!(says(&b, "all clear"), "{b:#?}");
+        let m = &front.model;
+        assert_eq!(m.summary(Source::Keeperd), "unlocked · tip 0123456");
+        assert_eq!(m.summary(Source::Growlightd), "armed · 1/2 running");
+        let aged = content::age(m.as_of(Source::Keeperd), front.now);
+        assert_eq!(aged.as_deref(), Some("as of <1m"));
         for s in Source::ALL.into_iter().filter(|s| s.fed()) {
+            assert!(b.contains(&Kind::Card(s)), "no card for {}", s.name());
             card_title(&front, s);
         }
     }
@@ -1521,31 +1550,41 @@ mod tests {
     #[test]
     fn an_alerting_overview_names_what_needs_you_and_why() {
         let mut front = alerting();
-        let rows = render(&mut front, 200, 62);
-        let needs = find(&rows, "NEEDS YOU").0;
-        let systems = find(&rows, "SYSTEMS").0;
-        let strip = &rows[needs..systems];
-        let row = |title: &str, why: &str| {
-            let (y, _) = find(strip, title);
-            assert!(strip[y].contains(why), "{title}: {}", strip[y]);
-            y
-        };
-        let keeperd = row("keeperd", "crit");
-        let fx = row("agent fx", "failed");
-        let held = row("task-9", "on you");
-        assert!(keeperd < fx && fx < held, "loudest first: {strip:#?}");
-        // The held part and the failed member explain their systems.
-        assert!(!strip.iter().any(|r| r.contains("held parts")));
-        assert!(!strip.iter().any(|r| r.contains("◆ fleet")));
-        assert!(!rows.iter().any(|r| r.contains("all clear")));
+        render(&mut front, 200, 62);
+        let b = blocks(&front, Subject::Overview);
+        let needs: Vec<_> = b
+            .iter()
+            .filter_map(|k| match k {
+                Kind::Need(s, why) => Some((*s, *why)),
+                _ => None,
+            })
+            .collect();
+        // Loudest first. The held part and the failed member explain their
+        // systems, so neither the held metric nor the fleet is listed.
+        let fx = Subject::Agent(front.model.intern("fx"));
+        let held = Subject::Held(front.model.intern("task-9"));
+        let want = [
+            (source(Source::Keeperd), Why::Alert(Level::Crit)),
+            (fx, Why::Failed),
+            (held, Why::Held),
+        ];
+        assert_eq!(needs, want);
+        assert!(!says(&b, "all clear"));
     }
 
     #[test]
     fn every_key_metric_in_the_registry_has_a_card_row() {
-        let rows = render(&mut healthy(), 200, 62);
-        let below = &rows[find(&rows, "SYSTEMS").0..];
+        let mut front = healthy();
+        render(&mut front, 200, 62);
+        let b = blocks(&front, Subject::Overview);
         for d in crate::stage::registry::REGISTRY.iter().filter(|d| d.key) {
-            find(below, d.label);
+            assert!(b.contains(&Kind::Card(d.source)), "{}", d.label);
+            // The card is tall enough for its title, summary and key rows.
+            let card = front
+                .hits
+                .rect_of(|h| h.t == Target::Open(source(d.source)));
+            let rows = 2 + key_metrics_of(d.source).len();
+            assert!(usize::from(card.unwrap().height) >= rows, "{}", d.label);
         }
     }
 
