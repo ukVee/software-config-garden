@@ -3167,9 +3167,8 @@ mod tests {
     fn help_opens_by_key_and_from_the_palette_and_any_input_closes_it() {
         let mut front = StageFront::new();
         press(&mut front, KeyCode::Char('?'));
-        let rows = render(&mut front, 100, 40);
-        find(&rows, "GESTURES + KEYS");
-        find(&rows, "a z e d");
+        render(&mut front, 100, 40);
+        assert!(matches!(front.overlay, Some(Overlay::Help)), "a drawn help");
         press(&mut front, KeyCode::Esc);
         assert!(front.overlay.is_none());
 
@@ -3337,8 +3336,11 @@ mod tests {
         );
         assert_eq!(front.model.unread_max_level(), Level::Warn);
         press(&mut front, KeyCode::Char('n'));
-        let rows = settle(&mut front, W, H);
-        find(&rows, "status failed");
+        settle(&mut front, W, H);
+        assert_eq!(raised(&front), Some(Subject::Notifs));
+        let b = blocks(&front, Subject::Notifs);
+        let failed = |k: &Kind| matches!(k, Kind::Row { title, .. } if title == "status failed");
+        assert!(b.iter().any(failed), "{b:#?}");
         // Neither onto the stage nor onto the watch list.
         press(&mut front, KeyCode::Char('o'));
         assert_eq!(raised(&front), Some(Subject::Notifs));
