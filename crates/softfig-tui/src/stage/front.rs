@@ -1681,14 +1681,25 @@ mod tests {
         render(front, w, h)
     }
 
-    /// Like [`find`], in the watch list only.
-    fn in_list(rows: &[String], needle: &str) -> (usize, usize) {
-        let list: Vec<String> = rows[3..]
-            .iter()
-            .map(|r| r.chars().skip(LIST).collect())
-            .collect();
-        let (y, x) = find(&list, needle);
-        (y + 3, x + LIST)
+    /// The zone `t` of the watch tile of `s` in the last frame: the one
+    /// sharing the slot of the tile's pin, which only a tile pushes.
+    fn tile_zone(front: &StageFront, s: Subject, t: Target<Subject>) -> Rect {
+        let (_, pin) = front
+            .hits
+            .zones()
+            .find(|(_, h)| h.t == Target::Pin(s))
+            .unwrap_or_else(|| panic!("no tile for {s:?}"));
+        front
+            .hits
+            .rect_of(|h| h.slot == pin.slot && h.t == t)
+            .unwrap_or_else(|| panic!("no {t:?} on the tile of {s:?}"))
+    }
+
+    /// The top left of the tile of `s`, through the hit map. Not its middle:
+    /// the pin and close zones, pushed later, win the hit test there.
+    fn tile(front: &StageFront, s: Subject) -> (usize, usize) {
+        let r = tile_zone(front, s, Target::Slot);
+        (usize::from(r.y), usize::from(r.x + 1))
     }
 
     /// The middle of a zone of the last frame.
@@ -1705,17 +1716,9 @@ mod tests {
         mid(r.unwrap_or_else(|| panic!("no tile for {}", s.name())))
     }
 
-    /// The close button of the tile of `s`: the one sharing its pin's slot.
+    /// The close button of the tile of `s`, through the hit map.
     fn tile_close(front: &StageFront, s: Source) -> (usize, usize) {
-        let (_, pin) = front
-            .hits
-            .zones()
-            .find(|(_, h)| h.t == Target::Pin(source(s)))
-            .unwrap_or_else(|| panic!("no tile for {}", s.name()));
-        let r = front
-            .hits
-            .rect_of(|h| h.slot == pin.slot && h.t == Target::SlotClose);
-        mid(r.unwrap_or_else(|| panic!("no close button on {}", s.name())))
+        mid(tile_zone(front, source(s), Target::SlotClose))
     }
 
     /// Stage subject, the list as it stands, and the pins.
@@ -1792,14 +1795,14 @@ mod tests {
         settle(&mut front, W, H);
         let at = tile_pin(&front, Source::Fleet);
         click(&mut front, at, secs(2));
-        let rows = settle(&mut front, W, H);
-        let (y, x) = in_list(&rows, "usage");
+        settle(&mut front, W, H);
+        let (y, x) = tile(&front, source(Source::Usage));
         slide(&mut front, (y, x), (y, x + 14), secs(3));
         settle(&mut front, W, H);
         let at = card_title(&front, Source::Growlightd);
         slide(&mut front, at, drop, secs(4));
-        let rows = settle(&mut front, W, H);
-        let at = in_list(&rows, "growlightd");
+        settle(&mut front, W, H);
+        let at = tile(&front, source(Source::Growlightd));
         click(&mut front, at, secs(5));
         assert_eq!(front.pane.subject, Subject::Overview, "one tap selects");
         settle(&mut front, W, H);
@@ -1840,8 +1843,8 @@ mod tests {
         let at = card_title(&front, Source::Growlightd);
         slide(&mut front, at, drop, secs(4));
         hover(&mut front, secs(5));
-        let rows = settle(&mut front, W, H);
-        let (y, x) = in_list(&rows, "growlightd");
+        settle(&mut front, W, H);
+        let (y, x) = tile(&front, source(Source::Growlightd));
         let right = MouseEventKind::Down(MouseButton::Right);
         front.mouse(mouse(right, x as u16, y as u16), secs(5));
         hover(&mut front, secs(6));
@@ -1987,19 +1990,20 @@ mod tests {
     #[test]
     fn a_double_tap_means_the_tile_the_first_tap_selected() {
         let mut front = five_tiles();
-        let rows = settle(&mut front, W, H);
+        let held = Subject::Held(front.model.intern("task-9"));
+        settle(&mut front, W, H);
         let t = Instant::now();
         // Grow the top tile, so that selecting a lower one shrinks it and
         // moves everything under it up.
-        click(&mut front, in_list(&rows, "keeperd"), t);
-        let rows = settle(&mut front, W, H);
-        let at = in_list(&rows, "task-9");
+        let at = tile(&front, source(Source::Keeperd));
+        click(&mut front, at, t);
+        settle(&mut front, W, H);
+        let at = tile(&front, held);
         let later = t + Duration::from_secs(1);
         click(&mut front, at, later);
-        let rows = settle(&mut front, W, H);
-        assert_ne!(in_list(&rows, "task-9"), at, "it moved");
+        settle(&mut front, W, H);
+        assert_ne!(tile(&front, held), at, "it moved");
         click(&mut front, at, later + Duration::from_millis(100));
-        let held = Subject::Held(front.model.intern("task-9"));
         assert_eq!(raised(&front), Some(held));
     }
 
@@ -2101,8 +2105,8 @@ mod tests {
         for _ in 0..4 {
             press(&mut front, KeyCode::Down);
         }
-        let rows = settle(&mut front, W, 20);
-        in_list(&rows, "usage");
+        settle(&mut front, W, 20);
+        tile(&front, source(Source::Usage));
     }
 
     // ─── narrow layout ──────────────────────────────────────────────
@@ -2515,13 +2519,13 @@ mod tests {
         front.watch_subject(source(Source::Fleet));
         let t = Instant::now();
         let secs = |n| t + Duration::from_secs(n);
-        let rows = tapped_open(&mut front, t);
-        let tile = in_list(&rows, "usage");
-        click(&mut front, tile, secs(1));
+        tapped_open(&mut front, t);
+        let at = tile(&front, source(Source::Usage));
+        click(&mut front, at, secs(1));
         assert_eq!(front.watch.cursor(), Some(source(Source::Usage)));
         assert_eq!(depth(&front), 1, "one tap selects");
         settle(&mut front, W, H);
-        click(&mut front, tile, secs(1) + Duration::from_millis(100));
+        click(&mut front, at, secs(1) + Duration::from_millis(100));
         assert_eq!(raised(&front), Some(source(Source::Usage)));
         assert_eq!(depth(&front), 2);
 
