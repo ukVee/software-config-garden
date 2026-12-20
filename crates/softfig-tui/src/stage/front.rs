@@ -2539,7 +2539,9 @@ mod tests {
 
     #[test]
     fn every_width_and_height_draws_without_panicking() {
-        let wide = SAMPLED_WIDTHS.into_iter().flat_map(|w| [6, 20, 40].map(|h| (w, h)));
+        let wide = SAMPLED_WIDTHS
+            .into_iter()
+            .flat_map(|w| [6, 20, 40].map(|h| (w, h)));
         let tall = SAMPLED_HEIGHTS
             .into_iter()
             .flat_map(|h| [20, 59, 60, 109, 110, 250].map(|w| (w, h)));
