@@ -1,5 +1,6 @@
-//! The stage front's state: how feeds and input reach it, and the frame it
-//! draws.
+//! The stage front's state: how feeds and input reach it, and what the frame
+//! holds (the hints, the dock's acts). How the frame is laid out and painted
+//! lives in [`draw`].
 //!
 //! The front reads no clock and owns no socket. The event loop hands it the
 //! time, the keeperd replies and the growlightd frames.
@@ -8,7 +9,6 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
-use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
 use softfig_client::usage::UsageSnapshot;
@@ -17,10 +17,7 @@ use softfig_protocol_keeperd::ErrorKind;
 
 use super::content::{self, Scene};
 use super::dock;
-use super::kit::{
-    Hit, Hits, Pane, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put,
-    shorten, vrule,
-};
+use super::kit::{Hint, Hit, Hits, Pane, Target, Theme, Toast, UiCmd, hint};
 use super::model::{Act, Listing, Model, Subject};
 use super::overlay::{self, Command, Out, Overlay, Palette, Unlock};
 use super::overview::{self, View};
@@ -32,15 +29,25 @@ use super::watch::{self, WatchList};
 use crate::ipc::{IpcClient, Reply, Tag};
 use crate::prefs::{self, StagePrefs};
 
-/// From this width the watch list is a column beside the stage; below it, a
-/// shelf under the stage.
-const WIDE: u16 = 110;
-/// From this height the rail and the touch dock take three rows.
-const ROOMY: u16 = 30;
-const SHELF_ROWS: u16 = 3;
-/// A narrow frame under this width or height keeps the shelf behind a dock
-/// button: it shows only while it has the keys.
-const SHELF_FITS: (u16, u16) = (60, 20);
+mod draw;
+
+/// Where each part of the frame goes at one size, as [`draw`] lays it out.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    rail: Rect,
+    /// The stage column, and the column a sheet covers.
+    stage: Rect,
+    sheet: Rect,
+    /// The watch list: a column beside the stage, or the shelf under it.
+    list: Rect,
+    shelf: bool,
+    dock: Rect,
+    hints: Rect,
+    /// What an overlay may cover: everything above the hints.
+    over: Rect,
+    /// Too small to show the shelf unasked.
+    tucked: bool,
+}
 
 /// Whether two taps are near enough to be one double tap, as the recognizer
 /// judges it.
@@ -1145,125 +1152,24 @@ impl StageFront {
         sheet | self.toast.step(dt) | self.watch.step(&self.model, self.now, dt)
     }
 
-    // ─── draw ───────────────────────────────────────────────────────
-
-    pub fn draw(&mut self, buf: &mut Buffer, area: Rect) {
-        self.hits.clear();
-        let th = self.th;
-        clear(buf, area, th.bg);
-        if area.width < 20 || area.height < 6 {
-            // Nothing can be confirmed that cannot be seen.
+    /// Take on what the frame decided at this size. With no frame, no overlay
+    /// stays up: nothing can be confirmed that cannot be seen. A sheet over a
+    /// shelved frame takes the full width, so the keys cannot stay under it.
+    fn fit_frame(&mut self, f: Option<&Frame>) {
+        let Some(f) = f else {
             self.overlay = None;
             return;
-        }
-        let m = self.rec.modality;
-        let roomy = area.height >= ROOMY;
-        let rail_h = if roomy { 3 } else { 1 };
-        let narrow = area.width < WIDE;
-        let fits = area.width >= SHELF_FITS.0 && area.height >= SHELF_FITS.1;
-        self.tucked = narrow && !fits;
-        // The narrow layout keeps a finger's dock for as long as it has room.
-        let tall = roomy || (narrow && area.height >= SHELF_FITS.1);
-        let finger = self.finger();
-        let dock_h = if tall && finger { 3 } else { 1 };
-        rail::draw(
-            buf,
-            Rect {
-                height: rail_h,
-                ..area
-            },
-            &self.model,
-            &th,
-            &mut self.hits,
-        );
-
-        let hint_r = Rect {
-            y: area.y + area.height - 1,
-            height: 1,
-            ..area
         };
-        let dock_r = Rect {
-            y: hint_r.y.saturating_sub(dock_h),
-            height: dock_h,
-            ..area
-        };
-        let top = area.y + rail_h;
-        let body = Rect {
-            y: top,
-            height: dock_r.y.saturating_sub(top),
-            ..area
-        };
-        if !narrow {
-            let sw = (f32::from(body.width) * 0.64).round() as u16;
-            let stage = Rect { width: sw, ..body };
-            self.draw_under(|front| front.draw_stage(buf, stage));
-            self.draw_sheet(buf, stage);
-            vrule(buf, body.x + sw, body.y, body.height, fg(th.line), "│");
-            let list = Rect {
-                x: body.x + sw + 1,
-                width: body.width - sw - 1,
-                ..body
-            };
-            self.draw_watch(buf, list, false);
-        } else {
-            // A sheet takes the full width, so the keys cannot stay under it.
-            if self.sheet_up().is_some() {
-                self.watch.active = false;
-            }
-            let sh = match (self.tucked, self.watch.active) {
-                (false, _) => SHELF_ROWS.min(body.height / 2),
-                (true, true) => SHELF_ROWS.min(body.height),
-                (true, false) => 0,
-            };
-            let stage = Rect {
-                height: body.height - sh,
-                ..body
-            };
-            let shelf = Rect {
-                y: stage.bottom(),
-                height: sh,
-                ..body
-            };
-            self.draw_under(|front| {
-                front.draw_stage(buf, stage);
-                front.draw_watch(buf, shelf, true);
-            });
-            self.draw_sheet(buf, body);
+        self.tucked = f.tucked;
+        if f.shelf && self.sheet_up().is_some() {
+            self.watch.active = false;
         }
-        self.draw_dock(buf, dock_r);
-        self.draw_hints(buf, hint_r);
-        self.draw_toss(buf, area);
-        if let Some(overlay) = &mut self.overlay {
-            let over = Rect {
-                height: hint_r.y - area.y,
-                ..area
-            };
-            let view = View {
-                scene: Scene {
-                    model: &self.model,
-                    now: self.now,
-                    modality: m,
-                    finger,
-                    picked: None,
-                    active: true,
-                },
-                th: &th,
-                bg: th.raised,
-            };
-            let g = overlay::geom(over, overlay, &view);
-            overlay.fit(g, view.scene.model);
-            overlay::draw(overlay, buf, over, &view, &mut self.hits);
-        }
-        self.toast.draw(buf, area, &th);
     }
 
-    /// Only what works from where the keys are.
-    fn draw_hints(&self, buf: &mut Buffer, r: Rect) {
-        let th = self.th;
+    /// The hints: only what works from where the keys are.
+    fn hint_items(&self) -> Vec<Hint> {
         if let Some(overlay) = &self.overlay {
-            let items = overlay.hints();
-            hints(buf, r, &th, self.rec.modality, &items, th.name);
-            return;
+            return overlay.hints();
         }
         // A tucked shelf is reached and left by its dock button.
         let (to_list, to_click) = match self.tucked {
@@ -1317,180 +1223,12 @@ impl StageFront {
         items.push(hint(":", "☰", "click ☰", "more"));
         items.push(hint("?", "", "", "help"));
         items.push(hint("q", "tap ✕", "click ✕", "quit"));
-        hints(buf, r, &th, self.rec.modality, &items, th.name);
+        items
     }
 
-    /// The card or row under the pointer on its way to the list.
-    fn draw_toss(&self, buf: &mut Buffer, area: Rect) {
-        let Some(Drag {
-            kind: DragKind::Toss(s, x, y),
-            ..
-        }) = self.drag
-        else {
-            return;
-        };
-        let th = self.th;
-        let label = format!(" ⇥ watch {} ", shorten(&self.model.title(s), 24));
-        let w = (label.chars().count() as u16).min(area.width);
-        let left = x
-            .saturating_sub(w / 2)
-            .clamp(area.x, area.x + area.width - w);
-        let top = y.saturating_sub(1).clamp(area.y, area.y + area.height - 3);
-        let (f, b) = if self.on_list(x, y) {
-            (th.ink, th.accent)
-        } else {
-            (th.text, th.sel)
-        };
-        clear(buf, Rect::new(left, top, w, 3), b);
-        put(buf, left, top + 1, w, &label, fgb(f).bg(b));
-    }
-
-    /// Draw what lies under the sheet: what its scrim covers takes no input.
-    fn draw_under(&mut self, draw: impl FnOnce(&mut Self)) {
-        if self.sheet_up().is_some() {
-            let hits = std::mem::take(&mut self.hits);
-            draw(self);
-            self.hits = hits;
-        } else {
-            draw(self);
-        }
-    }
-
-    /// Draw the sheet, if there is one, over `column`.
-    fn draw_sheet(&mut self, buf: &mut Buffer, column: Rect) {
-        let finger = self.finger();
-        let Some(sheet) = &mut self.sheet else {
-            return;
-        };
-        let view = View {
-            scene: Scene {
-                model: &self.model,
-                now: self.now,
-                modality: self.rec.modality,
-                finger,
-                picked: self.picked,
-                active: !self.watch.active,
-            },
-            th: &self.th,
-            bg: self.th.raised,
-        };
-        let g = sheet::geom(column, sheet, &view);
-        sheet.fit(g);
-        let placed = overview::measure(g.view, sheet.top(), &view);
-        if let Some(p) = &placed {
-            sheet.top_mut().fit(p.items(), p.content_h(), g.view.height);
-        }
-        sheet::draw(sheet, buf, &g, placed.as_ref(), &view, &mut self.hits);
-    }
-
-    fn draw_stage(&mut self, buf: &mut Buffer, r: Rect) {
-        if r.height == 0 {
-            return;
-        }
-        let th = self.th;
-        let modality = self.rec.modality;
-        clear(buf, r, th.surface);
-        // A drilled view in touch needs a back button a finger can hit.
-        let drilled = !self.back.is_empty();
-        let finger = self.finger();
-        let head = if drilled && finger && r.height >= 6 {
-            3
-        } else {
-            2
-        };
-        let mut x = r.x + 1;
-        if drilled {
-            let back = Rect {
-                x,
-                width: 8.min(r.width.saturating_sub(1)),
-                height: (head - 1).min(r.height),
-                ..r
-            };
-            button(
-                buf,
-                back,
-                "◂",
-                "back",
-                Some("esc"),
-                th.text,
-                th.sel,
-                modality,
-                &th,
-            );
-            self.hits.push(
-                back,
-                Hit {
-                    slot: 0,
-                    t: Target::Back,
-                },
-            );
-            x += 9;
-        }
-        let room = (r.x + r.width).saturating_sub(x + 1);
-        let subject = self.pane.subject;
-        let title = content::heading(&self.model, subject);
-        put(buf, x, r.y, room, &title, fgb(th.text));
-        if head > 2 {
-            put(
-                buf,
-                x,
-                r.y + 1,
-                room,
-                &self.model.crumb(subject),
-                fg(th.sub),
-            );
-        }
-        if r.height < head {
-            return;
-        }
-        hrule(buf, r.x, r.y + head - 1, r.width, th.accent, "━");
-        let body = Rect {
-            y: r.y + head,
-            height: r.height - head,
-            ..r
-        };
-        let view = View {
-            scene: Scene {
-                model: &self.model,
-                now: self.now,
-                modality,
-                finger,
-                picked: self.picked,
-                active: !self.watch.active,
-            },
-            th: &th,
-            bg: th.surface,
-        };
-        overview::draw(buf, body, &mut self.pane, &view, &mut self.hits);
-    }
-
-    fn draw_watch(&mut self, buf: &mut Buffer, r: Rect, shelf: bool) {
-        let th = self.th;
-        let view = View {
-            scene: Scene {
-                model: &self.model,
-                now: self.now,
-                modality: self.rec.modality,
-                finger: self.finger(),
-                picked: None,
-                active: self.watch.active,
-            },
-            th: &th,
-            bg: th.surface,
-        };
-        let drag = match self.drag {
-            Some(Drag {
-                kind: DragKind::Tile(s, d),
-                ..
-            }) => Some((s, d)),
-            _ => None,
-        };
-        let g = watch::geom(r, shelf, !view.scene.finger);
-        self.watch.fit(g, view.scene.model, view.scene.now);
-        watch::draw(&self.watch, buf, r, &view, drag, &mut self.hits);
-    }
-
-    fn draw_dock(&mut self, buf: &mut Buffer, r: Rect) {
+    /// The dock: the acts of what is in focus, and the list's button when the
+    /// shelf is tucked away.
+    fn dock_items(&self) -> (Vec<Act>, Option<dock::ListButton>) {
         // A sheet with an action row of its own needs no second one under it.
         let shown = !self.watch.active && self.sheet_up().is_some_and(Sheet::shows_acts);
         let acts = if shown {
@@ -1498,12 +1236,11 @@ impl StageFront {
         } else {
             Act::for_subject(&self.model, self.focused())
         };
-        let m = self.rec.modality;
         let list = (self.tucked && self.sheet_up().is_none()).then(|| dock::ListButton {
             tiles: self.watch.len(),
             open: self.watch.active,
         });
-        dock::draw(buf, r, &acts, list, &self.th, m, &mut self.hits);
+        (acts, list)
     }
 }
 
@@ -1517,6 +1254,7 @@ mod tests {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
     use std::time::Duration;
 
     /// The frame as one string per row.
@@ -2540,7 +2278,7 @@ mod tests {
                 sheeted.overlay = Some(over);
                 draw(&mut sheeted, w, h);
             }
-            if w < SHELF_FITS.0 || h < SHELF_FITS.1 {
+            if w < draw::SHELF_FITS.0 || h < draw::SHELF_FITS.1 {
                 listing.watch.focus(&listing.model, listing.now);
                 draw(&mut listing, w, h);
             }
