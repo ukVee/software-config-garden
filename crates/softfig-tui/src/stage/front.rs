@@ -1371,8 +1371,8 @@ mod tests {
         assert!(front.should_quit);
 
         let mut front = StageFront::new();
-        let rows = render(&mut front, 100, 40);
-        let (y, x) = find(&rows, "✕ quit");
+        render(&mut front, 100, 40);
+        let (y, x) = zone(&front, Target::Ui(UiCmd::Quit));
         let down = MouseEventKind::Down(MouseButton::Left);
         front.mouse(mouse(down, x as u16, y as u16), Instant::now());
         let up = MouseEventKind::Up(MouseButton::Left);
@@ -1574,16 +1574,18 @@ mod tests {
     #[test]
     fn the_back_button_and_a_rail_pill_navigate() {
         let mut front = healthy();
-        let rows = render(&mut front, 200, 62);
-        let pill = find(&rows, Source::Usage.name());
-        assert_eq!(pill.0, 0);
+        render(&mut front, 200, 62);
+        let r = front.hits.rect_of(|h| h.t == Target::Source(Source::Usage));
+        assert_eq!(r.map(|r| r.y), Some(0), "the pill is on the rail");
+        let pill = zone(&front, Target::Source(Source::Usage));
         click(&mut front, pill, Instant::now());
         assert_eq!(raised(&front), Some(source(Source::Usage)));
         // A view put on the stage goes back with the stage's own button.
         press(&mut front, KeyCode::Char('o'));
         assert_eq!(front.pane.subject, source(Source::Usage));
-        let rows = settle(&mut front, 200, 62);
-        click(&mut front, find(&rows, "back"), Instant::now());
+        settle(&mut front, 200, 62);
+        let back = zone(&front, Target::Back);
+        click(&mut front, back, Instant::now());
         assert_eq!(front.pane.subject, Subject::Overview);
     }
 
@@ -1710,6 +1712,21 @@ mod tests {
         )
     }
 
+    /// The middle of the first zone of the last frame that `t` hits, so a
+    /// test taps a button by what it does, not by its label or glyph.
+    fn zone(front: &StageFront, t: Target<Subject>) -> (usize, usize) {
+        let r = front.hits.rect_of(|h| h.t == t);
+        mid(r.unwrap_or_else(|| panic!("no {t:?} in the last frame")))
+    }
+
+    /// Whether the last frame drew any watch tile: only a tile has a pin.
+    fn any_tile(front: &StageFront) -> bool {
+        front
+            .hits
+            .zones()
+            .any(|(_, h)| matches!(h.t, Target::Pin(_)))
+    }
+
     /// The pin button of the tile of `s`, through the hit map.
     fn tile_pin(front: &StageFront, s: Source) -> (usize, usize) {
         let r = front.hits.rect_of(|h| h.t == Target::Pin(source(s)));
@@ -1807,8 +1824,9 @@ mod tests {
         assert_eq!(front.pane.subject, Subject::Overview, "one tap selects");
         settle(&mut front, W, H);
         click(&mut front, at, secs(5) + Duration::from_millis(100));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "⇱ stage"), secs(6));
+        settle(&mut front, W, H);
+        let stage = zone(&front, Target::Ui(UiCmd::Stage));
+        click(&mut front, stage, secs(6));
         assert_eq!(front.modality(), Modality::Touch);
         assert_eq!(watched(&front), expected());
     }
@@ -1848,8 +1866,9 @@ mod tests {
         let right = MouseEventKind::Down(MouseButton::Right);
         front.mouse(mouse(right, x as u16, y as u16), secs(5));
         hover(&mut front, secs(6));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "⇱ stage"), secs(6));
+        settle(&mut front, W, H);
+        let stage = zone(&front, Target::Ui(UiCmd::Stage));
+        click(&mut front, stage, secs(6));
         assert_eq!(front.modality(), Modality::Mouse);
         assert_eq!(watched(&front), expected());
     }
@@ -2207,7 +2226,10 @@ mod tests {
         let label = find(&rows, "WATCHING 2").0 as u16;
         front.open(source(Source::Keeperd));
         let rows = settle(&mut front, 100, 40);
-        assert!(find(&rows, "✕").1 > 90, "close at the right edge");
+        assert!(
+            zone(&front, Target::Close).1 > 90,
+            "close at the right edge"
+        );
         assert!(!rows.iter().any(|r| r.contains("WATCHING")));
         assert!(!hit_at(&front, 20, label, Target::Slot));
         assert!(front.list_covered());
@@ -2239,14 +2261,14 @@ mod tests {
         }
         let mut front = shelved();
         let now = Instant::now();
-        let rows = settle(&mut front, 59, 24);
+        settle(&mut front, 59, 24);
         assert!(!front.watch.active);
-        let button = find(&rows, "≡ watch 2");
-        assert!(!rows.iter().any(|r| r.contains("☆")), "no tiles yet");
+        let button = zone(&front, Target::Ui(UiCmd::Watch));
+        assert!(!any_tile(&front), "no tiles yet");
         click(&mut front, button, now);
-        let rows = settle(&mut front, 59, 24);
+        settle(&mut front, 59, 24);
         assert!(front.watch.active);
-        find(&rows, "☆");
+        assert!(any_tile(&front));
         click(&mut front, button, now + Duration::from_secs(1));
         let rows = settle(&mut front, 59, 24);
         assert!(!front.watch.active);
@@ -2260,8 +2282,9 @@ mod tests {
     #[test]
     fn an_empty_tucked_list_says_so_and_every_dock_button_fits() {
         let mut front = healthy();
-        let rows = settle(&mut front, 59, 24);
-        click(&mut front, find(&rows, "≡ watch 0"), Instant::now());
+        settle(&mut front, 59, 24);
+        let button = zone(&front, Target::Ui(UiCmd::Watch));
+        click(&mut front, button, Instant::now());
         // A toast, which a long step would have expired.
         find(&render(&mut front, 59, 24), "nothing watched yet");
         // At the narrowest all three are still there to be tapped.
@@ -2421,8 +2444,9 @@ mod tests {
         render(&mut front, W, H);
         click(&mut front, row, secs(1) + Duration::from_millis(100));
         assert_eq!(depth(&front), 2);
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "◂ back"), secs(2));
+        settle(&mut front, W, H);
+        let back = zone(&front, Target::Back);
+        click(&mut front, back, secs(2));
         assert_eq!(depth(&front), 1);
 
         render(&mut front, W, H);
@@ -2469,9 +2493,10 @@ mod tests {
         assert_eq!(sheet_height(&front), rest);
         let (y, x) = handle(&front);
         slide(&mut front, (y, x), (4, x), secs(3));
-        let rows = settle(&mut front, W, H);
+        settle(&mut front, W, H);
         assert_eq!(sheet_height(&front), 1.0, "dragged up");
-        click(&mut front, find(&rows, "✕"), secs(4));
+        let close = zone(&front, Target::Close);
+        click(&mut front, close, secs(4));
         assert_eq!(raised(&front), None);
 
         hover(&mut front, secs(5));
@@ -2529,8 +2554,9 @@ mod tests {
         assert_eq!(raised(&front), Some(source(Source::Usage)));
         assert_eq!(depth(&front), 2);
 
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, Source::Growlightd.name()), secs(2));
+        settle(&mut front, W, H);
+        let pill = zone(&front, Target::Source(Source::Growlightd));
+        click(&mut front, pill, secs(2));
         assert_eq!(raised(&front), Some(source(Source::Growlightd)));
         assert_eq!(depth(&front), 3);
 
@@ -2702,9 +2728,10 @@ mod tests {
     fn a_range_is_picked_by_tap_click_and_key() {
         let mut front = healthy();
         front.open(source(Source::Keeperd));
-        let rows = settle(&mut front, W, H);
+        settle(&mut front, W, H);
         assert_eq!(front.front_pane().range, 1);
-        click(&mut front, find(&rows, "30m"), Instant::now());
+        let range = zone(&front, Target::Range(0));
+        click(&mut front, range, Instant::now());
         assert_eq!(front.front_pane().range, 0);
         press(&mut front, KeyCode::Char('3'));
         assert_eq!(front.front_pane().range, 2);
@@ -2856,8 +2883,9 @@ mod tests {
             // Above the sheet is the scrim.
             &|f, at| click(f, (5, 40), at),
             &|f, at| {
-                let rows = render(f, 200, 62);
-                click(f, find(&rows, "cancel"), at);
+                render(f, 200, 62);
+                let cancel = zone(f, Target::Cancel);
+                click(f, cancel, at);
             },
         ];
         for (k, way) in ways.into_iter().enumerate() {
@@ -2944,8 +2972,8 @@ mod tests {
         assert!(!front.toast.msg.contains("stubbed"));
 
         // The tap that closes a sheet is spent too: nothing under it acts.
-        let rows = render(&mut front, 200, 62);
-        let quit_side = (5, find(&rows, "cancel").1);
+        render(&mut front, 200, 62);
+        let quit_side = (5, zone(&front, Target::Cancel).1);
         click(&mut front, quit_side, now + Duration::from_secs(4));
         assert!(front.overlay.is_none());
         render(&mut front, 200, 62);
@@ -2972,8 +3000,8 @@ mod tests {
     fn the_palette_opens_by_tap_click_and_key_and_runs_what_is_typed_or_tapped() {
         let mut front = with_fleet("unlocked", true, false);
         let now = Instant::now();
-        let rows = render(&mut front, 200, 62);
-        let more = find(&rows, "☰ more");
+        render(&mut front, 200, 62);
+        let more = zone(&front, Target::Menu);
         click(&mut front, more, now);
         assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
         // A row.
@@ -2987,12 +3015,9 @@ mod tests {
         press(&mut front, KeyCode::Esc);
 
         hover(&mut front, now + Duration::from_secs(2));
-        let rows = render(&mut front, 200, 62);
-        click(
-            &mut front,
-            find(&rows, "☰ more"),
-            now + Duration::from_secs(2),
-        );
+        render(&mut front, 200, 62);
+        let more = zone(&front, Target::Menu);
+        click(&mut front, more, now + Duration::from_secs(2));
         assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
         press(&mut front, KeyCode::Esc);
         assert!(front.overlay.is_none());
@@ -3061,8 +3086,9 @@ mod tests {
         assert!(front.overlay.is_none());
 
         let now = Instant::now();
-        let rows = render(&mut front, 100, 40);
-        click(&mut front, find(&rows, "☰ more"), now);
+        render(&mut front, 100, 40);
+        let more = zone(&front, Target::Menu);
+        click(&mut front, more, now);
         press(&mut front, KeyCode::Char('h'));
         press(&mut front, KeyCode::Char('e'));
         press(&mut front, KeyCode::Char('l'));
