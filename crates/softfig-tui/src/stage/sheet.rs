@@ -1,23 +1,19 @@
-//! The bottom sheets: the chrome every sheet shares, and the stack over the
-//! stage column that a card, a tile or a row drills into. The stack covers the
-//! stage only, so the rail and the watch list stay live beside it.
+//! The bottom sheets: the stack over the stage column that a card, a tile or
+//! a row drills into. The stack covers the stage only, so the rail and the
+//! watch list stay live beside it.
+//!
+//! This holds the stack's state. How a sheet looks, the chrome every sheet
+//! shares included, is in `sheet/draw.rs`: [`geom`] reports the lengths the
+//! state keeps, [`Sheet::fit`] keeps them, then [`draw`] paints.
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-
-use super::content;
-use super::dock;
-use super::kit::{
-    Anim, Hit, Hits, Pane, Target, Theme, UiCmd, bg_only, button, clear, fg, fgb, hrule, put,
-    put_c, shorten, tint,
-};
+use super::kit::{Anim, Pane};
 use super::model::{Act, Model, Subject};
-use super::overview::{self, View};
 use super::registry::Source;
-use super::touch::{Dir, Modality};
+use super::touch::Dir;
 
-/// From this height a sheet has a grab handle and header buttons.
-pub(super) const HEADED: u16 = 8;
+mod draw;
+pub(super) use draw::chrome;
+pub use draw::{Geom, draw, geom};
 
 /// The stack's heights, as shares of the stage column.
 const RESTING: f32 = 0.62;
@@ -25,66 +21,6 @@ const FULL: f32 = 1.0;
 /// A handle let go below this dismisses; above [`TALL`] it goes to full.
 const DISMISS: f32 = 0.35;
 const TALL: f32 = 0.78;
-
-fn hit(t: Target<Subject>) -> Hit<Subject> {
-    Hit { slot: 0, t }
-}
-
-/// The bottom `h` rows of `area` as a sheet over a scrim: the raised ground,
-/// and the handle and ✕ of a tall one. Returns the header row left of ✕, for
-/// the title, and the rows under the header.
-pub(super) fn chrome(
-    buf: &mut Buffer,
-    area: Rect,
-    h: u16,
-    close_key: Option<&str>,
-    th: &Theme,
-    m: Modality,
-    hits: &mut Hits<Subject>,
-) -> (Rect, Rect) {
-    let h = h.min(area.height);
-    let r = Rect {
-        y: area.y + area.height - h,
-        height: h,
-        ..area
-    };
-    let scrim = Rect {
-        height: area.height - h,
-        ..area
-    };
-    tint(buf, scrim, th.dim, th.bg);
-    hits.push(scrim, hit(Target::Scrim));
-    clear(buf, r, th.raised);
-    hits.push(r, hit(Target::Pane));
-
-    let headed = h >= HEADED;
-    let top = if headed { 4 } else { 1.min(h) };
-    let title = if headed {
-        let edge = Rect { height: 1, ..r };
-        hrule(buf, r.x, r.y, r.width, th.line, "▁");
-        bg_only(buf, edge, th.bg);
-        put_c(buf, r, r.y + 1, "━━━━━━", fg(th.sub));
-        hits.push(Rect { height: top, ..r }, hit(Target::Handle));
-        let w = 8.min(r.width);
-        let close = Rect {
-            x: r.x + r.width - w,
-            y: r.y + 1,
-            width: w,
-            height: 3,
-        };
-        button(buf, close, "✕", "", close_key, th.body, th.sel, m, th);
-        hits.push(close, hit(Target::Close));
-        Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(w + 3), 1)
-    } else {
-        Rect::new(r.x + 1, r.y, r.width.saturating_sub(2), 1.min(h))
-    };
-    let body = Rect {
-        y: r.y + top,
-        height: h - top,
-        ..r
-    };
-    (title, body)
-}
 
 /// The acts a sheet on `s` offers in its own row; a reading offers none.
 fn acts_of(m: &Model, s: Subject) -> Vec<Act> {
@@ -106,9 +42,9 @@ pub struct Sheet {
     height: Anim,
     /// Sliding away: drawn, but no longer listening.
     closing: bool,
-    /// Rows of the column it was last drawn in: what a dragged row is worth.
+    /// Rows of the column it was last fitted to: what a dragged row is worth.
     column: u16,
-    /// Whether the last draw gave it an action row.
+    /// Whether the last fit gave it an action row.
     acting: bool,
 }
 
@@ -213,65 +149,87 @@ impl Sheet {
         self.closing && self.height.value() <= 0.0
     }
 
-    /// Draw over the stage `column` and record the hits; a closing sheet
-    /// records none.
-    pub fn draw(&mut self, buf: &mut Buffer, column: Rect, v: &View, hits: &mut Hits<Subject>) {
-        self.column = column.height;
-        self.acting = false;
-        let rows = (f32::from(column.height) * self.height.value()).round() as u16;
-        let rows = rows.min(column.height);
-        if rows == 0 {
-            return;
-        }
-        let mut unheard = Hits::default();
-        let hits = if self.closing { &mut unheard } else { hits };
-        let (th, m) = (v.th, v.scene.modality);
-        let deep = self.panes.len() > 1;
-        // Esc pops a level, so it is ✕ only on the last one.
-        let close_key = (!deep).then_some("esc");
-        let (mut title, body) = chrome(buf, column, rows, close_key, th, m, hits);
-        let headed = rows >= HEADED;
-        if headed && deep && title.width >= 20 {
-            let back = Rect::new(title.x - 1, title.y - 1, 8, 3);
-            button(buf, back, "◂", "back", Some("esc"), th.text, th.sel, m, th);
-            hits.push(back, hit(Target::Back));
-            title.x += 8;
-            title.width -= 8;
-        }
-        // The notifications are a list, not something to keep on the stage.
-        let stageable = self.top().subject != Subject::Notifs;
-        if headed && stageable && title.width >= 22 {
-            let stage = Rect::new(title.right() - 10, title.y - 1, 9, 3);
-            button(buf, stage, "⇱", "stage", Some("o"), th.body, th.sel, m, th);
-            hits.push(stage, hit(Target::Ui(UiCmd::Stage)));
-            title.width -= 11;
-        }
-        let pane = self.top_mut();
-        let name = content::heading(v.scene.model, pane.subject);
-        let name = shorten(&name, title.width.into());
-        put(buf, title.x, title.y, title.width, &name, fgb(th.text));
-        let subject = pane.subject;
-        let acts = acts_of(v.scene.model, subject);
-        // The action row takes the foot of the sheet, under the thumb.
-        let foot = match body.height {
-            _ if acts.is_empty() => 0,
-            10.. if v.scene.finger => 3,
-            5.. => 1,
-            _ => 0,
-        };
-        let view = Rect {
-            height: body.height - foot,
-            ..body
-        };
-        overview::draw(buf, view, pane, v, hits);
-        self.acting = foot > 0;
-        if foot > 0 {
-            let row = Rect {
-                y: view.bottom(),
-                height: foot,
-                ..body
-            };
-            dock::act_buttons(buf, row, row.right(), &acts, th, m, hits);
-        }
+    /// Keep what the last [`geom`] reported: the column's rows, what a
+    /// dragged row is worth, and whether it gave the sheet an action row.
+    pub fn fit(&mut self, g: Geom) {
+        self.column = g.area.height;
+        self.acting = g.foot > 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
+
+    use super::*;
+
+    /// A sheet on `s` that has slid to rest, fitted to a column `rows` tall.
+    fn rested(s: Subject, rows: u16, foot: u16) -> Sheet {
+        let mut sheet = Sheet::new(s);
+        while sheet.step(0.05) {}
+        sheet.fit(Geom {
+            area: Rect::new(0, 0, 40, rows),
+            rows,
+            view: Rect::default(),
+            foot,
+        });
+        sheet
+    }
+
+    #[test]
+    fn a_drag_is_worth_the_fitted_column() {
+        let mut sheet = rested(Subject::Overview, 20, 0);
+        let from = sheet.height();
+        assert!((from - RESTING).abs() < 0.01);
+        assert!(sheet.drag_to(from, 4));
+        assert!((sheet.height() - (from - 0.2)).abs() < 1e-4);
+        // A column twice as tall halves what each row is worth.
+        sheet.fit(Geom {
+            area: Rect::new(0, 0, 40, 40),
+            ..Geom::default()
+        });
+        assert!(sheet.drag_to(from, 4));
+        assert!((sheet.height() - (from - 0.1)).abs() < 1e-4);
+        assert!(!sheet.drag_to(from, 4), "the same drag again moves nothing");
+    }
+
+    #[test]
+    fn release_dismisses_goes_full_or_settles() {
+        let mut low = rested(Subject::Overview, 20, 0);
+        low.drag_to(low.height(), 10);
+        low.release(None);
+        assert!(!low.is_up());
+
+        let mut tall = rested(Subject::Overview, 20, 0);
+        tall.drag_to(tall.height(), -4);
+        tall.release(None);
+        while tall.step(0.05) {}
+        assert!((tall.height() - FULL).abs() < 0.01 && tall.is_up());
+
+        let mut flick = rested(Subject::Overview, 20, 0);
+        flick.release(Some(Dir::Down));
+        while flick.step(0.05) {}
+        assert!(flick.gone());
+    }
+
+    #[test]
+    fn back_pops_a_level_then_closes() {
+        let mut sheet = rested(Subject::Overview, 20, 0);
+        sheet.push(Subject::Notifs);
+        sheet.push(Subject::Notifs);
+        assert_eq!(sheet.depth(), 2, "pushing the top again adds no level");
+        sheet.back();
+        assert_eq!((sheet.depth(), sheet.is_up()), (1, true));
+        assert_eq!(sheet.top().subject, Subject::Overview);
+        sheet.back();
+        assert!(!sheet.is_up());
+    }
+
+    #[test]
+    fn fit_keeps_whether_there_is_an_action_row() {
+        let mut sheet = rested(Subject::Overview, 20, 3);
+        assert!(sheet.shows_acts());
+        sheet.fit(Geom::default());
+        assert!(!sheet.shows_acts());
     }
 }

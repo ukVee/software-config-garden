@@ -26,7 +26,7 @@ use super::overlay::{Command, Out, Overlay, Palette, Unlock};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
-use super::sheet::Sheet;
+use super::sheet::{self, Sheet};
 use super::touch::{Dir, Gesture, Modality, Recognizer};
 use super::watch::{self, WatchList};
 use crate::ipc::{IpcClient, Reply, Tag};
@@ -1372,7 +1372,13 @@ impl StageFront {
             th: &self.th,
             bg: self.th.raised,
         };
-        sheet.draw(buf, column, &view, &mut self.hits);
+        let g = sheet::geom(column, sheet, &view);
+        sheet.fit(g);
+        let placed = overview::measure(g.view, sheet.top(), &view);
+        if let Some(p) = &placed {
+            sheet.top_mut().fit(p.items(), p.content_h(), g.view.height);
+        }
+        sheet::draw(sheet, buf, &g, placed.as_ref(), &view, &mut self.hits);
     }
 
     fn draw_stage(&mut self, buf: &mut Buffer, r: Rect) {
