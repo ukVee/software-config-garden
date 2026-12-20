@@ -22,7 +22,7 @@ pub(super) const SHELF_FITS: (u16, u16) = (60, 20);
 /// The frame at this size: where the rail, stage, list, dock and hints go.
 /// `None` when it is too small to hold one. A finger gets a taller dock, and
 /// the shelf under a narrow stage folds away while a sheet has the keys.
-fn frame(area: Rect, finger: bool, sheet_up: bool, list_active: bool) -> Option<Frame> {
+pub(super) fn frame(area: Rect, finger: bool, sheet_up: bool, list_active: bool) -> Option<Frame> {
     if area.width < 20 || area.height < 6 {
         return None;
     }

@@ -1251,7 +1251,7 @@ mod tests {
     mod split_guard;
 
     use super::*;
-    use crate::stage::registry::{Level, metrics_of};
+    use crate::stage::registry::{Level, metric_index, metrics_of};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1280,42 +1280,59 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle:?} not drawn:\n{}", rows.join("\n")))
     }
 
-    fn assert_shell(rows: &[String]) {
-        for s in Source::ALL.into_iter().filter(|s| s.fed()) {
-            assert_eq!(find(rows, s.name()).0, 0, "{} pill on the rail", s.name());
+    /// A fresh front's shell, through the hit map and the front's state: a
+    /// pill on the rail per fed source, the bell, quit, the overview on the
+    /// stage, nothing watched, touch first.
+    fn assert_shell(front: &StageFront) {
+        for s in Source::ALL {
+            let pill = front.hits.rect_of(|h| h.t == Target::Source(s));
+            if s.fed() {
+                assert_eq!(pill.map(|r| r.y), Some(0), "{} pill on the rail", s.name());
+            } else {
+                assert!(pill.is_none(), "{} has no feed", s.name());
+            }
         }
-        for s in Source::ALL.into_iter().filter(|s| !s.fed()) {
-            assert!(!rows[0].contains(s.name()), "{} has no feed", s.name());
-        }
-        find(rows, BELL);
-        find(rows, "OVERVIEW");
-        find(rows, "nothing watched yet");
-        find(rows, "✕ quit");
-        assert!(rows.last().unwrap().contains("TOUCH"));
+        zone(front, Target::Ui(UiCmd::Notifs));
+        zone(front, Target::Ui(UiCmd::Quit));
+        assert_eq!(front.pane.subject, Subject::Overview);
+        assert!(front.watch.is_empty());
+        assert_eq!(front.modality(), Modality::Touch);
     }
 
-    const BELL: &str = "\u{f0f3}";
+    /// The regions the front's last `w`×`h` frame laid out, from the pure
+    /// layout `draw::frame`, so a test of where things go reads rects, not
+    /// text. It reads the front's state after the draw, which only differs
+    /// from before it when a sheet over the shelf took the keys.
+    fn layout(front: &StageFront, w: u16, h: u16) -> Frame {
+        let area = Rect::new(0, 0, w, h);
+        let sheet_up = front.sheet_up().is_some();
+        draw::frame(area, front.finger(), sheet_up, front.watch.active)
+            .unwrap_or_else(|| panic!("{w}x{h} is too small for a frame"))
+    }
 
     use crate::stage::registry::Source;
 
     #[test]
     fn wide_shell_puts_the_watch_list_beside_the_stage() {
-        let rows = render(&mut StageFront::new(), 200, 62);
-        assert_shell(&rows);
-        let stage = find(&rows, "OVERVIEW");
-        let watch = find(&rows, "WATCHING 0");
-        assert_eq!(watch.0, stage.0, "same top row");
-        assert!(watch.1 > 120, "right of the stage: {watch:?}");
+        let mut front = StageFront::new();
+        render(&mut front, 200, 62);
+        assert_shell(&front);
+        let f = layout(&front, 200, 62);
+        assert!(!f.shelf);
+        assert_eq!(f.list.y, f.stage.y, "same top row");
+        assert!(f.list.x >= f.stage.right(), "right of the stage: {f:?}");
+        assert!(f.list.x > 120, "{f:?}");
     }
 
     #[test]
     fn narrow_shell_puts_the_watch_list_under_the_stage() {
-        let rows = render(&mut StageFront::new(), 100, 40);
-        assert_shell(&rows);
-        let stage = find(&rows, "OVERVIEW");
-        let watch = find(&rows, "WATCHING 0");
-        assert!(watch.0 > stage.0 + 10, "below the stage: {watch:?}");
-        assert!(watch.1 < 5);
+        let mut front = StageFront::new();
+        render(&mut front, 100, 40);
+        assert_shell(&front);
+        let f = layout(&front, 100, 40);
+        assert!(f.shelf);
+        assert!(f.list.y > f.stage.y + 10, "below the stage: {f:?}");
+        assert!(f.list.x < 5, "{f:?}");
     }
 
     #[test]
@@ -1628,17 +1645,16 @@ mod tests {
     #[test]
     fn a_short_stage_scrolls_to_the_selection_and_by_wheel_and_drag() {
         let mut front = healthy();
-        let rows = render(&mut front, 100, 13);
-        let usage = Source::Usage.name().to_uppercase();
-        assert!(!rows.iter().any(|r| r.contains(&usage)));
+        render(&mut front, 100, 13);
+        let usage = Target::Open(source(Source::Usage));
+        assert!(front.hits.rect_of(|h| h.t == usage).is_none());
         for _ in 0..3 {
             press(&mut front, KeyCode::Right);
         }
-        let rows = render(&mut front, 100, 13);
-        find(&rows, &usage);
+        render(&mut front, 100, 13);
         assert!(front.pane.scroll > 0);
 
-        let (y, x) = find(&rows, &usage);
+        let (y, x) = card_title(&front, Source::Usage);
         let (x, y) = (x as u16, y as u16);
         let now = Instant::now();
         front.mouse(mouse(MouseEventKind::ScrollUp, x, y), now);
@@ -2122,13 +2138,12 @@ mod tests {
         let mut front = healthy();
         front.watch_subject(source(Source::Usage));
         front.watch_subject(source(Source::Fleet));
-        let rows = settle(&mut front, 100, 40);
-        // The label sits beside the middle row of the three-row chips.
-        let shelf = find(&rows, "WATCHING 2").0 - 1;
-        let fleet = find(&rows[shelf..], "fleet");
-        let usage = find(&rows[shelf..], "usage");
-        assert_eq!(fleet.0, usage.0, "side by side");
-        let from = (shelf + usage.0, usage.1);
+        settle(&mut front, 100, 40);
+        assert!(layout(&front, 100, 40).shelf);
+        let fleet = tile_zone(&front, source(Source::Fleet), Target::Slot);
+        let usage = tile_zone(&front, source(Source::Usage), Target::Slot);
+        assert_eq!(fleet.y, usage.y, "side by side");
+        let from = tile(&front, source(Source::Usage));
         slide(&mut front, from, (from.0 + 2, from.1), Instant::now());
         assert_eq!(watched(&front).1, [source(Source::Fleet)]);
     }
@@ -2139,10 +2154,9 @@ mod tests {
         settle(&mut front, W, 20);
         assert!(front.watch.scroll() > 0, "at the tile watched last");
         front.watch.scroll_to(0);
-        let rows = settle(&mut front, W, 20);
-        // A short frame has a one-row rail.
-        let (y, x) = find(&rows, "WATCHING");
-        let (x, y) = (x as u16, y as u16 + 4);
+        settle(&mut front, W, 20);
+        let list = layout(&front, W, 20).list;
+        let (x, y) = (list.x + 1, list.y + 4);
         front.mouse(mouse(MouseEventKind::ScrollDown, x, y), Instant::now());
         assert_eq!(front.watch.scroll(), 3);
         assert_eq!(front.pane.scroll, 0, "the stage stays");
@@ -2232,11 +2246,10 @@ mod tests {
     #[test]
     fn a_shelf_chip_is_a_finger_tall_and_taps_select_and_open() {
         let mut front = shelved();
-        let rows = settle(&mut front, 100, 40);
-        let label = find(&rows, "WATCHING 2").0 as u16;
-        let (_, x) = find(&rows[usize::from(label - 1)..], "usage");
-        let x = x as u16;
-        for y in label - 1..=label + 1 {
+        settle(&mut front, 100, 40);
+        let chip = tile_zone(&front, source(Source::Usage), Target::Slot);
+        let (label, x) = (chip.y + 1, chip.x + 1);
+        for y in chip.y..chip.y + 3 {
             assert!(hit_at(&front, x, y, Target::Slot), "row {y}");
         }
         let now = Instant::now();
@@ -2256,18 +2269,18 @@ mod tests {
     #[test]
     fn a_narrow_sheet_takes_the_full_width_and_covers_the_shelf() {
         let mut front = shelved();
-        let rows = settle(&mut front, 100, 40);
-        let label = find(&rows, "WATCHING 2").0 as u16;
+        settle(&mut front, 100, 40);
+        let chip = tile_zone(&front, source(Source::Usage), Target::Slot);
         front.open(source(Source::Keeperd));
-        let rows = settle(&mut front, 100, 40);
+        settle(&mut front, 100, 40);
         assert!(
             zone(&front, Target::Close).1 > 90,
             "close at the right edge"
         );
-        assert!(!rows.iter().any(|r| r.contains("WATCHING")));
-        assert!(!hit_at(&front, 20, label, Target::Slot));
+        assert_eq!(layout(&front, 100, 40).sheet.width, 100);
+        assert!(!hit_at(&front, chip.x + 1, chip.y + 1, Target::Slot));
         assert!(front.list_covered());
-        assert!(!front.on_list(20, label));
+        assert!(!front.on_list(chip.x + 1, chip.y + 1));
         press(&mut front, KeyCode::Tab);
         assert!(!front.watch.active, "no keys on a list out of sight");
         press(&mut front, KeyCode::Esc);
@@ -2468,11 +2481,11 @@ mod tests {
         let mut front = healthy();
         let t = Instant::now();
         let secs = |n| t + Duration::from_secs(n);
-        let rows = tapped_open(&mut front, t);
-        // The card behind the sheet shows the same metric.
-        let below = find(&rows, "METRICS").0;
-        let (y, x) = find(&rows[below..], "● key split");
-        let row = (below + y, x);
+        tapped_open(&mut front, t);
+        // The card behind the sheet shows the same metric: the sheet's row
+        // is drawn last.
+        let split = metric_index("keeperd.divergence").unwrap();
+        let row = top_zone(&front, Target::Open(Subject::Metric(split)));
         click(&mut front, row, secs(1));
         assert_eq!(depth(&front), 1, "one tap selects");
         render(&mut front, W, H);
