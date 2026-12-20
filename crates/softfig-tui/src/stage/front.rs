@@ -1474,23 +1474,30 @@ mod tests {
         front.key(KeyEvent::new(c, KeyModifiers::NONE));
     }
 
-    /// The first row of the card of `s`, below the SYSTEMS heading.
-    fn card_title(rows: &[String], s: Source) -> (usize, usize) {
-        let top = find(rows, "SYSTEMS").0;
-        let (y, x) = find(&rows[top..], &s.name().to_uppercase());
-        (top + y, x)
+    /// The first row of the stage's card of `s`, found through the hit map of
+    /// the last frame, so a restyle or a reworded card does not move it.
+    fn card_title(front: &StageFront, s: Source) -> (usize, usize) {
+        // A pane's `slot` is the item's index in it, not the pane's. The stage
+        // is drawn before any sheet, so its card's zone comes first.
+        let (r, _) = front
+            .hits
+            .zones()
+            .find(|(_, h)| h.t == Target::Open(source(s)))
+            .unwrap_or_else(|| panic!("no card for {} on the stage", s.name()));
+        (usize::from(r.y), usize::from(r.x + 1))
     }
 
     #[test]
     fn a_healthy_overview_is_all_clear_with_a_card_per_fed_source() {
-        let rows = render(&mut healthy(), 200, 62);
+        let mut front = healthy();
+        let rows = render(&mut front, 200, 62);
         find(&rows, "NEEDS YOU");
         find(&rows, "all clear");
         find(&rows, "unlocked · tip 0123456");
         find(&rows, "armed · 1/2 running");
         find(&rows, "as of <1m");
         for s in Source::ALL.into_iter().filter(|s| s.fed()) {
-            card_title(&rows, s);
+            card_title(&front, s);
         }
     }
 
@@ -1529,8 +1536,8 @@ mod tests {
     fn a_tap_selects_a_card_and_a_double_tap_drills_it() {
         for s in Source::ALL.into_iter().filter(|s| s.fed()) {
             let mut front = healthy();
-            let rows = render(&mut front, 200, 62);
-            let at = card_title(&rows, s);
+            render(&mut front, 200, 62);
+            let at = card_title(&front, s);
             let t0 = Instant::now();
             click(&mut front, at, t0);
             assert_eq!(front.picked, Some(Subject::Source(s)));
@@ -1550,8 +1557,8 @@ mod tests {
     #[test]
     fn tapping_the_selection_again_opens_it_once() {
         let mut front = healthy();
-        let rows = render(&mut front, 200, 62);
-        let at = card_title(&rows, Source::Fleet);
+        render(&mut front, 200, 62);
+        let at = card_title(&front, Source::Fleet);
         let t0 = Instant::now();
         click(&mut front, at, t0);
         // Too late to be a double tap.
@@ -1684,14 +1691,31 @@ mod tests {
         (y + 3, x + LIST)
     }
 
-    /// The ★ or ✕ of the tile headed `title`: its button's second row.
-    fn on_tile(rows: &[String], title: &str, glyph: char) -> (usize, usize) {
-        let y = in_list(rows, title).0 + 1;
-        let x = rows[y].chars().skip(LIST).position(|c| c == glyph);
+    /// The middle of a zone of the last frame.
+    fn mid(r: Rect) -> (usize, usize) {
         (
-            y,
-            LIST + x.unwrap_or_else(|| panic!("no {glyph}: {}", rows[y])),
+            usize::from(r.y + r.height / 2),
+            usize::from(r.x + r.width / 2),
         )
+    }
+
+    /// The pin button of the tile of `s`, through the hit map.
+    fn tile_pin(front: &StageFront, s: Source) -> (usize, usize) {
+        let r = front.hits.rect_of(|h| h.t == Target::Pin(source(s)));
+        mid(r.unwrap_or_else(|| panic!("no tile for {}", s.name())))
+    }
+
+    /// The close button of the tile of `s`: the one sharing its pin's slot.
+    fn tile_close(front: &StageFront, s: Source) -> (usize, usize) {
+        let (_, pin) = front
+            .hits
+            .zones()
+            .find(|(_, h)| h.t == Target::Pin(source(s)))
+            .unwrap_or_else(|| panic!("no tile for {}", s.name()));
+        let r = front
+            .hits
+            .rect_of(|h| h.slot == pin.slot && h.t == Target::SlotClose);
+        mid(r.unwrap_or_else(|| panic!("no close button on {}", s.name())))
     }
 
     /// Stage subject, the list as it stands, and the pins.
@@ -1761,21 +1785,19 @@ mod tests {
         let secs = |n| t + Duration::from_secs(n);
         let drop = (20, LIST + 30);
         for (n, s) in [Source::Fleet, Source::Usage].into_iter().enumerate() {
-            let rows = settle(&mut front, W, H);
-            slide(&mut front, card_title(&rows, s), drop, secs(n as u64));
+            settle(&mut front, W, H);
+            let at = card_title(&front, s);
+            slide(&mut front, at, drop, secs(n as u64));
         }
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "fleet", '☆'), secs(2));
+        settle(&mut front, W, H);
+        let at = tile_pin(&front, Source::Fleet);
+        click(&mut front, at, secs(2));
         let rows = settle(&mut front, W, H);
         let (y, x) = in_list(&rows, "usage");
         slide(&mut front, (y, x), (y, x + 14), secs(3));
-        let rows = settle(&mut front, W, H);
-        slide(
-            &mut front,
-            card_title(&rows, Source::Growlightd),
-            drop,
-            secs(4),
-        );
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Growlightd);
+        slide(&mut front, at, drop, secs(4));
         let rows = settle(&mut front, W, H);
         let at = in_list(&rows, "growlightd");
         click(&mut front, at, secs(5));
@@ -1800,24 +1822,23 @@ mod tests {
         };
         let drop = (20, LIST + 30);
         for (n, s) in [Source::Fleet, Source::Usage].into_iter().enumerate() {
-            let rows = settle(&mut front, W, H);
+            settle(&mut front, W, H);
             hover(&mut front, secs(n as u64));
-            slide(&mut front, card_title(&rows, s), drop, secs(n as u64));
+            let at = card_title(&front, s);
+            slide(&mut front, at, drop, secs(n as u64));
         }
         hover(&mut front, secs(2));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "fleet", '☆'), secs(2));
+        settle(&mut front, W, H);
+        let at = tile_pin(&front, Source::Fleet);
+        click(&mut front, at, secs(2));
         hover(&mut front, secs(3));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "usage", '✕'), secs(3));
+        settle(&mut front, W, H);
+        let at = tile_close(&front, Source::Usage);
+        click(&mut front, at, secs(3));
         hover(&mut front, secs(4));
-        let rows = settle(&mut front, W, H);
-        slide(
-            &mut front,
-            card_title(&rows, Source::Growlightd),
-            drop,
-            secs(4),
-        );
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Growlightd);
+        slide(&mut front, at, drop, secs(4));
         hover(&mut front, secs(5));
         let rows = settle(&mut front, W, H);
         let (y, x) = in_list(&rows, "growlightd");
@@ -1985,8 +2006,8 @@ mod tests {
     #[test]
     fn tapping_the_close_button_twice_removes_one_tile_and_opens_none() {
         let mut front = five_tiles();
-        let rows = settle(&mut front, W, H);
-        let at = on_tile(&rows, "keeperd", '✕');
+        settle(&mut front, W, H);
+        let at = tile_close(&front, Source::Keeperd);
         let t = Instant::now();
         click(&mut front, at, t);
         settle(&mut front, W, H);
@@ -2032,8 +2053,8 @@ mod tests {
     #[test]
     fn a_slide_that_stays_on_the_stage_tosses_nothing() {
         let mut front = healthy();
-        let rows = settle(&mut front, W, H);
-        let (y, x) = card_title(&rows, Source::Keeperd);
+        settle(&mut front, W, H);
+        let (y, x) = card_title(&front, Source::Keeperd);
         slide(&mut front, (y, x), (y, x + 5), Instant::now());
         assert!(front.watch.is_empty());
         assert!(front.drag.is_none());
@@ -2339,8 +2360,8 @@ mod tests {
 
     /// A sheet on the keeperd card, raised by a double tap and at rest.
     fn tapped_open(front: &mut StageFront, now: Instant) -> Vec<String> {
-        let rows = settle(front, W, H);
-        let at = card_title(&rows, Source::Keeperd);
+        settle(front, W, H);
+        let at = card_title(front, Source::Keeperd);
         click(front, at, now);
         render(front, W, H);
         click(front, at, now + Duration::from_millis(100));
@@ -2428,8 +2449,9 @@ mod tests {
             front.mouse(mouse(right, x as u16, y as u16), now);
         };
         hover(&mut front, t);
-        let rows = settle(&mut front, W, H);
-        right_click(&mut front, card_title(&rows, Source::Fleet), t);
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Fleet);
+        right_click(&mut front, at, t);
         assert_eq!(raised(&front), Some(source(Source::Fleet)));
         settle(&mut front, W, H);
         let rest = sheet_height(&front);
@@ -2449,8 +2471,9 @@ mod tests {
         assert_eq!(raised(&front), None);
 
         hover(&mut front, secs(5));
-        let rows = settle(&mut front, W, H);
-        right_click(&mut front, card_title(&rows, Source::Usage), secs(5));
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Usage);
+        right_click(&mut front, at, secs(5));
         settle(&mut front, W, H);
         hover(&mut front, secs(6));
         click(&mut front, (8, 40), secs(6));
@@ -2507,8 +2530,9 @@ mod tests {
         assert_eq!(raised(&front), Some(source(Source::Growlightd)));
         assert_eq!(depth(&front), 3);
 
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "fleet", '✕'), secs(3));
+        settle(&mut front, W, H);
+        let at = tile_close(&front, Source::Fleet);
+        click(&mut front, at, secs(3));
         assert_eq!(front.watch.len(), 1);
         assert_eq!(depth(&front), 3);
     }
@@ -2516,8 +2540,8 @@ mod tests {
     #[test]
     fn a_covered_stage_hears_nothing_and_the_dock_follows_the_sheet() {
         let mut front = with_fleet("unlocked", true, false);
-        let rows = settle(&mut front, W, H);
-        let usage = card_title(&rows, Source::Usage);
+        settle(&mut front, W, H);
+        let usage = card_title(&front, Source::Usage);
         front.open(source(Source::Keeperd));
         let rows = settle(&mut front, W, H);
         // The sheet's own row carries them, so the dock under it does not.
