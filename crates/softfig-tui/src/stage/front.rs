@@ -1719,6 +1719,40 @@ mod tests {
         mid(r.unwrap_or_else(|| panic!("no {t:?} in the last frame")))
     }
 
+    /// The middle of the last zone `t` hits: the one a tap there reaches,
+    /// over anything drawn before it.
+    fn top_zone(front: &StageFront, t: Target<Subject>) -> (usize, usize) {
+        let r = front
+            .hits
+            .zones()
+            .filter(|(_, h)| h.t == t)
+            .map(|(r, _)| r)
+            .last();
+        mid(r.unwrap_or_else(|| panic!("no {t:?} in the last frame")))
+    }
+
+    /// The highest button of `a`: a sheet's action row, above the dock.
+    fn top_act(front: &StageFront, a: Act) -> (usize, usize) {
+        let r = front
+            .hits
+            .zones()
+            .filter(|(_, h)| h.t == Target::Act(a))
+            .map(|(r, _)| r)
+            .min_by_key(|r| r.y);
+        mid(r.unwrap_or_else(|| panic!("no button for {a:?}")))
+    }
+
+    /// The palette row of `c`: its `Cmd` zone carries its index in the
+    /// palette's items.
+    fn palette_row(front: &StageFront, c: Command) -> (usize, usize) {
+        let Some(Overlay::Palette(p)) = &front.overlay else {
+            panic!("no palette open");
+        };
+        let k = p.items(&front.model).iter().position(|&x| x == c);
+        let k = k.unwrap_or_else(|| panic!("{c:?} not in the palette"));
+        zone(front, Target::Cmd(k as u16))
+    }
+
     /// Whether the last frame drew any watch tile: only a tile has a pin.
     fn any_tile(front: &StageFront) -> bool {
         front
@@ -2743,8 +2777,9 @@ mod tests {
     fn a_sheets_action_row_confirms_like_the_dock() {
         let mut front = with_fleet("unlocked", true, false);
         front.open(source(Source::Fleet));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "pause fleet"), Instant::now());
+        settle(&mut front, W, H);
+        let at = top_act(&front, Act::Pause);
+        click(&mut front, at, Instant::now());
         assert_eq!(confirming(&front), Some(Act::Pause));
     }
 
@@ -2924,11 +2959,10 @@ mod tests {
                 front.toast.msg.clear();
 
                 press(&mut front, KeyCode::Char(a.key()));
-                let rows = render(&mut front, 200, 62);
+                render(&mut front, 200, 62);
                 let button = format!("{} {}", a.glyph(), a.label());
-                let lower = rows.len() - 7;
-                let (y, x) = find(&rows[lower..], &button);
-                click(&mut front, (lower + y, x), Instant::now());
+                let ok = zone(&front, Target::Confirm);
+                click(&mut front, ok, Instant::now());
                 assert!(front.overlay.is_none(), "{button} confirms");
                 assert!(
                     front.toast.msg.starts_with(a.label()),
@@ -3010,12 +3044,9 @@ mod tests {
         click(&mut front, more, now);
         assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
         // A row.
-        let rows = render(&mut front, 200, 62);
-        click(
-            &mut front,
-            find(&rows, "disarm fleet"),
-            now + Duration::from_secs(1),
-        );
+        render(&mut front, 200, 62);
+        let row = palette_row(&front, Command::Act(Act::Disarm));
+        click(&mut front, row, now + Duration::from_secs(1));
         assert_eq!(confirming(&front), Some(Act::Disarm));
         press(&mut front, KeyCode::Esc);
 
@@ -3055,8 +3086,8 @@ mod tests {
             f.rec.modality = Modality::Touch;
             render(f, 100, 40)
         };
-        let rows = first(&mut front);
-        let pause = find(&rows, "pause fleet");
+        first(&mut front);
+        let pause = palette_row(&front, Command::Act(Act::Pause));
         slide(&mut front, (pause.0 + 9, pause.1), (pause.0, pause.1), now);
         assert!(front.overlay.is_some(), "a slide on the rows scrolls");
         assert!(!first(&mut front).join("").contains("‖ pause fleet  "));
@@ -3224,8 +3255,9 @@ mod tests {
         click(&mut front, at, first + Duration::from_millis(100));
         assert_eq!(depth(&front), 1);
         // The member's drills to the member, and back is one level each.
-        let rows = settle(&mut front, W, H);
-        let at = find(&rows, "@fx → @human: alert");
+        settle(&mut front, W, H);
+        let fx = Subject::Agent(front.model.intern("fx"));
+        let at = top_zone(&front, Target::Open(fx));
         let later = now + Duration::from_secs(2);
         click(&mut front, at, later);
         render(&mut front, W, H);
@@ -3473,14 +3505,13 @@ mod tests {
         let (w, h) = (36, 30);
         let mut front = with_fleet("locked", true, false);
         let now = Instant::now();
-        let rows = render(&mut front, w, h);
-        let needs = find(&rows, "NEEDS YOU").0;
-        let (y, x) = find(&rows[needs..], "keeperd");
-        click(&mut front, (needs + y, x), now);
         render(&mut front, w, h);
-        click(&mut front, (needs + y, x), now + Duration::from_secs(2));
+        let row = zone(&front, Target::Open(source(Source::Keeperd)));
+        click(&mut front, row, now);
+        render(&mut front, w, h);
+        click(&mut front, row, now + Duration::from_secs(2));
         let rows = settle(&mut front, w, h);
-        let at = find(&rows, "unlock garden");
+        let at = top_act(&front, Act::Unlock);
         click(&mut front, at, now + Duration::from_secs(4));
         assert!(form(&front).is_some(), "{}", rows.join("\n"));
     }
