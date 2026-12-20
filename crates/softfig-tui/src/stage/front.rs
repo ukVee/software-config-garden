@@ -2794,12 +2794,17 @@ mod tests {
         }
     }
 
-    /// The dock button of `a` in a wide frame.
+    /// The dock button of `a` in a wide frame, through the hit map: the
+    /// lowest zone of `a`, since a sheet's action row has acts too.
     fn dock_button(front: &mut StageFront, a: Act) -> (usize, usize) {
-        let rows = render(front, 200, 62);
-        let top = rows.len() - 4;
-        let (y, x) = find(&rows[top..], &format!("{} {}", a.glyph(), a.label()));
-        (top + y, x)
+        render(front, 200, 62);
+        let r = front
+            .hits
+            .zones()
+            .filter(|(_, h)| h.t == Target::Act(a))
+            .map(|(r, _)| r)
+            .max_by_key(|r| r.y);
+        mid(r.unwrap_or_else(|| panic!("no dock button for {a:?}")))
     }
 
     fn hover(front: &mut StageFront, now: Instant) {
@@ -3432,13 +3437,11 @@ mod tests {
         unlock_reply(Err((ErrorKind::Io, "wrong passphrase".into())))
     }
 
-    /// A button of the form, looked for below the title so the hint bar and
-    /// the title can't match.
-    fn form_button(front: &mut StageFront, label: &str) -> (usize, usize) {
+    /// The form's passphrase field. It has no zone of its own (a tap on it
+    /// only has to not close the form), so it is found by its text.
+    fn form_field(front: &mut StageFront) -> (usize, usize) {
         let rows = render(front, 200, 62);
-        let top = find(&rows, "passphrase ").0;
-        let (y, x) = find(&rows[top..rows.len() - 1], label);
-        (top + y, x)
+        find(&rows[..rows.len() - 1], "passphrase ")
     }
 
     #[test]
@@ -3532,7 +3535,8 @@ mod tests {
             // Above the sheet is the scrim.
             &|f, at| click(f, (5, 40), at),
             &|f, at| {
-                let cancel = form_button(f, "cancel");
+                render(f, 200, 62);
+                let cancel = zone(f, Target::Cancel);
                 click(f, cancel, at);
             },
             &|f, at| {
@@ -3562,7 +3566,7 @@ mod tests {
         let now = Instant::now();
         let at = dock_button(&mut front, Act::Unlock);
         click(&mut front, at, now);
-        let field = form_button(&mut front, "passphrase ");
+        let field = form_field(&mut front);
         click(&mut front, field, now + Duration::from_secs(2));
         assert!(form(&front).is_some());
 
