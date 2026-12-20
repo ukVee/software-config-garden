@@ -3269,17 +3269,33 @@ mod tests {
     fn opening_the_bell_marks_all_read_and_keeps_the_new_ones_marked() {
         let now = Instant::now();
         let mut front = with_messages();
-        let rows = settle(&mut front, W, H);
-        click(&mut front, bell(&rows), now);
+        settle(&mut front, W, H);
+        let at = zone(&front, Target::Ui(UiCmd::Notifs));
+        click(&mut front, at, now);
         assert_eq!(raised(&front), Some(Subject::Notifs));
         assert_eq!(front.model.unread(), 0);
-        let rows = settle(&mut front, W, H);
+        settle(&mut front, W, H);
         // Newest first, both new; the one with nowhere to go shows its text.
-        let alert = find(&rows, "@fx → @human: alert").0;
-        assert!(alert < find(&rows, "@sched → @human: info").0);
-        find(&rows, "window closed");
-        assert_eq!(rows.iter().filter(|r| r.contains("new · ")).count(), 2);
-        assert!(!rows.iter().any(|r| r.contains('⇱')), "not stageable");
+        let b = blocks(&front, Subject::Notifs);
+        let rows: Vec<_> = b
+            .iter()
+            .filter_map(|k| match k {
+                Kind::Row {
+                    to, title, note, ..
+                } => Some((*to, title.as_str(), note.starts_with("new · "))),
+                _ => None,
+            })
+            .collect();
+        let fx = Subject::Agent(front.model.intern("fx"));
+        let want = [
+            (Some(fx), "@fx → @human: alert", true),
+            (None, "@sched → @human: info", true),
+        ];
+        assert_eq!(rows, want);
+        assert!(says(&b, "window closed"), "{b:#?}");
+        let stage = Target::Ui(UiCmd::Stage);
+        let staged = front.hits.rect_of(|h| h.t == stage);
+        assert!(staged.is_none(), "not stageable");
         press(&mut front, KeyCode::Esc);
         assert_eq!(raised(&front), None);
         settle(&mut front, W, H);
