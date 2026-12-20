@@ -87,6 +87,12 @@ fn frame(area: Rect, h: u16) -> Frame {
     }
 }
 
+/// The rows under the header of a sheet `h` rows tall at the bottom of
+/// `area`: what [`chrome`] returns second, without drawing.
+pub(in super::super) fn body_of(area: Rect, h: u16) -> Rect {
+    frame(area, h).body
+}
+
 /// The bottom `h` rows of `area` as a sheet over a scrim: the raised ground,
 /// and the handle and ✕ of a tall one. Returns the header row left of ✕, for
 /// the title, and the rows under the header.

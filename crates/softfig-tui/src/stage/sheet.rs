@@ -12,8 +12,8 @@ use super::registry::Source;
 use super::touch::Dir;
 
 mod draw;
-pub(super) use draw::chrome;
 pub use draw::{Geom, draw, geom};
+pub(super) use draw::{body_of, chrome};
 
 /// The stack's heights, as shares of the stage column.
 const RESTING: f32 = 0.62;

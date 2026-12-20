@@ -22,7 +22,7 @@ use super::kit::{
     shorten, vrule,
 };
 use super::model::{Act, Listing, Model, Subject};
-use super::overlay::{Command, Out, Overlay, Palette, Unlock};
+use super::overlay::{self, Command, Out, Overlay, Palette, Unlock};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
@@ -1250,7 +1250,9 @@ impl StageFront {
                 th: &th,
                 bg: th.raised,
             };
-            overlay.draw(buf, over, &view, &mut self.hits);
+            let g = overlay::geom(over, overlay, &view);
+            overlay.fit(g, view.scene.model);
+            overlay::draw(overlay, buf, over, &view, &mut self.hits);
         }
         self.toast.draw(buf, area, &th);
     }
