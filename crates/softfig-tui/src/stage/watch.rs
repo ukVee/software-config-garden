@@ -4,39 +4,29 @@
 //! Tiles are named by their [`Subject`], so a tile that moved is still the
 //! same tile. Pins live in [`Habits`](super::model::Habits), not here. What a
 //! tile takes to or from the stage is the front's business.
+//!
+//! This file is the list's state and what its tiles say; it draws nothing.
+//! How the list looks is in `watch/draw.rs`, which reads the state and
+//! reports its geometry back as a [`Geom`] for [`WatchList::fit`].
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Color;
+use super::kit::Anim;
+use super::model::{AgentState, Model, Subject};
+use super::registry::Level;
+use super::touch::contains;
 
-use super::kit::{
-    Anim, Hit, Hits, Target, Theme, blit_xy, button, chart, clear, fg, fgb, on, put, put_c, vrule,
-    wrap,
-};
-use super::model::{AgentState, Model, NO_READING, Subject};
-use super::overview::{View, metric_row};
-use super::registry::{Level, key_metrics_of, metrics_of};
-use super::touch::{Modality, contains};
+mod draw;
+pub use draw::{Geom, draw, geom};
 
-/// The [`Hit::slot`] of the list's own [`Target::Pane`]; the stage's is 0.
+/// The [`Hit::slot`](super::kit::Hit::slot) of the list's own
+/// [`Target::Pane`](super::kit::Target::Pane); the stage's is 0.
 /// A tile's hits carry its index in [`WatchList::subject`].
 pub const PANE_SLOT: u16 = 1;
 
-/// A chip's width on the shelf.
-const CHIP_W: u16 = 33;
-/// The shelf's label column, on a shelf at least [`LABELLED`] wide.
-const LABEL_W: u16 = 12;
-const LABELLED: u16 = 60;
-/// Tile heights: (at rest, with the keys or the pointer on it).
-const DENSE_H: (u16, u16) = (5, 10);
-const TOUCH_H: (u16, u16) = (7, 15);
 /// How long a tile stays lit, in seconds.
 const FLASH_SECS: f32 = 0.8;
 /// A rise in [`Model::attention`] that lights a tile: more than a system
 /// turning from informational to a warning.
 const JUMP: f32 = 20.0;
-/// The window a tile's chart covers, in seconds.
-const CHART_SECS: i64 = 1800;
 
 #[derive(Debug)]
 struct Tile {
@@ -58,10 +48,12 @@ pub struct WatchList {
     /// Whether the keys are on the list and not on the stage.
     pub active: bool,
     scroll: i32,
+    /// Whether it was last fitted as a shelf of chips.
     shelf: bool,
     /// Bring the cursor's tile into sight at the next draw.
     follow: bool,
-    area: Rect,
+    /// What the drawing side last reported.
+    geom: Geom,
 }
 
 impl WatchList {
@@ -93,7 +85,7 @@ impl WatchList {
 
     /// Whether a point is on the list as last drawn.
     pub fn covers(&self, x: u16, y: u16) -> bool {
-        contains(self.area, x, y)
+        contains(self.geom.area, x, y)
     }
 
     fn index(&self, s: Subject) -> Option<usize> {
@@ -241,12 +233,7 @@ impl WatchList {
 
     /// Half a screen of the list, for PageUp/PageDown.
     pub fn page(&self) -> i32 {
-        let view = if self.shelf {
-            self.view()
-        } else {
-            self.area.height
-        };
-        i32::from(view / 2)
+        i32::from(self.geom.page / 2)
     }
 
     /// Scroll by `d`; the next draw clamps it. Returns whether it moved.
@@ -255,7 +242,7 @@ impl WatchList {
     }
 
     pub fn scroll_to(&mut self, to: i32) -> bool {
-        let max = self.content() - i32::from(self.view().max(1));
+        let max = self.content() - i32::from(self.geom.view.max(1));
         let to = to.clamp(0, max.max(0));
         std::mem::replace(&mut self.scroll, to) != to
     }
@@ -267,12 +254,6 @@ impl WatchList {
             .map(|t| (t.pos.target + t.len.target) as i32)
             .max()
             .unwrap_or(0)
-    }
-
-    /// The length the tiles are seen through.
-    fn view(&self) -> u16 {
-        let r = tiles_area(self.area, self.shelf);
-        if self.shelf { r.width } else { r.height }
     }
 
     /// Advance the animations by `dt` seconds and light the tiles whose
@@ -297,17 +278,12 @@ impl WatchList {
     }
 
     /// Give every tile its slot.
-    fn layout(&mut self, m: &Model, now: i64, dense: bool) {
-        let view = i32::from(self.view());
-        let chip = CHIP_W.min(self.view());
+    fn layout(&mut self, m: &Model, now: i64) {
+        let view = i32::from(self.geom.view);
         let mut at = 0;
         for s in self.order(m, now) {
             let focused = self.active && self.cursor == Some(s);
-            let (rest, grown) = match (self.shelf, dense) {
-                (true, _) => (chip, chip),
-                (false, true) => DENSE_H,
-                (false, false) => TOUCH_H,
-            };
+            let (rest, grown) = self.geom.tile;
             let len = if focused { grown } else { rest };
             if self.follow && self.cursor == Some(s) {
                 if at < self.scroll {
@@ -333,134 +309,20 @@ impl WatchList {
         self.scroll = self.scroll.clamp(0, (at - 1 - view).max(0));
     }
 
-    /// Draw the list into `r` and record its hits. `drag` is a tile being slid
-    /// out, and how far.
-    pub fn draw(
-        &mut self,
-        buf: &mut Buffer,
-        r: Rect,
-        shelf: bool,
-        v: &View,
-        drag: Option<(Subject, i32)>,
-        hits: &mut Hits<Subject>,
-    ) {
-        if self.shelf != shelf {
-            self.shelf = shelf;
+    /// Take the geometry the drawing side reported for this frame (see
+    /// [`geom`]) and give every tile its slot in it. Call before [`draw`].
+    pub fn fit(&mut self, g: Geom, m: &Model, now: i64) {
+        if self.shelf != g.shelf {
+            self.shelf = g.shelf;
             self.scroll = 0;
             for t in &mut self.tiles {
                 t.placed = false;
             }
         }
-        self.area = r;
-        if r.height == 0 {
-            return;
+        self.geom = g;
+        if g.area.height > 0 && !self.is_empty() {
+            self.layout(m, now);
         }
-        let th = v.th;
-        clear(buf, r, th.bg);
-        hits.push(
-            r,
-            Hit {
-                slot: PANE_SLOT,
-                t: Target::Pane,
-            },
-        );
-        let title = format!("WATCHING {}", self.len());
-        // Over the column; beside the chips on the shelf, if there is room.
-        if !shelf {
-            put(
-                buf,
-                r.x + 1,
-                r.y,
-                r.width.saturating_sub(2),
-                &title,
-                fgb(th.accent),
-            );
-        } else if r.width >= LABELLED {
-            let y = r.y + r.height / 2;
-            put(buf, r.x + 1, y, LABEL_W - 1, &title, fgb(th.accent));
-        }
-        if self.is_empty() {
-            empty(buf, r, v);
-            return;
-        }
-        self.layout(v.scene.model, v.scene.now, !v.scene.finger);
-        let area = tiles_area(r, shelf);
-        if area.height == 0 {
-            return;
-        }
-        for s in self.order(v.scene.model, v.scene.now) {
-            let Some(i) = self.index(s) else {
-                continue;
-            };
-            let t = &self.tiles[i];
-            let at = t.pos.value().round() as i32 - self.scroll;
-            let len = t.len.value().round().max(0.0) as u16;
-            let (w, h) = if shelf {
-                (len, area.height.min(3))
-            } else {
-                (area.width, len)
-            };
-            if w < 8 || h == 0 {
-                continue;
-            }
-            let (mut dx, mut dy) = if shelf { (at, 0) } else { (0, at) };
-            if let Some((_, d)) = drag.filter(|(dragged, _)| *dragged == s) {
-                if shelf {
-                    dy += d.max(0);
-                } else {
-                    dx += d;
-                }
-            }
-            let whole = Rect::new(area.x, area.y, w, h);
-            let mut tmp = Buffer::empty(whole);
-            let mut zones: Hits<Subject> = Hits::default();
-            let tile = TileView {
-                subject: s,
-                slot: u16::try_from(i).unwrap_or(u16::MAX),
-                focused: self.active && self.cursor == Some(s),
-                lit: t.flash > 0.0,
-                shelf,
-            };
-            tile.draw(&mut tmp, whole, v, &mut zones);
-            blit_xy(buf, &tmp, dx, dy, area);
-            hits.extend_shifted(&zones, dx, dy, area);
-        }
-    }
-}
-
-/// Where the tiles go in a list drawn into `r`: right of the label on the
-/// shelf, two rows under the header in the column.
-fn tiles_area(r: Rect, shelf: bool) -> Rect {
-    if shelf {
-        let label = if r.width >= LABELLED { LABEL_W } else { 0 };
-        return Rect {
-            x: r.x + label,
-            width: r.width - label,
-            ..r
-        };
-    }
-    let head = 2.min(r.height);
-    Rect {
-        y: r.y + head,
-        height: r.height - head,
-        ..r
-    }
-}
-
-fn empty(buf: &mut Buffer, r: Rect, v: &View) {
-    let th = v.th;
-    if r.height < 2 {
-        return;
-    }
-    let y = r.y + r.height / 2;
-    put_c(buf, r, y, "nothing watched yet", fg(th.sub));
-    if y + 1 < r.y + r.height {
-        let how = match v.scene.modality {
-            Modality::Touch => "hold a card and slide it here",
-            Modality::Mouse => "drag a card here",
-            Modality::Keys => "s watches the selected card",
-        };
-        put_c(buf, r, y + 1, how, fg(th.dim));
     }
 }
 
@@ -521,161 +383,95 @@ fn held_reason(m: &Model, part: &str) -> String {
         .map_or_else(|| "no longer held".into(), |h| h.reason.clone())
 }
 
-/// One tile being painted.
-struct TileView {
-    subject: Subject,
-    slot: u16,
-    focused: bool,
-    lit: bool,
-    shelf: bool,
-}
+#[cfg(test)]
+mod tests {
+    //! The list's state, driven without drawing: geometry goes in as a
+    //! [`Geom`], as the drawing side would report it.
 
-impl TileView {
-    fn hit(&self, t: Target<Subject>) -> Hit<Subject> {
-        Hit { slot: self.slot, t }
+    use ratatui::layout::Rect;
+
+    use super::*;
+    use crate::stage::registry::Source;
+
+    fn three() -> (WatchList, Model) {
+        let m = Model::default();
+        let mut w = WatchList::default();
+        for s in [Source::Usage, Source::Fleet, Source::Keeperd] {
+            assert!(w.add(Subject::Source(s), &m, 0));
+        }
+        (w, m)
     }
 
-    fn draw(&self, buf: &mut Buffer, r: Rect, v: &View, hits: &mut Hits<Subject>) {
-        let (m, th, s) = (v.scene.model, v.th, self.subject);
-        let bg = if self.focused { th.sel } else { th.raised };
-        clear(buf, r, bg);
-        hits.push(r, self.hit(Target::Slot));
-        let src = m.source_of(s);
-        let own = src.map_or(th.accent, |x| th.source(x));
-        let level = level_of(m, s);
-        let stripe = if self.lit {
-            th.accent
-        } else if level >= Level::Warn {
-            th.level(level)
-        } else {
-            own
-        };
-        vrule(buf, r.x, r.y, r.height, on(stripe, bg), "▌");
-
-        // ★ and ✕: finger-sized, narrower on the shelf.
-        let (bw, bh) = if self.shelf {
-            (3, r.height)
-        } else {
-            (5, 2.min(r.height))
-        };
-        let face = if self.focused { th.raised } else { th.surface };
-        let pinned = m.habits.pinned(s);
-        let right = r.x + r.width;
-        let close = Rect::new(right.saturating_sub(bw), r.y, bw, bh);
-        let pin = Rect::new(right.saturating_sub(2 * bw + 1), r.y, bw, bh);
-        let (star, sc) = if pinned {
-            ("★", th.warn)
-        } else {
-            ("☆", th.sub)
-        };
-        // Drawn as for touch: the keys are on the hint bar, not on each tile.
-        let touch = Modality::Touch;
-        button(buf, close, "✕", "", None, th.crit, face, touch, th);
-        button(buf, pin, star, "", None, sc, face, touch, th);
-        hits.push(close, self.hit(Target::SlotClose));
-        hits.push(pin, self.hit(Target::Pin(s)));
-
-        let icon = src.map_or("◆", |x| x.icon());
-        put(buf, r.x + 2, r.y, 2, icon, fgb(own));
-        let tw = r.width.saturating_sub(2 * bw + 6);
-        let tc = if self.lit { th.accent } else { th.text };
-        put(buf, r.x + 4, r.y, tw, &m.title(s), fgb(tc));
-        if r.height < 2 {
-            return;
+    /// A column 14 rows tall whose tiles are seen through 12 rows.
+    fn column() -> Geom {
+        Geom {
+            area: Rect::new(2, 3, 30, 14),
+            shelf: false,
+            view: 12,
+            page: 14,
+            tile: (5, 10),
         }
-        if self.shelf {
-            // Left of the buttons, which are as tall as the chip.
-            let w = r.width.saturating_sub(2 * bw + 4);
-            let style = body_style(th, level);
-            put(buf, r.x + 2, r.y + 1, w, &brief(m, s), style);
-            if r.height > 2 {
-                put(buf, r.x + 2, r.y + 2, w, &kind_line(m, s), fg(th.sub));
-            }
-            return;
-        }
-        put(buf, r.x + 4, r.y + 1, tw, &kind_line(m, s), fg(th.sub));
-        let body = Rect::new(
-            r.x + 2,
-            r.y + 2,
-            r.width.saturating_sub(3),
-            r.height.saturating_sub(2),
+    }
+
+    #[test]
+    fn tiles_take_the_reported_lengths_and_scrolling_stays_within_them() {
+        let (mut w, m) = three();
+        w.fit(column(), &m, 0);
+        // Three resting tiles of 5 with a gap of 1 between them.
+        assert_eq!(w.content(), 17);
+        assert!((0..=5).contains(&w.scroll()));
+        w.scroll_to(99);
+        assert_eq!(w.scroll(), 17 - 12, "the last tile ends the view");
+        w.scroll_to(-4);
+        assert_eq!(w.scroll(), 0);
+        assert_eq!(w.page(), 7, "half the column");
+        assert!(w.covers(2, 3) && w.covers(31, 16));
+        assert!(!w.covers(32, 3) && !w.covers(2, 17));
+    }
+
+    #[test]
+    fn the_tile_under_the_keys_grows_to_the_reported_length() {
+        let (mut w, m) = three();
+        w.active = true;
+        w.select(Subject::Source(Source::Fleet));
+        w.fit(column(), &m, 0);
+        assert_eq!(w.content(), 5 + 5 + 10 + 2);
+        assert_eq!(w.cursor(), Some(Subject::Source(Source::Fleet)));
+    }
+
+    #[test]
+    fn turning_into_a_shelf_starts_from_the_left() {
+        let (mut w, m) = three();
+        w.fit(column(), &m, 0);
+        w.scroll_to(5);
+        let shelf = Geom {
+            area: Rect::new(0, 20, 60, 3),
+            shelf: true,
+            view: 48,
+            page: 48,
+            tile: (33, 33),
+        };
+        w.fit(shelf, &m, 0);
+        assert!(w.shelf());
+        assert_eq!(w.content(), 3 * 33 + 2);
+        assert!(w.scroll() <= 3 * 33 + 2 - 48);
+        assert_eq!(w.page(), 24);
+    }
+
+    #[test]
+    fn an_empty_or_flat_list_lays_nothing_out() {
+        let (mut w, m) = three();
+        w.fit(
+            Geom {
+                area: Rect::new(0, 0, 30, 0),
+                ..column()
+            },
+            &m,
+            0,
         );
-        if body.height > 0 {
-            self.body(buf, body, v, bg);
-        }
+        assert_eq!(w.content(), 0, "no slot without rows to draw in");
+        let mut empty = WatchList::default();
+        empty.fit(column(), &m, 0);
+        assert!(empty.is_empty() && empty.content() == 0);
     }
-
-    fn body(&self, buf: &mut Buffer, r: Rect, v: &View, bg: Color) {
-        let (m, th, s) = (v.scene.model, v.th, self.subject);
-        let row = |k: u16| Rect::new(r.x, r.y + k, r.width, 1);
-        match s {
-            Subject::Metric(i) => {
-                metric_row(buf, row(0), v, i);
-                let d = m.def(i);
-                let level = m.level(i);
-                let color = if level >= Level::Warn {
-                    th.level(level)
-                } else {
-                    th.source(d.source)
-                };
-                let plot = Rect::new(r.x, r.y + 1, r.width, r.height - 1);
-                let points = m.hist(i, v.scene.now, CHART_SECS, usize::from(r.width));
-                chart(buf, plot, &points, th, color, bg, &d, "-30m");
-            }
-            Subject::Source(src) => {
-                put(buf, r.x, r.y, r.width, &m.summary(src), fg(th.body));
-                let metrics = if self.focused {
-                    metrics_of(src)
-                } else {
-                    key_metrics_of(src)
-                };
-                let room = usize::from(r.height - 1);
-                for (k, i) in metrics.into_iter().take(room).enumerate() {
-                    metric_row(buf, row(1 + k as u16), v, i);
-                }
-            }
-            Subject::Agent(id) => {
-                let Some(a) = m.agent(id) else {
-                    put(buf, r.x, r.y, r.width, "left the fleet", fg(th.sub));
-                    return;
-                };
-                let ctx = a.ctx.map_or_else(|| NO_READING.into(), |c| format!("{c}%"));
-                let mut lines = vec![a.status.clone(), format!("context {ctx}")];
-                lines.push(match &a.model {
-                    Some(model) => format!("{} · {model}", a.backend),
-                    None => a.backend.clone(),
-                });
-                lines.extend(a.activity.as_ref().map(|x| x.text.clone()));
-                let level = level_of(m, s);
-                for (k, line) in lines.iter().take(usize::from(r.height)).enumerate() {
-                    let st = if k == 0 {
-                        body_style(th, level)
-                    } else {
-                        fg(th.body)
-                    };
-                    put(buf, r.x, r.y + k as u16, r.width, line, st);
-                }
-            }
-            Subject::Held(_)
-            | Subject::Event(_)
-            | Subject::Peer(_)
-            | Subject::Notifs
-            | Subject::Overview => {
-                let text = brief(m, s);
-                let lines = wrap(&text, usize::from(r.width));
-                for (k, line) in lines.iter().take(usize::from(r.height)).enumerate() {
-                    let y = r.y + k as u16;
-                    put(buf, r.x, y, r.width, line, body_style(th, level_of(m, s)));
-                }
-            }
-        }
-    }
-}
-
-fn body_style(th: &Theme, level: Level) -> ratatui::style::Style {
-    fg(if level >= Level::Warn {
-        th.level(level)
-    } else {
-        th.body
-    })
 }

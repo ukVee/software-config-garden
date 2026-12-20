@@ -1477,7 +1477,9 @@ impl StageFront {
             }) => Some((s, d)),
             _ => None,
         };
-        self.watch.draw(buf, r, shelf, &view, drag, &mut self.hits);
+        let g = watch::geom(r, shelf, !view.scene.finger);
+        self.watch.fit(g, view.scene.model, view.scene.now);
+        watch::draw(&self.watch, buf, r, &view, drag, &mut self.hits);
     }
 
     fn draw_dock(&mut self, buf: &mut Buffer, r: Rect) {
