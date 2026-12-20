@@ -13,9 +13,9 @@ use std::fmt;
 
 use crossterm::event::KeyCode;
 
-use super::kit::{Hint, Target, hint};
 use super::model::{Act, Model, Subject};
 use super::registry::{REGISTRY, Source};
+use super::state::{Hint, Target, hint};
 use super::touch::Dir;
 
 mod draw;

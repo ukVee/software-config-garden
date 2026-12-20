@@ -17,13 +17,14 @@ use softfig_protocol_keeperd::ErrorKind;
 
 use super::content::{self, Scene};
 use super::dock;
-use super::kit::{Hint, Hit, Hits, Pane, Target, Theme, Toast, UiCmd, hint};
+use super::kit::Theme;
 use super::model::{Act, Listing, Model, Subject};
 use super::overlay::{self, Command, Out, Overlay, Palette, Unlock};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
 use super::sheet::{self, Sheet};
+use super::state::{Hint, Hit, Hits, Pane, Target, Toast, UiCmd, hint};
 use super::touch::{Dir, Gesture, Modality, Recognizer};
 use super::watch::{self, WatchList};
 use crate::ipc::{IpcClient, Reply, Tag};

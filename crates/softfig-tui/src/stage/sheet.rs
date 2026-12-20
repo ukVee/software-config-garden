@@ -6,9 +6,9 @@
 //! shares included, is in `sheet/draw.rs`: [`geom`] reports the lengths the
 //! state keeps, [`Sheet::fit`] keeps them, then [`draw`] paints.
 
-use super::kit::{Anim, Pane};
 use super::model::{Act, Model, Subject};
 use super::registry::Source;
+use super::state::{Anim, Pane};
 use super::touch::Dir;
 
 mod draw;

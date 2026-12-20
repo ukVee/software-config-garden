@@ -5,9 +5,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use super::kit::{Hit, Hits, Target, Theme, UiCmd, clear, fg, fgb, hrule, put, shorten, spans};
+use super::kit::{Theme, clear, fg, fgb, hrule, put, shorten, spans};
 use super::model::{Model, NO_READING, Subject};
 use super::registry::{Level, Source};
+use super::state::{Hit, Hits, Target, UiCmd};
 
 /// The bell glyph (Nerd Font).
 pub(super) const BELL: &str = "\u{f0f3}";

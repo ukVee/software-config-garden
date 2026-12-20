@@ -7,11 +7,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use super::super::kit::{
-    Hit, Hits, Target, Theme, button, clear, fg, fgb, on, put, put_r, shorten, tint, vrule, wrap,
+    Theme, button, clear, fg, fgb, on, put, put_r, shorten, tint, vrule, wrap,
 };
 use super::super::model::{Act, Subject};
 use super::super::overview::View;
 use super::super::sheet::{self, chrome};
+use super::super::state::{Hit, Hits, Target};
 use super::super::touch::Modality;
 use super::{Command, HELP, Overlay, Palette, Unlock};
 

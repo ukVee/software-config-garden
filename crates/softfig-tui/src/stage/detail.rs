@@ -4,9 +4,9 @@
 //! is given it.
 
 use super::content::{Content, Kind, Scene, age};
-use super::kit::RANGES;
 use super::model::{Model, NameId, Subject};
 use super::registry::{Level, REGISTRY, Source, metric_index, metrics_of};
+use super::state::RANGES;
 
 /// Events listed under a system or a member.
 const EVENTS_SHOWN: usize = 8;
@@ -383,8 +383,9 @@ mod tests {
     use softfig_growlightd_client::ClientEvent;
     use softfig_protocol_growlightd::{AgentDeltaKind, Event as FleetEvent};
 
-    use super::super::kit::{Hits, Pane, Theme};
+    use super::super::kit::Theme;
     use super::super::overview;
+    use super::super::state::{Hits, Pane};
     use super::*;
     use crate::stage::touch::Modality;
 

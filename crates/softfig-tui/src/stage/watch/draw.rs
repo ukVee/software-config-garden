@@ -7,11 +7,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use super::super::kit::{
-    Hit, Hits, Target, Theme, blit_xy, button, chart, clear, fg, fgb, on, put, put_c, vrule, wrap,
+    Theme, blit_xy, button, chart, clear, fg, fgb, on, put, put_c, vrule, wrap,
 };
 use super::super::model::{NO_READING, Subject};
 use super::super::overview::{View, metric_row};
 use super::super::registry::{Level, key_metrics_of, metrics_of};
+use super::super::state::{Hit, Hits, Target};
 use super::super::touch::Modality;
 use super::{PANE_SLOT, WatchList, brief, kind_line, level_of};
 

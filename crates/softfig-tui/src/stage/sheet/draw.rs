@@ -8,12 +8,10 @@ use ratatui::layout::Rect;
 
 use super::super::content;
 use super::super::dock;
-use super::super::kit::{
-    Hit, Hits, Target, Theme, UiCmd, bg_only, button, clear, fg, fgb, hrule, put, put_c, shorten,
-    tint,
-};
+use super::super::kit::{Theme, bg_only, button, clear, fg, fgb, hrule, put, put_c, shorten, tint};
 use super::super::model::Subject;
 use super::super::overview::{self, Placed, View};
+use super::super::state::{Hit, Hits, Target, UiCmd};
 use super::super::touch::Modality;
 use super::{Sheet, acts_of};
 

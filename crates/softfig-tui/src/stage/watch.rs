@@ -9,16 +9,16 @@
 //! How the list looks is in `watch/draw.rs`, which reads the state and
 //! reports its geometry back as a [`Geom`] for [`WatchList::fit`].
 
-use super::kit::Anim;
 use super::model::{AgentState, Model, Subject};
 use super::registry::Level;
+use super::state::Anim;
 use super::touch::contains;
 
 mod draw;
 pub use draw::{Geom, draw, geom};
 
-/// The [`Hit::slot`](super::kit::Hit::slot) of the list's own
-/// [`Target::Pane`](super::kit::Target::Pane); the stage's is 0.
+/// The [`Hit::slot`](super::state::Hit::slot) of the list's own
+/// [`Target::Pane`](super::state::Target::Pane); the stage's is 0.
 /// A tile's hits carry its index in [`WatchList::subject`].
 pub const PANE_SLOT: u16 = 1;
 

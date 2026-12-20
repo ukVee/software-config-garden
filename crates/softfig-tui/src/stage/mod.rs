@@ -3,7 +3,8 @@
 //! stays untouched until parity.
 //!
 //! - [`touch`]: gesture recognition and the generic hit map.
-//! - [`kit`]: theme, draw primitives, hit vocabulary, panes, flow, easing.
+//! - [`kit`]: theme and draw primitives: how things look.
+//! - [`state`]: hit vocabulary, hints, toast, panes, flow, easing; no drawing.
 //! - [`registry`]: every metric the front shows and the feed that fills it.
 //! - [`model`]: what those feeds have said, and when; no timers and no IO.
 //! - [`front`]: the front's state, input and frame; the event loop drives it.
@@ -28,5 +29,6 @@ pub mod overview;
 pub mod rail;
 pub mod registry;
 pub mod sheet;
+pub mod state;
 pub mod touch;
 pub mod watch;

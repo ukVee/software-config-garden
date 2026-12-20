@@ -19,11 +19,12 @@ use ratatui::style::Color;
 use super::content::{Content, Kind, Scene, age};
 use super::detail;
 use super::kit::{
-    Hit, Hits, Pane, RANGES, Target, Theme, bg_only, big, big_width, blit_xy, button, chart, chip,
-    clear, fg, fgb, hrule, on, put, put_r, shorten, spark, vrule, wrap,
+    Theme, bg_only, big, big_width, blit_xy, button, chart, chip, clear, fg, fgb, hrule, on, put,
+    put_r, shorten, spark, vrule, wrap,
 };
 use super::model::{HIST, NO_READING, NameId, Sample, Subject, Why, window_of};
 use super::registry::{Level, MetricDef, REGISTRY, Source, key_metrics_of, metric_index};
+use super::state::{Hit, Hits, Pane, RANGES, Target};
 use super::touch::Modality;
 
 /// The narrowest card; a wider stage fits more cards side by side.
