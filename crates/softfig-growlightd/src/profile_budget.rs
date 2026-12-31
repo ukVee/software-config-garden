@@ -279,6 +279,36 @@ pub fn slot_readings(by_profile_dir: &Path, slot: &str) -> Vec<UsageSnapshot> {
     own.into_iter().chain(shared).collect()
 }
 
+/// The fleet-wide budget frame (report 207): the highest vouchable 5h and 7d
+/// percentage across the fleet's per-slot readings. `None` in a window means
+/// no reading can vouch for it, never `0`. growlightd publishes it as
+/// `BudgetChanged { agent: None }`, which always describes both windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FleetBudget {
+    /// Highest vouchable 5h percentage, if any reading vouches for one.
+    pub five_hour: Option<u8>,
+    /// Highest vouchable 7d percentage, if any reading vouches for one.
+    pub seven_day: Option<u8>,
+}
+
+impl FleetBudget {
+    /// The frame over `readings` (every slot's [`slot_readings`]) at `now`.
+    /// Each window takes the largest [`RateWindow::vouchable_pct_at`] on its
+    /// own, so the two numbers can come from different slots.
+    pub fn over<'a>(readings: impl IntoIterator<Item = &'a UsageSnapshot>, now: i64) -> Self {
+        readings
+            .into_iter()
+            .fold(Self::default(), |frame, snap| Self {
+                five_hour: frame
+                    .five_hour
+                    .max(snap.rate_limits.five_hour.vouchable_pct_at(now)),
+                seven_day: frame
+                    .seven_day
+                    .max(snap.rate_limits.seven_day.vouchable_pct_at(now)),
+            })
+    }
+}
+
 /// Snapshot every slot in `pool` to `(slot, headroom)` pairs, in pool order.
 /// One disk read per slot (file sizes are small, a few hundred bytes); called
 /// once per spawn pick and once per status render. A torn file lands in the
@@ -324,6 +354,54 @@ mod tests {
 
     fn pct7d(dir: &Path, slot: &str, now: i64) -> Option<u8> {
         slot_vouchable_7d(dir, slot, now).map(|reading| reading.used_pct)
+    }
+
+    #[test]
+    fn the_fleet_frame_takes_each_windows_highest_vouchable_reading() {
+        let now = 1_000;
+        let readings = [
+            snap(
+                rw_pct(40, "allowed", 2_000),
+                rw_pct(10, "allowed", 9_000),
+                900,
+            ),
+            snap(
+                rw_pct(20, "allowed", 2_000),
+                rw_pct(70, "allowed", 9_000),
+                950,
+            ),
+            // A reset window and a status-only window vouch for nothing.
+            snap(
+                rw_pct(99, "allowed", 500),
+                rw_status("rejected", 9_000),
+                990,
+            ),
+        ];
+        assert_eq!(
+            FleetBudget::over(&readings, now),
+            FleetBudget {
+                five_hour: Some(40),
+                seven_day: Some(70),
+            }
+        );
+    }
+
+    #[test]
+    fn the_fleet_frame_is_absent_where_no_reading_vouches() {
+        let now = 1_000;
+        let readings = [snap(
+            rw_status("allowed", 2_000),
+            rw_pct(30, "allowed", 9_000),
+            900,
+        )];
+        assert_eq!(
+            FleetBudget::over(&readings, now),
+            FleetBudget {
+                five_hour: None,
+                seven_day: Some(30),
+            }
+        );
+        assert_eq!(FleetBudget::over(&[], now), FleetBudget::default());
     }
 
     #[test]

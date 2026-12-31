@@ -644,9 +644,12 @@ pub enum Event {
         text: String,
     },
     /// An agent's (or the fleet's) budget reading changed — drives the GUI
-    /// gauges and admission (spec §7). Context % is per-agent; the 5h/7d rolling
-    /// reserves are the shared account-wide pool, so `agent` is `None` for those
-    /// fleet-wide updates.
+    /// gauges (spec §7). Context % is per-agent (`agent: Some`), and such a
+    /// frame leaves a field it does not carry unchanged. The fleet-wide frame
+    /// (`agent: None`, report 207) always describes both rolling windows: each is
+    /// the highest vouchable reading across the fleet's slots, and a missing one
+    /// means no reading can vouch for it, so a client clears that window. It is
+    /// sent when it changes and in the `subscribe` snapshot.
     BudgetChanged {
         /// The agent this reading is for, or `None` for a fleet-wide (account
         /// pool) update.

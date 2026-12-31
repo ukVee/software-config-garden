@@ -80,7 +80,12 @@ ever be refused by build is still directord ruling 7.
   `display_matches_wire_names` through the facade).
 - growlightd's `subscribe` stream opens with a snapshot: an `Event::FleetStatus`
   (the whole `status` reply), then an `Event::Baton` (the default runtime baton),
-  then live events. A state feed in growlightd sends each again, whole, when it
+  then, once the drive loop has ticked, the fleet-wide
+  `Event::BudgetChanged { agent: None }`, then live events. That frame always
+  describes both windows: `session_5h_pct` and `session_7d_pct` are the highest
+  vouchable reading across the fleet's slots, and a missing one means no
+  reading can vouch for that window, so a client clears it. A per-agent
+  `BudgetChanged` (`agent: Some`) still leaves a field it lacks unchanged. A state feed in growlightd sends each again, whole, when it
   changes, and sends nothing while the fleet is quiet. `Event::BusMessage`
   gained an optional `number` (the keeperd bus number, absent on growlightd's
   own alerts) that is skipped when absent, so a frame without it still

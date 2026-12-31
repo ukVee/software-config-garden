@@ -87,18 +87,16 @@ fn apply_event(app: &mut App, e: Event) {
                     app.set_agent_ctx(&id, c);
                 }
             }
-            // Fleet-wide (account pool) reading → the budget panel. Only fields
-            // the update actually carried overwrite the last reading.
+            // Fleet-wide (account pool) reading → the budget panel. The frame
+            // always describes both windows: a missing one means no reading
+            // can vouch for it, so it clears (report 207). It carries no
+            // context %, so that keeps its last value.
             None => {
                 if ctx_pct.is_some() {
                     app.budgets.ctx_pct = ctx_pct;
                 }
-                if session_5h_pct.is_some() {
-                    app.budgets.session_5h_pct = session_5h_pct;
-                }
-                if session_7d_pct.is_some() {
-                    app.budgets.session_7d_pct = session_7d_pct;
-                }
+                app.budgets.session_5h_pct = session_5h_pct;
+                app.budgets.session_7d_pct = session_7d_pct;
             }
         },
         Event::LeaseChanged {
@@ -205,7 +203,8 @@ mod tests {
         );
         assert_eq!(app.budgets.session_5h_pct, Some(12));
         assert_eq!(app.budgets.session_7d_pct, Some(7));
-        // A later partial fleet update overwrites only what it carries.
+        // A later fleet frame describes both windows: a missing one has no
+        // vouched reading, so it clears instead of keeping a stale number.
         fold(
             &mut app,
             ClientEvent::Event(Event::BudgetChanged {
@@ -216,7 +215,7 @@ mod tests {
             }),
         );
         assert_eq!(app.budgets.session_5h_pct, Some(20));
-        assert_eq!(app.budgets.session_7d_pct, Some(7), "7d retained");
+        assert_eq!(app.budgets.session_7d_pct, None, "absent 7d clears");
     }
 
     #[test]

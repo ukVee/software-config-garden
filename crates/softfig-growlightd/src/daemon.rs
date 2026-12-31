@@ -19,6 +19,7 @@ use crate::git_probe::ProbeCache;
 use crate::hub::EventHub;
 use crate::leases::{DrainOutcome, LeaseDecision, LeaseTable, ReleaseOutcome, ThrashClear};
 use crate::persist::ResourcePersister;
+use crate::profile_budget::FleetBudget;
 use crate::resume::{ItemResumer, ResumeOutcome};
 use crate::state::State;
 use crate::telemetry_capture::TelemetrySink;
@@ -196,6 +197,11 @@ pub struct Daemon {
     /// backends on the default sink, which drops every row. Lives *outside*
     /// `inner` (like `backends`) so assembly reads it without the daemon lock.
     pub telemetry: Arc<Mutex<Option<TelemetrySink>>>,
+    /// The last fleet-wide budget frame the drive loop published (report 207),
+    /// or `None` before its first tick. Lives *outside* `inner` (like `hub`):
+    /// the drive loop writes it once per tick and `subscribe` reads it for a
+    /// new subscriber's snapshot.
+    pub fleet_budget: Arc<Mutex<Option<FleetBudget>>>,
 }
 
 /// One member's handoff as the mirror tracks it.
@@ -228,6 +234,17 @@ pub struct V2Mirror {
     pub claiming: BTreeSet<String>,
 }
 
+/// `frame` as the fleet-wide `BudgetChanged`: `agent: None`, no context %,
+/// and both windows, where `None` means no vouched reading.
+fn fleet_budget_event(frame: FleetBudget) -> Event {
+    Event::BudgetChanged {
+        agent: None,
+        ctx_pct: None,
+        session_5h_pct: frame.five_hour,
+        session_7d_pct: frame.seven_day,
+    }
+}
+
 impl Daemon {
     pub fn new(config: GrowlightdConfig) -> Self {
         Self {
@@ -244,7 +261,28 @@ impl Daemon {
             v2_mirror: Arc::new(Mutex::new(V2Mirror::default())),
             v2_handoff: None,
             telemetry: Arc::new(Mutex::new(None)),
+            fleet_budget: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Record the fleet-wide budget frame and publish it as
+    /// `BudgetChanged { agent: None }` only when it differs from the last one
+    /// (the first call always publishes). Returns whether it published.
+    pub fn publish_fleet_budget(&self, frame: FleetBudget) -> bool {
+        let mut last = self.fleet_budget.lock().unwrap();
+        if *last == Some(frame) {
+            return false;
+        }
+        *last = Some(frame);
+        drop(last);
+        self.hub.publish(fleet_budget_event(frame));
+        true
+    }
+
+    /// The current fleet-wide budget frame as an event, for a new subscriber's
+    /// snapshot: `None` until the drive loop's first tick has computed one.
+    pub fn fleet_budget_event(&self) -> Option<Event> {
+        self.fleet_budget.lock().unwrap().map(fleet_budget_event)
     }
 
     /// Install the handshake's server-side seams (builder-style, slice 009).
@@ -933,6 +971,49 @@ mod tests {
             "/run/g.sock".into(),
             "/garden".into(),
         ))
+    }
+
+    #[test]
+    fn the_fleet_budget_frame_publishes_only_on_change_and_seeds_the_snapshot() {
+        let daemon = test_daemon();
+        assert_eq!(
+            daemon.fleet_budget_event(),
+            None,
+            "no frame before the first tick"
+        );
+        let sub = daemon.hub.subscribe();
+        let frame = FleetBudget {
+            five_hour: Some(40),
+            seven_day: None,
+        };
+        let sent = Event::BudgetChanged {
+            agent: None,
+            ctx_pct: None,
+            session_5h_pct: Some(40),
+            session_7d_pct: None,
+        };
+        assert!(
+            daemon.publish_fleet_budget(frame),
+            "the first frame always goes out"
+        );
+        assert_eq!(sub.try_recv().ok(), Some(sent.clone()));
+        assert!(
+            !daemon.publish_fleet_budget(frame),
+            "an unchanged frame is not resent"
+        );
+        assert!(sub.try_recv().is_err());
+        assert_eq!(daemon.fleet_budget_event(), Some(sent));
+        // A window losing its reading is a change: it goes out absent.
+        assert!(daemon.publish_fleet_budget(FleetBudget::default()));
+        assert_eq!(
+            sub.try_recv().ok(),
+            Some(Event::BudgetChanged {
+                agent: None,
+                ctx_pct: None,
+                session_5h_pct: None,
+                session_7d_pct: None,
+            })
+        );
     }
 
     #[test]

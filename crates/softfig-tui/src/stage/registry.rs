@@ -187,8 +187,8 @@ pub enum Feed {
     FleetStatus,
     /// growlightd's per-agent `BudgetChanged` context gauge.
     AgentBudget,
-    /// The account-wide rate-limit windows: `usage.json`
-    /// (`Model::apply_usage`) or a fleet-wide `BudgetChanged`.
+    /// The account-wide rate-limit windows: the higher of `usage.json`
+    /// (`Model::apply_usage`) and growlightd's fleet-wide `BudgetChanged`.
     Usage,
 }
 

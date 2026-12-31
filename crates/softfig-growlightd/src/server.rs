@@ -234,20 +234,23 @@ fn write_one_shot(stream: &mut UnixStream, resp: Response) -> Result<()> {
 /// daemon enters `Stopping`. All per-subscriber buffering lives in the hub, so a
 /// slow client here can never stall the event producer (spec §13 Observe).
 ///
-/// The stream opens with a snapshot: `FleetStatus`, then the default `Baton`.
+/// The stream opens with a snapshot: `FleetStatus`, then the default `Baton`,
+/// then the fleet-wide `BudgetChanged { agent: None }` once the drive loop has
+/// computed one (report 207).
 /// The hub subscription is registered first, so a change landing between the
 /// snapshot and the loop is still delivered; at worst a frame repeats.
 fn stream_subscription(daemon: &Daemon, mut stream: UnixStream) -> Result<()> {
     let subscription = daemon.hub.subscribe();
     let snapshot = [
-        Event::FleetStatus {
+        Some(Event::FleetStatus {
             status: Box::new(status_reply(daemon)),
-        },
-        Event::Baton {
+        }),
+        Some(Event::Baton {
             baton: read_runtime_baton(&daemon.runtime_dir(), None),
-        },
+        }),
+        daemon.fleet_budget_event(),
     ];
-    for event in &snapshot {
+    for event in snapshot.iter().flatten() {
         // A write error means the client hung up before the stream began.
         if write_event(&mut stream, event).is_err() {
             return Ok(());
