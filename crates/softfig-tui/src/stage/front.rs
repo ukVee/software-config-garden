@@ -1,6 +1,6 @@
 //! The stage front's state: how feeds and input reach it, and what the frame
 //! holds (the hints, the dock's acts). How the frame is laid out and painted
-//! lives in [`draw`].
+//! lives in the child module `draw`.
 //!
 //! The front reads no clock and owns no socket. The event loop hands it the
 //! time, the keeperd replies and the growlightd frames.

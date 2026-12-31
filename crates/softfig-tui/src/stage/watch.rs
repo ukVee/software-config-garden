@@ -78,7 +78,7 @@ impl WatchList {
         self.scroll
     }
 
-    /// The subject behind a tile's [`Hit::slot`].
+    /// The subject behind a tile's [`Hit::slot`](super::state::Hit::slot).
     pub fn subject(&self, slot: u16) -> Option<Subject> {
         self.tiles.get(usize::from(slot)).map(|t| t.subject)
     }

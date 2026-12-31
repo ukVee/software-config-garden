@@ -32,10 +32,17 @@ redraw gate, and drives one `Front`:
   value (a test fails without it). A metric whose feed does not exist is not
   registered.
 - **Input.** `stage/touch.rs` turns mouse events into gestures. Every frame
-  records its targets (`kit::Target`), so a press lands on what was drawn.
+  records its targets (`state::Target`), so a press lands on what was drawn.
 - **Acts.** Every act but refresh and unlock opens a confirm sheet, and
   confirming sends nothing until directord's grant model exists. The one place
   that would send is `StageFront::dispatch_act`.
+
+### Skeleton and look
+
+The stage's state and content are split from its drawing, so its look can be
+restyled by hand. Which files hold the look and which hold the skeleton, how to
+add a view, what a restyle can break and which tests still draw are all in the
+module docs of `src/stage/mod.rs`.
 
 ### Rules the tests hold it to
 
@@ -59,8 +66,9 @@ build does not know is dropped on its own.
 ## Gate
 
 ```bash
-cargo test -p softfig-tui
+CARGO_INCREMENTAL=0 cargo test -p softfig-tui
 cargo clippy -p softfig-tui --all-targets -- -D warnings
+cargo fmt --all --check
 ```
 
 `every_size_from_20x6_to_250x70_draws_without_panicking` is `#[ignore]` (about
