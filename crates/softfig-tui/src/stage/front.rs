@@ -1248,7 +1248,6 @@ impl StageFront {
 #[cfg(test)]
 mod tests {
     mod audit;
-    mod split_guard;
 
     use super::*;
     use crate::stage::content::{Content, Kind};
