@@ -29,7 +29,10 @@ pub const KEY_LEN: usize = 32;
 /// Domain-separation prefix for the transport-key attestation message. Versioned
 /// so a future attestation scheme can coexist; distinct from any other context
 /// the identity key signs (VCS commits, future ring vouching).
-const ATTEST_DOMAIN: &[u8] = b"softfig/pairing/transport-attestation/v1";
+///
+/// `pub(crate)` so the runner-certificate domain-separation tests can assert the
+/// two signing-byte prefixes are disjoint (review 041 M14).
+pub(crate) const ATTEST_DOMAIN: &[u8] = b"softfig/pairing/transport-attestation/v1";
 
 /// The exact bytes a device's Ed25519 identity key signs to attest ownership of
 /// its X25519 transport static. The vault holder produces the signature with

@@ -168,6 +168,38 @@ pub mod op {
     /// discovery cache so the CLI/TUI can pair by name without typing a
     /// fingerprint.
     pub const DISCOVER_LIST: &str = "discover_list";
+    /// remote-runner (spec): sign a runner certificate with the device identity
+    /// key. The certificate binds a runner's X25519 transport static + Ed25519
+    /// attest key to this device; the secret never leaves the vault.
+    pub const RUNNER_SIGN_CERT: &str = "runner_sign_cert";
+    /// remote-runner (spec §3.1): sign a runner-certificate *revocation* over a
+    /// serial with the device identity key, so a stolen runner key cannot
+    /// revoke itself.
+    pub const RUNNER_SIGN_REVOKE: &str = "runner_sign_revoke";
+    /// remote-runner (spec §6 step 1): sign a `JobOffer`'s canonical bytes with
+    /// the device identity key, so a runner can verify *who* offered. The
+    /// identity secret never leaves the vault.
+    pub const RUNNER_SIGN_OFFER: &str = "runner_sign_offer";
+    /// remote-runner (spec §3.3): hand `softfig run` this device's own transport
+    /// material (X25519 static + self-attestation) so the CLI can open the
+    /// Noise connection to a runner. Only the transport static is exposed; the
+    /// Ed25519 identity *signing* secret stays in the vault.
+    pub const RUNNER_LOCAL_DEVICE: &str = "runner_local_device";
+    /// remote-runner (spec §6, §8): record a job row into keeperd's bounded
+    /// in-memory job table (the requester-side system of record for this
+    /// session). The CLI records a completed job (start + log + terminal) after
+    /// the remote run returns; `--detach`/`attach`/`cancel` reuse the same
+    /// table in later chunks.
+    pub const RUNNER_JOB_RECORD: &str = "runner_job_record";
+    /// remote-runner (spec §6): list the bounded in-memory job table (last N
+    /// jobs, newest first).
+    pub const RUNNER_JOB_LS: &str = "runner_job_ls";
+    /// remote-runner (spec §6): show one job row's full fields (incl. the
+    /// attestation hash), by job id prefix.
+    pub const RUNNER_JOB_SHOW: &str = "runner_job_show";
+    /// remote-runner (spec §6 Logs): read one job's bounded in-memory log ring
+    /// (raw bytes; the caller strips control sequences before rendering).
+    pub const RUNNER_JOB_LOG: &str = "runner_job_log";
     /// M5b: grant a ring member permission to host this device's chain backup —
     /// add it to the owner-side `push_to` allow-list. The owner then pushes its
     /// signed ciphertext chain to that host (which must also have opted in via
@@ -510,6 +542,11 @@ pub struct StatusReply {
     /// Hex tip-commit hash, or null if no commits yet.
     pub tip: Option<String>,
     pub garden_root: String,
+    /// The directory holding the never-committed `.softfig/` sidecars (the
+    /// relocated state root in FUSE mode, the garden root otherwise). Empty from
+    /// a daemon that predates the field; clients then fall back to `garden_root`.
+    #[serde(default)]
+    pub state_dir: String,
     pub protocol_version: u8,
     /// Growlight: true when an unexpired relock token is armed for this garden
     /// (a `cycle`/`relock-arm` is in flight). `#[serde(default)]` keeps older
@@ -1667,6 +1704,284 @@ pub struct DiscoveredDevice {
     pub endpoint: Option<String>,
     /// Seconds since this device was last seen on the LAN (0 = just now).
     pub last_seen_secs: u64,
+}
+
+// ---- remote runner (delegated identity, spec §3.1) ---------------------
+//
+// The runner certificate's *wire* form. This duplicates the hex-string serde
+// shape of `softfig-net::runner_cert::RunnerCert` (softfig-ipc deliberately
+// does not depend on softfig-net — it would drag in snow/prost/mdns-sd for a
+// six-field struct). The two must stay byte-compatible: a `RunnerCertWire`
+// serializes to the same TOML/JSON a `RunnerCert` does, so the CLI can store
+// it verbatim as `cert.toml`. Field names are the serde contract.
+
+/// One delegated runner certificate in hex-string wire form. `device_id`,
+/// `runner_transport_pubkey`, `runner_attest_pubkey` are 32-byte keys as
+/// lowercase hex; `serial` is the 16-byte serial as lowercase hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerCertWire {
+    pub device_id: String,
+    pub runner_transport_pubkey: String,
+    pub runner_attest_pubkey: String,
+    pub serial: String,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
+/// `runner_sign_cert({runner_transport_pubkey, runner_attest_pubkey,
+/// issued_at, expires_at}) -> {cert, signature}`. keeperd generates a fresh
+/// 128-bit serial, fills in `device_id` from its own identity, and signs the
+/// certificate's canonical bytes. The caller supplies the runner's two public
+/// keys and the validity window; the identity secret stays in the vault.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerSignCertArgs {
+    /// The runner's X25519 transport static (lowercase hex, 64 chars).
+    pub runner_transport_pubkey: String,
+    /// The runner's Ed25519 attest pubkey (lowercase hex, 64 chars).
+    pub runner_attest_pubkey: String,
+    /// Issue time, Unix seconds.
+    pub issued_at: i64,
+    /// Expiry time, Unix seconds (exclusive).
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerSignCertReply {
+    /// The complete certificate (with `device_id` + generated `serial`), ready
+    /// to store verbatim as `cert.toml`.
+    pub cert: RunnerCertWire,
+    /// The device identity's signature over the canonical bytes (hex, 128 chars).
+    pub signature: String,
+}
+
+/// `runner_sign_revoke({serial}) -> {device_id, signature}`. The device
+/// identity signs a revocation record over the serial (domain
+/// `softfig/runner/revocation/v1`); the caller holds it locally until slice
+/// 003's `RunnerCertRevoke` wire frame distributes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerSignRevokeArgs {
+    /// The 16-byte certificate serial to revoke (lowercase hex, 32 chars).
+    pub serial: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerSignRevokeReply {
+    /// This device's identity key (lowercase hex).
+    pub device_id: String,
+    /// The identity key's signature over the revocation message (hex, 128 chars).
+    pub signature: String,
+}
+
+/// One named env binding in a signed offer (`JobOffer.env`). `softfig-ipc`
+/// cannot depend on softfig-net's protobuf, so this mirrors the two-string
+/// `EnvEntry` shape for the `runner_sign_offer` args.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerOfferEnv {
+    pub name: String,
+    pub value: String,
+}
+
+/// `runner_sign_offer({job_id, repo_key, source_id, snapshot_commit, profile,
+/// cmd, env, toolchain, network, cache, artifacts, requested_at, runner_serial})
+/// -> {device_id, signature}`. keeperd rebuilds the offer, derives its canonical
+/// signing bytes (`offer_signing_bytes`), and signs them with the device
+/// identity key — the secret never leaves the vault. Byte fields are lowercase
+/// hex (`job_id` 32 chars, `repo_key` 64, `source_id` a format tag + root,
+/// `snapshot_commit` 40 or 64).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerSignOfferArgs {
+    /// Random 128-bit job id (lowercase hex).
+    pub job_id: String,
+    /// BLAKE3 repo key (lowercase hex).
+    pub repo_key: String,
+    /// Typed source id (format tag + root, lowercase hex).
+    pub source_id: String,
+    /// Snapshot commit id (lowercase hex).
+    pub snapshot_commit: String,
+    pub profile: String,
+    pub cmd: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<RunnerOfferEnv>,
+    pub toolchain: String,
+    pub network: String,
+    pub cache: String,
+    /// Fetch kind: "cargo" | "none" (spec §7.2).
+    #[serde(default)]
+    pub fetch: String,
+    /// Requested per-job time cap ("45m"); empty = no request (spec §6 step 1).
+    #[serde(default)]
+    pub time_max: String,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    /// Unix seconds.
+    pub requested_at: i64,
+    /// Serial of the runner certificate the offer is addressed to (lowercase
+    /// hex, 32 chars). Signed, so the offer cannot be replayed to another runner.
+    pub runner_serial: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerSignOfferReply {
+    /// This device's identity key (lowercase hex).
+    pub device_id: String,
+    /// The identity key's signature over the offer bytes (hex, 128 chars).
+    pub signature: String,
+}
+
+/// `runner_local_device({}) -> {device_id, device_name, transport_secret,
+/// static_attestation}`. The requester's own transport material for the
+/// one-connection-per-job Noise session to a runner (spec §3.3). The X25519
+/// transport static is handed to the owner-run CLI process (the same trust
+/// boundary as the owner, who can unlock the vault directly); the Ed25519
+/// identity signing secret stays in keeperd.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerLocalDeviceReply {
+    /// This device's Ed25519 identity key (lowercase hex).
+    pub device_id: String,
+    /// Human-readable device name.
+    pub device_name: String,
+    /// The X25519 transport secret (lowercase hex, 64 chars).
+    pub transport_secret: String,
+    /// The self-attestation signature over the transport static (hex, 128 chars).
+    pub static_attestation: String,
+}
+
+/// `runner_job_record({...}) -> {}`. Record (or update) one job row in
+/// keeperd's bounded in-memory job table (spec §6, §8). The CLI records a
+/// completed job after the remote run returns. Byte fields are lowercase hex;
+/// the log ring bytes are base64.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerJobRecordArgs {
+    /// Random 128-bit job id (lowercase hex).
+    pub job_id: String,
+    /// This (requester) device's human-readable name.
+    #[serde(default)]
+    pub requester_device: String,
+    /// BLAKE3 repo key (lowercase hex).
+    #[serde(default)]
+    pub repo_key: String,
+    /// Typed source id (format tag + root, lowercase hex).
+    #[serde(default)]
+    pub source_id: String,
+    /// Snapshot commit id (lowercase hex).
+    #[serde(default)]
+    pub snapshot_commit: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub cmd: Vec<String>,
+    /// The env *names* only (values never leave the runner — spec §6 row).
+    #[serde(default)]
+    pub env_names: Vec<String>,
+    #[serde(default)]
+    pub toolchain: String,
+    #[serde(default)]
+    pub cache: String,
+    /// Where the job ran: `remote` | `local`.
+    #[serde(default, rename = "where")]
+    pub where_: String,
+    /// Unix seconds the run began.
+    pub started_at: i64,
+    /// The job's own exit code (present once the job finished).
+    #[serde(default)]
+    pub exit: Option<i32>,
+    /// The canonical `JobAttestation::hash()` (lowercase hex) — the same digest
+    /// the runner journals; `None` for local runs.
+    #[serde(default)]
+    pub attestation_hash: Option<String>,
+    /// The signed attestation (`SignedAttestation` JSON) the runner returned and
+    /// the requester verified; `None` for local runs. `show --attestation`
+    /// prints it.
+    #[serde(default)]
+    pub attestation: Option<String>,
+    /// Unix seconds the run finished.
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+    /// The job's log ring bytes (base64), appended to the per-job ring.
+    #[serde(default)]
+    pub log_base64: String,
+    /// The runner's dial endpoint (`host:port`), stored so `attach`/`cancel`
+    /// can re-dial without re-resolving (spec §6).
+    #[serde(default)]
+    pub endpoint: String,
+    /// The runner owner's identity (device id, lowercase hex), for re-verifying
+    /// the certificate on `attach`/`cancel`.
+    #[serde(default)]
+    pub runner_identity: String,
+    /// `cancel` marks the row `cancelled` (a terminal state).
+    #[serde(default)]
+    pub cancelled: bool,
+    /// The attempt never started on the runner: drop its `running` row (a row
+    /// that already holds an outcome is kept, and none is ever inserted).
+    #[serde(default)]
+    pub discard: bool,
+}
+
+/// One job's summary row, for `runner_job_ls`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerJobSummary {
+    pub job_id: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub exit: Option<i32>,
+    /// `remote` | `local`.
+    #[serde(rename = "where")]
+    pub where_: String,
+    pub profile: String,
+    pub cmd: Vec<String>,
+    /// `running` until finished, then `done`/`failed`/`cancelled`/`lost`.
+    pub state: String,
+}
+
+/// `runner_job_ls({}) -> {jobs}`. Newest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerJobLsReply {
+    #[serde(default)]
+    pub jobs: Vec<RunnerJobSummary>,
+}
+
+/// `runner_job_show({job_id}) -> {…}`. The full row for one job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerJobShowReply {
+    pub job_id: String,
+    pub requester_device: String,
+    pub repo_key: String,
+    pub source_id: String,
+    pub snapshot_commit: String,
+    pub profile: String,
+    pub cmd: Vec<String>,
+    pub env_names: Vec<String>,
+    pub toolchain: String,
+    pub cache: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub exit: Option<i32>,
+    pub attestation_hash: Option<String>,
+    /// The verified signed attestation (JSON), when the run had one.
+    #[serde(default)]
+    pub attestation: Option<String>,
+    #[serde(rename = "where")]
+    pub where_: String,
+    pub state: String,
+    /// The runner's dial endpoint (`host:port`), stored at start for
+    /// `attach`/`cancel` re-dial.
+    #[serde(default)]
+    pub endpoint: String,
+    /// The runner owner's identity (device id, lowercase hex), for re-verifying
+    /// the certificate on `attach`/`cancel`.
+    #[serde(default)]
+    pub runner_identity: String,
+    /// The log ring's current byte count (the bytes themselves come via
+    /// `runner_job_log`).
+    pub log_bytes: usize,
+}
+
+/// `runner_job_log({job_id}) -> {job_id, log_base64}`. The raw ring bytes; the
+/// caller strips terminal control sequences before rendering (spec §6 Logs).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunnerJobLogReply {
+    pub job_id: String,
+    pub log_base64: String,
 }
 
 // ---- M5b: replication (zero-knowledge device-chain backup) ------------

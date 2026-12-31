@@ -11,10 +11,13 @@ mod generated {
 }
 
 pub use generated::{
-    ChainRejected, CommitData, DeviceStateAnnounce, Frame, GetCommit, GetObject, GetTip, GetTree,
-    HelloPayload, ObjectData, Ping, Pong, RelayConnect, RelayData, ReplicaDone, ReplicaGrant,
-    ShareOffer, SharedChainPush, SharedKeyCommit, SharedKeyHandoff, SharedKeyReveal, StateAnnounce,
-    TipAnnounce, TreeData, TreeEntryMsg, TurnRequest, TurnRevoke, TurnYield, frame,
+    ArtifactChunk, ArtifactRequest, ChainRejected, CommitData, DeviceStateAnnounce, EnvEntry,
+    Frame, GetCommit, GetObject, GetTip, GetTree, HelloPayload, JobAccept, JobAttach, JobCancel,
+    JobEvent, JobLog, JobOffer, JobReject, JobResult, ObjectData, Ping, Pong, RelayConnect,
+    RelayData, ReplicaDone, ReplicaGrant, RunnerCaps, RunnerCert, RunnerCertRevoke,
+    RunnerHandshake, ShareOffer, SharedChainPush, SharedKeyCommit, SharedKeyHandoff,
+    SharedKeyReveal, SourceChunk, SourceHave, StateAnnounce, TipAnnounce, TreeData, TreeEntryMsg,
+    TurnRequest, TurnRevoke, TurnYield, frame,
 };
 
 /// Redacting `Debug` for the M5d recovery hand-off (slice 015 / LEAK-1). The
@@ -234,6 +237,95 @@ impl Frame {
     pub fn chain_rejected(rejected: ChainRejected) -> Self {
         Self {
             kind: Some(frame::Kind::ChainRejected(rejected)),
+        }
+    }
+}
+
+// --- Remote runner frame constructors (spec remote-runner) ---------------
+
+impl Frame {
+    /// A `RunnerCaps` frame (runner -> requester): advertise capabilities.
+    pub fn runner_caps(caps: RunnerCaps) -> Self {
+        Self {
+            kind: Some(frame::Kind::RunnerCaps(caps)),
+        }
+    }
+
+    /// A `JobOffer` frame (requester -> runner).
+    pub fn job_offer(offer: JobOffer) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobOffer(offer)),
+        }
+    }
+
+    /// A `JobAccept` frame (runner -> requester).
+    pub fn job_accept(accept: JobAccept) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobAccept(accept)),
+        }
+    }
+
+    /// A `JobReject` frame (runner -> requester).
+    pub fn job_reject(reject: JobReject) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobReject(reject)),
+        }
+    }
+
+    /// A `JobResult` frame (runner -> requester).
+    pub fn job_result(result: JobResult) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobResult(result)),
+        }
+    }
+
+    /// A `JobEvent` frame (runner -> requester): a state transition (spec §6).
+    pub fn job_event(event: JobEvent) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobEvent(event)),
+        }
+    }
+
+    /// A `JobLog` frame (runner -> requester): one live log chunk (spec §6 Logs).
+    pub fn job_log(log: JobLog) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobLog(log)),
+        }
+    }
+
+    /// A `RunnerCertRevoke` frame (runner device -> ring).
+    pub fn runner_cert_revoke(revoke: RunnerCertRevoke) -> Self {
+        Self {
+            kind: Some(frame::Kind::RunnerCertRevoke(revoke)),
+        }
+    }
+
+    /// A `SourceHave` frame (runner -> requester): known tips for a repo key.
+    pub fn source_have(have: SourceHave) -> Self {
+        Self {
+            kind: Some(frame::Kind::SourceHave(have)),
+        }
+    }
+
+    /// A `SourceChunk` frame (requester -> runner): one slice of the bundle.
+    pub fn source_chunk(chunk: SourceChunk) -> Self {
+        Self {
+            kind: Some(frame::Kind::SourceChunk(chunk)),
+        }
+    }
+
+    /// A `JobCancel` frame (requester -> runner): cancel a job (spec §6).
+    pub fn job_cancel(cancel: JobCancel) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobCancel(cancel)),
+        }
+    }
+
+    /// A `JobAttach` frame (requester -> runner): attach to a detached job
+    /// (spec §6), resuming the log from `from_seq`.
+    pub fn job_attach(attach: JobAttach) -> Self {
+        Self {
+            kind: Some(frame::Kind::JobAttach(attach)),
         }
     }
 }

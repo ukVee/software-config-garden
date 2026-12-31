@@ -51,6 +51,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libfuse3-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # The sandbox-dependent tests (softfig-sandbox, softfig-runnerd, the CLI e2e)
+  # need bubblewrap and unprivileged user namespaces. They FAIL when those are
+  # missing (they never skip silently), and this job deliberately does not set
+  # SOFTFIG_SANDBOX_SKIP: setting it would turn the whole sandbox suite into a
+  # green no-op. The skip count is printed to the job summary so a runner image
+  # change that starts skipping is visible.
   test:
     name: test
     runs-on: ubuntu-latest
@@ -68,7 +74,23 @@ jobs:
           cargo --version | grep -q '^cargo 1\.95\.0'
       - name: Install system deps (protoc + libfuse3)
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libfuse3-dev
-      - run: cargo test --workspace --no-fail-fast --locked
+      - name: Install sandbox preconditions (bubblewrap + user namespaces)
+        run: |
+          sudo apt-get install -y bubblewrap git python3
+          # Ubuntu 24.04 gates unprivileged user namespaces behind AppArmor.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --version
+          # Fail here, with a clear cause, rather than in dozens of sandbox tests.
+          bwrap --unshare-user --ro-bind / / true
+      - name: cargo test
+        shell: bash
+        run: cargo test --workspace --no-fail-fast --locked -- --nocapture 2>&1 | tee test.log
+      - name: Count skipped sandbox tests
+        if: always()
+        shell: bash
+        run: |
+          n=$(grep -c '^SKIPPED:' test.log || true)
+          echo "sandbox tests skipped: ${n}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   build:
     name: build

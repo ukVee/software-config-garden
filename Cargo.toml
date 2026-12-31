@@ -23,6 +23,10 @@ members = [
     "crates/softfig-net",
     "crates/softfig-rescue",
     "crates/softfig-telemetry",
+    "crates/softfig-sandbox",
+    "crates/softfig-source",
+    "crates/softfig-run",
+    "crates/softfig-runnerd",
 ]
 
 [workspace.package]
@@ -50,6 +54,10 @@ softfig-onboard = { path = "crates/softfig-onboard" }
 softfig-deploy  = { path = "crates/softfig-deploy" }
 softfig-net     = { path = "crates/softfig-net" }
 softfig-telemetry = { path = "crates/softfig-telemetry" }
+softfig-sandbox = { path = "crates/softfig-sandbox" }
+softfig-source  = { path = "crates/softfig-source" }
+softfig-runnerd = { path = "crates/softfig-runnerd" }
+softfig-run     = { path = "crates/softfig-run" }
 
 # Crypto
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
@@ -103,6 +111,12 @@ notify = "6"
 notify-debouncer-full = "0.3"
 signal-hook = { version = "0.3", features = ["extended-siginfo"] } # extended-siginfo: growlightd logs a SIGTERM sender (task 032)
 libc = "0.2"
+
+# Sandbox hardening — Landlock + seccomp (shared with the remote runner and
+# fleet safety-order step 4). Pinned in the workspace so every consumer takes
+# the same version instead of pinning its own (m13).
+landlock = "0.4.7"
+seccompiler = "0.5.0"
 
 # Layer B sealed-paths glob matching (M2b)
 globset = "0.4"

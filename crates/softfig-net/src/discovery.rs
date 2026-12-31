@@ -208,6 +208,162 @@ fn socket_endpoint(ip: IpAddr, port: u16) -> String {
     }
 }
 
+// --- Runner discovery: `_softfig-runner._tcp` (spec remote-runner §3.3) ----
+//
+// runnerd announces a distinct service type so a requester can find a runner's
+// LAN endpoint and prefer the direct connection (LAN is always preferred over
+// the relay). The TXT carries the *signing device's* id fingerprint — the
+// runner itself has no Ed25519 identity; the requester maps the fingerprint to
+// the ring peer whose identity signs the runner's certificate. As with the
+// keeper service, authentication happens in the Noise handshake + certificate
+// verification, never in mDNS, so a spoofed announcement wastes at most one
+// failed connection. **Manual smoke** — multicast does not work headless.
+
+/// The DNS-SD service type for soft-fig runners.
+pub const RUNNER_SERVICE_TYPE: &str = "_softfig-runner._tcp.local.";
+
+/// TXT key for the signing device's id fingerprint (hex of the Ed25519 identity
+/// that signed the runner certificate).
+pub const RUNNER_TXT_DEVICE: &str = "fp";
+/// TXT key for the runner protocol version.
+pub const RUNNER_TXT_VERSION: &str = "v";
+
+/// What a runner announces on the LAN.
+#[derive(Clone, Debug)]
+pub struct RunnerAdvertisement {
+    /// Ed25519 identity of the device that signed this runner's certificate —
+    /// the id the requester resolves to a ring peer.
+    pub device_id: [u8; 32],
+    /// The TCP port runnerd's job listener is bound to.
+    pub port: u16,
+}
+
+impl RunnerAdvertisement {
+    /// Lowercase-hex fingerprint of the signing device id (the TXT `fp` value).
+    pub fn fingerprint(&self) -> String {
+        hex::encode(self.device_id)
+    }
+
+    /// The TXT properties to publish.
+    pub fn txt_properties(&self) -> HashMap<String, String> {
+        HashMap::from([
+            (RUNNER_TXT_DEVICE.to_string(), self.fingerprint()),
+            (
+                RUNNER_TXT_VERSION.to_string(),
+                crate::PROTOCOL_VERSION.to_string(),
+            ),
+        ])
+    }
+}
+
+/// Parse a runner's TXT record into the signing device's fingerprint (64
+/// lowercase hex chars). `None` if missing or malformed — ignore it, like a
+/// malformed keeper announcement.
+pub fn parse_runner_txt(props: &HashMap<String, String>) -> Option<String> {
+    let fp = props.get(RUNNER_TXT_DEVICE)?.to_ascii_lowercase();
+    if fp.len() != 64 || hex::decode(&fp).is_err() {
+        return None;
+    }
+    Some(fp)
+}
+
+/// Announce this runner on the LAN. **Manual smoke step** (multicast).
+pub fn announce_runner(
+    daemon: &ServiceDaemon,
+    ad: &RunnerAdvertisement,
+    instance_name: &str,
+    host_name: &str,
+    addrs: &[IpAddr],
+) -> Result<String> {
+    let info = ServiceInfo::new(
+        RUNNER_SERVICE_TYPE,
+        instance_name,
+        host_name,
+        addrs,
+        ad.port,
+        ad.txt_properties(),
+    )?;
+    let fullname = info.get_fullname().to_string();
+    daemon.register(info)?;
+    Ok(fullname)
+}
+
+/// Start browsing for soft-fig runners. Needs multicast on a real interface; the loopback test loud-skips without it.
+pub fn browse_runner(daemon: &ServiceDaemon) -> Result<Receiver<ServiceEvent>> {
+    Ok(daemon.browse(RUNNER_SERVICE_TYPE)?)
+}
+
+/// A runner seen on the LAN: the signing device's fingerprint and the
+/// connectable `host:port` endpoints of its job listener (IPv4 first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredRunner {
+    pub fingerprint: String,
+    pub endpoints: Vec<String>,
+}
+
+/// Convert a resolved `_softfig-runner._tcp` service into a [`DiscoveredRunner`].
+/// `None` if the TXT is not a valid runner announcement.
+pub fn resolved_to_runner(svc: &ResolvedService) -> Option<DiscoveredRunner> {
+    let mut props = HashMap::new();
+    for prop in svc.txt_properties.iter() {
+        props.insert(prop.key().to_string(), prop.val_str().to_string());
+    }
+    let fingerprint = parse_runner_txt(&props)?;
+    let mut ips: Vec<IpAddr> = svc.addresses.iter().map(|a| a.to_ip_addr()).collect();
+    ips.sort_by_key(IpAddr::is_ipv6);
+    let endpoints = ips
+        .into_iter()
+        .map(|ip| socket_endpoint(ip, svc.port))
+        .collect();
+    Some(DiscoveredRunner {
+        fingerprint,
+        endpoints,
+    })
+}
+
+/// Browse until a runner whose certificate is signed by `fingerprint` (the TXT
+/// `fp`, lowercase hex) resolves, or `timeout` passes. Returns its first
+/// endpoint. mDNS only *addresses*: the Noise handshake and certificate check
+/// authenticate, so a spoofed announcement costs at most one failed connect.
+pub fn find_runner(
+    daemon: &ServiceDaemon,
+    fingerprint: &str,
+    timeout: std::time::Duration,
+) -> Result<Option<String>> {
+    let events = browse_runner(daemon)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let want = fingerprint.to_ascii_lowercase();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Ok(ServiceEvent::ServiceResolved(svc)) => {
+                if let Some(found) = resolved_to_runner(&svc)
+                    && found.fingerprint == want
+                    && let Some(endpoint) = found.endpoints.into_iter().next()
+                {
+                    let _ = daemon.stop_browse(RUNNER_SERVICE_TYPE);
+                    return Ok(Some(endpoint));
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let _ = daemon.stop_browse(RUNNER_SERVICE_TYPE);
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// [`find_runner`] on a throwaway [`ServiceDaemon`], for a requester that holds
+/// none. `Err` when mDNS cannot start (no multicast / no interface) — the
+/// caller says so and falls back; `Ok(None)` when it ran and saw no match.
+pub fn locate_runner(fingerprint: &str, timeout: std::time::Duration) -> Result<Option<String>> {
+    let daemon = ServiceDaemon::new()?;
+    let found = find_runner(&daemon, fingerprint, timeout);
+    let _ = daemon.shutdown();
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +497,24 @@ mod tests {
             endpoints: vec!["10.0.0.5:9100".into()],
         };
         assert!(!refresh_ring_endpoints(&mut ring, &peer));
+    }
+
+    #[test]
+    fn runner_txt_round_trips_and_rejects_malformed() {
+        let ad = RunnerAdvertisement {
+            device_id: SigningKey::from_bytes(&[7u8; 32])
+                .verifying_key()
+                .to_bytes(),
+            port: 9200,
+        };
+        let parsed = parse_runner_txt(&ad.txt_properties()).expect("valid runner txt");
+        assert_eq!(parsed, ad.fingerprint());
+
+        // Missing / malformed fingerprint is ignored, not trusted.
+        assert!(parse_runner_txt(&HashMap::new()).is_none());
+        let bad = HashMap::from([(RUNNER_TXT_DEVICE.to_string(), "z".repeat(64))]);
+        assert!(parse_runner_txt(&bad).is_none());
+        let short = HashMap::from([(RUNNER_TXT_DEVICE.to_string(), "ab".to_string())]);
+        assert!(parse_runner_txt(&short).is_none());
     }
 }

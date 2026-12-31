@@ -18,6 +18,13 @@ ed25519-dalek.workspace = true
 hex.workspace = true
 # M5d shared-key ceremony: BLAKE3 commitments + one-way key_id (the project hash).
 blake3.workspace = true
+# Task 087 M2: the signed job attestation (canonical JCS JSON) lives here so the
+# requester verifies what the runner signs.
+serde_json.workspace = true
+serde_jcs.workspace = true
+# Typed source id: the requester decodes `JobOffer.source_id` to compare it with
+# the attested source. Vault-free, so softfig-net stays vault-free.
+softfig-source.workspace = true
 # M5d slice 015: zeroize the derived shared key S + the HKDF ikm on drop so the
 # establishment copy doesn't linger in freed heap/stack (LEAK-2 / NONCE-5). The
 # `derive` feature gives `#[derive(Zeroize, ZeroizeOnDrop)]` for the SharedKey
@@ -28,6 +35,8 @@ serde.workspace = true
 toml.workspace = true
 # M5a-3 discovery: LAN mDNS (_softfig._tcp) announce + browse, no async runtime.
 mdns-sd.workspace = true
+# M7: TCP keepalive on runner connections (std has no setsockopt; this crate forbids unsafe).
+socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 # Tests derive an X25519 public key from a raw secret to forge attestations;

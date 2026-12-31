@@ -41,12 +41,18 @@ pub mod connect;
 pub mod discovery;
 pub mod endpoint_cache;
 pub mod error;
+pub mod job_attest;
 pub mod offer;
 pub mod pairing;
 pub mod proto;
 pub mod relay;
 pub mod replica;
 pub mod ring;
+pub mod run_config;
+pub mod run_plan;
+pub mod runner;
+pub mod runner_cert;
+pub mod sanitize;
 pub mod sas;
 // Test support (task 055): bounded accepts/reads for tests that own both ends of
 // a loopback socket. `pub` because keeperd's unit AND integration tests need it
@@ -80,10 +86,34 @@ pub use replica::{
     tipannounce_signing_bytes, verify_grant, verify_tipannounce,
 };
 pub use ring::{Ring, RingEntry, ring_path};
+pub use run_config::{
+    Fallback, ProfileConfig, ProjectConfig, ResolvedRun, RunnerConfig, Submodules, UseConfig,
+    parse_duration as parse_runner_duration,
+};
+pub use run_plan::{
+    FallbackAction, REQUESTER_FAILURE_EXIT, RUNNER_FAILURE_EXIT, RunFailure, fallback_action,
+    is_fallback_trigger, outcome_exit_code, signal_exit_code,
+};
+pub use runner::{
+    CachedRunner, CancelOutcome, HEARTBEAT_DETAIL, HEARTBEAT_INTERVAL, JobOutcome, JobRejectReason,
+    JobState, OFFER_FRESHNESS_SECS, REQUESTER_LOG_RING_BYTES, RUNNER_CACHE_FILE, Refusal,
+    RunnerCache, Target, Timeouts, absorb_revocations, admit_runner, connect_runner,
+    enable_keepalive, offer_is_fresh, offer_signing_bytes, run_job, run_job_collecting, run_remote,
+    run_remote_attach, run_remote_cancel, run_remote_collecting, run_remote_collecting_stream,
+    run_remote_start, runner_cache_path, runner_handshake, verify_offer_sig, verify_presented,
+    verify_runner_cert_revoke, verify_runner_handshake,
+};
+pub use runner_cert::{
+    RUNNER_CERT_DOMAIN, RUNNER_CLOCK_SKEW_SECS, RUNNER_DEFAULT_LIFETIME_SECS,
+    RUNNER_MAX_LIFETIME_SECS, RUNNER_SERIAL_LEN, RunnerCert,
+    signing_message as runner_cert_signing_message, verify as verify_runner_cert,
+};
+pub use sanitize::strip_control_sequences;
 pub use sas::Sas;
 pub use transport::{
-    NoiseReader, NoiseSession, NoiseWriter, SplitIo, SplitSession, ik_initiator, ik_responder,
-    xx_initiator, xx_responder,
+    MAX_HANDSHAKE_REVOCATIONS, NoiseReader, NoiseSession, NoiseWriter, RunnerSession, SplitIo,
+    SplitSession, ik_initiator, ik_responder, runner_ik_initiator, runner_responder,
+    runner_xx_initiator, xx_initiator, xx_responder,
 };
 pub use turn::{
     ChainRejectReason, ChainRejection, DeviceState, LeaseConfig, LeaseEvent, LeaseScope, WriteTurn,

@@ -22,6 +22,8 @@ softfig-ipc.workspace = true
 softfig-protocol-keeperd.workspace = true
 softfig-protocol-growlightd.workspace = true
 softfig-client.workspace = true
+softfig-net.workspace = true
+softfig-run.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true

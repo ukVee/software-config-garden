@@ -654,6 +654,7 @@ mod tests {
                 state: "unlocked".into(),
                 tip: None,
                 garden_root: "/g".into(),
+                state_dir: "/g".into(),
                 protocol_version: PROTOCOL_VERSION,
                 relock_pending: false,
                 relock_expires_at: None,

@@ -1,0 +1,27 @@
+[package]
+name = "softfig-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "soft-fig sandbox engine: one Policy -> bwrap argv + Landlock + seccomp (shared with the remote runner and fleet safety-order step 4)."
+
+[dependencies]
+landlock = { workspace = true }
+seccompiler = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }
+anyhow = { workspace = true }
+# Slice 006: the collect helper binary (`softfig-sandbox-collect`) BLAKE3s the
+# declared artifact globs inside the collect sandbox.
+blake3 = { workspace = true }
+globset = { workspace = true }
+walkdir = { workspace = true }
+
+[dev-dependencies]
+# Slice 005: the fetch-harness integration test extracts a skeleton
+# (softfig-source) and fetches it through the sandbox proxy stack.
+softfig-source = { workspace = true }
+tempfile = { workspace = true }

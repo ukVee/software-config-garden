@@ -45,6 +45,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
         state_label,
         tip_hex,
         garden_root,
+        state_dir,
         relock_expires_at,
         shared_key_divergence,
         relock_enabled,
@@ -61,6 +62,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
             inner.state.label().to_string(),
             tip_hex,
             inner.config.garden_root.clone(),
+            inner.config.state_dir().display().to_string(),
             relock_expires_at,
             // M5d slice 006: in-memory daemon field, safe under `inner`.
             inner.last_shared_key_divergence.clone(),
@@ -78,6 +80,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
         state: state_label,
         tip: tip_hex,
         garden_root: garden_root.display().to_string(),
+        state_dir,
         protocol_version: softfig_ipc::PROTOCOL_VERSION,
         relock_pending: relock_expires_at.is_some(),
         relock_expires_at,
@@ -98,7 +101,7 @@ pub fn status(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
 }
 
 /// Current unix time in seconds (saturating at 0 before the epoch).
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1447,6 +1450,357 @@ pub fn discover_list(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult
     };
 
     Ok(serde_json::to_value(DiscoverListReply { devices }).unwrap())
+}
+
+// ---- remote runner (delegated identity, spec §3.1) ---------------------
+
+/// Decode a lowercase-hex string into a fixed-size byte array, naming the
+/// field in the refusal so a CLI user sees which value was malformed.
+fn decode_hex_array<const N: usize>(
+    s: &str,
+    field: &'static str,
+) -> std::result::Result<[u8; N], (ErrorKind, String)> {
+    let bytes = hex::decode(s.trim())
+        .map_err(|_| (ErrorKind::BadArgs, format!("{field} is not valid hex")))?;
+    bytes.try_into().map_err(|_| {
+        (
+            ErrorKind::BadArgs,
+            format!("{field} has wrong length (want {N} bytes)"),
+        )
+    })
+}
+
+/// `runner_sign_cert`: sign a runner certificate with this device's identity
+/// key. Generates the serial, fills `device_id` from the vault-held identity,
+/// and signs the canonical bytes — the secret never leaves the vault. The
+/// caller (the CLI) supplies the runner's two public keys (read back from
+/// runnerd's admin socket on `enable`) and the validity window.
+pub fn runner_sign_cert(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
+    use softfig_ipc::verbs::{RunnerCertWire, RunnerSignCertArgs, RunnerSignCertReply};
+    use softfig_net::runner_cert::{
+        self, RUNNER_CLOCK_SKEW_SECS, RUNNER_MAX_LIFETIME_SECS, RUNNER_SERIAL_LEN,
+    };
+
+    let args: RunnerSignCertArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("runner_sign_cert args: {e}")))?;
+
+    let runner_transport_pubkey =
+        decode_hex_array::<32>(&args.runner_transport_pubkey, "runner_transport_pubkey")?;
+    let runner_attest_pubkey =
+        decode_hex_array::<32>(&args.runner_attest_pubkey, "runner_attest_pubkey")?;
+
+    // A non-positive window is a caller bug, never something to sign.
+    if args.expires_at <= args.issued_at {
+        return Err((
+            ErrorKind::BadArgs,
+            format!(
+                "expires_at ({}) must be after issued_at ({})",
+                args.expires_at, args.issued_at
+            ),
+        ));
+    }
+
+    // The caller picks the window, so keeperd bounds it: a certificate is never
+    // issued from the future (verifiers reject it past a small clock skew) and
+    // never lives longer than the spec's ceiling. An over-long request is
+    // clamped, not refused; the reply carries the `expires_at` actually signed.
+    if args.issued_at > unix_now().saturating_add(RUNNER_CLOCK_SKEW_SECS) {
+        return Err((
+            ErrorKind::BadArgs,
+            format!("issued_at ({}) is in the future", args.issued_at),
+        ));
+    }
+    let expires_at = args
+        .expires_at
+        .min(args.issued_at.saturating_add(RUNNER_MAX_LIFETIME_SECS));
+
+    let inner = daemon.inner.lock().unwrap();
+    require_unlocked(&inner)?;
+    let session = inner.session.as_ref().expect("unlocked").clone();
+    let device_id = session.identity_pubkey().to_bytes();
+
+    // Fresh random serial — the unit of revocation.
+    let mut serial = [0u8; RUNNER_SERIAL_LEN];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut serial);
+
+    let cert = runner_cert::RunnerCert {
+        device_id,
+        runner_transport_pubkey,
+        runner_attest_pubkey,
+        serial,
+        issued_at: args.issued_at,
+        expires_at,
+    };
+    let signature = session
+        .sign(&runner_cert::signing_message(&cert))
+        .to_bytes();
+
+    Ok(serde_json::to_value(RunnerSignCertReply {
+        cert: RunnerCertWire {
+            device_id: hex::encode(device_id),
+            runner_transport_pubkey: hex::encode(runner_transport_pubkey),
+            runner_attest_pubkey: hex::encode(runner_attest_pubkey),
+            serial: hex::encode(serial),
+            issued_at: cert.issued_at,
+            expires_at: cert.expires_at,
+        },
+        signature: hex::encode(signature),
+    })
+    .unwrap())
+}
+
+/// `runner_sign_revoke`: sign a runner-certificate revocation over a serial
+/// with the device identity key. The record is held locally until slice 003's
+/// `RunnerCertRevoke` wire frame distributes it to the ring.
+pub fn runner_sign_revoke(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
+    use softfig_ipc::verbs::{RunnerSignRevokeArgs, RunnerSignRevokeReply};
+    use softfig_net::runner_cert::{self, RUNNER_SERIAL_LEN};
+
+    let args: RunnerSignRevokeArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("runner_sign_revoke args: {e}")))?;
+    let serial = decode_hex_array::<RUNNER_SERIAL_LEN>(&args.serial, "serial")?;
+
+    let inner = daemon.inner.lock().unwrap();
+    require_unlocked(&inner)?;
+    let session = inner.session.as_ref().expect("unlocked").clone();
+    let device_id = session.identity_pubkey().to_bytes();
+
+    let signature = session
+        .sign(&runner_cert::revocation_message(&device_id, &serial))
+        .to_bytes();
+
+    Ok(serde_json::to_value(RunnerSignRevokeReply {
+        device_id: hex::encode(device_id),
+        signature: hex::encode(signature),
+    })
+    .unwrap())
+}
+
+/// `runner_sign_offer`: sign a job offer's canonical bytes with this device's
+/// identity key (secret never leaves the vault). The CLI builds the offer and
+/// hands over its signing-relevant fields; keeperd rebuilds it, derives the
+/// canonical bytes ([`softfig_net::offer_signing_bytes`]), and signs — the
+/// verifier ([`softfig_net::verify_offer_sig`]) re-derives the same bytes from
+/// the received fields, so a reordered `env` still verifies.
+pub fn runner_sign_offer(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
+    use softfig_ipc::verbs::{RunnerSignOfferArgs, RunnerSignOfferReply};
+    use softfig_net::proto::{EnvEntry, JobOffer};
+
+    let args: RunnerSignOfferArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("runner_sign_offer args: {e}")))?;
+
+    let decode = |s: &str,
+                  field: &'static str|
+     -> std::result::Result<Vec<u8>, (ErrorKind, String)> {
+        hex::decode(s.trim()).map_err(|_| (ErrorKind::BadArgs, format!("{field} is not valid hex")))
+    };
+
+    let runner_serial = decode(&args.runner_serial, "runner_serial")?;
+    if runner_serial.len() != softfig_net::RUNNER_SERIAL_LEN {
+        return Err((
+            ErrorKind::BadArgs,
+            format!(
+                "runner_serial must be {} bytes",
+                softfig_net::RUNNER_SERIAL_LEN
+            ),
+        ));
+    }
+
+    let offer = JobOffer {
+        job_id: decode(&args.job_id, "job_id")?,
+        repo_key: decode(&args.repo_key, "repo_key")?,
+        source_id: decode(&args.source_id, "source_id")?,
+        snapshot_commit: decode(&args.snapshot_commit, "snapshot_commit")?,
+        profile: args.profile,
+        cmd: args.cmd,
+        env: args
+            .env
+            .into_iter()
+            .map(|e| EnvEntry {
+                name: e.name,
+                value: e.value,
+            })
+            .collect(),
+        toolchain: args.toolchain,
+        network: args.network,
+        cache: args.cache,
+        fetch: args.fetch,
+        time_max: args.time_max,
+        artifacts: args.artifacts,
+        requested_at: args.requested_at,
+        signature: Vec::new(),
+        runner_serial,
+    };
+
+    let inner = daemon.inner.lock().unwrap();
+    require_unlocked(&inner)?;
+    let session = inner.session.as_ref().expect("unlocked").clone();
+    let device_id = session.identity_pubkey().to_bytes();
+
+    let signature = session
+        .sign(&softfig_net::offer_signing_bytes(&offer))
+        .to_bytes();
+
+    Ok(serde_json::to_value(RunnerSignOfferReply {
+        device_id: hex::encode(device_id),
+        signature: hex::encode(signature),
+    })
+    .unwrap())
+}
+
+/// `runner_local_device`: hand the requester its own transport material (X25519
+/// static + self-attestation + identity + name) for the one-connection-per-job
+/// Noise session to a runner (spec §3.3). Only the transport static is
+/// exposed; the Ed25519 identity signing secret stays in the vault.
+pub fn runner_local_device(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
+    use softfig_ipc::verbs::RunnerLocalDeviceReply;
+
+    let inner = daemon.inner.lock().unwrap();
+    require_unlocked(&inner)?;
+    let session = inner.session.as_ref().expect("unlocked").clone();
+    let name = crate::net::device_name(&inner.config);
+    let local = crate::net::build_local_device(&session, name);
+
+    Ok(serde_json::to_value(RunnerLocalDeviceReply {
+        device_id: hex::encode(local.device_id),
+        device_name: local.device_name,
+        transport_secret: hex::encode(local.transport_secret),
+        static_attestation: hex::encode(local.static_attestation),
+    })
+    .unwrap())
+}
+
+/// `runner_job_record`: record (or update) one job row in the bounded in-memory
+/// job table (spec §6, §8). The CLI records a completed job after the remote
+/// run returns: it inserts a fresh row (upsert by job id) and appends the log
+/// bytes. In-memory only — no disk, and no `require_unlocked` (the table is
+/// readable/writable independent of the vault; it resets on a daemon cycle).
+pub fn runner_job_record(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
+    use base64::Engine as _;
+    use softfig_ipc::verbs::RunnerJobRecordArgs;
+
+    let args: RunnerJobRecordArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("runner_job_record args: {e}")))?;
+    let job_id = args.job_id.trim().to_lowercase();
+    if job_id.is_empty() || job_id.len() > 64 {
+        return Err((ErrorKind::BadArgs, "runner_job_record: bad job_id".into()));
+    }
+
+    let log_bytes = if args.log_base64.is_empty() {
+        Vec::new()
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(args.log_base64.trim())
+            .map_err(|_| {
+                (
+                    ErrorKind::BadArgs,
+                    "runner_job_record: log_base64 is not valid base64".into(),
+                )
+            })?
+    };
+
+    let mut inner = daemon.inner.lock().unwrap();
+    if args.discard {
+        inner.runner_jobs.discard_unstarted(&job_id);
+        return Ok(serde_json::json!({}));
+    }
+    // Upsert by job id: a re-record (retry, or the attach path later) replaces.
+    if let Some(existing) = inner.runner_jobs.find_mut(&job_id) {
+        if !log_bytes.is_empty() {
+            existing.log.append(&log_bytes);
+        }
+        if let Some(exit) = args.exit {
+            existing.exit = Some(exit);
+        }
+        if let Some(h) = args.attestation_hash {
+            existing.attestation_hash = Some(h);
+        }
+        if let Some(a) = args.attestation {
+            existing.attestation = Some(a);
+        }
+        if let Some(t) = args.finished_at {
+            existing.finished_at = Some(t);
+        }
+        // A cancel marker never rewrites a job that already has a terminal exit.
+        if args.cancelled && existing.exit.is_none() {
+            existing.cancelled = true;
+        }
+    } else {
+        let mut log = crate::runner_jobs::JobLogRing::new(crate::runner_jobs::LOG_RING_CAP);
+        log.append(&log_bytes);
+        inner.runner_jobs.insert(crate::runner_jobs::RunnerJob {
+            job_id: job_id.clone(),
+            requester_device: args.requester_device,
+            repo_key: args.repo_key,
+            source_id: args.source_id,
+            snapshot_commit: args.snapshot_commit,
+            profile: args.profile,
+            cmd: args.cmd,
+            env_names: args.env_names,
+            toolchain: args.toolchain,
+            cache: args.cache,
+            where_: args.where_,
+            started_at: args.started_at,
+            finished_at: args.finished_at,
+            exit: args.exit,
+            attestation_hash: args.attestation_hash,
+            attestation: args.attestation,
+            endpoint: args.endpoint,
+            runner_identity: args.runner_identity,
+            cancelled: args.cancelled,
+            log,
+        });
+    }
+    // The table-wide budget (spec §6): after any insert/append, trim the oldest
+    // rows' rings so the SUM of every job's log stays within one bound.
+    inner.runner_jobs.enforce_log_budget();
+    Ok(serde_json::json!({}))
+}
+
+/// `runner_job_ls`: list the bounded job table (newest first).
+pub fn runner_job_ls(daemon: &Daemon, _args: serde_json::Value) -> HandlerResult {
+    let inner = daemon.inner.lock().unwrap();
+    Ok(serde_json::to_value(inner.runner_jobs.ls()).unwrap())
+}
+
+/// `runner_job_show`: the full row for one job (by id or unique prefix).
+pub fn runner_job_show(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
+    #[derive(serde::Deserialize)]
+    struct ShowArgs {
+        job_id: String,
+    }
+    let args: ShowArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("runner_job_show args: {e}")))?;
+    let inner = daemon.inner.lock().unwrap();
+    match inner.runner_jobs.find(&args.job_id) {
+        Ok(job) => Ok(serde_json::to_value(job.to_show()).unwrap()),
+        Err(e) => Err(job_find_error(e, &args.job_id)),
+    }
+}
+
+/// `runner_job_log`: one job's bounded log ring (raw bytes, base64). The caller
+/// strips terminal control sequences before rendering (spec §6 Logs).
+pub fn runner_job_log(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
+    #[derive(serde::Deserialize)]
+    struct LogArgs {
+        job_id: String,
+    }
+    let args: LogArgs = serde_json::from_value(args)
+        .map_err(|e| (ErrorKind::BadArgs, format!("runner_job_log args: {e}")))?;
+    let inner = daemon.inner.lock().unwrap();
+    match inner.runner_jobs.find(&args.job_id) {
+        Ok(job) => Ok(serde_json::to_value(job.to_log()).unwrap()),
+        Err(e) => Err(job_find_error(e, &args.job_id)),
+    }
+}
+
+fn job_find_error(e: crate::runner_jobs::FindError, job_id: &str) -> (ErrorKind, String) {
+    use crate::runner_jobs::FindError;
+    let kind = match e {
+        FindError::NotFound => ErrorKind::NotFound,
+        FindError::TooShort | FindError::Ambiguous => ErrorKind::BadArgs,
+    };
+    (kind, e.message(job_id))
 }
 
 // ---- M5b: replication (zero-knowledge device-chain backup) ------------

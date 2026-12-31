@@ -28,6 +28,13 @@ softfig-growlightd.workspace = true
 softfig-onboard.workspace = true
 softfig-install.workspace = true
 softfig-telemetry.workspace = true
+softfig-deploy.workspace = true
+softfig-runnerd.workspace = true
+softfig-net.workspace = true
+softfig-source.workspace = true
+softfig-run.workspace = true
+blake3.workspace = true
+base64.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 hostname.workspace = true
@@ -36,6 +43,7 @@ anyhow.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 toml.workspace = true
 semver.workspace = true
 zeroize.workspace = true
@@ -52,3 +60,10 @@ softfig-keeperd.workspace = true
 tempfile.workspace = true
 # token-telemetry slice 005: the ingest test reads the rows back.
 rusqlite.workspace = true
+# slice 007 chunk 5: the binary-spawn `softfig run` e2e test seeds the keeperd
+# ring with a forged runner peer (its cert signer's identity) and grants the
+# keeperd's transport static into the runner's accept.toml, so it needs the
+# two key types directly (derive the peer's public static from the keeperd
+# `runner_local_device` transport_secret; sign the forged ring attestation).
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true

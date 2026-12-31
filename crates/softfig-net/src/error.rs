@@ -42,6 +42,33 @@ pub enum NetError {
     #[error("peer refused chain {}: {}", .0.chain, .0.reason)]
     ChainRejected(Box<crate::turn::ChainRejection>),
 
+    /// The runner certificate failed verification (expired, revoked, wrong
+    /// identity, bad signature, or a handshake-static mismatch) — a
+    /// local-fallback trigger (spec §3.3), never a job.
+    #[error("runner certificate: {0}")]
+    RunnerCert(String),
+
+    /// Requester-side `config/runner.toml` parsing/resolution failed (slice
+    /// 007). Carries a dynamic message so a bad config is a *clear* error, never
+    /// a silent default.
+    #[error("config: {0}")]
+    Config(String),
+
+    /// A source-transfer failure on the requester side (snapshot/bundle build
+    /// failed — e.g. a git error) carrying a dynamic message. Slice 004.
+    #[error("source: {0}")]
+    Source(String),
+
+    /// The runner ended an accepted job without a result and said why (a
+    /// terminal `JobEvent{Lost}`): an ingest, materialize, attestation or
+    /// collect failure on the runner. Pre-merge review B2.
+    #[error("runner lost the job: {0}")]
+    RunnerLost(String),
+
+    /// A job attestation failed to (de)serialize or canonicalize.
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+
     /// M5b: a replication sink/source failure carrying a dynamic message —
     /// a storage error, a malformed wire row, or a security-relevant check the
     /// host rejected (bad commit signature, wrong author, content-address
