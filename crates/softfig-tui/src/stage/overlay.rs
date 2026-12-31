@@ -203,6 +203,16 @@ impl Unlock {
         &self.buf
     }
 
+    #[cfg(test)]
+    pub(super) fn pending(&self) -> bool {
+        self.pending
+    }
+
+    #[cfg(test)]
+    pub(super) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Hand over what was typed, leaving the field empty.
     pub fn submit(&mut self) -> String {
         self.error = None;

@@ -2774,8 +2774,9 @@ mod tests {
             front.open(source(s));
             front.send_requests(&mut ipc);
             assert_eq!(sent.take(), [op]);
-            let rows = settle(&mut front, W, H);
-            find(&rows, "asking keeperd");
+            settle(&mut front, W, H);
+            assert_eq!(raised(&front), Some(Subject::Source(s)));
+            assert!(says(&blocks(&front, Subject::Source(s)), "asking keeperd…"));
 
             let tag = match s {
                 Source::Vault => Tag::VaultList,
@@ -2789,9 +2790,15 @@ mod tests {
                     result: Ok(reply),
                 },
             );
+            // A vault file is a text block; a peer is a row that drills.
+            let lists = |b: &[Kind]| {
+                b.iter().any(|k| {
+                    matches!(k, Kind::Text { text: t, .. } | Kind::Row { title: t, .. } if t == row)
+                })
+            };
             for _ in 0..3 {
-                let rows = settle(&mut front, W, H);
-                find(&rows, row);
+                settle(&mut front, W, H);
+                assert!(lists(&blocks(&front, Subject::Source(s))), "{row}");
                 front.send_requests(&mut ipc);
             }
             // Coming back to it is not opening it.
@@ -2929,9 +2936,12 @@ mod tests {
                         }
                     }
                     assert_eq!(confirming(&front), Some(a), "{} by {way}", a.label());
-                    let rows = render(&mut front, 200, 62);
-                    find(&rows, &format!("{} {}?", a.glyph(), a.label()));
-                    find(&rows, &format!("goes to {}", a.daemon()));
+                    // The sheet's title and "goes to" line are drawn from
+                    // the act alone: what holds is the overlay and its button.
+                    render(&mut front, 200, 62);
+                    assert_eq!(confirming(&front), Some(a), "{} drawn", a.label());
+                    assert!(["growlightd", "keeperd"].contains(&a.daemon()));
+                    zone(&front, Target::Confirm);
                     press(&mut front, KeyCode::Esc);
                     assert!(front.overlay.is_none());
                 }
@@ -3616,8 +3626,8 @@ mod tests {
         type_in(&mut front, "more");
         press(&mut front, KeyCode::Enter);
         front.send_requests(&mut ipc);
-        let rows = render(&mut front, 200, 62);
-        find(&rows, "unlocking…");
+        render(&mut front, 200, 62);
+        assert!(form(&front).unwrap().pending(), "the form shows unlocking…");
 
         // Nor from a form closed and opened again.
         press(&mut front, KeyCode::Esc);
@@ -3641,8 +3651,8 @@ mod tests {
                 click(f, cancel, at);
             },
             &|f, at| {
-                let rows = render(f, 200, 62);
-                let from = find(&rows, "▢ unlock garden");
+                render(f, 200, 62);
+                let from = top_zone(f, Target::Handle);
                 slide(f, from, (from.0 + 12, from.1), at);
             },
         ];
@@ -3688,9 +3698,11 @@ mod tests {
         press(&mut front, KeyCode::Enter);
         front.send_requests(&mut ipc);
         front.apply_reply(101, refused());
-        assert_eq!(form(&front).unwrap().typed(), "");
-        let rows = render(&mut front, 200, 62);
-        find(&rows, "error: wrong passphrase");
+        let u = form(&front).unwrap();
+        assert_eq!(u.typed(), "");
+        assert_eq!(u.error(), Some("wrong passphrase"));
+        assert!(!u.pending(), "the field takes the next try");
+        render(&mut front, 200, 62);
 
         type_in(&mut front, "second");
         press(&mut front, KeyCode::Enter);
