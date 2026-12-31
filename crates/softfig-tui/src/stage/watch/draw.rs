@@ -321,6 +321,7 @@ impl TileView {
                 }
             }
             Subject::Held(_)
+            | Subject::Holds
             | Subject::Event(_)
             | Subject::Peer(_)
             | Subject::Notifs

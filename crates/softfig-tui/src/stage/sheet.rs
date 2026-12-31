@@ -29,7 +29,8 @@ fn acts_of(m: &Model, s: Subject) -> Vec<Act> {
             Source::Keeperd | Source::Vault | Source::Growlightd | Source::Fleet | Source::Build,
         )
         | Subject::Agent(_)
-        | Subject::Held(_) => Act::for_subject(m, s),
+        | Subject::Held(_)
+        | Subject::Holds => Act::for_subject(m, s),
         _ => Vec::new(),
     }
 }

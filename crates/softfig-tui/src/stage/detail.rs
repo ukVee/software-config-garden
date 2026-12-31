@@ -31,6 +31,7 @@ pub(super) fn build(st: &mut Content, v: &Scene, subject: Subject, range: u8) {
                 None => st.text("no longer held", Level::Info),
             }
         }
+        Subject::Holds => holds(st, v),
         Subject::Peer(id) => peer(st, v, id),
         Subject::Event(id) => event(st, v, id),
         Subject::Notifs => notifs(st, v),
@@ -45,6 +46,18 @@ fn ago(at: i64, now: i64) -> String {
         60..3600 => format!("{}m ago", secs / 60),
         3600..86_400 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+/// The human-only holds, each drilling to its own view.
+fn holds(st: &mut Content, v: &Scene) {
+    let held = v.model.human_only_holds();
+    if held.is_empty() {
+        st.text("no human-only holds", Level::Info);
+    }
+    for (id, h) in held {
+        let title = format!("{} · {}", h.queue, h.part);
+        link(st, Subject::Held(id), Level::Warn, title, h.reason.clone());
     }
 }
 
@@ -419,6 +432,70 @@ mod tests {
             })
             .collect();
         rows.join("\n").trim_end().to_string()
+    }
+
+    /// What `s`'s view contains, as blocks: no drawing.
+    fn blocks_of(m: &Model, s: Subject) -> Vec<Kind> {
+        let scene = Scene {
+            model: m,
+            now: NOW,
+            modality: Modality::Mouse,
+            finger: false,
+            picked: None,
+            active: false,
+        };
+        let mut c = Content::default();
+        build(&mut c, &scene, s, 1);
+        c.kinds
+    }
+
+    #[test]
+    fn the_holds_view_lists_each_human_only_hold_and_drills_to_it() {
+        let mut m = Model::new();
+        let reply = serde_json::from_value(json!({
+            "state": "ready", "garden_root": "/g", "protocol_version": 1,
+            "fleet_enabled": true, "paused": false,
+            "policy": {
+                "max_concurrent_agents": 2, "ctx_roll_pct": 50, "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85, "session_7d_halt_pct": 70
+            },
+            "agents": [],
+            "held": [
+                {"queue": "psy", "part": "psy-launch", "reason": "human-only (fleet = false)"},
+                {"queue": "fid", "part": "072", "reason": "outside the schedule window"},
+                {"queue": "fid", "part": "073", "reason": "human-only (fleet = false)"},
+            ],
+        }))
+        .unwrap();
+        m.apply_fleet(
+            1,
+            &ClientEvent::Event(FleetEvent::FleetStatus {
+                status: Box::new(reply),
+            }),
+        );
+        let (psy, fid) = (m.intern("psy-launch"), m.intern("073"));
+        let to: Vec<_> = blocks_of(&m, Subject::Holds)
+            .iter()
+            .map(|k| match k {
+                Kind::Row { to, title, .. } => (*to, title.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            to,
+            vec![
+                (Some(Subject::Held(psy)), "psy · psy-launch".to_string()),
+                (Some(Subject::Held(fid)), "fid · 073".to_string()),
+            ]
+        );
+        assert_eq!(
+            blocks_of(&Model::new(), Subject::Holds),
+            vec![Kind::Text {
+                text: "no human-only holds".into(),
+                level: Level::Info,
+                max: usize::MAX,
+            }]
+        );
     }
 
     #[track_caller]

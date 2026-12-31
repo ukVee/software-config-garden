@@ -434,6 +434,7 @@ fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: Color
             .fleet()
             .and_then(|f| f.held.iter().find(|h| h.part == m.name(id)))
             .map_or_else(String::new, |h| h.reason.clone()),
+        Subject::Holds => m.holds_brief(),
         Subject::Overview | Subject::Peer(_) | Subject::Event(_) | Subject::Notifs => String::new(),
     };
     let level = why.level();

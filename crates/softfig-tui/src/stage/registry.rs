@@ -245,7 +245,7 @@ pub const REGISTRY: &[MetricDef] = &[
         crit: Some(3.0),
         key: true,
         feed: Feed::FleetStatus,
-        help: "Queued parts the fleet leaves for you. Anything here is waiting on you.",
+        help: "Queued parts the fleet leaves for you, besides the human-only holds you chose. Anything here is waiting on you.",
     },
     MetricDef {
         id: "fleet.ctx_max",

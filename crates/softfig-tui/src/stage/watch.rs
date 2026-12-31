@@ -337,6 +337,8 @@ fn level_of(m: &Model, s: Subject) -> Level {
             AgentState::Running | AgentState::Idle => Level::Ok,
         }),
         Subject::Held(_) => Level::Warn,
+        Subject::Holds if m.human_only_holds().is_empty() => Level::Ok,
+        Subject::Holds => Level::Warn,
         Subject::Event(id) => m.event(id).map_or(Level::Ok, |e| e.level),
         Subject::Overview | Subject::Peer(_) | Subject::Notifs => Level::Ok,
     }
@@ -350,6 +352,7 @@ fn kind_line(m: &Model, s: Subject) -> String {
         Subject::Agent(_) => "agent",
         Subject::Peer(_) => "peer",
         Subject::Held(_) => "held part",
+        Subject::Holds => "holds",
         Subject::Event(_) => "event",
         Subject::Notifs => "notifications",
     };
@@ -372,6 +375,7 @@ fn brief(m: &Model, s: Subject) -> String {
             },
         ),
         Subject::Held(id) => held_reason(m, m.name(id)),
+        Subject::Holds => m.holds_brief(),
         Subject::Event(id) => m.event(id).map_or_else(String::new, |e| e.body.clone()),
         Subject::Overview | Subject::Peer(_) | Subject::Notifs => String::new(),
     }
