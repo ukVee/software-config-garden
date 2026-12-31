@@ -1,9 +1,14 @@
-//! The stage column's body: the Overview (the NEEDS YOU strip and one card per
-//! fed [`Source`]) and the plain in-place views a card or row drills into.
+//! How the stage column's body looks: the blocks [`content`] lists for a
+//! view (the NEEDS YOU strip and the cards of the Overview, or what a card or
+//! row drills into) given heights, places, colours and glyphs. What a view
+//! holds is decided in [`content`] and [`detail`]; a restyle changes this file.
 //!
 //! A frame is laid out as blocks in content coordinates, painted into an
 //! off-screen buffer and blitted through the pane's scroll, so a half-visible
 //! card is clipped and not dropped. The openable blocks are the pane's items.
+//!
+//! [`content`]: super::content
+//! [`detail`]: super::detail
 
 use std::collections::VecDeque;
 
@@ -11,14 +16,15 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
+use super::content::{Content, Kind, Scene, age};
 use super::detail;
 use super::kit::{
-    Hit, Hits, Pane, RANGES, Target, Theme, bg_only, big, big_width, blit_xy, button, chart, chip,
-    clear, fg, fgb, hrule, on, put, put_r, shorten, spark, vrule, wrap,
+    Theme, bg_only, big, big_width, blit_xy, button, chart, chip, clear, fg, fgb, hrule, on, put,
+    put_r, shorten, spark, vrule, wrap,
 };
-use super::model::{Model, NO_READING, NameId, Sample, Subject, Why, window_of};
-use super::rail;
+use super::model::{HIST, NO_READING, NameId, Sample, Subject, Why, window_of};
 use super::registry::{Level, MetricDef, REGISTRY, Source, key_metrics_of, metric_index};
+use super::state::{Hit, Hits, Pane, RANGES, Target};
 use super::touch::Modality;
 
 /// The narrowest card; a wider stage fits more cards side by side.
@@ -26,167 +32,135 @@ const CARD_W: u16 = 36;
 const MAX_COLS: u16 = 3;
 /// The window a card's sparkline covers, in seconds.
 const SPARK_SECS: i64 = 1800;
+/// Rows of a chart under its metric's line.
+pub(super) const CHART_H: u16 = 6;
 
-/// What a frame of the stage body is drawn from.
+/// What a frame of the stage body is drawn from: the scene, and how it looks.
 pub struct View<'a> {
-    pub model: &'a Model,
+    pub scene: Scene<'a>,
     pub th: &'a Theme,
-    pub now: i64,
-    pub modality: Modality,
-    /// Whether targets are a finger's size.
-    pub finger: bool,
-    /// What the pointer selected. Touch shows no selection of its own.
-    pub picked: Option<Subject>,
-    /// Whether the keys are on the stage; its selection shows only then.
-    pub active: bool,
     /// The ground the view lies on: the stage's, or a sheet's.
     pub bg: Color,
-}
-
-/// What a view of `s` is headed.
-pub fn heading(m: &Model, s: Subject) -> String {
-    match (s, m.source_of(s)) {
-        (Subject::Overview, _) => "◆ OVERVIEW".to_string(),
-        (Subject::Notifs, _) => format!("{} {}", rail::BELL, m.title(s)),
-        (_, Some(source)) => format!("{} {}", source.icon(), m.title(s)),
-        (_, None) => m.title(s),
-    }
-}
-
-/// The keeperd card's "as of" text, coarse so that an idle stage redraws at
-/// most once a minute. `None` until keeperd has answered.
-pub fn age(at: Option<i64>, now: i64) -> Option<String> {
-    let secs = now.saturating_sub(at?).max(0);
-    Some(match secs {
-        0..60 => "as of <1m".into(),
-        60..3600 => format!("as of {}m", secs / 60),
-        _ => format!("as of {}h", secs / 3600),
-    })
 }
 
 /// The width of one chart range button and the gap after it.
 const RANGE_W: u16 = 9;
 
-#[derive(Clone, Debug)]
-pub(super) enum Kind {
-    Heading(&'static str, String),
-    Line(String, Level),
-    Need(Subject, Why),
-    Card(Source),
-    Metric(usize),
-    Fact(&'static str, String, Level),
-    /// A row that drills: a member, a peer, an event. A notification about
-    /// nothing in particular has nowhere to go.
-    Row {
-        to: Option<Subject>,
-        dot: Level,
-        title: String,
-        note: String,
-    },
-    /// A metric's line over its chart, at this range.
-    MetricChart(usize, u8),
-    /// A metric's chart alone.
-    Chart(usize, u8),
-    /// A member's context history.
-    CtxChart(NameId, u8),
-    /// The chart range buttons, with this one lit.
-    Ranges(u8),
-    /// A metric's value in big digits.
-    Big(usize),
-}
-
-impl Kind {
-    fn subject(&self) -> Option<Subject> {
-        match self {
-            Kind::Need(s, _) => Some(*s),
-            Kind::Card(s) => Some(Subject::Source(*s)),
-            Kind::Metric(i) | Kind::MetricChart(i, _) => Some(Subject::Metric(*i)),
-            Kind::Row { to, .. } => *to,
-            Kind::Heading(..)
-            | Kind::Line(..)
-            | Kind::Fact(..)
-            | Kind::Chart(..)
-            | Kind::CtxChart(..)
-            | Kind::Ranges(_)
-            | Kind::Big(_) => None,
-        }
-    }
-}
-
+/// A block placed in content coordinates: `x` is a screen column, `y` counts
+/// from the top of the scrolled content.
 struct Block {
-    /// Content coordinates: `x` is a screen column, `y` counts from the top of
-    /// the scrolled content.
     r: Rect,
     kind: Kind,
 }
 
-/// Blocks stacked top to bottom.
-pub(super) struct Stack {
+/// How many rows `kind` takes in a column `w` wide. Every block's height is
+/// chosen here, so a restyle changes a height without touching content.
+fn height(kind: &Kind, w: u16, v: &View) -> u16 {
+    // A finger needs three rows to hit a row that opens.
+    let row = if v.scene.finger { 3 } else { 1 };
+    match kind {
+        Kind::Text { text, max, .. } => wrap(text, usize::from(w)).len().min(*max) as u16,
+        Kind::Need(..) | Kind::Row { .. } | Kind::Ranges(_) => row,
+        Kind::Card(s) => (2 + key_metrics_of(*s).len() as u16).max(row),
+        Kind::MetricChart(i, range) => {
+            // A window with nothing in it needs one line to say so.
+            let span = RANGES[usize::from(*range)].1 as i64 * 60;
+            let m = v.scene.model;
+            let empty = m
+                .hist(*i, v.scene.now, span, HIST)
+                .iter()
+                .all(Option::is_none);
+            1 + if empty { 1 } else { CHART_H }
+        }
+        Kind::Chart(..) => CHART_H + 3,
+        Kind::CtxChart(..) => CHART_H,
+        Kind::Big(_) => 3,
+        Kind::Heading(..) | Kind::Gap | Kind::Metric(_) | Kind::Fact(..) => 1,
+    }
+}
+
+/// Place `kinds` top to bottom in a column at `x`, `w` wide; also the height
+/// of the whole. Consecutive cards share rows, as many as fit across.
+fn layout(kinds: Vec<Kind>, x: u16, w: u16, v: &View) -> (Vec<Block>, u16) {
+    let mut blocks = Vec::with_capacity(kinds.len());
+    let mut y: u16 = 0;
+    let mut cards: Vec<Source> = Vec::new();
+    let mut kinds = kinds.into_iter().peekable();
+    while let Some(kind) = kinds.next() {
+        if let Kind::Card(s) = kind {
+            cards.push(s);
+            if matches!(kinds.peek(), Some(Kind::Card(_))) {
+                continue;
+            }
+            let cols = (w / CARD_W).clamp(1, MAX_COLS);
+            let cw = w.saturating_sub(cols - 1) / cols;
+            for chunk in cards.chunks(usize::from(cols)) {
+                let h = chunk
+                    .iter()
+                    .map(|s| height(&Kind::Card(*s), w, v))
+                    .max()
+                    .unwrap_or(2);
+                for (k, &s) in chunk.iter().enumerate() {
+                    let r = Rect::new(x + k as u16 * (cw + 1), y, cw, h);
+                    blocks.push(Block {
+                        r,
+                        kind: Kind::Card(s),
+                    });
+                }
+                y = y.saturating_add(h + 1);
+            }
+            cards.clear();
+            continue;
+        }
+        // A heading has a blank line above it, but not at the top.
+        if matches!(kind, Kind::Heading(..)) && y > 0 {
+            y += 1;
+        }
+        let h = height(&kind, w, v);
+        blocks.push(Block {
+            r: Rect::new(x, y, w, h),
+            kind,
+        });
+        y = y.saturating_add(h);
+    }
+    (blocks, y)
+}
+
+/// Where a pane's blocks go in a rect: what [`measure`] reports, for
+/// [`Pane::fit`] and then [`paint_fitted`].
+pub struct Placed {
     blocks: Vec<Block>,
-    x: u16,
-    w: u16,
-    pub(super) y: u16,
+    content_h: u16,
 }
 
-impl Stack {
-    pub(super) fn add(&mut self, h: u16, kind: Kind) {
-        let r = Rect::new(self.x, self.y, self.w, h);
-        self.blocks.push(Block { r, kind });
-        self.y = self.y.saturating_add(h);
+impl Placed {
+    /// The pane's items in order, each with its top row and height.
+    pub fn items(&self) -> impl Iterator<Item = (Subject, i32, u16)> + '_ {
+        self.blocks
+            .iter()
+            .filter_map(|b| Some((b.kind.subject()?, i32::from(b.r.y), b.r.height)))
     }
 
-    pub(super) fn heading(&mut self, title: &'static str, right: String) {
-        if self.y > 0 {
-            self.y += 1;
-        }
-        self.add(1, Kind::Heading(title, right));
-    }
-
-    pub(super) fn text(&mut self, text: &str, level: Level) {
-        self.excerpt(text, level, usize::MAX);
-    }
-
-    /// The first `max` wrapped lines of `text`.
-    pub(super) fn excerpt(&mut self, text: &str, level: Level, max: usize) {
-        for line in wrap(text, usize::from(self.w)).into_iter().take(max) {
-            self.add(1, Kind::Line(line, level));
-        }
+    /// The rows all the blocks take.
+    pub fn content_h(&self) -> i32 {
+        i32::from(self.content_h)
     }
 }
 
-pub(super) fn overview(st: &mut Stack, v: &View) {
-    let m = v.model;
-    let row = if v.finger { 3 } else { 1 };
-    let needs = m.needs_you(v.now);
-    st.heading("NEEDS YOU", needs.len().to_string());
-    if needs.is_empty() {
-        st.text("all clear", Level::Ok);
+/// Lay out what `pane`'s subject shows in `r`, without drawing; `None` when
+/// `r` is too small to draw in.
+pub fn measure(r: Rect, pane: &Pane<Subject>, v: &View) -> Option<Placed> {
+    if r.width < 4 || r.height == 0 {
+        return None;
     }
-    for (s, why) in needs {
-        st.add(row, Kind::Need(s, why));
-    }
-
-    st.heading("SYSTEMS", String::new());
-    let sources: Vec<Source> = Source::ALL.into_iter().filter(|s| s.fed()).collect();
-    let cols = (st.w / CARD_W).clamp(1, MAX_COLS);
-    let cw = st.w.saturating_sub(cols - 1) / cols;
-    for chunk in sources.chunks(usize::from(cols)) {
-        let height = |s: Source| 2 + key_metrics_of(s).len() as u16;
-        let h = chunk.iter().map(|s| height(*s)).max().unwrap_or(2).max(row);
-        for (k, &s) in chunk.iter().enumerate() {
-            let r = Rect::new(st.x + k as u16 * (cw + 1), st.y, cw, h);
-            st.blocks.push(Block {
-                r,
-                kind: Kind::Card(s),
-            });
-        }
-        st.y = st.y.saturating_add(h + 1);
-    }
+    let mut content = Content::default();
+    detail::build(&mut content, &v.scene, pane.subject, pane.range);
+    let (blocks, content_h) = layout(content.kinds, r.x + 1, r.width - 3, v);
+    Some(Placed { blocks, content_h })
 }
 
-/// Draw `pane`'s subject into `r` and record its hits. The pane's items follow
-/// what is on screen; the selection stays on the same subject when rows above
-/// it come and go.
+/// Draw `pane`'s subject into `r` and record its hits: [`measure`], fit the
+/// pane to it, then [`paint_fitted`].
 pub fn draw(
     buf: &mut Buffer,
     r: Rect,
@@ -194,73 +168,46 @@ pub fn draw(
     v: &View,
     hits: &mut Hits<Subject>,
 ) {
-    if r.width < 4 || r.height == 0 {
+    let Some(placed) = measure(r, pane, v) else {
         return;
-    }
-    let th = v.th;
-    let mut st = Stack {
-        blocks: Vec::new(),
-        x: r.x + 1,
-        w: r.width - 3,
-        y: 0,
     };
-    detail::build(&mut st, v, pane.subject, pane.range);
+    pane.fit(placed.items(), placed.content_h(), r.height);
+    paint_fitted(buf, r, pane, &placed, v, hits);
+}
 
-    let selected = pane.current();
-    pane.items.clear();
-    pane.item_y.clear();
-    for b in &st.blocks {
-        if let Some(s) = b.kind.subject() {
-            pane.items.push(s);
-            pane.item_y.push((i32::from(b.r.y), b.r.height));
-        }
-    }
-    let kept = pane
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| Some(**s) == selected)
-        .min_by_key(|(i, _)| i.abs_diff(pane.cursor))
-        .map(|(i, _)| i);
-    pane.cursor = kept.unwrap_or_else(|| pane.cursor.min(pane.items.len().saturating_sub(1)));
-
-    pane.content_h = i32::from(st.y);
-    pane.view_h = r.height;
-    if pane.follow {
-        pane.follow = false;
-        if let Some(&(y, h)) = pane.item_y.get(pane.cursor) {
-            // Keep the heading above the first row in sight.
-            if y - 2 < pane.scroll {
-                pane.scroll = y - 2;
-            } else if y + i32::from(h) > pane.scroll + i32::from(r.height) {
-                // A block taller than the view shows from its top.
-                pane.scroll = (y + i32::from(h) - i32::from(r.height)).min(y);
-            }
-        }
-    }
-    pane.scroll_by(0);
-
-    let area = Rect::new(r.x, 0, r.width, st.y.max(r.height));
-    let mut content = Buffer::empty(area);
-    clear(&mut content, area, v.bg);
+/// Paint `placed` into `r`, as `pane` was last fitted to it, and record its
+/// hits.
+pub fn paint_fitted(
+    buf: &mut Buffer,
+    r: Rect,
+    pane: &Pane<Subject>,
+    placed: &Placed,
+    v: &View,
+    hits: &mut Hits<Subject>,
+) {
+    let th = v.th;
+    let (blocks, content_h) = (&placed.blocks, placed.content_h);
+    let area = Rect::new(r.x, 0, r.width, content_h.max(r.height));
+    let mut canvas = Buffer::empty(area);
+    clear(&mut canvas, area, v.bg);
     let mut zones: Hits<Subject> = Hits::default();
     let mut item = 0;
-    for b in &st.blocks {
+    for b in blocks {
         let mut bg = v.bg;
         if let Some(s) = b.kind.subject() {
-            let selected = v.active
+            let selected = v.scene.active
                 && item == pane.cursor
-                && (v.modality != Modality::Touch || v.picked == Some(s));
+                && (v.scene.modality != Modality::Touch || v.scene.picked == Some(s));
             bg = match b.kind {
                 _ if selected => th.sel,
                 Kind::Card(_) => th.raised,
                 Kind::Need(..) if b.r.height > 1 => th.raised,
                 _ => v.bg,
             };
-            bg_only(&mut content, b.r, bg);
+            bg_only(&mut canvas, b.r, bg);
             if selected {
                 let bar = on(th.accent, bg);
-                vrule(&mut content, b.r.x - 1, b.r.y, b.r.height, bar, "▌");
+                vrule(&mut canvas, b.r.x - 1, b.r.y, b.r.height, bar, "▌");
             }
             zones.push(
                 b.r,
@@ -271,7 +218,7 @@ pub fn draw(
             );
             item += 1;
         }
-        paint(&mut content, b, v, bg);
+        paint(&mut canvas, b, v, bg);
         if let Kind::Ranges(_) = b.kind {
             for (k, r) in range_buttons(b.r) {
                 zones.push(
@@ -293,7 +240,7 @@ pub fn draw(
         },
     );
     let dy = i32::from(r.y) - pane.scroll;
-    blit_xy(buf, &content, 0, dy, r);
+    blit_xy(buf, &canvas, 0, dy, r);
     hits.extend_shifted(&zones, 0, dy, r);
     scrollbar(buf, r, pane, th);
 }
@@ -328,9 +275,13 @@ fn paint(buf: &mut Buffer, b: &Block, v: &View, bg: Color) {
                 put_r(buf, r.x + r.width, r.y, rw, right, fg(th.sub));
             }
         }
-        Kind::Line(text, level) => {
-            put(buf, r.x, r.y, r.width, text, fg(color(*level)));
+        Kind::Text { text, level, max } => {
+            let lines = wrap(text, usize::from(r.width)).into_iter().take(*max);
+            for (y, line) in (r.y..).zip(lines) {
+                put(buf, r.x, y, r.width, &line, fg(color(*level)));
+            }
         }
+        Kind::Gap => {}
         Kind::Fact(label, value, level) => {
             put(buf, r.x, r.y, 11, label, fg(th.sub));
             let w = r.width.saturating_sub(12);
@@ -363,7 +314,7 @@ fn paint(buf: &mut Buffer, b: &Block, v: &View, bg: Color) {
                 };
                 let key = (k + 1).to_string();
                 let label = RANGES[usize::from(k)].0;
-                button(buf, b, "", label, Some(&key), f, back, v.modality, th);
+                button(buf, b, "", label, Some(&key), f, back, v.scene.modality, th);
             }
         }
         Kind::Big(i) => big_value(buf, r, v, *i),
@@ -395,7 +346,7 @@ fn drill_row(buf: &mut Buffer, r: Rect, v: &View, dot: Level, title: &str, note:
 }
 
 fn metric_chart(buf: &mut Buffer, r: Rect, v: &View, i: usize, range: u8, bg: Color) {
-    let (m, th) = (v.model, v.th);
+    let (m, th) = (v.scene.model, v.th);
     let level = m.level(i);
     let color = if level >= Level::Warn {
         th.level(level)
@@ -406,7 +357,7 @@ fn metric_chart(buf: &mut Buffer, r: Rect, v: &View, i: usize, range: u8, bg: Co
 }
 
 fn ctx_chart(buf: &mut Buffer, r: Rect, v: &View, id: NameId, range: u8, bg: Color) {
-    let (m, th) = (v.model, v.th);
+    let (m, th) = (v.scene.model, v.th);
     let (Some(a), Some(ctx)) = (m.agent(id), metric_index("fleet.ctx_max")) else {
         return;
     };
@@ -430,7 +381,7 @@ fn series_chart(
     let span = minutes as i64 * 60;
     // Two braille dots to a column, inside the axis labels.
     let points = usize::from(r.width.saturating_sub(7) * 2).clamp(12, 360);
-    let data = window_of(series, v.now, span, points);
+    let data = window_of(series, v.scene.now, span, points);
     if data.iter().all(Option::is_none) {
         let text = format!("no readings in the last {label}");
         put(buf, r.x, r.y, r.width, &text, fg(v.th.sub));
@@ -441,7 +392,7 @@ fn series_chart(
 
 /// The value in big digits, its label and ten-minute trend beside it.
 fn big_value(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
-    let (m, th) = (v.model, v.th);
+    let (m, th) = (v.scene.model, v.th);
     let level = m.level(i);
     let color = if level >= Level::Warn {
         th.level(level)
@@ -465,16 +416,16 @@ fn big_value(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
     if m.val(i).is_some() {
         let trend = format!(
             "{} {:+.0}% over 10m",
-            m.trend(i, v.now).glyph(),
-            m.delta_pct(i, v.now)
+            m.trend(i, v.scene.now).glyph(),
+            m.delta_pct(i, v.scene.now)
         );
-        let tc = th.trend(m.trend_level(i, v.now));
+        let tc = th.trend(m.trend_level(i, v.scene.now));
         put(buf, x, r.y + 1, room, &trend, fg(tc));
     }
 }
 
 fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: Color) {
-    let (m, th) = (v.model, v.th);
+    let (m, th) = (v.scene.model, v.th);
     let detail = match s {
         Subject::Metric(i) => m.full(i),
         Subject::Source(src) => m.summary(src),
@@ -483,6 +434,7 @@ fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: Color
             .fleet()
             .and_then(|f| f.held.iter().find(|h| h.part == m.name(id)))
             .map_or_else(String::new, |h| h.reason.clone()),
+        Subject::Holds => m.holds_brief(),
         Subject::Overview | Subject::Peer(_) | Subject::Event(_) | Subject::Notifs => String::new(),
     };
     let level = why.level();
@@ -501,7 +453,7 @@ fn need_row(buf: &mut Buffer, r: Rect, v: &View, s: Subject, why: Why, bg: Color
 }
 
 fn card(buf: &mut Buffer, r: Rect, v: &View, s: Source) {
-    let (m, th) = (v.model, v.th);
+    let (m, th) = (v.scene.model, v.th);
     let level = m.health(s);
     // A source nothing has spoken for is not healthy, it is unknown.
     let unknown = m.pill(s) == NO_READING;
@@ -523,7 +475,7 @@ fn card(buf: &mut Buffer, r: Rect, v: &View, s: Source) {
         chip(buf, right, r.y, tw, level.tag(), th.ink, th.level(level));
     }
     if s == Source::Keeperd
-        && let Some(age) = age(m.as_of(s), v.now)
+        && let Some(age) = age(m.as_of(s), v.scene.now)
     {
         let room = right.saturating_sub(r.x + n + 4);
         if usize::from(room) >= age.len() {
@@ -546,7 +498,7 @@ fn card(buf: &mut Buffer, r: Rect, v: &View, s: Source) {
 
 /// `● label        value ↗ ▁▂▅▇`
 pub(super) fn metric_row(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
-    let (m, th) = (v.model, v.th);
+    let (m, th) = (v.scene.model, v.th);
     let d = &REGISTRY[i];
     let known = m.val(i).is_some();
     let level = m.level(i);
@@ -566,12 +518,12 @@ pub(super) fn metric_row(buf: &mut Buffer, r: Rect, v: &View, i: usize) {
     let vc = if loud { th.level(level) } else { th.text };
     put_r(buf, value_r, r.y, vw, &value, fgb(vc));
     if known {
-        let trend = m.trend(i, v.now);
-        let tc = th.trend(m.trend_level(i, v.now));
+        let trend = m.trend(i, v.scene.now);
+        let tc = th.trend(m.trend_level(i, v.scene.now));
         put(buf, value_r + 1, r.y, 1, trend.glyph(), fg(tc));
     }
     if sw > 0 {
-        let line = sparkline(&m.hist(i, v.now, SPARK_SECS, usize::from(sw)));
+        let line = sparkline(&m.hist(i, v.scene.now, SPARK_SECS, usize::from(sw)));
         let c = if loud {
             th.level(level)
         } else {

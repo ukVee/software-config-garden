@@ -4,8 +4,9 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use super::kit::{Hit, Hits, Target, Theme, UiCmd, button, clear};
+use super::kit::{Theme, button, clear};
 use super::model::{Act, Subject};
+use super::state::{Hit, Hits, Target, UiCmd};
 use super::touch::Modality;
 
 /// The width of the palette and quit buttons.

@@ -187,8 +187,8 @@ pub enum Feed {
     FleetStatus,
     /// growlightd's per-agent `BudgetChanged` context gauge.
     AgentBudget,
-    /// The account-wide rate-limit windows: `usage.json`
-    /// (`Model::apply_usage`) or a fleet-wide `BudgetChanged`.
+    /// The account-wide rate-limit windows: the higher of `usage.json`
+    /// (`Model::apply_usage`) and growlightd's fleet-wide `BudgetChanged`.
     Usage,
 }
 
@@ -245,7 +245,7 @@ pub const REGISTRY: &[MetricDef] = &[
         crit: Some(3.0),
         key: true,
         feed: Feed::FleetStatus,
-        help: "Queued parts the fleet leaves for you. Anything here is waiting on you.",
+        help: "Queued parts the fleet leaves for you, besides the human-only holds you chose. Anything here is waiting on you.",
     },
     MetricDef {
         id: "fleet.ctx_max",

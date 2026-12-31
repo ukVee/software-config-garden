@@ -3,19 +3,19 @@
 //! gives on request. A sheet shows these, and so does the stage once a subject
 //! is given it.
 
-use super::kit::RANGES;
-use super::model::{HIST, Model, NameId, Subject};
-use super::overview::{Kind, Stack, View, age};
+use super::content::{Content, Kind, Scene, age};
+use super::model::{Model, NameId, Subject};
 use super::registry::{Level, REGISTRY, Source, metric_index, metrics_of};
+use super::state::RANGES;
 
 /// Events listed under a system or a member.
 const EVENTS_SHOWN: usize = 8;
 
 /// The rows of `subject`'s view; `range` picks the charts' window.
-pub(super) fn build(st: &mut Stack, v: &View, subject: Subject, range: u8) {
+pub(super) fn build(st: &mut Content, v: &Scene, subject: Subject, range: u8) {
     let m = v.model;
     match subject {
-        Subject::Overview => super::overview::overview(st, v),
+        Subject::Overview => super::content::overview(st, v),
         Subject::Source(Source::Vault) => vault(st, v),
         Subject::Source(Source::Net) => peers(st, v),
         Subject::Source(Source::Fleet) => fleet(st, v, range),
@@ -31,15 +31,11 @@ pub(super) fn build(st: &mut Stack, v: &View, subject: Subject, range: u8) {
                 None => st.text("no longer held", Level::Info),
             }
         }
+        Subject::Holds => holds(st, v),
         Subject::Peer(id) => peer(st, v, id),
         Subject::Event(id) => event(st, v, id),
         Subject::Notifs => notifs(st, v),
     }
-}
-
-/// A finger needs three rows to hit a row that drills.
-fn row_h(v: &View) -> u16 {
-    if v.finger { 3 } else { 1 }
 }
 
 /// How long before `now` something happened.
@@ -53,20 +49,29 @@ fn ago(at: i64, now: i64) -> String {
     }
 }
 
-/// A row that drills to `to`.
-fn link(st: &mut Stack, v: &View, to: Subject, dot: Level, title: String, note: String) {
-    st.add(
-        row_h(v),
-        Kind::Row {
-            to: Some(to),
-            dot,
-            title,
-            note,
-        },
-    );
+/// The human-only holds, each drilling to its own view.
+fn holds(st: &mut Content, v: &Scene) {
+    let held = v.model.human_only_holds();
+    if held.is_empty() {
+        st.text("no human-only holds", Level::Info);
+    }
+    for (id, h) in held {
+        let title = format!("{} · {}", h.queue, h.part);
+        link(st, Subject::Held(id), Level::Warn, title, h.reason.clone());
+    }
 }
 
-fn summary(st: &mut Stack, v: &View, s: Source) {
+/// A row that drills to `to`.
+fn link(st: &mut Content, to: Subject, dot: Level, title: String, note: String) {
+    st.add(Kind::Row {
+        to: Some(to),
+        dot,
+        title,
+        note,
+    });
+}
+
+fn summary(st: &mut Content, v: &Scene, s: Source) {
     let m = v.model;
     st.text(&m.summary(s), m.health(s));
     if s == Source::Keeperd
@@ -75,41 +80,30 @@ fn summary(st: &mut Stack, v: &View, s: Source) {
         st.text(&age, Level::Ok);
     }
     for (label, value, level) in m.facts(s) {
-        st.add(1, Kind::Fact(label, value, level));
+        st.add(Kind::Fact(label, value, level));
     }
 }
 
 /// Every metric of `s` with its chart, under the range buttons.
-fn charts(st: &mut Stack, v: &View, s: Source, range: u8) {
+fn charts(st: &mut Content, s: Source, range: u8) {
     let metrics = metrics_of(s);
     if metrics.is_empty() {
         return;
     }
     st.heading("METRICS", RANGES[usize::from(range)].0.to_string());
-    st.add(row_h(v), Kind::Ranges(range));
-    let span = RANGES[usize::from(range)].1 as i64 * 60;
+    st.add(Kind::Ranges(range));
     for i in metrics {
-        // A window with nothing in it needs one line to say so.
-        let empty = v
-            .model
-            .hist(i, v.now, span, HIST)
-            .iter()
-            .all(Option::is_none);
-        let under = if empty { 1 } else { CHART_H };
-        st.add(1 + under, Kind::MetricChart(i, range));
+        st.add(Kind::MetricChart(i, range));
     }
 }
 
-/// Rows of a chart under its metric's line.
-pub(super) const CHART_H: u16 = 6;
-
-fn events(st: &mut Stack, v: &View, list: Vec<(u64, Level, String, i64)>) {
+fn events(st: &mut Content, v: &Scene, list: Vec<(u64, Level, String, i64)>) {
     if list.is_empty() {
         return;
     }
     st.heading("EVENTS", list.len().to_string());
     for (id, level, title, at) in list {
-        link(st, v, Subject::Event(id), level, title, ago(at, v.now));
+        link(st, Subject::Event(id), level, title, ago(at, v.now));
     }
 }
 
@@ -120,21 +114,21 @@ fn events_of(m: &Model, s: Source) -> Vec<(u64, Level, String, i64)> {
         .collect()
 }
 
-fn system(st: &mut Stack, v: &View, s: Source, range: u8) {
+fn system(st: &mut Content, v: &Scene, s: Source, range: u8) {
     summary(st, v, s);
-    charts(st, v, s, range);
+    charts(st, s, range);
     if s == Source::Keeperd {
         let m = v.model;
         st.heading("GARDEN", String::new());
         for other in [Source::Vault, Source::Net] {
             let to = Subject::Source(other);
-            link(st, v, to, Level::Ok, m.title(to), "open".into());
+            link(st, to, Level::Ok, m.title(to), "open".into());
         }
     }
     events(st, v, events_of(v.model, s));
 }
 
-fn fleet(st: &mut Stack, v: &View, range: u8) {
+fn fleet(st: &mut Content, v: &Scene, range: u8) {
     let m = v.model;
     summary(st, v, Source::Fleet);
 
@@ -150,7 +144,6 @@ fn fleet(st: &mut Stack, v: &View, range: u8) {
         let note = format!("{}{ctx}", state.label());
         link(
             st,
-            v,
             Subject::Agent(a.name),
             dot,
             m.title(Subject::Agent(a.name)),
@@ -170,7 +163,6 @@ fn fleet(st: &mut Stack, v: &View, range: u8) {
         match held_by {
             Some(a) => link(
                 st,
-                v,
                 Subject::Agent(a.name),
                 Level::Ok,
                 lease.clone(),
@@ -183,29 +175,29 @@ fn fleet(st: &mut Stack, v: &View, range: u8) {
     st.heading("BUDGET", String::new());
     if let Some(p) = m.fleet().map(|f| f.policy) {
         let context = format!("roll {}% · handoff {}%", p.ctx_roll_pct, p.ctx_handoff_pct);
-        st.add(1, Kind::Fact("context", context, Level::Ok));
+        st.add(Kind::Fact("context", context, Level::Ok));
         let halts = format!(
             "5h {}% · 7d {}%",
             p.session_5h_halt_pct, p.session_7d_halt_pct
         );
-        st.add(1, Kind::Fact("halt at", halts, Level::Ok));
+        st.add(Kind::Fact("halt at", halts, Level::Ok));
     }
     for id in ["usage.claude_5h", "usage.claude_7d"] {
         if let Some(i) = metric_index(id) {
-            st.add(1, Kind::Metric(i));
+            st.add(Kind::Metric(i));
         }
     }
 
-    charts(st, v, Source::Fleet, range);
+    charts(st, Source::Fleet, range);
     events(st, v, events_of(m, Source::Fleet));
 }
 
-fn metric(st: &mut Stack, v: &View, i: usize, range: u8) {
+fn metric(st: &mut Content, v: &Scene, i: usize, range: u8) {
     let d = v.model.def(i);
-    st.add(3, Kind::Big(i));
-    st.y += 1;
-    st.add(row_h(v), Kind::Ranges(range));
-    st.add(CHART_H + 3, Kind::Chart(i, range));
+    st.add(Kind::Big(i));
+    st.gap();
+    st.add(Kind::Ranges(range));
+    st.add(Kind::Chart(i, range));
     let marks: Vec<String> = [("warn", d.warn), ("critical", d.crit)]
         .into_iter()
         .filter_map(|(name, t)| {
@@ -221,32 +213,32 @@ fn metric(st: &mut Stack, v: &View, i: usize, range: u8) {
         marks.join(" · ")
     };
     st.text(&marks, Level::Ok);
-    st.y += 1;
+    st.gap();
     st.text(REGISTRY[i].help, Level::Ok);
 }
 
-fn agent(st: &mut Stack, v: &View, id: NameId, range: u8) {
+fn agent(st: &mut Content, v: &Scene, id: NameId, range: u8) {
     let m = v.model;
     let Some(a) = m.agent(id) else {
         st.text("this member left the fleet", Level::Info);
         return;
     };
-    st.add(1, Kind::Fact("state", a.status.clone(), Level::Ok));
-    st.add(1, Kind::Fact("backend", a.backend.clone(), Level::Ok));
+    st.add(Kind::Fact("state", a.status.clone(), Level::Ok));
+    st.add(Kind::Fact("backend", a.backend.clone(), Level::Ok));
     if let Some(model) = &a.model {
-        st.add(1, Kind::Fact("model", model.clone(), Level::Ok));
+        st.add(Kind::Fact("model", model.clone(), Level::Ok));
     }
     if let Some(profile) = &a.profile {
-        st.add(1, Kind::Fact("profile", profile.clone(), Level::Ok));
+        st.add(Kind::Fact("profile", profile.clone(), Level::Ok));
     }
     let ctx = a
         .ctx
         .map_or_else(|| super::model::NO_READING.into(), |c| format!("{c}%"));
-    st.add(1, Kind::Fact("context", ctx, Level::Ok));
+    st.add(Kind::Fact("context", ctx, Level::Ok));
     if let Some(spend) = a.spend {
         let usd = (spend.micro_usd as f64 / 1_000_000.0) as f32;
         let usd = super::registry::fmt_full(super::registry::Unit::Usd, usd);
-        st.add(1, Kind::Fact("spend", usd, Level::Ok));
+        st.add(Kind::Fact("spend", usd, Level::Ok));
     }
     let name = m.name(id);
     for (lease, _) in m
@@ -254,12 +246,12 @@ fn agent(st: &mut Stack, v: &View, id: NameId, range: u8) {
         .iter()
         .filter(|(_, h)| h.trim_start_matches('@') == name)
     {
-        st.add(1, Kind::Fact("lease", lease.clone(), Level::Ok));
+        st.add(Kind::Fact("lease", lease.clone(), Level::Ok));
     }
 
     st.heading("CONTEXT", RANGES[usize::from(range)].0.to_string());
-    st.add(row_h(v), Kind::Ranges(range));
-    st.add(CHART_H, Kind::CtxChart(id, range));
+    st.add(Kind::Ranges(range));
+    st.add(Kind::CtxChart(id, range));
 
     if let Some(act) = &a.activity {
         st.heading("LAST ACTIVITY", ago(act.at, v.now));
@@ -275,7 +267,7 @@ fn agent(st: &mut Stack, v: &View, id: NameId, range: u8) {
     events(st, v, about);
 }
 
-fn vault(st: &mut Stack, v: &View) {
+fn vault(st: &mut Content, v: &Scene) {
     let listing = v.model.sealed_listing();
     let Some(r) = listing.got() else {
         if let Some((text, level)) = listing.status() {
@@ -294,7 +286,7 @@ fn vault(st: &mut Stack, v: &View) {
     }
 }
 
-fn peers(st: &mut Stack, v: &View) {
+fn peers(st: &mut Content, v: &Scene) {
     let m = v.model;
     let listing = m.peer_listing();
     let Some(r) = listing.got() else {
@@ -312,7 +304,7 @@ fn peers(st: &mut Stack, v: &View) {
             .first()
             .cloned()
             .unwrap_or_else(|| "no endpoint".into());
-        link(st, v, Subject::Peer(id), Level::Ok, p.name.clone(), note);
+        link(st, Subject::Peer(id), Level::Ok, p.name.clone(), note);
     }
     if !r.pending.is_empty() {
         st.heading("PENDING PAIRINGS", r.pending.len().to_string());
@@ -323,19 +315,19 @@ fn peers(st: &mut Stack, v: &View) {
     }
 }
 
-fn peer(st: &mut Stack, v: &View, id: NameId) {
+fn peer(st: &mut Content, v: &Scene, id: NameId) {
     let m = v.model;
     let name = m.name(id);
     let mut found = false;
     // Two devices may share a name; show each.
     for p in m.peers().iter().filter(|p| p.name == name) {
         if found {
-            st.y += 1;
+            st.gap();
         }
         found = true;
-        st.add(1, Kind::Fact("paired", ago(p.paired_at, v.now), Level::Ok));
+        st.add(Kind::Fact("paired", ago(p.paired_at, v.now), Level::Ok));
         for e in &p.endpoints {
-            st.add(1, Kind::Fact("endpoint", e.clone(), Level::Ok));
+            st.add(Kind::Fact("endpoint", e.clone(), Level::Ok));
         }
         st.heading("FINGERPRINT", String::new());
         st.text(&p.fingerprint, Level::Ok);
@@ -350,7 +342,7 @@ const NOTIFS_SHOWN: usize = 100;
 /// Lines of a message that has nowhere to drill to.
 const EXCERPT: usize = 3;
 
-fn notifs(st: &mut Stack, v: &View) {
+fn notifs(st: &mut Content, v: &Scene) {
     let m = v.model;
     let list = m.notifs();
     if list.is_empty() {
@@ -364,15 +356,12 @@ fn notifs(st: &mut Stack, v: &View) {
         } else {
             age
         };
-        st.add(
-            row_h(v),
-            Kind::Row {
-                to: e.subject,
-                dot: e.level,
-                title: e.title.clone(),
-                note,
-            },
-        );
+        st.add(Kind::Row {
+            to: e.subject,
+            dot: e.level,
+            title: e.title.clone(),
+            note,
+        });
         if e.subject.is_none() {
             st.excerpt(&e.body, Level::Ok, EXCERPT);
         }
@@ -382,20 +371,20 @@ fn notifs(st: &mut Stack, v: &View) {
     }
 }
 
-fn event(st: &mut Stack, v: &View, id: u64) {
+fn event(st: &mut Content, v: &Scene, id: u64) {
     let m = v.model;
     let Some(e) = m.event(id) else {
         st.text("this event has been dropped", Level::Info);
         return;
     };
-    st.add(1, Kind::Fact("source", e.source.name().into(), Level::Ok));
-    st.add(1, Kind::Fact("level", e.level.tag().into(), e.level));
-    st.add(1, Kind::Fact("when", ago(e.at, v.now), Level::Ok));
-    st.y += 1;
+    st.add(Kind::Fact("source", e.source.name().into(), Level::Ok));
+    st.add(Kind::Fact("level", e.level.tag().into(), e.level));
+    st.add(Kind::Fact("when", ago(e.at, v.now), Level::Ok));
+    st.gap();
     st.text(&e.body, e.level);
     if let Some(to) = e.subject {
         st.heading("ABOUT", String::new());
-        link(st, v, to, Level::Ok, m.title(to), "open".into());
+        link(st, to, Level::Ok, m.title(to), "open".into());
     }
 }
 
@@ -407,8 +396,9 @@ mod tests {
     use softfig_growlightd_client::ClientEvent;
     use softfig_protocol_growlightd::{AgentDeltaKind, Event as FleetEvent};
 
-    use super::super::kit::{Hits, Pane, Theme};
+    use super::super::kit::Theme;
     use super::super::overview;
+    use super::super::state::{Hits, Pane};
     use super::*;
     use crate::stage::touch::Modality;
 
@@ -418,14 +408,16 @@ mod tests {
     /// The view of `s` at `range`, as text, trailing blanks dropped.
     fn view_of(m: &Model, s: Subject, range: u8) -> String {
         let th = Theme::crimson();
-        let v = View {
-            model: m,
+        let v = overview::View {
+            scene: Scene {
+                model: m,
+                now: NOW,
+                modality: Modality::Mouse,
+                finger: false,
+                picked: None,
+                active: false,
+            },
             th: &th,
-            now: NOW,
-            modality: Modality::Mouse,
-            finger: false,
-            picked: None,
-            active: false,
             bg: th.raised,
         };
         let area = Rect::new(0, 0, WIDTH, 60);
@@ -440,6 +432,70 @@ mod tests {
             })
             .collect();
         rows.join("\n").trim_end().to_string()
+    }
+
+    /// What `s`'s view contains, as blocks: no drawing.
+    fn blocks_of(m: &Model, s: Subject) -> Vec<Kind> {
+        let scene = Scene {
+            model: m,
+            now: NOW,
+            modality: Modality::Mouse,
+            finger: false,
+            picked: None,
+            active: false,
+        };
+        let mut c = Content::default();
+        build(&mut c, &scene, s, 1);
+        c.kinds
+    }
+
+    #[test]
+    fn the_holds_view_lists_each_human_only_hold_and_drills_to_it() {
+        let mut m = Model::new();
+        let reply = serde_json::from_value(json!({
+            "state": "ready", "garden_root": "/g", "protocol_version": 1,
+            "fleet_enabled": true, "paused": false,
+            "policy": {
+                "max_concurrent_agents": 2, "ctx_roll_pct": 50, "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85, "session_7d_halt_pct": 70
+            },
+            "agents": [],
+            "held": [
+                {"queue": "psy", "part": "psy-launch", "reason": "human-only (fleet = false)"},
+                {"queue": "fid", "part": "072", "reason": "outside the schedule window"},
+                {"queue": "fid", "part": "073", "reason": "human-only (fleet = false)"},
+            ],
+        }))
+        .unwrap();
+        m.apply_fleet(
+            1,
+            &ClientEvent::Event(FleetEvent::FleetStatus {
+                status: Box::new(reply),
+            }),
+        );
+        let (psy, fid) = (m.intern("psy-launch"), m.intern("073"));
+        let to: Vec<_> = blocks_of(&m, Subject::Holds)
+            .iter()
+            .map(|k| match k {
+                Kind::Row { to, title, .. } => (*to, title.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            to,
+            vec![
+                (Some(Subject::Held(psy)), "psy · psy-launch".to_string()),
+                (Some(Subject::Held(fid)), "fid · 073".to_string()),
+            ]
+        );
+        assert_eq!(
+            blocks_of(&Model::new(), Subject::Holds),
+            vec![Kind::Text {
+                text: "no human-only holds".into(),
+                level: Level::Info,
+                max: usize::MAX,
+            }]
+        );
     }
 
     #[track_caller]

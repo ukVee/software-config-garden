@@ -75,10 +75,11 @@ pub enum Intent {
 }
 
 /// A snapshot of the shared account-wide budget reserves, as percentages
-/// **used** (0–100). These are the `session_5h_pct` / `session_7d_pct` numbers
-/// [`softfig_ipc::growlightd::Event::BudgetChanged`] carries with `agent: None`
-/// (the fleet-wide pool, not a per-agent context window). The governor refuses
-/// when a reading reaches the matching halt pct in [`Policy`].
+/// **used** (0–100), for the governor: it refuses when a reading reaches the
+/// matching halt pct in [`Policy`]. This is the admission input, not what the
+/// fleet-wide [`softfig_ipc::growlightd::Event::BudgetChanged`] (`agent: None`)
+/// publishes: that frame carries only vouchable per-slot readings
+/// ([`crate::profile_budget::FleetBudget`]), never these gate proxies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetUsage {
     /// 5h rolling-reserve used %, account-wide.

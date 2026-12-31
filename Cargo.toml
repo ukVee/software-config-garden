@@ -158,3 +158,22 @@ iced = { version = "0.14", default-features = false, features = ["wgpu", "tokio"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The stage tests draw thousands of frames, and ratatui's buffer, layout and
+# text-width code at opt-level 0 costs about 90 ms a frame (report 210). These
+# few dependencies are built optimised for dev and test only; release and the
+# workspace's own crates are unchanged, so a source edit does not rebuild them.
+[profile.dev.package.ratatui]
+opt-level = 3
+[profile.dev.package.cassowary]
+opt-level = 3
+[profile.dev.package.unicode-width]
+opt-level = 3
+[profile.dev.package.unicode-segmentation]
+opt-level = 3
+[profile.dev.package.compact_str]
+opt-level = 3
+[profile.dev.package.itertools]
+opt-level = 3
+[profile.dev.package.lru]
+opt-level = 3

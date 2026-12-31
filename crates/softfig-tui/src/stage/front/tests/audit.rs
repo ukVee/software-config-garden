@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::stage::kit::UiCmd;
+use crate::stage::state::UiCmd;
 
 /// Every kind of target there is. A new variant does not compile until it is
 /// named here, and the audit fails until a case covers it.

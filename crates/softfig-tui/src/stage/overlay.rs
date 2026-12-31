@@ -4,29 +4,22 @@
 //!
 //! The sheets keep their bottom rows empty. They cover the dock there, so a
 //! second tap on the button that raised a sheet lands on nothing.
+//!
+//! This holds the overlays' state and what they say. How they look is in
+//! `overlay/draw.rs`: [`geom`] reports the palette's list, [`Overlay::fit`]
+//! keeps it, then [`draw`] paints.
 
 use std::fmt;
 
 use crossterm::event::KeyCode;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Color;
 
-use super::kit::{
-    Hint, Hit, Hits, Target, Theme, button, clear, fg, fgb, hint, on, put, put_r, shorten, tint,
-    vrule, wrap,
-};
 use super::model::{Act, Model, Subject};
-use super::overview::View;
 use super::registry::{REGISTRY, Source};
-use super::sheet::chrome;
-use super::touch::{Dir, Modality};
+use super::state::{Hint, Target, hint};
+use super::touch::Dir;
 
-/// Rows of a full sheet: header, two lines, a gap, the buttons, the margin.
-const CONFIRM_H: u16 = 13;
-/// From this height a sheet keeps the dock's rows empty.
-const MARGINED: u16 = 12;
-const MARGIN: u16 = 3;
+mod draw;
+pub use draw::{Geom, draw, geom};
 
 /// The help table: what it does, then how by touch, mouse and keys.
 const HELP: &[[&str; 4]] = &[
@@ -115,9 +108,9 @@ pub struct Palette {
     cursor: usize,
     /// The first row shown.
     scroll: usize,
-    /// Bring the cursor into sight at the next draw.
+    /// Bring the cursor into sight at the next fit.
     follow: bool,
-    /// Rows per item, as last drawn.
+    /// Rows per item, as last fitted.
     row_h: u16,
     /// The row a finger went down on and the scroll then.
     drag: Option<(u16, usize)>,
@@ -169,6 +162,22 @@ impl Palette {
             .min(len.saturating_sub(1));
         self.follow = true;
     }
+
+    /// Keep the rows per item [`geom`] reported, and clamp the cursor and
+    /// the scroll to the list; a pending follow brings the cursor into sight.
+    fn fit(&mut self, g: Geom, m: &Model) {
+        self.row_h = g.row_h;
+        let len = self.items(m).len();
+        self.cursor = self.cursor.min(len.saturating_sub(1));
+        let vis = usize::from(g.list.height / g.row_h.max(1));
+        if std::mem::take(&mut self.follow) {
+            self.scroll = self
+                .scroll
+                .min(self.cursor)
+                .max((self.cursor + 1).saturating_sub(vis));
+        }
+        self.scroll = self.scroll.min(len.saturating_sub(vis));
+    }
 }
 
 /// The passphrase form, masked as the classic front's is.
@@ -192,6 +201,16 @@ impl Unlock {
     #[cfg(test)]
     pub(super) fn typed(&self) -> &str {
         &self.buf
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending(&self) -> bool {
+        self.pending
+    }
+
+    #[cfg(test)]
+    pub(super) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Hand over what was typed, leaving the field empty.
@@ -319,7 +338,7 @@ impl Overlay {
             return false;
         };
         let before = p.scroll;
-        // The next draw clamps it to the list's length.
+        // The next fit clamps it to the list's length.
         p.scroll = p.scroll.saturating_add_signed(d as isize);
         p.scroll != before
     }
@@ -381,258 +400,63 @@ impl Overlay {
         }
     }
 
-    /// Draw over `area` and record the hits.
-    pub fn draw(&mut self, buf: &mut Buffer, area: Rect, v: &View, hits: &mut Hits<Subject>) {
-        let (th, m) = (v.th, v.modality);
-        match self {
-            Overlay::Confirm(a) => confirm(buf, area, *a, th, m, hits),
-            Overlay::Unlock(u) => unlock(buf, area, u, th, m, hits),
-            Overlay::Help => help(buf, area, th, m, hits),
-            Overlay::Palette(p) => palette(buf, area, p, v, hits),
+    /// Keep what the last [`geom`] reported; only the palette keeps any.
+    pub fn fit(&mut self, g: Geom, m: &Model) {
+        if let Overlay::Palette(p) = self {
+            p.fit(g, m);
         }
     }
 }
 
-fn hit(t: Target<Subject>) -> Hit<Subject> {
-    Hit { slot: 0, t }
-}
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
 
-/// A sheet of a fixed height with its title. Returns the rows for its content,
-/// above the margin.
-fn sheet(
-    buf: &mut Buffer,
-    area: Rect,
-    h: u16,
-    title: &str,
-    th: &Theme,
-    m: Modality,
-    hits: &mut Hits<Subject>,
-) -> Rect {
-    let (head, mut body) = chrome(buf, area, h, Some("esc"), th, m, hits);
-    let name = shorten(title, head.width.into());
-    put(buf, head.x, head.y, head.width, &name, fgb(th.text));
-    if h.min(area.height) >= MARGINED {
-        body.height -= MARGIN;
-    }
-    body
-}
+    use super::*;
 
-fn confirm(
-    buf: &mut Buffer,
-    area: Rect,
-    a: Act,
-    th: &Theme,
-    m: Modality,
-    hits: &mut Hits<Subject>,
-) {
-    let title = format!("{} {}?", a.glyph(), a.label());
-    let inner = sheet(buf, area, CONFIRM_H, &title, th, m, hits);
-    if inner.height == 0 {
-        return;
-    }
-    let bh = if inner.height >= 3 { 3 } else { 1 };
-    let by = inner.y + inner.height - bh;
-    let goes = format!("goes to {}", a.daemon());
-    let stub = "sends nothing yet: needs directord grants (stubbed)";
-    let room = inner.width.saturating_sub(4);
-    for (k, (line, color)) in [(goes.as_str(), th.body), (stub, th.sub)]
-        .into_iter()
-        .enumerate()
-    {
-        let y = inner.y + k as u16;
-        if y < by {
-            put(buf, inner.x + 2, y, room, line, fg(color));
-        }
+    fn fitted(p: &mut Palette, m: &Model, rows: u16, row_h: u16) {
+        let list = Rect::new(0, 0, 40, rows);
+        p.fit(Geom { list, row_h }, m);
     }
 
-    let fill = if a.destructive() { th.crit } else { th.accent };
-    let ok = (a.glyph(), a.label(), fill);
-    answers(buf, inner, bh, ok, th, m, hits);
-}
-
-fn unlock(
-    buf: &mut Buffer,
-    area: Rect,
-    u: &Unlock,
-    th: &Theme,
-    m: Modality,
-    hits: &mut Hits<Subject>,
-) {
-    let a = Act::Unlock;
-    let title = format!("{} {}", a.glyph(), a.label());
-    let inner = sheet(buf, area, CONFIRM_H, &title, th, m, hits);
-    if inner.height == 0 {
-        return;
-    }
-    // The field comes first: a frame too short for both drops the buttons.
-    let bh = match inner.height {
-        4.. => 3,
-        2.. => 1,
-        _ => 0,
-    };
-    let by = inner.y + inner.height - bh;
-    let room = inner.width.saturating_sub(4);
-    let label = "passphrase ";
-    put(buf, inner.x + 2, inner.y, room, label, fg(th.sub));
-    // A long one shows its end, where the typing is.
-    let room_masked = room.saturating_sub(label.len() as u16 + 1);
-    let shown = u.buf.chars().count().min(room_masked.into());
-    let masked = format!("{}▏", "*".repeat(shown));
-    let x = inner.x + 2 + label.len() as u16;
-    put(buf, x, inner.y, shown as u16 + 1, &masked, fgb(th.text));
-
-    let (note, color) = match &u.error {
-        Some(e) => (format!("error: {e}"), th.crit),
-        None if u.pending => ("unlocking…".into(), th.body),
-        None => (format!("goes to {}", a.daemon()), th.sub),
-    };
-    for (k, line) in wrap(&note, room.into()).into_iter().take(2).enumerate() {
-        let y = inner.y + 1 + k as u16;
-        if y < by {
-            put(buf, inner.x + 2, y, room, &line, fg(color));
-        }
-    }
-
-    if bh > 0 {
-        answers(
-            buf,
-            inner,
-            bh,
-            (a.glyph(), "unlock", th.accent),
-            th,
-            m,
-            hits,
+    #[test]
+    fn fit_brings_the_cursor_into_sight_and_clamps_the_scroll() {
+        let m = Model::new();
+        let mut p = Palette::new(Subject::Overview);
+        let len = p.items(&m).len();
+        assert!(len > 4, "the palette lists the view commands at least");
+        p.move_cursor(isize::MAX, len);
+        fitted(&mut p, &m, 3, 1);
+        assert_eq!(p.cursor, len - 1);
+        assert_eq!(p.scroll, len - 3, "the last item is the bottom row");
+        assert_eq!(p.row_h, 1);
+        // A wheel past the end is clamped back at the next fit.
+        let mut o = Overlay::Palette(p);
+        assert!(o.scroll(100));
+        o.fit(
+            Geom {
+                list: Rect::new(0, 0, 40, 3),
+                row_h: 1,
+            },
+            &m,
         );
-    }
-}
-
-/// Cancel and the button that goes ahead, `bh` rows at the foot of `inner`.
-fn answers(
-    buf: &mut Buffer,
-    inner: Rect,
-    bh: u16,
-    (glyph, label, fill): (&str, &str, Color),
-    th: &Theme,
-    m: Modality,
-    hits: &mut Hits<Subject>,
-) {
-    let by = inner.y + inner.height - bh;
-    let w = (inner.width.saturating_sub(6) / 2).min(30);
-    let mid = inner.x + inner.width / 2;
-    let cancel = Rect::new(mid.saturating_sub(w + 1), by, w, bh);
-    let ok = Rect::new(mid + 1, by, w, bh);
-    button(
-        buf,
-        cancel,
-        "",
-        "cancel",
-        Some("esc"),
-        th.body,
-        th.sel,
-        m,
-        th,
-    );
-    button(buf, ok, glyph, label, Some("⏎"), th.ink, fill, m, th);
-    hits.push(cancel, hit(Target::Cancel));
-    hits.push(ok, hit(Target::Confirm));
-}
-
-fn palette(buf: &mut Buffer, area: Rect, p: &mut Palette, v: &View, hits: &mut Hits<Subject>) {
-    let (model, th, m) = (v.model, v.th, v.modality);
-    let h = (area.height * 7 / 10).max(MARGINED);
-    let title = if p.query.is_empty() {
-        "commands · type to filter".to_string()
-    } else {
-        format!("› {}▏", p.query)
-    };
-    let list = sheet(buf, area, h, &title, th, m, hits);
-    p.row_h = if v.finger && list.height >= 3 { 3 } else { 1 };
-    let items = p.items(model);
-    p.cursor = p.cursor.min(items.len().saturating_sub(1));
-    let vis = usize::from(list.height / p.row_h);
-    if std::mem::take(&mut p.follow) {
-        p.scroll = p
-            .scroll
-            .min(p.cursor)
-            .max((p.cursor + 1).saturating_sub(vis));
-    }
-    p.scroll = p.scroll.min(items.len().saturating_sub(vis));
-    if items.is_empty() && list.height > 0 {
-        let room = list.width.saturating_sub(4);
-        put(buf, list.x + 2, list.y, room, "nothing matches", fg(th.dim));
-    }
-    for (k, c) in items.iter().enumerate().skip(p.scroll).take(vis) {
-        let y = list.y + (k - p.scroll) as u16 * p.row_h;
-        let r = Rect::new(list.x + 1, y, list.width.saturating_sub(2), p.row_h);
-        let selected = k == p.cursor && m != Modality::Touch;
-        let bg = if selected { th.sel } else { th.raised };
-        clear(buf, r, bg);
-        if selected {
-            vrule(buf, r.x, r.y, r.height, on(th.accent, bg), "▌");
-        }
-        let ty = r.y + r.height / 2;
-        let (glyph, color) = match *c {
-            Command::Act(a) if a.destructive() => (a.glyph(), th.crit),
-            Command::Act(a) => (a.glyph(), th.accent),
-            Command::Open(s) => model
-                .source_of(s)
-                .map_or(("◇", th.sub), |s| (s.icon(), th.source(s))),
-            Command::Theme | Command::Density | Command::Help | Command::Quit => ("·", th.sub),
+        let Overlay::Palette(p) = o else {
+            unreachable!()
         };
-        put(buf, r.x + 2, ty, 2, glyph, fgb(color));
-        let note = c.note(model);
-        let nw = note.len() as u16 + 1;
-        let room = r.width.saturating_sub(5 + nw + 1);
-        put(buf, r.x + 5, ty, room, &c.label(model), fgb(th.text));
-        put_r(buf, r.x + r.width - 1, ty, nw, note, fg(th.sub));
-        hits.push(r, hit(Target::Cmd(k as u16)));
+        assert_eq!(p.scroll, len - 3);
     }
-}
 
-fn help(buf: &mut Buffer, area: Rect, th: &Theme, m: Modality, hits: &mut Hits<Subject>) {
-    tint(buf, area, th.dim, th.bg);
-    hits.push(area, hit(Target::Dismiss));
-    let w = area.width.saturating_sub(4).clamp(area.width.min(20), 96);
-    let h = (HELP.len() as u16 + 4).min(area.height);
-    let r = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
-    clear(buf, r, th.raised);
-    if h < 3 {
-        return;
-    }
-    let inner = w.saturating_sub(4);
-    let cw = inner / 4;
-    // The first column names the thing; the rest follow it.
-    let col = |k: usize| r.x + 2 + cw * k as u16;
-    put(buf, col(0), r.y, cw, "GESTURES + KEYS", fgb(th.accent));
-    let lit = match m {
-        Modality::Touch => 1,
-        Modality::Mouse => 2,
-        Modality::Keys => 3,
-    };
-    for (k, name) in ["DO", "TOUCH", "MOUSE", "KEYS"].into_iter().enumerate() {
-        let style = if k == lit {
-            fgb(th.ink).bg(th.accent)
-        } else {
-            fgb(th.sub)
+    #[test]
+    fn a_pan_moves_by_the_fitted_rows_per_item() {
+        let m = Model::new();
+        let mut p = Palette::new(Subject::Overview);
+        fitted(&mut p, &m, 30, 3);
+        let mut o = Overlay::Palette(p);
+        assert!(!o.pan(10, 2), "less than an item moves nothing");
+        o.pan(10, -6);
+        let Overlay::Palette(p) = &o else {
+            unreachable!()
         };
-        put(buf, col(k), r.y + 2, cw.saturating_sub(1), name, style);
-    }
-    // A short screen shows as many rows as it has.
-    for (i, row) in HELP.iter().take(usize::from(h - 3)).enumerate() {
-        let y = r.y + 3 + i as u16;
-        for (k, text) in row.iter().enumerate() {
-            let style = match k {
-                0 => fgb(th.text),
-                _ if k == lit => fg(th.text),
-                _ => fg(th.sub),
-            };
-            let room = cw.saturating_sub(1);
-            put(buf, col(k), y, room, &shorten(text, room.into()), style);
-        }
+        assert_eq!(p.scroll, 2);
     }
 }

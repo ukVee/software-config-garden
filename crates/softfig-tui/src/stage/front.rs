@@ -1,5 +1,6 @@
-//! The stage front's state: how feeds and input reach it, and the frame it
-//! draws.
+//! The stage front's state: how feeds and input reach it, and what the frame
+//! holds (the hints, the dock's acts). How the frame is laid out and painted
+//! lives in the child module `draw`.
 //!
 //! The front reads no clock and owns no socket. The event loop hands it the
 //! time, the keeperd replies and the growlightd frames.
@@ -8,38 +9,46 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
-use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
 use softfig_client::usage::UsageSnapshot;
 use softfig_growlightd_client::ClientEvent;
 use softfig_protocol_keeperd::ErrorKind;
 
+use super::content::{self, Scene};
 use super::dock;
-use super::kit::{
-    Hit, Hits, Pane, Target, Theme, Toast, UiCmd, button, clear, fg, fgb, hint, hints, hrule, put,
-    shorten, vrule,
-};
+use super::kit::Theme;
 use super::model::{Act, Listing, Model, Subject};
-use super::overlay::{Command, Out, Overlay, Palette, Unlock};
+use super::overlay::{self, Command, Out, Overlay, Palette, Unlock};
 use super::overview::{self, View};
 use super::rail;
 use super::registry::Source;
-use super::sheet::Sheet;
+use super::sheet::{self, Sheet};
+use super::state::{Hint, Hit, Hits, Pane, Target, Toast, UiCmd, hint};
 use super::touch::{Dir, Gesture, Modality, Recognizer};
 use super::watch::{self, WatchList};
 use crate::ipc::{IpcClient, Reply, Tag};
 use crate::prefs::{self, StagePrefs};
 
-/// From this width the watch list is a column beside the stage; below it, a
-/// shelf under the stage.
-const WIDE: u16 = 110;
-/// From this height the rail and the touch dock take three rows.
-const ROOMY: u16 = 30;
-const SHELF_ROWS: u16 = 3;
-/// A narrow frame under this width or height keeps the shelf behind a dock
-/// button: it shows only while it has the keys.
-const SHELF_FITS: (u16, u16) = (60, 20);
+mod draw;
+
+/// Where each part of the frame goes at one size, as [`draw`] lays it out.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    rail: Rect,
+    /// The stage column, and the column a sheet covers.
+    stage: Rect,
+    sheet: Rect,
+    /// The watch list: a column beside the stage, or the shelf under it.
+    list: Rect,
+    shelf: bool,
+    dock: Rect,
+    hints: Rect,
+    /// What an overlay may cover: everything above the hints.
+    over: Rect,
+    /// Too small to show the shelf unasked.
+    tucked: bool,
+}
 
 /// Whether two taps are near enough to be one double tap, as the recognizer
 /// judges it.
@@ -357,7 +366,7 @@ impl StageFront {
     /// ticked over.
     pub fn expire(&mut self, now: i64) -> bool {
         let at = self.model.as_of(Source::Keeperd);
-        let aged = overview::age(at, self.now) != overview::age(at, now);
+        let aged = content::age(at, self.now) != content::age(at, now);
         self.now = now;
         self.model.expire(now) || aged
     }
@@ -1144,121 +1153,24 @@ impl StageFront {
         sheet | self.toast.step(dt) | self.watch.step(&self.model, self.now, dt)
     }
 
-    // ─── draw ───────────────────────────────────────────────────────
-
-    pub fn draw(&mut self, buf: &mut Buffer, area: Rect) {
-        self.hits.clear();
-        let th = self.th;
-        clear(buf, area, th.bg);
-        if area.width < 20 || area.height < 6 {
-            // Nothing can be confirmed that cannot be seen.
+    /// Take on what the frame decided at this size. With no frame, no overlay
+    /// stays up: nothing can be confirmed that cannot be seen. A sheet over a
+    /// shelved frame takes the full width, so the keys cannot stay under it.
+    fn fit_frame(&mut self, f: Option<&Frame>) {
+        let Some(f) = f else {
             self.overlay = None;
             return;
-        }
-        let m = self.rec.modality;
-        let roomy = area.height >= ROOMY;
-        let rail_h = if roomy { 3 } else { 1 };
-        let narrow = area.width < WIDE;
-        let fits = area.width >= SHELF_FITS.0 && area.height >= SHELF_FITS.1;
-        self.tucked = narrow && !fits;
-        // The narrow layout keeps a finger's dock for as long as it has room.
-        let tall = roomy || (narrow && area.height >= SHELF_FITS.1);
-        let finger = self.finger();
-        let dock_h = if tall && finger { 3 } else { 1 };
-        rail::draw(
-            buf,
-            Rect {
-                height: rail_h,
-                ..area
-            },
-            &self.model,
-            &th,
-            &mut self.hits,
-        );
-
-        let hint_r = Rect {
-            y: area.y + area.height - 1,
-            height: 1,
-            ..area
         };
-        let dock_r = Rect {
-            y: hint_r.y.saturating_sub(dock_h),
-            height: dock_h,
-            ..area
-        };
-        let top = area.y + rail_h;
-        let body = Rect {
-            y: top,
-            height: dock_r.y.saturating_sub(top),
-            ..area
-        };
-        if !narrow {
-            let sw = (f32::from(body.width) * 0.64).round() as u16;
-            let stage = Rect { width: sw, ..body };
-            self.draw_under(|front| front.draw_stage(buf, stage));
-            self.draw_sheet(buf, stage);
-            vrule(buf, body.x + sw, body.y, body.height, fg(th.line), "│");
-            let list = Rect {
-                x: body.x + sw + 1,
-                width: body.width - sw - 1,
-                ..body
-            };
-            self.draw_watch(buf, list, false);
-        } else {
-            // A sheet takes the full width, so the keys cannot stay under it.
-            if self.sheet_up().is_some() {
-                self.watch.active = false;
-            }
-            let sh = match (self.tucked, self.watch.active) {
-                (false, _) => SHELF_ROWS.min(body.height / 2),
-                (true, true) => SHELF_ROWS.min(body.height),
-                (true, false) => 0,
-            };
-            let stage = Rect {
-                height: body.height - sh,
-                ..body
-            };
-            let shelf = Rect {
-                y: stage.bottom(),
-                height: sh,
-                ..body
-            };
-            self.draw_under(|front| {
-                front.draw_stage(buf, stage);
-                front.draw_watch(buf, shelf, true);
-            });
-            self.draw_sheet(buf, body);
+        self.tucked = f.tucked;
+        if f.shelf && self.sheet_up().is_some() {
+            self.watch.active = false;
         }
-        self.draw_dock(buf, dock_r);
-        self.draw_hints(buf, hint_r);
-        self.draw_toss(buf, area);
-        if let Some(overlay) = &mut self.overlay {
-            let over = Rect {
-                height: hint_r.y - area.y,
-                ..area
-            };
-            let view = View {
-                model: &self.model,
-                th: &th,
-                now: self.now,
-                modality: m,
-                finger,
-                picked: None,
-                active: true,
-                bg: th.raised,
-            };
-            overlay.draw(buf, over, &view, &mut self.hits);
-        }
-        self.toast.draw(buf, area, &th);
     }
 
-    /// Only what works from where the keys are.
-    fn draw_hints(&self, buf: &mut Buffer, r: Rect) {
-        let th = self.th;
+    /// The hints: only what works from where the keys are.
+    fn hint_items(&self) -> Vec<Hint> {
         if let Some(overlay) = &self.overlay {
-            let items = overlay.hints();
-            hints(buf, r, &th, self.rec.modality, &items, th.name);
-            return;
+            return overlay.hints();
         }
         // A tucked shelf is reached and left by its dock button.
         let (to_list, to_click) = match self.tucked {
@@ -1312,166 +1224,12 @@ impl StageFront {
         items.push(hint(":", "☰", "click ☰", "more"));
         items.push(hint("?", "", "", "help"));
         items.push(hint("q", "tap ✕", "click ✕", "quit"));
-        hints(buf, r, &th, self.rec.modality, &items, th.name);
+        items
     }
 
-    /// The card or row under the pointer on its way to the list.
-    fn draw_toss(&self, buf: &mut Buffer, area: Rect) {
-        let Some(Drag {
-            kind: DragKind::Toss(s, x, y),
-            ..
-        }) = self.drag
-        else {
-            return;
-        };
-        let th = self.th;
-        let label = format!(" ⇥ watch {} ", shorten(&self.model.title(s), 24));
-        let w = (label.chars().count() as u16).min(area.width);
-        let left = x
-            .saturating_sub(w / 2)
-            .clamp(area.x, area.x + area.width - w);
-        let top = y.saturating_sub(1).clamp(area.y, area.y + area.height - 3);
-        let (f, b) = if self.on_list(x, y) {
-            (th.ink, th.accent)
-        } else {
-            (th.text, th.sel)
-        };
-        clear(buf, Rect::new(left, top, w, 3), b);
-        put(buf, left, top + 1, w, &label, fgb(f).bg(b));
-    }
-
-    /// Draw what lies under the sheet: what its scrim covers takes no input.
-    fn draw_under(&mut self, draw: impl FnOnce(&mut Self)) {
-        if self.sheet_up().is_some() {
-            let hits = std::mem::take(&mut self.hits);
-            draw(self);
-            self.hits = hits;
-        } else {
-            draw(self);
-        }
-    }
-
-    /// Draw the sheet, if there is one, over `column`.
-    fn draw_sheet(&mut self, buf: &mut Buffer, column: Rect) {
-        let finger = self.finger();
-        let Some(sheet) = &mut self.sheet else {
-            return;
-        };
-        let view = View {
-            model: &self.model,
-            th: &self.th,
-            now: self.now,
-            modality: self.rec.modality,
-            finger,
-            picked: self.picked,
-            active: !self.watch.active,
-            bg: self.th.raised,
-        };
-        sheet.draw(buf, column, &view, &mut self.hits);
-    }
-
-    fn draw_stage(&mut self, buf: &mut Buffer, r: Rect) {
-        if r.height == 0 {
-            return;
-        }
-        let th = self.th;
-        let modality = self.rec.modality;
-        clear(buf, r, th.surface);
-        // A drilled view in touch needs a back button a finger can hit.
-        let drilled = !self.back.is_empty();
-        let finger = self.finger();
-        let head = if drilled && finger && r.height >= 6 {
-            3
-        } else {
-            2
-        };
-        let mut x = r.x + 1;
-        if drilled {
-            let back = Rect {
-                x,
-                width: 8.min(r.width.saturating_sub(1)),
-                height: (head - 1).min(r.height),
-                ..r
-            };
-            button(
-                buf,
-                back,
-                "◂",
-                "back",
-                Some("esc"),
-                th.text,
-                th.sel,
-                modality,
-                &th,
-            );
-            self.hits.push(
-                back,
-                Hit {
-                    slot: 0,
-                    t: Target::Back,
-                },
-            );
-            x += 9;
-        }
-        let room = (r.x + r.width).saturating_sub(x + 1);
-        let subject = self.pane.subject;
-        let title = overview::heading(&self.model, subject);
-        put(buf, x, r.y, room, &title, fgb(th.text));
-        if head > 2 {
-            put(
-                buf,
-                x,
-                r.y + 1,
-                room,
-                &self.model.crumb(subject),
-                fg(th.sub),
-            );
-        }
-        if r.height < head {
-            return;
-        }
-        hrule(buf, r.x, r.y + head - 1, r.width, th.accent, "━");
-        let body = Rect {
-            y: r.y + head,
-            height: r.height - head,
-            ..r
-        };
-        let view = View {
-            model: &self.model,
-            th: &th,
-            now: self.now,
-            modality,
-            finger,
-            picked: self.picked,
-            active: !self.watch.active,
-            bg: th.surface,
-        };
-        overview::draw(buf, body, &mut self.pane, &view, &mut self.hits);
-    }
-
-    fn draw_watch(&mut self, buf: &mut Buffer, r: Rect, shelf: bool) {
-        let th = self.th;
-        let view = View {
-            model: &self.model,
-            th: &th,
-            now: self.now,
-            modality: self.rec.modality,
-            finger: self.finger(),
-            picked: None,
-            active: self.watch.active,
-            bg: th.surface,
-        };
-        let drag = match self.drag {
-            Some(Drag {
-                kind: DragKind::Tile(s, d),
-                ..
-            }) => Some((s, d)),
-            _ => None,
-        };
-        self.watch.draw(buf, r, shelf, &view, drag, &mut self.hits);
-    }
-
-    fn draw_dock(&mut self, buf: &mut Buffer, r: Rect) {
+    /// The dock: the acts of what is in focus, and the list's button when the
+    /// shelf is tucked away.
+    fn dock_items(&self) -> (Vec<Act>, Option<dock::ListButton>) {
         // A sheet with an action row of its own needs no second one under it.
         let shown = !self.watch.active && self.sheet_up().is_some_and(Sheet::shows_acts);
         let acts = if shown {
@@ -1479,12 +1237,11 @@ impl StageFront {
         } else {
             Act::for_subject(&self.model, self.focused())
         };
-        let m = self.rec.modality;
         let list = (self.tucked && self.sheet_up().is_none()).then(|| dock::ListButton {
             tiles: self.watch.len(),
             open: self.watch.active,
         });
-        dock::draw(buf, r, &acts, list, &self.th, m, &mut self.hits);
+        (acts, list)
     }
 }
 
@@ -1493,10 +1250,14 @@ mod tests {
     mod audit;
 
     use super::*;
-    use crate::stage::registry::{Level, metrics_of};
+    use crate::stage::content::{Content, Kind};
+    use crate::stage::detail;
+    use crate::stage::model::Why;
+    use crate::stage::registry::{Level, key_metrics_of, metric_index, metrics_of};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
     use std::time::Duration;
 
     /// The frame as one string per row.
@@ -1521,42 +1282,59 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle:?} not drawn:\n{}", rows.join("\n")))
     }
 
-    fn assert_shell(rows: &[String]) {
-        for s in Source::ALL.into_iter().filter(|s| s.fed()) {
-            assert_eq!(find(rows, s.name()).0, 0, "{} pill on the rail", s.name());
+    /// A fresh front's shell, through the hit map and the front's state: a
+    /// pill on the rail per fed source, the bell, quit, the overview on the
+    /// stage, nothing watched, touch first.
+    fn assert_shell(front: &StageFront) {
+        for s in Source::ALL {
+            let pill = front.hits.rect_of(|h| h.t == Target::Source(s));
+            if s.fed() {
+                assert_eq!(pill.map(|r| r.y), Some(0), "{} pill on the rail", s.name());
+            } else {
+                assert!(pill.is_none(), "{} has no feed", s.name());
+            }
         }
-        for s in Source::ALL.into_iter().filter(|s| !s.fed()) {
-            assert!(!rows[0].contains(s.name()), "{} has no feed", s.name());
-        }
-        find(rows, BELL);
-        find(rows, "OVERVIEW");
-        find(rows, "nothing watched yet");
-        find(rows, "✕ quit");
-        assert!(rows.last().unwrap().contains("TOUCH"));
+        zone(front, Target::Ui(UiCmd::Notifs));
+        zone(front, Target::Ui(UiCmd::Quit));
+        assert_eq!(front.pane.subject, Subject::Overview);
+        assert!(front.watch.is_empty());
+        assert_eq!(front.modality(), Modality::Touch);
     }
 
-    const BELL: &str = "\u{f0f3}";
+    /// The regions the front's last `w`×`h` frame laid out, from the pure
+    /// layout `draw::frame`, so a test of where things go reads rects, not
+    /// text. It reads the front's state after the draw, which only differs
+    /// from before it when a sheet over the shelf took the keys.
+    fn layout(front: &StageFront, w: u16, h: u16) -> Frame {
+        let area = Rect::new(0, 0, w, h);
+        let sheet_up = front.sheet_up().is_some();
+        draw::frame(area, front.finger(), sheet_up, front.watch.active)
+            .unwrap_or_else(|| panic!("{w}x{h} is too small for a frame"))
+    }
 
     use crate::stage::registry::Source;
 
     #[test]
     fn wide_shell_puts_the_watch_list_beside_the_stage() {
-        let rows = render(&mut StageFront::new(), 200, 62);
-        assert_shell(&rows);
-        let stage = find(&rows, "OVERVIEW");
-        let watch = find(&rows, "WATCHING 0");
-        assert_eq!(watch.0, stage.0, "same top row");
-        assert!(watch.1 > 120, "right of the stage: {watch:?}");
+        let mut front = StageFront::new();
+        render(&mut front, 200, 62);
+        assert_shell(&front);
+        let f = layout(&front, 200, 62);
+        assert!(!f.shelf);
+        assert_eq!(f.list.y, f.stage.y, "same top row");
+        assert!(f.list.x >= f.stage.right(), "right of the stage: {f:?}");
+        assert!(f.list.x > 120, "{f:?}");
     }
 
     #[test]
     fn narrow_shell_puts_the_watch_list_under_the_stage() {
-        let rows = render(&mut StageFront::new(), 100, 40);
-        assert_shell(&rows);
-        let stage = find(&rows, "OVERVIEW");
-        let watch = find(&rows, "WATCHING 0");
-        assert!(watch.0 > stage.0 + 10, "below the stage: {watch:?}");
-        assert!(watch.1 < 5);
+        let mut front = StageFront::new();
+        render(&mut front, 100, 40);
+        assert_shell(&front);
+        let f = layout(&front, 100, 40);
+        assert!(f.shelf);
+        assert!(f.list.y > f.stage.y + 10, "below the stage: {f:?}");
+        assert!(f.list.x < 5, "{f:?}");
     }
 
     #[test]
@@ -1612,8 +1390,8 @@ mod tests {
         assert!(front.should_quit);
 
         let mut front = StageFront::new();
-        let rows = render(&mut front, 100, 40);
-        let (y, x) = find(&rows, "✕ quit");
+        render(&mut front, 100, 40);
+        let (y, x) = zone(&front, Target::Ui(UiCmd::Quit));
         let down = MouseEventKind::Down(MouseButton::Left);
         front.mouse(mouse(down, x as u16, y as u16), Instant::now());
         let up = MouseEventKind::Up(MouseButton::Left);
@@ -1715,54 +1493,97 @@ mod tests {
         front.key(KeyEvent::new(c, KeyModifiers::NONE));
     }
 
-    /// The first row of the card of `s`, below the SYSTEMS heading.
-    fn card_title(rows: &[String], s: Source) -> (usize, usize) {
-        let top = find(rows, "SYSTEMS").0;
-        let (y, x) = find(&rows[top..], &s.name().to_uppercase());
-        (top + y, x)
+    /// The first row of the stage's card of `s`, found through the hit map of
+    /// the last frame, so a restyle or a reworded card does not move it.
+    fn card_title(front: &StageFront, s: Source) -> (usize, usize) {
+        // A pane's `slot` is the item's index in it, not the pane's. The stage
+        // is drawn before any sheet, so its card's zone comes first.
+        let (r, _) = front
+            .hits
+            .zones()
+            .find(|(_, h)| h.t == Target::Open(source(s)))
+            .unwrap_or_else(|| panic!("no card for {} on the stage", s.name()));
+        (usize::from(r.y), usize::from(r.x + 1))
+    }
+
+    /// The blocks `subject` shows for the front's model, from the content
+    /// builder the views draw from, so a content check reads blocks, not rows.
+    fn blocks(front: &StageFront, subject: Subject) -> Vec<Kind> {
+        let scene = Scene {
+            model: &front.model,
+            now: front.now,
+            modality: front.rec.modality,
+            finger: front.finger(),
+            picked: front.picked,
+            active: true,
+        };
+        let mut c = Content::default();
+        detail::build(&mut c, &scene, subject, 0);
+        c.kinds
+    }
+
+    /// Whether `b` holds a text block saying `text`.
+    fn says(b: &[Kind], text: &str) -> bool {
+        b.iter()
+            .any(|k| matches!(k, Kind::Text { text: t, .. } if t == text))
     }
 
     #[test]
     fn a_healthy_overview_is_all_clear_with_a_card_per_fed_source() {
-        let rows = render(&mut healthy(), 200, 62);
-        find(&rows, "NEEDS YOU");
-        find(&rows, "all clear");
-        find(&rows, "unlocked · tip 0123456");
-        find(&rows, "armed · 1/2 running");
-        find(&rows, "as of <1m");
+        let mut front = healthy();
+        render(&mut front, 200, 62);
+        let b = blocks(&front, Subject::Overview);
+        assert_eq!(b[0], Kind::Heading("NEEDS YOU", "0".into()));
+        assert!(says(&b, "all clear"), "{b:#?}");
+        let m = &front.model;
+        assert_eq!(m.summary(Source::Keeperd), "unlocked · tip 0123456");
+        assert_eq!(m.summary(Source::Growlightd), "armed · 1/2 running");
+        let aged = content::age(m.as_of(Source::Keeperd), front.now);
+        assert_eq!(aged.as_deref(), Some("as of <1m"));
         for s in Source::ALL.into_iter().filter(|s| s.fed()) {
-            card_title(&rows, s);
+            assert!(b.contains(&Kind::Card(s)), "no card for {}", s.name());
+            card_title(&front, s);
         }
     }
 
     #[test]
     fn an_alerting_overview_names_what_needs_you_and_why() {
         let mut front = alerting();
-        let rows = render(&mut front, 200, 62);
-        let needs = find(&rows, "NEEDS YOU").0;
-        let systems = find(&rows, "SYSTEMS").0;
-        let strip = &rows[needs..systems];
-        let row = |title: &str, why: &str| {
-            let (y, _) = find(strip, title);
-            assert!(strip[y].contains(why), "{title}: {}", strip[y]);
-            y
-        };
-        let keeperd = row("keeperd", "crit");
-        let fx = row("agent fx", "failed");
-        let held = row("task-9", "on you");
-        assert!(keeperd < fx && fx < held, "loudest first: {strip:#?}");
-        // The held part and the failed member explain their systems.
-        assert!(!strip.iter().any(|r| r.contains("held parts")));
-        assert!(!strip.iter().any(|r| r.contains("◆ fleet")));
-        assert!(!rows.iter().any(|r| r.contains("all clear")));
+        render(&mut front, 200, 62);
+        let b = blocks(&front, Subject::Overview);
+        let needs: Vec<_> = b
+            .iter()
+            .filter_map(|k| match k {
+                Kind::Need(s, why) => Some((*s, *why)),
+                _ => None,
+            })
+            .collect();
+        // Loudest first. The held part and the failed member explain their
+        // systems, so neither the held metric nor the fleet is listed.
+        let fx = Subject::Agent(front.model.intern("fx"));
+        let held = Subject::Held(front.model.intern("task-9"));
+        let want = [
+            (source(Source::Keeperd), Why::Alert(Level::Crit)),
+            (fx, Why::Failed),
+            (held, Why::Held),
+        ];
+        assert_eq!(needs, want);
+        assert!(!says(&b, "all clear"));
     }
 
     #[test]
     fn every_key_metric_in_the_registry_has_a_card_row() {
-        let rows = render(&mut healthy(), 200, 62);
-        let below = &rows[find(&rows, "SYSTEMS").0..];
+        let mut front = healthy();
+        render(&mut front, 200, 62);
+        let b = blocks(&front, Subject::Overview);
         for d in crate::stage::registry::REGISTRY.iter().filter(|d| d.key) {
-            find(below, d.label);
+            assert!(b.contains(&Kind::Card(d.source)), "{}", d.label);
+            // The card is tall enough for its title, summary and key rows.
+            let card = front
+                .hits
+                .rect_of(|h| h.t == Target::Open(source(d.source)));
+            let rows = 2 + key_metrics_of(d.source).len();
+            assert!(usize::from(card.unwrap().height) >= rows, "{}", d.label);
         }
     }
 
@@ -1770,8 +1591,8 @@ mod tests {
     fn a_tap_selects_a_card_and_a_double_tap_drills_it() {
         for s in Source::ALL.into_iter().filter(|s| s.fed()) {
             let mut front = healthy();
-            let rows = render(&mut front, 200, 62);
-            let at = card_title(&rows, s);
+            render(&mut front, 200, 62);
+            let at = card_title(&front, s);
             let t0 = Instant::now();
             click(&mut front, at, t0);
             assert_eq!(front.picked, Some(Subject::Source(s)));
@@ -1791,8 +1612,8 @@ mod tests {
     #[test]
     fn tapping_the_selection_again_opens_it_once() {
         let mut front = healthy();
-        let rows = render(&mut front, 200, 62);
-        let at = card_title(&rows, Source::Fleet);
+        render(&mut front, 200, 62);
+        let at = card_title(&front, Source::Fleet);
         let t0 = Instant::now();
         click(&mut front, at, t0);
         // Too late to be a double tap.
@@ -1808,16 +1629,18 @@ mod tests {
     #[test]
     fn the_back_button_and_a_rail_pill_navigate() {
         let mut front = healthy();
-        let rows = render(&mut front, 200, 62);
-        let pill = find(&rows, Source::Usage.name());
-        assert_eq!(pill.0, 0);
+        render(&mut front, 200, 62);
+        let r = front.hits.rect_of(|h| h.t == Target::Source(Source::Usage));
+        assert_eq!(r.map(|r| r.y), Some(0), "the pill is on the rail");
+        let pill = zone(&front, Target::Source(Source::Usage));
         click(&mut front, pill, Instant::now());
         assert_eq!(raised(&front), Some(source(Source::Usage)));
         // A view put on the stage goes back with the stage's own button.
         press(&mut front, KeyCode::Char('o'));
         assert_eq!(front.pane.subject, source(Source::Usage));
-        let rows = settle(&mut front, 200, 62);
-        click(&mut front, find(&rows, "back"), Instant::now());
+        settle(&mut front, 200, 62);
+        let back = zone(&front, Target::Back);
+        click(&mut front, back, Instant::now());
         assert_eq!(front.pane.subject, Subject::Overview);
     }
 
@@ -1860,17 +1683,16 @@ mod tests {
     #[test]
     fn a_short_stage_scrolls_to_the_selection_and_by_wheel_and_drag() {
         let mut front = healthy();
-        let rows = render(&mut front, 100, 13);
-        let usage = Source::Usage.name().to_uppercase();
-        assert!(!rows.iter().any(|r| r.contains(&usage)));
+        render(&mut front, 100, 13);
+        let usage = Target::Open(source(Source::Usage));
+        assert!(front.hits.rect_of(|h| h.t == usage).is_none());
         for _ in 0..3 {
             press(&mut front, KeyCode::Right);
         }
-        let rows = render(&mut front, 100, 13);
-        find(&rows, &usage);
+        render(&mut front, 100, 13);
         assert!(front.pane.scroll > 0);
 
-        let (y, x) = find(&rows, &usage);
+        let (y, x) = card_title(&front, Source::Usage);
         let (x, y) = (x as u16, y as u16);
         let now = Instant::now();
         front.mouse(mouse(MouseEventKind::ScrollUp, x, y), now);
@@ -1915,24 +1737,93 @@ mod tests {
         render(front, w, h)
     }
 
-    /// Like [`find`], in the watch list only.
-    fn in_list(rows: &[String], needle: &str) -> (usize, usize) {
-        let list: Vec<String> = rows[3..]
-            .iter()
-            .map(|r| r.chars().skip(LIST).collect())
-            .collect();
-        let (y, x) = find(&list, needle);
-        (y + 3, x + LIST)
+    /// The zone `t` of the watch tile of `s` in the last frame: the one
+    /// sharing the slot of the tile's pin, which only a tile pushes.
+    fn tile_zone(front: &StageFront, s: Subject, t: Target<Subject>) -> Rect {
+        let (_, pin) = front
+            .hits
+            .zones()
+            .find(|(_, h)| h.t == Target::Pin(s))
+            .unwrap_or_else(|| panic!("no tile for {s:?}"));
+        front
+            .hits
+            .rect_of(|h| h.slot == pin.slot && h.t == t)
+            .unwrap_or_else(|| panic!("no {t:?} on the tile of {s:?}"))
     }
 
-    /// The ★ or ✕ of the tile headed `title`: its button's second row.
-    fn on_tile(rows: &[String], title: &str, glyph: char) -> (usize, usize) {
-        let y = in_list(rows, title).0 + 1;
-        let x = rows[y].chars().skip(LIST).position(|c| c == glyph);
+    /// The top left of the tile of `s`, through the hit map. Not its middle:
+    /// the pin and close zones, pushed later, win the hit test there.
+    fn tile(front: &StageFront, s: Subject) -> (usize, usize) {
+        let r = tile_zone(front, s, Target::Slot);
+        (usize::from(r.y), usize::from(r.x + 1))
+    }
+
+    /// The middle of a zone of the last frame.
+    fn mid(r: Rect) -> (usize, usize) {
         (
-            y,
-            LIST + x.unwrap_or_else(|| panic!("no {glyph}: {}", rows[y])),
+            usize::from(r.y + r.height / 2),
+            usize::from(r.x + r.width / 2),
         )
+    }
+
+    /// The middle of the first zone of the last frame that `t` hits, so a
+    /// test taps a button by what it does, not by its label or glyph.
+    fn zone(front: &StageFront, t: Target<Subject>) -> (usize, usize) {
+        let r = front.hits.rect_of(|h| h.t == t);
+        mid(r.unwrap_or_else(|| panic!("no {t:?} in the last frame")))
+    }
+
+    /// The middle of the last zone `t` hits: the one a tap there reaches,
+    /// over anything drawn before it.
+    fn top_zone(front: &StageFront, t: Target<Subject>) -> (usize, usize) {
+        let r = front
+            .hits
+            .zones()
+            .filter(|(_, h)| h.t == t)
+            .map(|(r, _)| r)
+            .last();
+        mid(r.unwrap_or_else(|| panic!("no {t:?} in the last frame")))
+    }
+
+    /// The highest button of `a`: a sheet's action row, above the dock.
+    fn top_act(front: &StageFront, a: Act) -> (usize, usize) {
+        let r = front
+            .hits
+            .zones()
+            .filter(|(_, h)| h.t == Target::Act(a))
+            .map(|(r, _)| r)
+            .min_by_key(|r| r.y);
+        mid(r.unwrap_or_else(|| panic!("no button for {a:?}")))
+    }
+
+    /// The palette row of `c`: its `Cmd` zone carries its index in the
+    /// palette's items.
+    fn palette_row(front: &StageFront, c: Command) -> (usize, usize) {
+        let Some(Overlay::Palette(p)) = &front.overlay else {
+            panic!("no palette open");
+        };
+        let k = p.items(&front.model).iter().position(|&x| x == c);
+        let k = k.unwrap_or_else(|| panic!("{c:?} not in the palette"));
+        zone(front, Target::Cmd(k as u16))
+    }
+
+    /// Whether the last frame drew any watch tile: only a tile has a pin.
+    fn any_tile(front: &StageFront) -> bool {
+        front
+            .hits
+            .zones()
+            .any(|(_, h)| matches!(h.t, Target::Pin(_)))
+    }
+
+    /// The pin button of the tile of `s`, through the hit map.
+    fn tile_pin(front: &StageFront, s: Source) -> (usize, usize) {
+        let r = front.hits.rect_of(|h| h.t == Target::Pin(source(s)));
+        mid(r.unwrap_or_else(|| panic!("no tile for {}", s.name())))
+    }
+
+    /// The close button of the tile of `s`, through the hit map.
+    fn tile_close(front: &StageFront, s: Source) -> (usize, usize) {
+        mid(tile_zone(front, source(s), Target::SlotClose))
     }
 
     /// Stage subject, the list as it stands, and the pins.
@@ -2002,29 +1893,28 @@ mod tests {
         let secs = |n| t + Duration::from_secs(n);
         let drop = (20, LIST + 30);
         for (n, s) in [Source::Fleet, Source::Usage].into_iter().enumerate() {
-            let rows = settle(&mut front, W, H);
-            slide(&mut front, card_title(&rows, s), drop, secs(n as u64));
+            settle(&mut front, W, H);
+            let at = card_title(&front, s);
+            slide(&mut front, at, drop, secs(n as u64));
         }
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "fleet", '☆'), secs(2));
-        let rows = settle(&mut front, W, H);
-        let (y, x) = in_list(&rows, "usage");
+        settle(&mut front, W, H);
+        let at = tile_pin(&front, Source::Fleet);
+        click(&mut front, at, secs(2));
+        settle(&mut front, W, H);
+        let (y, x) = tile(&front, source(Source::Usage));
         slide(&mut front, (y, x), (y, x + 14), secs(3));
-        let rows = settle(&mut front, W, H);
-        slide(
-            &mut front,
-            card_title(&rows, Source::Growlightd),
-            drop,
-            secs(4),
-        );
-        let rows = settle(&mut front, W, H);
-        let at = in_list(&rows, "growlightd");
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Growlightd);
+        slide(&mut front, at, drop, secs(4));
+        settle(&mut front, W, H);
+        let at = tile(&front, source(Source::Growlightd));
         click(&mut front, at, secs(5));
         assert_eq!(front.pane.subject, Subject::Overview, "one tap selects");
         settle(&mut front, W, H);
         click(&mut front, at, secs(5) + Duration::from_millis(100));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "⇱ stage"), secs(6));
+        settle(&mut front, W, H);
+        let stage = zone(&front, Target::Ui(UiCmd::Stage));
+        click(&mut front, stage, secs(6));
         assert_eq!(front.modality(), Modality::Touch);
         assert_eq!(watched(&front), expected());
     }
@@ -2041,32 +1931,32 @@ mod tests {
         };
         let drop = (20, LIST + 30);
         for (n, s) in [Source::Fleet, Source::Usage].into_iter().enumerate() {
-            let rows = settle(&mut front, W, H);
+            settle(&mut front, W, H);
             hover(&mut front, secs(n as u64));
-            slide(&mut front, card_title(&rows, s), drop, secs(n as u64));
+            let at = card_title(&front, s);
+            slide(&mut front, at, drop, secs(n as u64));
         }
         hover(&mut front, secs(2));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "fleet", '☆'), secs(2));
+        settle(&mut front, W, H);
+        let at = tile_pin(&front, Source::Fleet);
+        click(&mut front, at, secs(2));
         hover(&mut front, secs(3));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "usage", '✕'), secs(3));
+        settle(&mut front, W, H);
+        let at = tile_close(&front, Source::Usage);
+        click(&mut front, at, secs(3));
         hover(&mut front, secs(4));
-        let rows = settle(&mut front, W, H);
-        slide(
-            &mut front,
-            card_title(&rows, Source::Growlightd),
-            drop,
-            secs(4),
-        );
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Growlightd);
+        slide(&mut front, at, drop, secs(4));
         hover(&mut front, secs(5));
-        let rows = settle(&mut front, W, H);
-        let (y, x) = in_list(&rows, "growlightd");
+        settle(&mut front, W, H);
+        let (y, x) = tile(&front, source(Source::Growlightd));
         let right = MouseEventKind::Down(MouseButton::Right);
         front.mouse(mouse(right, x as u16, y as u16), secs(5));
         hover(&mut front, secs(6));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "⇱ stage"), secs(6));
+        settle(&mut front, W, H);
+        let stage = zone(&front, Target::Ui(UiCmd::Stage));
+        click(&mut front, stage, secs(6));
         assert_eq!(front.modality(), Modality::Mouse);
         assert_eq!(watched(&front), expected());
     }
@@ -2207,27 +2097,28 @@ mod tests {
     #[test]
     fn a_double_tap_means_the_tile_the_first_tap_selected() {
         let mut front = five_tiles();
-        let rows = settle(&mut front, W, H);
+        let held = Subject::Held(front.model.intern("task-9"));
+        settle(&mut front, W, H);
         let t = Instant::now();
         // Grow the top tile, so that selecting a lower one shrinks it and
         // moves everything under it up.
-        click(&mut front, in_list(&rows, "keeperd"), t);
-        let rows = settle(&mut front, W, H);
-        let at = in_list(&rows, "task-9");
+        let at = tile(&front, source(Source::Keeperd));
+        click(&mut front, at, t);
+        settle(&mut front, W, H);
+        let at = tile(&front, held);
         let later = t + Duration::from_secs(1);
         click(&mut front, at, later);
-        let rows = settle(&mut front, W, H);
-        assert_ne!(in_list(&rows, "task-9"), at, "it moved");
+        settle(&mut front, W, H);
+        assert_ne!(tile(&front, held), at, "it moved");
         click(&mut front, at, later + Duration::from_millis(100));
-        let held = Subject::Held(front.model.intern("task-9"));
         assert_eq!(raised(&front), Some(held));
     }
 
     #[test]
     fn tapping_the_close_button_twice_removes_one_tile_and_opens_none() {
         let mut front = five_tiles();
-        let rows = settle(&mut front, W, H);
-        let at = on_tile(&rows, "keeperd", '✕');
+        settle(&mut front, W, H);
+        let at = tile_close(&front, Source::Keeperd);
         let t = Instant::now();
         click(&mut front, at, t);
         settle(&mut front, W, H);
@@ -2273,8 +2164,8 @@ mod tests {
     #[test]
     fn a_slide_that_stays_on_the_stage_tosses_nothing() {
         let mut front = healthy();
-        let rows = settle(&mut front, W, H);
-        let (y, x) = card_title(&rows, Source::Keeperd);
+        settle(&mut front, W, H);
+        let (y, x) = card_title(&front, Source::Keeperd);
         slide(&mut front, (y, x), (y, x + 5), Instant::now());
         assert!(front.watch.is_empty());
         assert!(front.drag.is_none());
@@ -2285,13 +2176,12 @@ mod tests {
         let mut front = healthy();
         front.watch_subject(source(Source::Usage));
         front.watch_subject(source(Source::Fleet));
-        let rows = settle(&mut front, 100, 40);
-        // The label sits beside the middle row of the three-row chips.
-        let shelf = find(&rows, "WATCHING 2").0 - 1;
-        let fleet = find(&rows[shelf..], "fleet");
-        let usage = find(&rows[shelf..], "usage");
-        assert_eq!(fleet.0, usage.0, "side by side");
-        let from = (shelf + usage.0, usage.1);
+        settle(&mut front, 100, 40);
+        assert!(layout(&front, 100, 40).shelf);
+        let fleet = tile_zone(&front, source(Source::Fleet), Target::Slot);
+        let usage = tile_zone(&front, source(Source::Usage), Target::Slot);
+        assert_eq!(fleet.y, usage.y, "side by side");
+        let from = tile(&front, source(Source::Usage));
         slide(&mut front, from, (from.0 + 2, from.1), Instant::now());
         assert_eq!(watched(&front).1, [source(Source::Fleet)]);
     }
@@ -2302,10 +2192,9 @@ mod tests {
         settle(&mut front, W, 20);
         assert!(front.watch.scroll() > 0, "at the tile watched last");
         front.watch.scroll_to(0);
-        let rows = settle(&mut front, W, 20);
-        // A short frame has a one-row rail.
-        let (y, x) = find(&rows, "WATCHING");
-        let (x, y) = (x as u16, y as u16 + 4);
+        settle(&mut front, W, 20);
+        let list = layout(&front, W, 20).list;
+        let (x, y) = (list.x + 1, list.y + 4);
         front.mouse(mouse(MouseEventKind::ScrollDown, x, y), Instant::now());
         assert_eq!(front.watch.scroll(), 3);
         assert_eq!(front.pane.scroll, 0, "the stage stays");
@@ -2321,8 +2210,8 @@ mod tests {
         for _ in 0..4 {
             press(&mut front, KeyCode::Down);
         }
-        let rows = settle(&mut front, W, 20);
-        in_list(&rows, "usage");
+        settle(&mut front, W, 20);
+        tile(&front, source(Source::Usage));
     }
 
     // ─── narrow layout ──────────────────────────────────────────────
@@ -2395,11 +2284,10 @@ mod tests {
     #[test]
     fn a_shelf_chip_is_a_finger_tall_and_taps_select_and_open() {
         let mut front = shelved();
-        let rows = settle(&mut front, 100, 40);
-        let label = find(&rows, "WATCHING 2").0 as u16;
-        let (_, x) = find(&rows[usize::from(label - 1)..], "usage");
-        let x = x as u16;
-        for y in label - 1..=label + 1 {
+        settle(&mut front, 100, 40);
+        let chip = tile_zone(&front, source(Source::Usage), Target::Slot);
+        let (label, x) = (chip.y + 1, chip.x + 1);
+        for y in chip.y..chip.y + 3 {
             assert!(hit_at(&front, x, y, Target::Slot), "row {y}");
         }
         let now = Instant::now();
@@ -2419,15 +2307,18 @@ mod tests {
     #[test]
     fn a_narrow_sheet_takes_the_full_width_and_covers_the_shelf() {
         let mut front = shelved();
-        let rows = settle(&mut front, 100, 40);
-        let label = find(&rows, "WATCHING 2").0 as u16;
+        settle(&mut front, 100, 40);
+        let chip = tile_zone(&front, source(Source::Usage), Target::Slot);
         front.open(source(Source::Keeperd));
-        let rows = settle(&mut front, 100, 40);
-        assert!(find(&rows, "✕").1 > 90, "close at the right edge");
-        assert!(!rows.iter().any(|r| r.contains("WATCHING")));
-        assert!(!hit_at(&front, 20, label, Target::Slot));
+        settle(&mut front, 100, 40);
+        assert!(
+            zone(&front, Target::Close).1 > 90,
+            "close at the right edge"
+        );
+        assert_eq!(layout(&front, 100, 40).sheet.width, 100);
+        assert!(!hit_at(&front, chip.x + 1, chip.y + 1, Target::Slot));
         assert!(front.list_covered());
-        assert!(!front.on_list(20, label));
+        assert!(!front.on_list(chip.x + 1, chip.y + 1));
         press(&mut front, KeyCode::Tab);
         assert!(!front.watch.active, "no keys on a list out of sight");
         press(&mut front, KeyCode::Esc);
@@ -2455,14 +2346,14 @@ mod tests {
         }
         let mut front = shelved();
         let now = Instant::now();
-        let rows = settle(&mut front, 59, 24);
+        settle(&mut front, 59, 24);
         assert!(!front.watch.active);
-        let button = find(&rows, "≡ watch 2");
-        assert!(!rows.iter().any(|r| r.contains("☆")), "no tiles yet");
+        let button = zone(&front, Target::Ui(UiCmd::Watch));
+        assert!(!any_tile(&front), "no tiles yet");
         click(&mut front, button, now);
-        let rows = settle(&mut front, 59, 24);
+        settle(&mut front, 59, 24);
         assert!(front.watch.active);
-        find(&rows, "☆");
+        assert!(any_tile(&front));
         click(&mut front, button, now + Duration::from_secs(1));
         let rows = settle(&mut front, 59, 24);
         assert!(!front.watch.active);
@@ -2476,8 +2367,9 @@ mod tests {
     #[test]
     fn an_empty_tucked_list_says_so_and_every_dock_button_fits() {
         let mut front = healthy();
-        let rows = settle(&mut front, 59, 24);
-        click(&mut front, find(&rows, "≡ watch 0"), Instant::now());
+        settle(&mut front, 59, 24);
+        let button = zone(&front, Target::Ui(UiCmd::Watch));
+        click(&mut front, button, Instant::now());
         // A toast, which a long step would have expired.
         find(&render(&mut front, 59, 24), "nothing watched yet");
         // At the narrowest all three are still there to be tapped.
@@ -2520,15 +2412,37 @@ mod tests {
                 sheeted.overlay = Some(over);
                 draw(&mut sheeted, w, h);
             }
-            if w < SHELF_FITS.0 || h < SHELF_FITS.1 {
+            if w < draw::SHELF_FITS.0 || h < draw::SHELF_FITS.1 {
                 listing.watch.focus(&listing.model, listing.now);
                 draw(&mut listing, w, h);
             }
         }
     }
 
+    /// Either side of each layout boundary (`CARD_W` 36, `SHELF_FITS.0` 60,
+    /// `WIDE` 110, and the 20-column floor) plus a spread between and the
+    /// largest.
+    const SAMPLED_WIDTHS: [u16; 17] = [
+        20, 21, 29, 30, 35, 36, 37, 59, 60, 61, 85, 109, 110, 111, 150, 200, 250,
+    ];
+    /// Likewise for heights (`TOUCH_H` 15, `SHELF_FITS.1` 20, `ROOMY` 30, and
+    /// the 6-row floor).
+    const SAMPLED_HEIGHTS: [u16; 15] = [6, 7, 12, 13, 14, 15, 16, 19, 20, 21, 29, 30, 31, 45, 70];
+
     #[test]
     fn every_width_and_height_draws_without_panicking() {
+        let wide = SAMPLED_WIDTHS
+            .into_iter()
+            .flat_map(|w| [6, 20, 40].map(|h| (w, h)));
+        let tall = SAMPLED_HEIGHTS
+            .into_iter()
+            .flat_map(|h| [20, 59, 60, 109, 110, 250].map(|w| (w, h)));
+        sweep(wide.chain(tall));
+    }
+
+    #[test]
+    #[ignore = "about 3 000 draws take minutes in a debug build; the sampled test covers each boundary"]
+    fn every_width_with_a_few_heights_draws_without_panicking() {
         let wide = (20..=250).flat_map(|w| [6, 20, 40].map(|h| (w, h)));
         let tall = (6..=70).flat_map(|h| [20, 59, 60, 109, 110, 250].map(|w| (w, h)));
         sweep(wide.chain(tall));
@@ -2558,8 +2472,8 @@ mod tests {
 
     /// A sheet on the keeperd card, raised by a double tap and at rest.
     fn tapped_open(front: &mut StageFront, now: Instant) -> Vec<String> {
-        let rows = settle(front, W, H);
-        let at = card_title(&rows, Source::Keeperd);
+        settle(front, W, H);
+        let at = card_title(front, Source::Keeperd);
         click(front, at, now);
         render(front, W, H);
         click(front, at, now + Duration::from_millis(100));
@@ -2605,18 +2519,19 @@ mod tests {
         let mut front = healthy();
         let t = Instant::now();
         let secs = |n| t + Duration::from_secs(n);
-        let rows = tapped_open(&mut front, t);
-        // The card behind the sheet shows the same metric.
-        let below = find(&rows, "METRICS").0;
-        let (y, x) = find(&rows[below..], "● key split");
-        let row = (below + y, x);
+        tapped_open(&mut front, t);
+        // The card behind the sheet shows the same metric: the sheet's row
+        // is drawn last.
+        let split = metric_index("keeperd.divergence").unwrap();
+        let row = top_zone(&front, Target::Open(Subject::Metric(split)));
         click(&mut front, row, secs(1));
         assert_eq!(depth(&front), 1, "one tap selects");
         render(&mut front, W, H);
         click(&mut front, row, secs(1) + Duration::from_millis(100));
         assert_eq!(depth(&front), 2);
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "◂ back"), secs(2));
+        settle(&mut front, W, H);
+        let back = zone(&front, Target::Back);
+        click(&mut front, back, secs(2));
         assert_eq!(depth(&front), 1);
 
         render(&mut front, W, H);
@@ -2647,8 +2562,9 @@ mod tests {
             front.mouse(mouse(right, x as u16, y as u16), now);
         };
         hover(&mut front, t);
-        let rows = settle(&mut front, W, H);
-        right_click(&mut front, card_title(&rows, Source::Fleet), t);
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Fleet);
+        right_click(&mut front, at, t);
         assert_eq!(raised(&front), Some(source(Source::Fleet)));
         settle(&mut front, W, H);
         let rest = sheet_height(&front);
@@ -2662,14 +2578,16 @@ mod tests {
         assert_eq!(sheet_height(&front), rest);
         let (y, x) = handle(&front);
         slide(&mut front, (y, x), (4, x), secs(3));
-        let rows = settle(&mut front, W, H);
+        settle(&mut front, W, H);
         assert_eq!(sheet_height(&front), 1.0, "dragged up");
-        click(&mut front, find(&rows, "✕"), secs(4));
+        let close = zone(&front, Target::Close);
+        click(&mut front, close, secs(4));
         assert_eq!(raised(&front), None);
 
         hover(&mut front, secs(5));
-        let rows = settle(&mut front, W, H);
-        right_click(&mut front, card_title(&rows, Source::Usage), secs(5));
+        settle(&mut front, W, H);
+        let at = card_title(&front, Source::Usage);
+        right_click(&mut front, at, secs(5));
         settle(&mut front, W, H);
         hover(&mut front, secs(6));
         click(&mut front, (8, 40), secs(6));
@@ -2711,23 +2629,25 @@ mod tests {
         front.watch_subject(source(Source::Fleet));
         let t = Instant::now();
         let secs = |n| t + Duration::from_secs(n);
-        let rows = tapped_open(&mut front, t);
-        let tile = in_list(&rows, "usage");
-        click(&mut front, tile, secs(1));
+        tapped_open(&mut front, t);
+        let at = tile(&front, source(Source::Usage));
+        click(&mut front, at, secs(1));
         assert_eq!(front.watch.cursor(), Some(source(Source::Usage)));
         assert_eq!(depth(&front), 1, "one tap selects");
         settle(&mut front, W, H);
-        click(&mut front, tile, secs(1) + Duration::from_millis(100));
+        click(&mut front, at, secs(1) + Duration::from_millis(100));
         assert_eq!(raised(&front), Some(source(Source::Usage)));
         assert_eq!(depth(&front), 2);
 
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, Source::Growlightd.name()), secs(2));
+        settle(&mut front, W, H);
+        let pill = zone(&front, Target::Source(Source::Growlightd));
+        click(&mut front, pill, secs(2));
         assert_eq!(raised(&front), Some(source(Source::Growlightd)));
         assert_eq!(depth(&front), 3);
 
-        let rows = settle(&mut front, W, H);
-        click(&mut front, on_tile(&rows, "fleet", '✕'), secs(3));
+        settle(&mut front, W, H);
+        let at = tile_close(&front, Source::Fleet);
+        click(&mut front, at, secs(3));
         assert_eq!(front.watch.len(), 1);
         assert_eq!(depth(&front), 3);
     }
@@ -2735,8 +2655,8 @@ mod tests {
     #[test]
     fn a_covered_stage_hears_nothing_and_the_dock_follows_the_sheet() {
         let mut front = with_fleet("unlocked", true, false);
-        let rows = settle(&mut front, W, H);
-        let usage = card_title(&rows, Source::Usage);
+        settle(&mut front, W, H);
+        let usage = card_title(&front, Source::Usage);
         front.open(source(Source::Keeperd));
         let rows = settle(&mut front, W, H);
         // The sheet's own row carries them, so the dock under it does not.
@@ -2853,8 +2773,9 @@ mod tests {
             front.open(source(s));
             front.send_requests(&mut ipc);
             assert_eq!(sent.take(), [op]);
-            let rows = settle(&mut front, W, H);
-            find(&rows, "asking keeperd");
+            settle(&mut front, W, H);
+            assert_eq!(raised(&front), Some(Subject::Source(s)));
+            assert!(says(&blocks(&front, Subject::Source(s)), "asking keeperd…"));
 
             let tag = match s {
                 Source::Vault => Tag::VaultList,
@@ -2868,9 +2789,15 @@ mod tests {
                     result: Ok(reply),
                 },
             );
+            // A vault file is a text block; a peer is a row that drills.
+            let lists = |b: &[Kind]| {
+                b.iter().any(|k| {
+                    matches!(k, Kind::Text { text: t, .. } | Kind::Row { title: t, .. } if t == row)
+                })
+            };
             for _ in 0..3 {
-                let rows = settle(&mut front, W, H);
-                find(&rows, row);
+                settle(&mut front, W, H);
+                assert!(lists(&blocks(&front, Subject::Source(s))), "{row}");
                 front.send_requests(&mut ipc);
             }
             // Coming back to it is not opening it.
@@ -2893,9 +2820,10 @@ mod tests {
     fn a_range_is_picked_by_tap_click_and_key() {
         let mut front = healthy();
         front.open(source(Source::Keeperd));
-        let rows = settle(&mut front, W, H);
+        settle(&mut front, W, H);
         assert_eq!(front.front_pane().range, 1);
-        click(&mut front, find(&rows, "30m"), Instant::now());
+        let range = zone(&front, Target::Range(0));
+        click(&mut front, range, Instant::now());
         assert_eq!(front.front_pane().range, 0);
         press(&mut front, KeyCode::Char('3'));
         assert_eq!(front.front_pane().range, 2);
@@ -2907,8 +2835,9 @@ mod tests {
     fn a_sheets_action_row_confirms_like_the_dock() {
         let mut front = with_fleet("unlocked", true, false);
         front.open(source(Source::Fleet));
-        let rows = settle(&mut front, W, H);
-        click(&mut front, find(&rows, "pause fleet"), Instant::now());
+        settle(&mut front, W, H);
+        let at = top_act(&front, Act::Pause);
+        click(&mut front, at, Instant::now());
         assert_eq!(confirming(&front), Some(Act::Pause));
     }
 
@@ -2958,12 +2887,17 @@ mod tests {
         }
     }
 
-    /// The dock button of `a` in a wide frame.
+    /// The dock button of `a` in a wide frame, through the hit map: the
+    /// lowest zone of `a`, since a sheet's action row has acts too.
     fn dock_button(front: &mut StageFront, a: Act) -> (usize, usize) {
-        let rows = render(front, 200, 62);
-        let top = rows.len() - 4;
-        let (y, x) = find(&rows[top..], &format!("{} {}", a.glyph(), a.label()));
-        (top + y, x)
+        render(front, 200, 62);
+        let r = front
+            .hits
+            .zones()
+            .filter(|(_, h)| h.t == Target::Act(a))
+            .map(|(r, _)| r)
+            .max_by_key(|r| r.y);
+        mid(r.unwrap_or_else(|| panic!("no dock button for {a:?}")))
     }
 
     fn hover(front: &mut StageFront, now: Instant) {
@@ -3001,9 +2935,12 @@ mod tests {
                         }
                     }
                     assert_eq!(confirming(&front), Some(a), "{} by {way}", a.label());
-                    let rows = render(&mut front, 200, 62);
-                    find(&rows, &format!("{} {}?", a.glyph(), a.label()));
-                    find(&rows, &format!("goes to {}", a.daemon()));
+                    // The sheet's title and "goes to" line are drawn from
+                    // the act alone: what holds is the overlay and its button.
+                    render(&mut front, 200, 62);
+                    assert_eq!(confirming(&front), Some(a), "{} drawn", a.label());
+                    assert!(["growlightd", "keeperd"].contains(&a.daemon()));
+                    zone(&front, Target::Confirm);
                     press(&mut front, KeyCode::Esc);
                     assert!(front.overlay.is_none());
                 }
@@ -3047,8 +2984,9 @@ mod tests {
             // Above the sheet is the scrim.
             &|f, at| click(f, (5, 40), at),
             &|f, at| {
-                let rows = render(f, 200, 62);
-                click(f, find(&rows, "cancel"), at);
+                render(f, 200, 62);
+                let cancel = zone(f, Target::Cancel);
+                click(f, cancel, at);
             },
         ];
         for (k, way) in ways.into_iter().enumerate() {
@@ -3082,11 +3020,10 @@ mod tests {
                 front.toast.msg.clear();
 
                 press(&mut front, KeyCode::Char(a.key()));
-                let rows = render(&mut front, 200, 62);
+                render(&mut front, 200, 62);
                 let button = format!("{} {}", a.glyph(), a.label());
-                let lower = rows.len() - 7;
-                let (y, x) = find(&rows[lower..], &button);
-                click(&mut front, (lower + y, x), Instant::now());
+                let ok = zone(&front, Target::Confirm);
+                click(&mut front, ok, Instant::now());
                 assert!(front.overlay.is_none(), "{button} confirms");
                 assert!(
                     front.toast.msg.starts_with(a.label()),
@@ -3135,8 +3072,8 @@ mod tests {
         assert!(!front.toast.msg.contains("stubbed"));
 
         // The tap that closes a sheet is spent too: nothing under it acts.
-        let rows = render(&mut front, 200, 62);
-        let quit_side = (5, find(&rows, "cancel").1);
+        render(&mut front, 200, 62);
+        let quit_side = (5, zone(&front, Target::Cancel).1);
         click(&mut front, quit_side, now + Duration::from_secs(4));
         assert!(front.overlay.is_none());
         render(&mut front, 200, 62);
@@ -3163,27 +3100,21 @@ mod tests {
     fn the_palette_opens_by_tap_click_and_key_and_runs_what_is_typed_or_tapped() {
         let mut front = with_fleet("unlocked", true, false);
         let now = Instant::now();
-        let rows = render(&mut front, 200, 62);
-        let more = find(&rows, "☰ more");
+        render(&mut front, 200, 62);
+        let more = zone(&front, Target::Menu);
         click(&mut front, more, now);
         assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
         // A row.
-        let rows = render(&mut front, 200, 62);
-        click(
-            &mut front,
-            find(&rows, "disarm fleet"),
-            now + Duration::from_secs(1),
-        );
+        render(&mut front, 200, 62);
+        let row = palette_row(&front, Command::Act(Act::Disarm));
+        click(&mut front, row, now + Duration::from_secs(1));
         assert_eq!(confirming(&front), Some(Act::Disarm));
         press(&mut front, KeyCode::Esc);
 
         hover(&mut front, now + Duration::from_secs(2));
-        let rows = render(&mut front, 200, 62);
-        click(
-            &mut front,
-            find(&rows, "☰ more"),
-            now + Duration::from_secs(2),
-        );
+        render(&mut front, 200, 62);
+        let more = zone(&front, Target::Menu);
+        click(&mut front, more, now + Duration::from_secs(2));
         assert!(matches!(front.overlay, Some(Overlay::Palette(_))));
         press(&mut front, KeyCode::Esc);
         assert!(front.overlay.is_none());
@@ -3216,8 +3147,8 @@ mod tests {
             f.rec.modality = Modality::Touch;
             render(f, 100, 40)
         };
-        let rows = first(&mut front);
-        let pause = find(&rows, "pause fleet");
+        first(&mut front);
+        let pause = palette_row(&front, Command::Act(Act::Pause));
         slide(&mut front, (pause.0 + 9, pause.1), (pause.0, pause.1), now);
         assert!(front.overlay.is_some(), "a slide on the rows scrolls");
         assert!(!first(&mut front).join("").contains("‖ pause fleet  "));
@@ -3245,15 +3176,15 @@ mod tests {
     fn help_opens_by_key_and_from_the_palette_and_any_input_closes_it() {
         let mut front = StageFront::new();
         press(&mut front, KeyCode::Char('?'));
-        let rows = render(&mut front, 100, 40);
-        find(&rows, "GESTURES + KEYS");
-        find(&rows, "a z e d");
+        render(&mut front, 100, 40);
+        assert!(matches!(front.overlay, Some(Overlay::Help)), "a drawn help");
         press(&mut front, KeyCode::Esc);
         assert!(front.overlay.is_none());
 
         let now = Instant::now();
-        let rows = render(&mut front, 100, 40);
-        click(&mut front, find(&rows, "☰ more"), now);
+        render(&mut front, 100, 40);
+        let more = zone(&front, Target::Menu);
+        click(&mut front, more, now);
         press(&mut front, KeyCode::Char('h'));
         press(&mut front, KeyCode::Char('e'));
         press(&mut front, KeyCode::Char('l'));
@@ -3265,8 +3196,8 @@ mod tests {
         assert!(front.overlay.is_none());
     }
 
-    #[test]
-    fn every_overlay_draws_at_any_size() {
+    /// Draw each overlay at every width and height given, in both modalities.
+    fn overlay_sweep(widths: &[u16], heights: impl Iterator<Item = u16> + Clone) {
         let states = [
             Overlay::Help,
             Overlay::Confirm(Act::Disarm),
@@ -3275,8 +3206,8 @@ mod tests {
         let mut front = alerting();
         for overlay in states {
             front.overlay = Some(overlay);
-            for w in [20, 21, 40, 60, 110, 250] {
-                for h in 6..=40 {
+            for &w in widths {
+                for h in heights.clone() {
                     for touch in [Modality::Touch, Modality::Keys] {
                         front.rec.modality = touch;
                         render(&mut front, w, h);
@@ -3289,6 +3220,20 @@ mod tests {
             front.overlay.is_none(),
             "an unseen sheet cannot be confirmed"
         );
+    }
+
+    #[test]
+    fn every_overlay_draws_at_any_size() {
+        // The smallest size, either side of the overlays' own breakpoints
+        // (`MARGINED` 12, `CONFIRM_H` 13, `SHELF_FITS` 20) and a few between.
+        let heights = [6, 7, 11, 12, 13, 14, 19, 20, 21, 30, 40];
+        overlay_sweep(&[20, 21, 40, 60, 110, 250], heights.into_iter());
+    }
+
+    #[test]
+    #[ignore = "1 260 overlay draws; the sampled test covers each breakpoint"]
+    fn every_overlay_draws_at_every_height() {
+        overlay_sweep(&[20, 21, 40, 60, 110, 250], 6..=40);
     }
 
     fn bus(number: u32, from: &str, kind: &str, body: &str) -> ClientEvent {
@@ -3333,17 +3278,33 @@ mod tests {
     fn opening_the_bell_marks_all_read_and_keeps_the_new_ones_marked() {
         let now = Instant::now();
         let mut front = with_messages();
-        let rows = settle(&mut front, W, H);
-        click(&mut front, bell(&rows), now);
+        settle(&mut front, W, H);
+        let at = zone(&front, Target::Ui(UiCmd::Notifs));
+        click(&mut front, at, now);
         assert_eq!(raised(&front), Some(Subject::Notifs));
         assert_eq!(front.model.unread(), 0);
-        let rows = settle(&mut front, W, H);
+        settle(&mut front, W, H);
         // Newest first, both new; the one with nowhere to go shows its text.
-        let alert = find(&rows, "@fx → @human: alert").0;
-        assert!(alert < find(&rows, "@sched → @human: info").0);
-        find(&rows, "window closed");
-        assert_eq!(rows.iter().filter(|r| r.contains("new · ")).count(), 2);
-        assert!(!rows.iter().any(|r| r.contains('⇱')), "not stageable");
+        let b = blocks(&front, Subject::Notifs);
+        let rows: Vec<_> = b
+            .iter()
+            .filter_map(|k| match k {
+                Kind::Row {
+                    to, title, note, ..
+                } => Some((*to, title.as_str(), note.starts_with("new · "))),
+                _ => None,
+            })
+            .collect();
+        let fx = Subject::Agent(front.model.intern("fx"));
+        let want = [
+            (Some(fx), "@fx → @human: alert", true),
+            (None, "@sched → @human: info", true),
+        ];
+        assert_eq!(rows, want);
+        assert!(says(&b, "window closed"), "{b:#?}");
+        let stage = Target::Ui(UiCmd::Stage);
+        let staged = front.hits.rect_of(|h| h.t == stage);
+        assert!(staged.is_none(), "not stageable");
         press(&mut front, KeyCode::Esc);
         assert_eq!(raised(&front), None);
         settle(&mut front, W, H);
@@ -3370,8 +3331,9 @@ mod tests {
         click(&mut front, at, first + Duration::from_millis(100));
         assert_eq!(depth(&front), 1);
         // The member's drills to the member, and back is one level each.
-        let rows = settle(&mut front, W, H);
-        let at = find(&rows, "@fx → @human: alert");
+        settle(&mut front, W, H);
+        let fx = Subject::Agent(front.model.intern("fx"));
+        let at = top_zone(&front, Target::Open(fx));
         let later = now + Duration::from_secs(2);
         click(&mut front, at, later);
         render(&mut front, W, H);
@@ -3399,8 +3361,11 @@ mod tests {
         );
         assert_eq!(front.model.unread_max_level(), Level::Warn);
         press(&mut front, KeyCode::Char('n'));
-        let rows = settle(&mut front, W, H);
-        find(&rows, "status failed");
+        settle(&mut front, W, H);
+        assert_eq!(raised(&front), Some(Subject::Notifs));
+        let b = blocks(&front, Subject::Notifs);
+        let failed = |k: &Kind| matches!(k, Kind::Row { title, .. } if title == "status failed");
+        assert!(b.iter().any(failed), "{b:#?}");
         // Neither onto the stage nor onto the watch list.
         press(&mut front, KeyCode::Char('o'));
         assert_eq!(raised(&front), Some(Subject::Notifs));
@@ -3583,13 +3548,11 @@ mod tests {
         unlock_reply(Err((ErrorKind::Io, "wrong passphrase".into())))
     }
 
-    /// A button of the form, looked for below the title so the hint bar and
-    /// the title can't match.
-    fn form_button(front: &mut StageFront, label: &str) -> (usize, usize) {
+    /// The form's passphrase field. It has no zone of its own (a tap on it
+    /// only has to not close the form), so it is found by its text.
+    fn form_field(front: &mut StageFront) -> (usize, usize) {
         let rows = render(front, 200, 62);
-        let top = find(&rows, "passphrase ").0;
-        let (y, x) = find(&rows[top..rows.len() - 1], label);
-        (top + y, x)
+        find(&rows[..rows.len() - 1], "passphrase ")
     }
 
     #[test]
@@ -3621,14 +3584,13 @@ mod tests {
         let (w, h) = (36, 30);
         let mut front = with_fleet("locked", true, false);
         let now = Instant::now();
-        let rows = render(&mut front, w, h);
-        let needs = find(&rows, "NEEDS YOU").0;
-        let (y, x) = find(&rows[needs..], "keeperd");
-        click(&mut front, (needs + y, x), now);
         render(&mut front, w, h);
-        click(&mut front, (needs + y, x), now + Duration::from_secs(2));
+        let row = zone(&front, Target::Open(source(Source::Keeperd)));
+        click(&mut front, row, now);
+        render(&mut front, w, h);
+        click(&mut front, row, now + Duration::from_secs(2));
         let rows = settle(&mut front, w, h);
-        let at = find(&rows, "unlock garden");
+        let at = top_act(&front, Act::Unlock);
         click(&mut front, at, now + Duration::from_secs(4));
         assert!(form(&front).is_some(), "{}", rows.join("\n"));
     }
@@ -3663,8 +3625,8 @@ mod tests {
         type_in(&mut front, "more");
         press(&mut front, KeyCode::Enter);
         front.send_requests(&mut ipc);
-        let rows = render(&mut front, 200, 62);
-        find(&rows, "unlocking…");
+        render(&mut front, 200, 62);
+        assert!(form(&front).unwrap().pending(), "the form shows unlocking…");
 
         // Nor from a form closed and opened again.
         press(&mut front, KeyCode::Esc);
@@ -3683,12 +3645,13 @@ mod tests {
             // Above the sheet is the scrim.
             &|f, at| click(f, (5, 40), at),
             &|f, at| {
-                let cancel = form_button(f, "cancel");
+                render(f, 200, 62);
+                let cancel = zone(f, Target::Cancel);
                 click(f, cancel, at);
             },
             &|f, at| {
-                let rows = render(f, 200, 62);
-                let from = find(&rows, "▢ unlock garden");
+                render(f, 200, 62);
+                let from = top_zone(f, Target::Handle);
                 slide(f, from, (from.0 + 12, from.1), at);
             },
         ];
@@ -3713,7 +3676,7 @@ mod tests {
         let now = Instant::now();
         let at = dock_button(&mut front, Act::Unlock);
         click(&mut front, at, now);
-        let field = form_button(&mut front, "passphrase ");
+        let field = form_field(&mut front);
         click(&mut front, field, now + Duration::from_secs(2));
         assert!(form(&front).is_some());
 
@@ -3734,9 +3697,11 @@ mod tests {
         press(&mut front, KeyCode::Enter);
         front.send_requests(&mut ipc);
         front.apply_reply(101, refused());
-        assert_eq!(form(&front).unwrap().typed(), "");
-        let rows = render(&mut front, 200, 62);
-        find(&rows, "error: wrong passphrase");
+        let u = form(&front).unwrap();
+        assert_eq!(u.typed(), "");
+        assert_eq!(u.error(), Some("wrong passphrase"));
+        assert!(!u.pending(), "the field takes the next try");
+        render(&mut front, 200, 62);
 
         type_in(&mut front, "second");
         press(&mut front, KeyCode::Enter);

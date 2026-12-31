@@ -1536,6 +1536,15 @@ pub struct V2Seams {
     pub re_recorder: Box<dyn V2BaseReRecorder>,
 }
 
+/// One tick's per-slot usage readings ([`DriveLoop::fleet_readings`]): each
+/// member's admission pool, and each pooled slot's snapshots, read once.
+struct FleetReadings<'a> {
+    /// `(agent, admission pool)` per member, in fleet order.
+    pools: Vec<(&'a str, Vec<String>)>,
+    /// Each pooled slot's [`crate::profile_budget::slot_readings`].
+    by_slot: BTreeMap<String, Vec<softfig_ipc::usage::UsageSnapshot>>,
+}
+
 /// The fleet drive loop: binds the scheduler, the [`Supervisor`], and the daemon
 /// control state into one per-tick coordinator. Owned by the daemon's drive-loop
 /// thread (see [`spawn_drive_loop`]) — it carries `&mut self` mutable state (the
@@ -2890,7 +2899,16 @@ impl DriveLoop {
         // held and every path below is byte-identical to the unscheduled loop.
         let schedule = self.daemon.schedule().filter(|cfg| cfg.enabled);
         let tasks = schedule.as_ref().is_some_and(|cfg| cfg.tasks);
-        let verdict = self.schedule_verdict(schedule.as_ref(), &fleet, now);
+        // The per-slot readings load every tick, schedule or not: the reserve
+        // and projection read them, and so does the fleet-wide budget frame
+        // (report 207), published only when it changes.
+        let readings = self.fleet_readings(&fleet);
+        self.daemon
+            .publish_fleet_budget(crate::profile_budget::FleetBudget::over(
+                readings.by_slot.values().flatten(),
+                now,
+            ));
+        let verdict = self.schedule_verdict(schedule.as_ref(), &fleet, &readings, now);
         *self.reserve_held.lock().unwrap() = verdict.reserve_held_slots();
         report.schedule_edge = self.schedule_edge(schedule.is_some(), &verdict);
         report.schedule_held = verdict.held.iter().map(|(a, r)| (a.clone(), *r)).collect();
@@ -4056,6 +4074,34 @@ impl DriveLoop {
 
     /// Re-assert `agent`'s legacy claim, if it holds one ([`PartClaimer::reassert`]).
     /// Best-effort: a failure is journaled and the next beat retries.
+    /// Every member's admission pool and each pooled slot's readings
+    /// ([`crate::profile_budget::slot_readings`]), loaded once per tick for the
+    /// schedule's reserve and projection and for the fleet budget frame. No
+    /// per-slot usage directory means no readings.
+    fn fleet_readings<'a>(&self, fleet: &'a [FleetMember]) -> FleetReadings<'a> {
+        let pools: Vec<(&str, Vec<String>)> = fleet
+            .iter()
+            .map(|m| {
+                (
+                    m.spec.agent.as_str(),
+                    self.profiles_resolver.admission_profiles(&m.spec.agent),
+                )
+            })
+            .collect();
+        let dir = self.usage_by_profile_dir.as_deref();
+        // A slot two members share is read once: skip it once it is in the map.
+        let mut by_slot: BTreeMap<String, Vec<softfig_ipc::usage::UsageSnapshot>> = BTreeMap::new();
+        for slot in pools.iter().flat_map(|(_, pool)| pool) {
+            if !by_slot.contains_key(slot) {
+                let read = dir
+                    .map(|dir| crate::profile_budget::slot_readings(dir, slot))
+                    .unwrap_or_default();
+                by_slot.insert(slot.clone(), read);
+            }
+        }
+        FleetReadings { pools, by_slot }
+    }
+
     /// The `[schedule]` verdict at `now` for the configured fleet
     /// (growlight-schedule slice 003). `None` — no schedule, or one with
     /// `enabled = false` — is [`ScheduleVerdict::ungated`] and reads no zone. A
@@ -4064,6 +4110,7 @@ impl DriveLoop {
         &mut self,
         cfg: Option<&crate::schedule::ScheduleConfig>,
         fleet: &[FleetMember],
+        readings: &FleetReadings<'_>,
         now: i64,
     ) -> ScheduleVerdict {
         let Some(cfg) = cfg else {
@@ -4092,26 +4139,9 @@ impl DriveLoop {
         // The weekly reserve (slice 004, §3.6), over the same admission pools
         // the rate-limit hold reads. No per-slot usage directory means no
         // reading, so every reserve is unknown and nothing is held.
-        let pools: Vec<(&str, Vec<String>)> = fleet
-            .iter()
-            .map(|m| {
-                (
-                    m.spec.agent.as_str(),
-                    self.profiles_resolver.admission_profiles(&m.spec.agent),
-                )
-            })
-            .collect();
-        let dir = self.usage_by_profile_dir.as_deref();
-        // A slot two members share is read once: skip it once it is in the map.
-        let mut readings: BTreeMap<&str, Vec<softfig_ipc::usage::UsageSnapshot>> = BTreeMap::new();
-        for slot in pools.iter().flat_map(|(_, pool)| pool) {
-            readings.entry(slot.as_str()).or_insert_with(|| {
-                dir.map(|dir| crate::profile_budget::slot_readings(dir, slot))
-                    .unwrap_or_default()
-            });
-        }
-        apply_reserve(&mut verdict, cfg, &pools, |slot| {
-            crate::profile_budget::vouchable_7d(&readings[slot], now)
+        let pools = &readings.pools;
+        apply_reserve(&mut verdict, cfg, pools, |slot| {
+            crate::profile_budget::vouchable_7d(&readings.by_slot[slot], now)
         });
         // The same readings feed the budget projection (slice 008, §3.11).
         self.projection = self.projections.tick(
@@ -4119,7 +4149,7 @@ impl DriveLoop {
                 .reserves
                 .iter()
                 .map(|(slot, r)| (slot.as_str(), r.reserve_pct)),
-            |slot| readings.get(slot).cloned().unwrap_or_default(),
+            |slot| readings.by_slot.get(slot).cloned().unwrap_or_default(),
             now,
         );
         verdict

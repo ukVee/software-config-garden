@@ -14,7 +14,7 @@ use serde_json::Value;
 use softfig_client::usage::UsageSnapshot;
 use softfig_growlightd_client::ClientEvent;
 use softfig_protocol_growlightd::{
-    AgentDeltaKind, AgentSpendSummary, Event as FleetEvent, FleetStatusReply,
+    AgentDeltaKind, AgentSpendSummary, Event as FleetEvent, FleetStatusReply, HeldPartSummary,
 };
 use softfig_protocol_keeperd::{PairListReply, PairPeer, StatusReply, VaultListSealedReply};
 
@@ -64,6 +64,9 @@ pub enum Subject {
     Peer(NameId),
     /// A queued part the fleet leaves for the human.
     Held(NameId),
+    /// The human-only holds as one list: the owner's standing choice, so
+    /// NEEDS YOU gives them one row, not one each.
+    Holds,
     Event(u64),
     /// The bell's list.
     Notifs,
@@ -371,7 +374,8 @@ impl Act {
         match s {
             Subject::Source(Source::Growlightd | Source::Fleet)
             | Subject::Agent(_)
-            | Subject::Held(_) => Act::fleet(m),
+            | Subject::Held(_)
+            | Subject::Holds => Act::fleet(m),
             Subject::Source(Source::Keeperd | Source::Vault) => {
                 let mut v = vec![Act::Cycle];
                 v.extend(Act::lock(m));
@@ -396,6 +400,15 @@ impl Act {
         v.sort_by_key(|a| *a != Act::Unlock);
         v
     }
+}
+
+/// Whether a hold is the owner's choice (`fleet = false`, or `> Fleet: no` in
+/// a v1 queue) rather than something the fleet is stuck on. The protocol gives
+/// only growlightd's one-line reason, and both of its human-only reasons start
+/// so (`HoldReason::reason` in `scheduler.rs`, `SkipReason::HumanOnly` in
+/// `scheduler_v2.rs`, both in `softfig-growlightd`).
+fn human_only(h: &HeldPartSummary) -> bool {
+    h.reason.starts_with("human-only")
 }
 
 /// Append to a step series; an unchanged value is not a new sample.
@@ -472,8 +485,13 @@ pub struct Model {
     peers: Listing<PairListReply>,
     sealed: Listing<VaultListSealedReply>,
     events: VecDeque<Event>,
-    /// When the 5h and 7d readings stop being true, if known.
+    /// When the 5h and 7d `usage.json` readings stop being true, if known.
     usage_resets: [Option<i64>; 2],
+    /// The last vouched 5h and 7d values from `usage.json`.
+    usage_json: [Option<u8>; 2],
+    /// The last 5h and 7d values from growlightd's fleet-wide frame. The
+    /// `USAGE_5H`/`USAGE_7D` metrics show the higher of the two sources.
+    usage_frame: [Option<u8>; 2],
     bus_high: Option<u32>,
     next_id: u64,
     seen_id: u64,
@@ -503,6 +521,8 @@ impl Model {
             sealed: Listing::Unasked,
             events: VecDeque::new(),
             usage_resets: [None; 2],
+            usage_json: [None; 2],
+            usage_frame: [None; 2],
             bus_high: None,
             next_id: 1,
             seen_id: 0,
@@ -661,7 +681,9 @@ impl Model {
                 self.sample_ctx_max(at);
                 true
             }
-            // The fleet-wide reading of the shared rate-limit pool.
+            // The fleet-wide reading of the shared rate-limit pool. It always
+            // describes both windows: a missing one has no vouched reading, so
+            // it clears the frame's value (not `usage.json`'s).
             FleetEvent::BudgetChanged {
                 agent: None,
                 session_5h_pct,
@@ -669,13 +691,9 @@ impl Model {
                 ..
             } => {
                 let mut changed = false;
-                for (slot, id, pct) in
-                    [(0, USAGE_5H, session_5h_pct), (1, USAGE_7D, session_7d_pct)]
-                {
-                    if let Some(p) = pct {
-                        self.usage_resets[slot] = None;
-                        changed |= self.sample(id, at, Some(f32::from(*p)));
-                    }
+                for (slot, pct) in [(0, session_5h_pct), (1, session_7d_pct)] {
+                    self.usage_frame[slot] = *pct;
+                    changed |= self.sample_usage(slot, at);
                 }
                 changed
             }
@@ -762,7 +780,10 @@ impl Model {
         }
         let running = status.agents.iter().filter(|a| a.running).count();
         self.sample(RUNNING, at, Some(running as f32));
-        self.sample(HELD, at, Some(status.held.len() as f32));
+        // A human-only hold is the owner's standing choice, not news: left out
+        // of the metric, a garden that keeps a few never reads critical.
+        let held = status.held.iter().filter(|h| !human_only(h)).count();
+        self.sample(HELD, at, Some(held as f32));
         let spend = status
             .agents
             .iter()
@@ -784,28 +805,38 @@ impl Model {
     /// A `usage.json` reading, judged as of `now`.
     pub fn apply_usage(&mut self, now: i64, usage: &UsageSnapshot) -> bool {
         let windows = [
-            (0, USAGE_5H, &usage.rate_limits.five_hour),
-            (1, USAGE_7D, &usage.rate_limits.seven_day),
+            (0, &usage.rate_limits.five_hour),
+            (1, &usage.rate_limits.seven_day),
         ];
         let mut changed = false;
-        for (slot, id, w) in windows {
+        for (slot, w) in windows {
             self.usage_resets[slot] = w.resets_at;
-            changed |= self.sample(id, now, w.vouchable_pct_at(now).map(f32::from));
+            self.usage_json[slot] = w.vouchable_pct_at(now);
+            changed |= self.sample_usage(slot, now);
         }
         changed
     }
 
-    /// Drop the readings of windows that have reset by `now`.
+    /// Drop the `usage.json` readings of windows that have reset by `now`. A
+    /// value from growlightd's frame stays until the next frame replaces it.
     pub fn expire(&mut self, now: i64) -> bool {
         let mut changed = false;
-        for (slot, id) in [(0, USAGE_5H), (1, USAGE_7D)] {
+        for slot in 0..2 {
             if let Some(reset) = self.usage_resets[slot]
                 && reset <= now
             {
-                changed |= self.sample(id, reset, None);
+                self.usage_json[slot] = None;
+                changed |= self.sample_usage(slot, reset);
             }
         }
         changed
+    }
+
+    /// Sample window `slot`'s metric as the higher of its two sources.
+    fn sample_usage(&mut self, slot: usize, at: i64) -> bool {
+        let id = [USAGE_5H, USAGE_7D][slot];
+        let v = self.usage_json[slot].max(self.usage_frame[slot]);
+        self.sample(id, at, v.map(f32::from))
     }
 
     fn sample(&mut self, id: &str, at: i64, v: Option<f32>) -> bool {
@@ -1169,6 +1200,7 @@ impl Model {
                 AgentState::Idle => 0.0,
             }),
             Subject::Held(_) => 40.0,
+            Subject::Holds => 0.0,
             Subject::Event(id) => self.event(id).map_or(0.0, |e| e.level.weight() * 0.5),
             Subject::Notifs => 0.0,
             Subject::Overview | Subject::Peer(_) => 0.0,
@@ -1178,12 +1210,14 @@ impl Model {
     /// The subjects that call for the human, loudest first: everything whose
     /// [`Model::attention`] reaches [`ALERT`] for a reason that can be named.
     /// A value that only moved is not one, and a system is listed only when
-    /// nothing under it already explains its state.
+    /// nothing under it already explains its state. The human-only holds
+    /// come last, as one [`Subject::Holds`] row.
     pub fn needs_you(&self, now: i64) -> Vec<(Subject, Why)> {
         let mut out: Vec<(Subject, Why)> = Vec::new();
         for h in self.fleet().iter().flat_map(|f| &f.held) {
-            if let Some(i) = self.names.iter().position(|n| *n == h.part) {
-                let id = NameId(u16::try_from(i).unwrap_or(u16::MAX));
+            if let Some(id) = self.held_id(h)
+                && !human_only(h)
+            {
                 out.push((Subject::Held(id), Why::Held));
             }
         }
@@ -1215,7 +1249,35 @@ impl Model {
             .filter(|(a, _, _)| *a >= ALERT)
             .collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-        ranked.into_iter().map(|(_, s, w)| (s, w)).collect()
+        let mut needs: Vec<(Subject, Why)> = ranked.into_iter().map(|(_, s, w)| (s, w)).collect();
+        if !self.human_only_holds().is_empty() {
+            needs.push((Subject::Holds, Why::Held));
+        }
+        needs
+    }
+
+    /// The human-only holds, in the order growlightd lists them.
+    pub fn human_only_holds(&self) -> Vec<(NameId, &HeldPartSummary)> {
+        self.fleet()
+            .iter()
+            .flat_map(|f| &f.held)
+            .filter(|h| human_only(h))
+            .filter_map(|h| Some((self.held_id(h)?, h)))
+            .collect()
+    }
+
+    /// What the [`Subject::Holds`] row says beside its title.
+    pub fn holds_brief(&self) -> String {
+        match self.human_only_holds().len() {
+            1 => "1 part".into(),
+            n => format!("{n} parts"),
+        }
+    }
+
+    /// The name a held part was interned under by the last fleet status.
+    fn held_id(&self, h: &HeldPartSummary) -> Option<NameId> {
+        let i = self.names.iter().position(|n| *n == h.part)?;
+        Some(NameId(u16::try_from(i).ok()?))
     }
 
     // ─── subjects ───────────────────────────────────────────────────
@@ -1228,6 +1290,7 @@ impl Model {
             Subject::Metric(i) => REGISTRY[i].label.into(),
             Subject::Agent(id) => format!("agent {}", self.name(id)),
             Subject::Peer(id) | Subject::Held(id) => self.name(id).into(),
+            Subject::Holds => "human-only holds".into(),
             Subject::Event(id) => self
                 .event(id)
                 .map_or_else(|| "event".into(), |e| e.title.clone()),
@@ -1242,7 +1305,7 @@ impl Model {
             Subject::Metric(i) => Some(REGISTRY[i].source),
             Subject::Agent(_) => Some(Source::Fleet),
             Subject::Peer(_) => Some(Source::Net),
-            Subject::Held(_) => Some(Source::Growlightd),
+            Subject::Held(_) | Subject::Holds => Some(Source::Growlightd),
             Subject::Event(id) => self.event(id).map(|e| e.source),
         }
     }
@@ -1266,6 +1329,7 @@ impl Model {
             Subject::Agent(id) => format!("agent:{}", self.name(id)),
             Subject::Peer(id) => format!("peer:{}", self.name(id)),
             Subject::Held(id) => format!("held:{}", self.name(id)),
+            Subject::Holds => "holds".into(),
             Subject::Event(_) | Subject::Notifs => return None,
         })
     }
@@ -1273,8 +1337,10 @@ impl Model {
     /// The subject behind a [`Model::key`]; `None` for one this build no
     /// longer knows.
     pub fn subject_for(&mut self, key: &str) -> Option<Subject> {
-        if key == "overview" {
-            return Some(Subject::Overview);
+        match key {
+            "overview" => return Some(Subject::Overview),
+            "holds" => return Some(Subject::Holds),
+            _ => {}
         }
         let (kind, rest) = key.split_once(':')?;
         match kind {
@@ -1434,6 +1500,73 @@ mod tests {
         ClientEvent::Event(FleetEvent::FleetStatus {
             status: Box::new(reply),
         })
+    }
+
+    /// A fleet status with agent `a` at `status` and these `(part, reason)`
+    /// holds.
+    fn holding(status: &str, held: &[(String, &str)]) -> ClientEvent {
+        let held: Vec<Value> = held
+            .iter()
+            .map(|(part, reason)| json!({"queue": "default", "part": part, "reason": reason}))
+            .collect();
+        let reply: FleetStatusReply = serde_json::from_value(json!({
+            "state": "ready",
+            "garden_root": "/g",
+            "protocol_version": 1,
+            "fleet_enabled": true,
+            "paused": false,
+            "policy": {
+                "max_concurrent_agents": 2, "ctx_roll_pct": 50, "ctx_handoff_pct": 60,
+                "session_5h_halt_pct": 85, "session_7d_halt_pct": 70
+            },
+            "agents": [{"id": "a", "status": status, "running": false}],
+            "held": held,
+        }))
+        .unwrap();
+        ClientEvent::Event(FleetEvent::FleetStatus {
+            status: Box::new(reply),
+        })
+    }
+
+    #[test]
+    fn human_only_holds_take_one_row_after_everything_else() {
+        let mut m = Model::new();
+        let held: Vec<_> = (0..25)
+            .map(|i| (format!("task-{i}"), "human-only (fleet = false)"))
+            .collect();
+        m.apply_fleet(1, &holding("crashed (exit 1)", &held));
+        let a = Subject::Agent(m.intern("a"));
+        assert_eq!(
+            m.needs_you(1),
+            vec![(a, Why::Failed), (Subject::Holds, Why::Held)]
+        );
+        assert_eq!(m.human_only_holds().len(), 25);
+        assert_eq!(m.holds_brief(), "25 parts");
+        // Left out of the metric, so a standing choice never reads critical.
+        assert_eq!(m.val(at(HELD)), Some(0.0));
+        assert_eq!(m.level(at(HELD)), Level::Ok);
+    }
+
+    #[test]
+    fn a_hold_for_another_reason_keeps_its_own_row() {
+        let mut m = Model::new();
+        let held = [
+            ("task-1".to_string(), "human-only (> Fleet: no)"),
+            ("task-2".to_string(), "outside the schedule window"),
+        ];
+        m.apply_fleet(1, &holding("idle", &held));
+        let other = Subject::Held(m.intern("task-2"));
+        assert_eq!(
+            m.needs_you(1),
+            vec![(other, Why::Held), (Subject::Holds, Why::Held)]
+        );
+        assert_eq!(m.human_only_holds().len(), 1);
+        assert_eq!(m.holds_brief(), "1 part");
+        assert_eq!(m.val(at(HELD)), Some(1.0));
+        assert_eq!(m.level(at(HELD)), Level::Warn);
+        // With no human-only hold left, the row goes.
+        m.apply_fleet(2, &holding("idle", &held[1..]));
+        assert_eq!(m.needs_you(2), vec![(other, Why::Held)]);
     }
 
     fn ctx(agent: &str, pct: u8) -> ClientEvent {
@@ -1630,11 +1763,15 @@ mod tests {
         assert_eq!(m.val(at(USAGE_5H)), None);
         assert_eq!(m.summary(Source::Usage), "5h — · 7d 40%");
 
-        // A fleet-wide frame; absent fields leave the other window alone.
+        // A fleet-wide frame. Its absent 7d clears only the frame's value, so
+        // usage.json's 7d still shows.
         assert!(m.apply_fleet(202, &pool(Some(12), None)));
         assert_eq!(m.val(at(USAGE_5H)), Some(12.0));
         assert_eq!(m.val(at(USAGE_7D)), Some(40.0));
-        assert!(!m.expire(10_000), "no boundary known for a frame reading");
+        assert!(
+            !m.expire(10_000),
+            "a usage.json reset leaves the frame's value"
+        );
 
         // The policy's halt points are where usage turns critical.
         m.apply_fleet(203, &snapshot(true, false, true, 0));
@@ -1642,6 +1779,29 @@ mod tests {
         assert_eq!(m.level(at(USAGE_5H)), Level::Crit);
         assert_eq!(m.level(at(USAGE_7D)), Level::Crit);
         assert_eq!(m.def(at(USAGE_7D)).warn, Some(70.0));
+    }
+
+    #[test]
+    fn usage_shows_the_higher_of_usage_json_and_the_fleet_frame() {
+        let mut m = Model::new();
+        m.apply_usage(10, &usage(Some(30), 1_000));
+        // The frame reads higher: it shows. Then lower: usage.json shows.
+        assert!(m.apply_fleet(11, &pool(Some(60), Some(20))));
+        assert_eq!(m.val(at(USAGE_5H)), Some(60.0));
+        assert_eq!(m.val(at(USAGE_7D)), Some(40.0), "usage.json's 7d is higher");
+        m.apply_fleet(12, &pool(Some(10), Some(20)));
+        assert_eq!(m.val(at(USAGE_5H)), Some(30.0));
+        // An absent frame window clears only the frame's value.
+        m.apply_fleet(13, &pool(None, None));
+        assert_eq!(m.val(at(USAGE_5H)), Some(30.0));
+        assert_eq!(m.val(at(USAGE_7D)), Some(40.0));
+        // usage.json's reset clears its value; a frame value stays.
+        m.apply_fleet(14, &pool(Some(5), None));
+        assert!(m.expire(1_000));
+        assert_eq!(m.val(at(USAGE_5H)), Some(5.0));
+        // With neither source vouching, the window has no reading.
+        m.apply_fleet(15, &pool(None, None));
+        assert_eq!(m.text(at(USAGE_5H)), NO_READING);
     }
 
     #[test]
@@ -1777,6 +1937,7 @@ mod tests {
             Subject::Metric(at(CTX_MAX)),
             Subject::Agent(m.intern("a")),
             Subject::Held(m.intern("task-0")),
+            Subject::Holds,
             Subject::Peer(m.intern("phone")),
         ] {
             let key = m.key(s).unwrap();
