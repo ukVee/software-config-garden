@@ -24,6 +24,12 @@ pub const KNOWN_INTENTS: &[&str] = &[
     "code_review_revised",
     "command_added",
     "command_updated",
+    "handoff_added",
+    "handoff_revised",
+    "handoff_promoted",
+    // handoff-notes slice 002: the keeperd TTL sweep's commit — one per pass,
+    // archiving every expired handoff in `handoffs/` to `journal/archive/`.
+    "handoff_swept",
     "monolith_split",
     "index_reindexed",
     "section_added",
@@ -140,7 +146,8 @@ impl Intent {
 
 const KNOWN_INTENTS_LIST: &str = "init, memory_edit, manual_edit, snapshot_refresh, decision_logged, \
      incident_logged, note_added, note_revised, code_review_added, \
-     code_review_revised, command_added, command_updated, monolith_split, index_reindexed, section_added, \
+     code_review_revised, command_added, command_updated, handoff_added, handoff_revised, \
+     handoff_promoted, handoff_swept, monolith_split, index_reindexed, section_added, \
      section_edited, section_appended, reviewed_stamped, text_patched, section_removed, file_unlinked, batch_applied, archive_move, \
      project_added, project_archived, baton_logged, backlog_item_added, \
      queue_added, slice_added, item_status_set, backlog_item_reordered, growlight_initialized, \

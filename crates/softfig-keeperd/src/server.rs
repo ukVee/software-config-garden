@@ -113,10 +113,24 @@ pub fn start(daemon: Daemon) -> Result<DaemonHandle> {
         }
     };
 
+    // Handoff TTL sweep (`meta/spec-handoff.md`): the keeperd job that
+    // auto-archives expired `handoffs/` docs. A thin polling thread; tests can
+    // turn it off (`without_handoff_sweep`) and drive the sweep directly.
+    let handoff_sweep = {
+        let inner = daemon.inner.lock().unwrap();
+        if inner.config.enable_handoff_sweep {
+            drop(inner);
+            Some(crate::handoff_sweep::spawn(daemon.clone()))
+        } else {
+            None
+        }
+    };
+
     Ok(DaemonHandle {
         daemon,
         thread: Some(thread),
         watcher: watcher_thread,
+        handoff_sweep,
         socket_path,
     })
 }
@@ -242,6 +256,9 @@ fn op_is_local_write(op: &str) -> bool {
             | op::ADD_CODE_REVIEW
             | op::ADD_COMMAND
             | op::UPDATE_COMMAND
+            | op::ADD_HANDOFF
+            | op::REVISE_HANDOFF
+            | op::PROMOTE_HANDOFF
             | op::ADD_SECTION
             | op::EDIT_SECTION
             | op::APPEND_TO_SECTION
@@ -364,6 +381,9 @@ fn dispatch(daemon: &Daemon, req: Request, connection: Option<&str>) -> Response
         op::ADD_CODE_REVIEW => crate::actions::add_code_review(daemon, req.args),
         op::ADD_COMMAND => crate::actions::add_command(daemon, req.args),
         op::UPDATE_COMMAND => crate::actions::update_command(daemon, req.args),
+        op::ADD_HANDOFF => crate::actions::add_handoff(daemon, req.args),
+        op::REVISE_HANDOFF => crate::actions::revise_handoff(daemon, req.args),
+        op::PROMOTE_HANDOFF => crate::actions::promote_handoff(daemon, req.args),
         op::ADD_SECTION => crate::actions::add_section(daemon, req.args),
         op::EDIT_SECTION => crate::actions::edit_section(daemon, req.args),
         op::APPEND_TO_SECTION => crate::actions::append_to_section(daemon, req.args),

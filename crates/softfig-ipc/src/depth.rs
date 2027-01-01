@@ -617,6 +617,10 @@ pub const BUILTIN_WRITE_TOOLS: [&str; 6] = [
 /// (keeperd's `NOTE_FOLDERS` plus `code-reviews/`).
 const NOTE_FOLDERS: [&str; 4] = ["notes", "troubleshooting", "rules", "code-reviews"];
 
+/// The handoff folder (`meta/spec-handoff.md`): its files are written by the
+/// handoff verbs (`add_handoff` / `revise_handoff` / `promote_handoff`).
+const HANDOFF_FOLDER: &str = "handoffs";
+
 /// The write guard (spec §6): the refusal for a built-in write tool `tool`
 /// whose target is under `garden_root`, or `None` when the call is not one.
 /// The message names the verbs to use instead: the `> Verbs:` lines of the
@@ -647,13 +651,23 @@ pub fn write_refusal(tool: &str, input: &Value, cwd: &Path, garden_root: &Path) 
             }
         }
     }
-    let in_note_folder = targets.iter().any(|p| {
+    let folder_name_of = |p: &PathBuf| {
         p.parent()
             .and_then(Path::file_name)
             .and_then(|n| n.to_str())
-            .is_some_and(|n| NOTE_FOLDERS.contains(&n))
-    });
-    let defaults: &[&str] = if in_note_folder {
+            .map(str::to_string)
+    };
+    let in_handoff_folder = targets
+        .iter()
+        .filter_map(folder_name_of)
+        .any(|n| n == HANDOFF_FOLDER);
+    let in_note_folder = targets
+        .iter()
+        .filter_map(folder_name_of)
+        .any(|n| NOTE_FOLDERS.contains(&n.as_str()));
+    let defaults: &[&str] = if in_handoff_folder {
+        &["add_handoff", "revise_handoff", "promote_handoff"]
+    } else if in_note_folder {
         &["add_note", "revise_note"]
     } else {
         &[
@@ -1594,6 +1608,18 @@ mod tests {
         .unwrap();
         assert!(
             msg.contains("Use `add_note`, `revise_note` instead"),
+            "{msg}"
+        );
+        // A handoffs/ folder implies the handoff verbs.
+        let msg = write_refusal(
+            "write",
+            &json!({"path": g.join("audio/handoffs/001-x.md")}),
+            Path::new("/elsewhere"),
+            g,
+        )
+        .unwrap();
+        assert!(
+            msg.contains("Use `add_handoff`, `revise_handoff`, `promote_handoff` instead"),
             "{msg}"
         );
         // Claude Code's spelling, and a patch that touches the garden among other files.

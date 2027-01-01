@@ -46,6 +46,14 @@ pub struct KeeperConfig {
     pub relay: RelayConfig,
     /// M5b: replication config from `[replica]` (the static host opt-in).
     pub replica: ReplicaConfig,
+    /// Handoff TTL (`handoff_ttl_days` in `config/keeper.toml`, default 30):
+    /// a handoff whose `> Last reviewed:` stamp is older than this many days
+    /// is auto-archived by the keeperd sweep (`meta/spec-handoff.md`).
+    pub handoff_ttl_days: u32,
+    /// Run the keeperd handoff TTL sweep thread (`crate::handoff_sweep`).
+    /// Default **true**; tests turn it off so no background pass races a
+    /// verb's own commit.
+    pub enable_handoff_sweep: bool,
     /// M5b: root dir for per-peer ciphertext mirrors. `None` → the XDG default
     /// `~/.local/share/softfig/peers/`. Overridable so tests mirror into a
     /// tempdir instead of the real data home.
@@ -214,6 +222,8 @@ impl KeeperConfig {
             net: NetConfig::default(),
             relay: RelayConfig::default(),
             replica: ReplicaConfig::default(),
+            handoff_ttl_days: crate::keeper_toml::DEFAULT_HANDOFF_TTL_DAYS,
+            enable_handoff_sweep: true,
             replica_root: None,
             deploy_home: None,
             runtime_dir: None,
@@ -254,6 +264,8 @@ impl KeeperConfig {
             net: cfg.net.into(),
             relay: cfg.relay.into(),
             replica: cfg.replica.into(),
+            handoff_ttl_days: crate::keeper_toml::DEFAULT_HANDOFF_TTL_DAYS,
+            enable_handoff_sweep: true,
             replica_root: None,
             deploy_home: None,
             runtime_dir: None,
@@ -269,20 +281,36 @@ impl KeeperConfig {
 
     /// Overlay the in-garden `config/keeper.toml` onto this config after unlock.
     /// Touches only the post-unlock policy fields (`reveal`/`net`/`relay`/
-    /// `replica.host`); leaves the bootstrap/local fields (`state_root`,
-    /// `socket_path`, `growlight.allow_relock`, `replica_root`, the `enable_*`
-    /// runtime flags) untouched — those are sourced from the pointer / runtime,
-    /// never from the garden. Called only when the file is present; an absent
-    /// file keeps the boot-time pointer values.
+    /// `replica.host`/`handoff_ttl_days`); leaves the bootstrap/local fields
+    /// (`state_root`, `socket_path`, `growlight.allow_relock`, `replica_root`,
+    /// the `enable_*` runtime flags) untouched — those are sourced from the
+    /// pointer / runtime, never from the garden. Called only when the file is
+    /// present; an absent file keeps the boot-time pointer values.
     pub fn apply_garden_config(&mut self, gc: GardenConfig) {
         self.reveal.idle_seconds = gc.reveal.idle_seconds;
         self.net = gc.net.into();
         self.relay = gc.relay.into();
         self.replica.host = gc.replica.host;
+        self.handoff_ttl_days = gc.handoff_ttl_days;
     }
 
     pub fn with_reveal_idle_seconds(mut self, secs: u64) -> Self {
         self.reveal.idle_seconds = secs;
+        self
+    }
+
+    /// Override the handoff TTL (days) — the `handoff_ttl_days` config value
+    /// (tests; production reads `config/keeper.toml`).
+    pub fn with_handoff_ttl_days(mut self, days: u32) -> Self {
+        self.handoff_ttl_days = days;
+        self
+    }
+
+    /// Do not spawn the keeperd handoff TTL sweep thread (tests keep the
+    /// runtime predictable; the sweep itself is exercised via
+    /// `actions::sweep_expired_handoffs`).
+    pub fn without_handoff_sweep(mut self) -> Self {
+        self.enable_handoff_sweep = false;
         self
     }
 
@@ -515,6 +543,7 @@ mod tests {
                 ..RelayToml::default()
             },
             replica: ReplicaToml { host: true },
+            handoff_ttl_days: 7,
         };
         cfg.apply_garden_config(gc);
 
@@ -524,6 +553,7 @@ mod tests {
         assert!(!cfg.net.advertise_name);
         assert!(cfg.relay.enabled);
         assert!(cfg.replica.host);
+        assert_eq!(cfg.handoff_ttl_days, 7);
 
         // Bootstrap/local fields untouched by the overlay.
         assert_eq!(cfg.state_root.as_deref(), Some(Path::new("/state")));

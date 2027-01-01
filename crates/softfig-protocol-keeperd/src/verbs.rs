@@ -84,6 +84,20 @@ pub mod op {
     /// in place, re-stamping the reviewed date. Title, slug, and number are
     /// immutable; commit `command_updated`.
     pub const UPDATE_COMMAND: &str = "update_command";
+    /// Handoff genre (`meta/spec-handoff.md`): append a numbered handoff note
+    /// `NNN-slug.md` to a `handoffs/` accretive folder. Same daemon-stamped
+    /// machinery as `add_note` (`.seq`, header + reviewed line, parent index +
+    /// backlinks); commit `handoff_added`.
+    pub const ADD_HANDOFF: &str = "add_handoff";
+    /// Handoff genre: replace the body of an existing numbered handoff in
+    /// place, re-stamping the reviewed (last-activity) date. Title, slug, and
+    /// number are immutable; commit `handoff_revised`.
+    pub const REVISE_HANDOFF: &str = "revise_handoff";
+    /// Handoff genre: convert a handoff into a durable `notes/` entry in the
+    /// same category (the sibling `notes/` folder; the slug travels, the
+    /// number comes from that folder's `.seq`) and archive the handoff to
+    /// `journal/archive/<NNN-slug>/`; commit `handoff_promoted`.
+    pub const PROMOTE_HANDOFF: &str = "promote_handoff";
     /// M3a: move a tracked path under `journal/archive/<name>/`, commit
     /// `archive_move`.
     pub const ARCHIVE: &str = "archive";
@@ -1095,6 +1109,82 @@ pub struct UpdateCommandArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCommandReply {
     pub path: String,
+    pub hash: String,
+}
+
+// ---- handoff genre: add_handoff / revise_handoff / promote_handoff -----
+
+/// `add_handoff({dir, slug, title?, body}) -> {path, hash}`.
+///
+/// The handoff genre (`meta/spec-handoff.md`): `dir` is the garden-relative
+/// path of an accretive folder whose basename must be `handoffs`. Same
+/// machinery as `add_note` — the daemon assigns the next number from the
+/// folder's `.seq` high-water mark, writes `dir/NNN-slug.md`, stamps the
+/// `# <title>` header + `> Last reviewed:` line (its last-activity stamp),
+/// refreshes the parent index and the `[[…]]` backlink graph — and mints
+/// `handoff_added`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddHandoffArgs {
+    /// Garden-relative `handoffs/` folder, e.g. `services/waydroid/handoffs`.
+    pub dir: String,
+    /// `[a-z0-9-]+`, length 1–64. The terse filename address; immutable.
+    pub slug: String,
+    /// Human title used in the `# <title>` header. Defaults to the slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Markdown body written below the daemon-stamped header.
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddHandoffReply {
+    /// Garden-relative path the daemon wrote (`dir/NNN-slug.md`).
+    pub path: String,
+    pub hash: String,
+}
+
+/// `revise_handoff({dir, id, body}) -> {path, hash}`. Replace the body of
+/// `dir/NNN-*.md` (the handoff numbered `id`), re-stamping the last-activity
+/// (`> Last reviewed:`) date. Title, slug, and number are immutable; commit
+/// `handoff_revised`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviseHandoffArgs {
+    pub dir: String,
+    /// The handoff's creation-order number (the `NNN` in its filename).
+    pub id: u32,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviseHandoffReply {
+    pub path: String,
+    pub hash: String,
+}
+
+/// `promote_handoff({dir, id}) -> {note_path, archived_from, archived_to,
+/// hash}`. Convert the still-relevant handoff into a durable `notes/` entry
+/// in the same category (the sibling `notes/` folder of its parent concept
+/// dir, keeping the slug, taking its number from that folder's `.seq`), then
+/// archive the handoff to `journal/archive/<NNN-slug>/<NNN-slug>.md`. One
+/// commit, intent `handoff_promoted`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromoteHandoffArgs {
+    /// The handoff's `handoffs/` folder.
+    pub dir: String,
+    /// The handoff's creation-order number (the `NNN` in its filename).
+    pub id: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromoteHandoffReply {
+    /// Garden-relative path of the note the handoff became
+    /// (`<category>/notes/NNN-slug.md`).
+    pub note_path: String,
+    /// Garden-relative path the handoff lived at (`<category>/handoffs/NNN-slug.md`).
+    pub archived_from: String,
+    /// Garden-relative path the handoff was archived to
+    /// (`journal/archive/<NNN-slug>/<NNN-slug>.md`).
+    pub archived_to: String,
     pub hash: String,
 }
 

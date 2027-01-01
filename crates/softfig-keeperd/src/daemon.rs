@@ -404,6 +404,9 @@ pub struct DaemonHandle {
     pub daemon: Daemon,
     pub thread: Option<JoinHandle<Result<()>>>,
     pub watcher: Option<JoinHandle<()>>,
+    /// The keeperd handoff TTL sweep thread (`crate::handoff_sweep`), when
+    /// the config enabled it.
+    pub handoff_sweep: Option<JoinHandle<()>>,
     pub socket_path: PathBuf,
 }
 
@@ -432,6 +435,9 @@ impl DaemonHandle {
         };
         if let Some(w) = self.watcher.take() {
             let _ = w.join();
+        }
+        if let Some(s) = self.handoff_sweep.take() {
+            let _ = s.join();
         }
         accept_result
     }

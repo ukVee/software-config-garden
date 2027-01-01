@@ -209,6 +209,31 @@ decision record or crate that owns it, rather than at every internal change.
   the header, refreshes the parent index and backlinks, and records
   `command_added` / `command_updated`; both verbs are allowed in `batch`.
   (keeperd `actions/add_command.rs`, softfig-mcp)
+- **The handoff genre: `add_handoff` / `revise_handoff` / `promote_handoff`.**
+  A fifth accretive-folder genre (`meta/spec-handoff.md`): an ephemeral
+  context-passing note stored as `NNN-slug.md` in a `handoffs/` folder, with the
+  same `.seq` numbering, parent index table and `[[…]]` backlink participation
+  as a note. `add_handoff` / `revise_handoff` stamp the `> Last reviewed:` line
+  (its last-activity timestamp) and record `handoff_added` / `handoff_revised`.
+  `promote_handoff` converts a still-relevant handoff into a durable `notes/`
+  entry in the same category (the slug travels; the number comes from that
+  folder's `.seq`) and archives the handoff to `journal/archive/<NNN-slug>/` in
+  one commit (`handoff_promoted`): inbound refs repoint at the archive, and the
+  promoted note's bare sibling refs freeze as garden-relative paths so they
+  keep resolving. The write guard names the handoff verbs for a `handoffs/`
+  target. (keeperd `actions/handoff.rs`, softfig-mcp)
+- **Handoff TTL: keeperd auto-archives expired handoffs.** A handoff whose
+  `> Last reviewed:` stamp (its last activity — `add_handoff` / `revise_handoff`
+  renew it) is older than `handoff_ttl_days` (daemon config
+  `config/keeper.toml`, default 30; `0` is refused as invalid) is moved by a
+  periodic keeperd job to `journal/archive/<NNN-slug>.md/<NNN-slug>.md` in one
+  `handoff_swept` commit: number + slug travel with the file, the folder's
+  `.seq` high-water mark is untouched (the gap is never renumbered), the index
+  row drops (the table goes with its last row), and inbound refs repoint at
+  the archive. It archives, never deletes: an undatable handoff (no parseable
+  stamp, or sealed) or an already-occupied archive slot is left alone, and a
+  second pass commits nothing. (keeperd `actions/handoff.rs`,
+  `handoff_sweep.rs`)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 

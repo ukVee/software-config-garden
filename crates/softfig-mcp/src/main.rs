@@ -30,15 +30,15 @@ use softfig_protocol_growlightd::{
 use softfig_protocol_keeperd::{
     Request, Response,
     verbs::{
-        AddBacklogItemArgs, AddCodeReviewArgs, AddCommandArgs, AddNoteArgs, AddProjectArgs,
-        AddQueueArgs, AddSectionArgs, AddSliceArgs, AppendToSectionArgs, ArchiveArgs, BatchArgs,
-        EditSectionArgs, FileProvenanceArgs, FileReportArgs, ListReportsArgs, LogBatonArgs,
-        LogDecisionArgs, LogIncidentArgs, PatchFileArgs, PostMessageArgs, QueueAddEntryArgs,
-        QueueAddProjectArgs, QueueDropArgs, QueueSetProjectRepoArgs, QueueUpdateEntryArgs,
-        ReadInboxArgs, ReadVersionsArgs, RefreshSnapshotArgs, RemoveSectionArgs,
-        ReorderBacklogItemArgs, ReplaceFileArgs, ReviseNoteArgs, SetItemStatusArgs,
-        SetReviewedArgs, SliceInsertArgs, SliceUpdateArgs, UnlinkArgs, UpdateCommandArgs,
-        UpdateReportArgs, op,
+        AddBacklogItemArgs, AddCodeReviewArgs, AddCommandArgs, AddHandoffArgs, AddNoteArgs,
+        AddProjectArgs, AddQueueArgs, AddSectionArgs, AddSliceArgs, AppendToSectionArgs,
+        ArchiveArgs, BatchArgs, EditSectionArgs, FileProvenanceArgs, FileReportArgs,
+        ListReportsArgs, LogBatonArgs, LogDecisionArgs, LogIncidentArgs, PatchFileArgs,
+        PostMessageArgs, PromoteHandoffArgs, QueueAddEntryArgs, QueueAddProjectArgs, QueueDropArgs,
+        QueueSetProjectRepoArgs, QueueUpdateEntryArgs, ReadInboxArgs, ReadVersionsArgs,
+        RefreshSnapshotArgs, RemoveSectionArgs, ReorderBacklogItemArgs, ReplaceFileArgs,
+        ReviseHandoffArgs, ReviseNoteArgs, SetItemStatusArgs, SetReviewedArgs, SliceInsertArgs,
+        SliceUpdateArgs, UnlinkArgs, UpdateCommandArgs, UpdateReportArgs, op,
     },
 };
 use softfig_run::{
@@ -306,6 +306,63 @@ fn tool_defs() -> Vec<Value> {
                     "dir": { "type": "string", "description": "the command doc's commands/ folder" },
                     "id": { "type": "integer", "description": "the command doc's number (the NNN in its filename)" },
                     "body": { "type": "string", "description": "the replacement markdown body" },
+                },
+            },
+        }),
+        json!({
+            "name": "add_handoff",
+            "description": "Append a numbered handoff to a handoffs/ accretive folder — an \
+                            ephemeral context-passing note ('here is exactly where I stopped and \
+                            what the next session must read') with a last-activity TTL (default \
+                            30 days). Same shape as a note: the daemon assigns the next number \
+                            from the folder's hidden .seq counter, writes dir/NNN-slug.md, \
+                            stamps the '# <title>' header + '> Last reviewed:' line (the \
+                            last-activity stamp), refreshes the parent index and the [[...]] \
+                            backlinks. Promoting it to a durable note before expiry is \
+                            promote_handoff; archiving by hand is the generic archive.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dir", "slug", "body"],
+                "properties": {
+                    "dir": { "type": "string", "description": "garden-relative handoffs/ folder, e.g. projects/demo/handoffs" },
+                    "slug": { "type": "string", "description": "[a-z0-9-]+, 1-64; the terse filename address (immutable)" },
+                    "title": { "type": "string", "description": "header title; defaults to slug" },
+                    "body": { "type": "string", "description": "markdown body below the header" },
+                },
+            },
+        }),
+        json!({
+            "name": "revise_handoff",
+            "description": "Replace the body of an existing numbered handoff in place, \
+                            re-stamping its '> Last reviewed:' (last-activity) date so the TTL \
+                            clock restarts. The handoff sibling of revise_note: title, slug, and \
+                            number are immutable — to 'rename' a handoff, archive it and \
+                            add_handoff a new one. Identify it by its folder + number. Refused \
+                            on a handoff carrying inline <vault> regions — edit around them \
+                            with patch_file / edit_section instead.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dir", "id", "body"],
+                "properties": {
+                    "dir": { "type": "string", "description": "the handoff's handoffs/ folder" },
+                    "id": { "type": "integer", "description": "the handoff's number (the NNN in its filename)" },
+                    "body": { "type": "string", "description": "the replacement markdown body" },
+                },
+            },
+        }),
+        json!({
+            "name": "promote_handoff",
+            "description": "Promote a still-relevant handoff into a durable note: writes it as a \
+                            notes/ entry in the SAME category (the sibling notes/ folder — slug \
+                            travels, number comes from that folder's .seq) and archives the \
+                            handoff to journal/archive/<NNN-slug>/ in one commit. Use this before \
+                            the handoff's TTL sweep archives it; nothing is deleted.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["dir", "id"],
+                "properties": {
+                    "dir": { "type": "string", "description": "the handoff's handoffs/ folder" },
+                    "id": { "type": "integer", "description": "the handoff's number (the NNN in its filename)" },
                 },
             },
         }),
@@ -1435,6 +1492,18 @@ fn resolve_tool(name: &str, args: Value) -> Result<(&'static str, Value)> {
             let a: UpdateCommandArgs = serde_json::from_value(args)?;
             (op::UPDATE_COMMAND, serde_json::to_value(a)?)
         }
+        "add_handoff" => {
+            let a: AddHandoffArgs = serde_json::from_value(args)?;
+            (op::ADD_HANDOFF, serde_json::to_value(a)?)
+        }
+        "revise_handoff" => {
+            let a: ReviseHandoffArgs = serde_json::from_value(args)?;
+            (op::REVISE_HANDOFF, serde_json::to_value(a)?)
+        }
+        "promote_handoff" => {
+            let a: PromoteHandoffArgs = serde_json::from_value(args)?;
+            (op::PROMOTE_HANDOFF, serde_json::to_value(a)?)
+        }
         "edit_section" => {
             let a: EditSectionArgs = serde_json::from_value(args)?;
             (op::EDIT_SECTION, serde_json::to_value(a)?)
@@ -1733,6 +1802,18 @@ fn summarize(name: &str, data: &Value) -> String {
         let p = data.get("path").and_then(|v| v.as_str()).unwrap_or("?");
         let hash = data.get("hash").and_then(|v| v.as_str()).unwrap_or("?");
         return format!("unlink: deleted {p}; commit {hash}");
+    }
+    if name == "promote_handoff" {
+        // Two paths (the note it became, the handoff it archived) — the generic
+        // `path` summary would name only one and drop the other.
+        let g = |k: &str| data.get(k).and_then(|v| v.as_str()).unwrap_or("?");
+        return format!(
+            "promote_handoff: {} -> {}; handoff archived at {}; commit {}",
+            g("archived_from"),
+            g("note_path"),
+            g("archived_to"),
+            g("hash")
+        );
     }
     if name == "batch" {
         // An atomic multi-op commit: the op count + the deduped paths it
@@ -2043,9 +2124,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tools_list_has_forty_nine() {
+    fn tools_list_has_fifty_two() {
         let defs = tool_defs();
-        assert_eq!(defs.len(), 49);
+        assert_eq!(defs.len(), 52);
         let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
         for n in [
             "replace_file",
@@ -2056,6 +2137,9 @@ mod tests {
             "add_code_review",
             "add_command",
             "update_command",
+            "add_handoff",
+            "revise_handoff",
+            "promote_handoff",
             "edit_section",
             "append_to_section",
             "add_section",
@@ -2122,7 +2206,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         );
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 49);
+        assert_eq!(tools.len(), 52);
     }
 
     /// A `tools/call` for a tool that doesn't exist: dispatch refuses it before
@@ -2422,7 +2506,7 @@ mod tests {
             false,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         );
-        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 49);
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 52);
     }
 
     #[test]
@@ -2462,6 +2546,21 @@ mod tests {
                 "update_command",
                 json!({ "dir": "os/commands", "id": 2, "body": "b" }),
                 op::UPDATE_COMMAND,
+            ),
+            (
+                "add_handoff",
+                json!({ "dir": "projects/demo/handoffs", "slug": "resume-here", "body": "b" }),
+                op::ADD_HANDOFF,
+            ),
+            (
+                "revise_handoff",
+                json!({ "dir": "projects/demo/handoffs", "id": 1, "body": "b" }),
+                op::REVISE_HANDOFF,
+            ),
+            (
+                "promote_handoff",
+                json!({ "dir": "projects/demo/handoffs", "id": 1 }),
+                op::PROMOTE_HANDOFF,
             ),
             (
                 "edit_section",
