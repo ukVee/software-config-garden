@@ -112,6 +112,7 @@ pub fn growlight_init(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
+    let keyfile = inner.keyfile().to_string();
 
     let mut created = Vec::new();
     let mut skipped = Vec::new();
@@ -125,7 +126,7 @@ pub fn growlight_init(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
         // folders get a `.seq` seed so their first entry counts from 001,
         // materializing the dir as a tracked entity at the same time.
         let pillar: [(String, String); 14] = [
-            (paths::pillar_claude(), paths::pillar_claude_stub()),
+            (paths::pillar_claude(&keyfile), paths::pillar_claude_stub()),
             (paths::protocol_md(), PROTOCOL_MD.to_string()),
             (paths::protocol_fleet_md(), PROTOCOL_FLEET_MD.to_string()),
             (
@@ -135,9 +136,9 @@ pub fn growlight_init(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
             (paths::memory_read_md(), MEMORY_READ_MD.to_string()),
             (paths::memory_write_md(), MEMORY_WRITE_MD.to_string()),
             (paths::session_policy_md(), SESSION_POLICY_MD.to_string()),
-            (paths::backlog_claude(), paths::backlog_claude_stub()),
+            (paths::backlog_claude(&keyfile), paths::backlog_claude_stub()),
             (format!("{}/.seq", paths::tasks_dir()), "0\n".to_string()),
-            (paths::baton_log_claude(), paths::baton_log_claude_stub()),
+            (paths::baton_log_claude(&keyfile), paths::baton_log_claude_stub()),
             (
                 format!("{}/.seq", paths::baton_log_dir()),
                 "0\n".to_string(),
@@ -178,7 +179,7 @@ pub fn growlight_init(daemon: &Daemon, args: serde_json::Value) -> HandlerResult
 
         // §14 nav wiring — best-effort + idempotent. Each edit is skipped when
         // the doc is absent (a minimal garden), sealed, or already wired.
-        wire_nav_doc(&wt, &inner, "CLAUDE.md", &mut nav_wired, |content| {
+        wire_nav_doc(&wt, &inner, &keyfile, &mut nav_wired, |content| {
             let mut doc = content.to_string();
             let mut changed = false;
             if let Some(new) = nav::insert_after_last_prefixed(

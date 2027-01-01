@@ -16,6 +16,7 @@ pub fn add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
 
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
+    let keyfile = inner.keyfile().to_string();
 
     let dir_rel = conventions::project_dir(&args.name);
 
@@ -30,7 +31,7 @@ pub fn add_project(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     // counts from 001. CLAUDE.md/instructions.md/refs.md stay monolithic.
     let files: Vec<(String, String)> = vec![
         (
-            format!("{dir_rel}/CLAUDE.md"),
+            format!("{dir_rel}/{keyfile}"),
             conventions::project_claude_md(&args.name, repo_path, summary),
         ),
         (

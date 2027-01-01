@@ -1130,6 +1130,6 @@ pub(crate) mod tests {
             "{view}"
         );
         assert!(managed::has_region(&view, views::QUEUE_V2_TAG));
-        assert!(!wt.exists(&paths::backlog_claude()));
+        assert!(!wt.exists(&paths::backlog_claude("CLAUDE.md")));
     }
 }

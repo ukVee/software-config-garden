@@ -55,9 +55,11 @@ pub enum WorkTree<'a> {
     Disk {
         daemon: &'a Daemon,
         garden_root: &'a Path,
+        keyfile: &'a str,
     },
     Fuse {
         mount: &'a MountHandle,
+        keyfile: &'a str,
     },
 }
 
@@ -68,12 +70,22 @@ impl<'a> WorkTree<'a> {
     /// `&DaemonInner` the action's other helpers take and must be dropped
     /// before the trailing `&mut inner` commit.
     pub fn new(daemon: &'a Daemon, inner: &'a DaemonInner) -> WorkTree<'a> {
+        let keyfile = inner.keyfile();
         match inner.fuse.as_ref() {
-            Some(mount) => WorkTree::Fuse { mount },
+            Some(mount) => WorkTree::Fuse { mount, keyfile },
             None => WorkTree::Disk {
                 daemon,
                 garden_root: &inner.config.garden_root,
+                keyfile,
             },
+        }
+    }
+
+    /// The garden's routing-doc filename (`CLAUDE.md` by default).
+    pub fn keyfile(&self) -> &str {
+        match self {
+            WorkTree::Disk { keyfile, .. } => keyfile,
+            WorkTree::Fuse { keyfile, .. } => keyfile,
         }
     }
 
@@ -121,7 +133,7 @@ impl<'a> WorkTree<'a> {
     pub fn check_write_bytes(&self, rel: &str, bytes: &[u8]) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
-        prose_budget(rel, self.read(rel).as_deref(), bytes)?;
+        prose_budget(rel, self.keyfile(), self.read(rel).as_deref(), bytes)?;
         self.guard_agent_depth_change(rel, self.read(rel).as_deref(), Some(bytes))?;
         self.guard_member_write(rel, Some(bytes), Bytes::Caller)
     }
@@ -154,7 +166,7 @@ impl<'a> WorkTree<'a> {
     ) -> ActionResult {
         let rel = &Self::canonical_or_refuse(rel)?;
         self.check_write(rel)?;
-        prose_budget(rel, old, bytes)?;
+        prose_budget(rel, self.keyfile(), old, bytes)?;
         self.guard_agent_depth_change(rel, old, Some(bytes))?;
         self.guard_member_change(rel, old, Some(bytes), Bytes::Caller)
     }
@@ -235,7 +247,7 @@ impl<'a> WorkTree<'a> {
         if let Some(landing) = self
             .landings(from, to)
             .into_iter()
-            .find(|l| is_item_doc_path(l))
+            .find(|l| is_item_doc_path(l, self.keyfile()))
         {
             return Err((
                 ErrorKind::BadArgs,
@@ -341,7 +353,7 @@ impl<'a> WorkTree<'a> {
         {
             return Err((ErrorKind::BadArgs, why));
         }
-        if old.is_none() && new.is_some() && is_item_doc_path(rel) {
+        if old.is_none() && new.is_some() && is_item_doc_path(rel, self.keyfile()) {
             return Err((
                 ErrorKind::BadArgs,
                 member_item_doc_refusal(&member, rel, "write creates"),
@@ -519,7 +531,7 @@ impl<'a> WorkTree<'a> {
                 continue;
             };
             let old = self.read(&landing);
-            prose_budget(&landing, old.as_deref(), &bytes)?;
+            prose_budget(&landing, self.keyfile(), old.as_deref(), &bytes)?;
         }
         Ok(())
     }
@@ -576,7 +588,7 @@ impl<'a> WorkTree<'a> {
         let rel = &canonical_rel(rel)?;
         match self {
             WorkTree::Disk { garden_root, .. } => std::fs::read(Self::abs(garden_root, rel)?).ok(),
-            WorkTree::Fuse { mount } => mount.read_workfile(rel).ok().flatten(),
+            WorkTree::Fuse { mount, .. } => mount.read_workfile(rel).ok().flatten(),
         }
     }
 
@@ -594,7 +606,7 @@ impl<'a> WorkTree<'a> {
             WorkTree::Disk { garden_root, .. } => {
                 Self::abs(garden_root, rel).is_some_and(|p| p.exists())
             }
-            WorkTree::Fuse { mount } => mount.path_exists(rel),
+            WorkTree::Fuse { mount, .. } => mount.path_exists(rel),
         }
     }
 
@@ -607,7 +619,7 @@ impl<'a> WorkTree<'a> {
             WorkTree::Disk { garden_root, .. } => {
                 Self::abs(garden_root, rel).is_some_and(|p| p.is_dir())
             }
-            WorkTree::Fuse { mount } => mount.path_is_dir(rel),
+            WorkTree::Fuse { mount, .. } => mount.path_is_dir(rel),
         }
     }
 
@@ -634,7 +646,7 @@ impl<'a> WorkTree<'a> {
                 }
                 out
             }
-            WorkTree::Fuse { mount } => mount
+            WorkTree::Fuse { mount, .. } => mount
                 .read_dir_entries(rel)
                 .into_iter()
                 .map(|(name, is_dir)| DirEntry { name, is_dir })
@@ -651,7 +663,7 @@ impl<'a> WorkTree<'a> {
     /// nothing staged. Disk mode has no shared chains (`add` refuses in direct
     /// mode), so only the FUSE arm can trip.
     fn refuse_unkeyed_shared(&self, rel: &str) -> ActionResult {
-        if let WorkTree::Fuse { mount } = self
+        if let WorkTree::Fuse { mount, .. } = self
             && let Some(share) = mount.unkeyed_shared_owner(rel)
         {
             return Err((
@@ -755,12 +767,13 @@ impl<'a> WorkTree<'a> {
             WorkTree::Disk {
                 daemon,
                 garden_root,
+                ..
             } => {
                 let abs = garden_root.join(rel);
                 daemon.mark_self_write(abs.clone());
                 super::write_file(&abs, bytes)
             }
-            WorkTree::Fuse { mount } => {
+            WorkTree::Fuse { mount, .. } => {
                 mount.stage_write(rel, bytes.to_vec());
                 Ok(())
             }
@@ -786,6 +799,7 @@ impl<'a> WorkTree<'a> {
             WorkTree::Disk {
                 daemon,
                 garden_root,
+                ..
             } => {
                 let from_abs = garden_root.join(from);
                 let to_abs = garden_root.join(to);
@@ -797,7 +811,7 @@ impl<'a> WorkTree<'a> {
                 std::fs::rename(&from_abs, &to_abs)
                     .map_err(|e| (ErrorKind::Io, format!("rename: {e}")))
             }
-            WorkTree::Fuse { mount } => mount
+            WorkTree::Fuse { mount, .. } => mount
                 .stage_rename(from, to)
                 .map_err(|e| (ErrorKind::Io, format!("stage rename: {e}"))),
         }
@@ -820,6 +834,7 @@ impl<'a> WorkTree<'a> {
             WorkTree::Disk {
                 daemon,
                 garden_root,
+                ..
             } => {
                 let abs = garden_root.join(rel);
                 daemon.mark_self_write(abs.clone());
@@ -834,7 +849,7 @@ impl<'a> WorkTree<'a> {
                     }
                 }
             }
-            WorkTree::Fuse { mount } => {
+            WorkTree::Fuse { mount, .. } => {
                 mount.stage_remove(rel);
                 Ok(())
             }
@@ -855,6 +870,7 @@ impl<'a> WorkTree<'a> {
             WorkTree::Disk {
                 daemon,
                 garden_root,
+                ..
             } => {
                 let abs = garden_root.join(rel);
                 daemon.mark_self_write(abs.clone());
@@ -865,7 +881,7 @@ impl<'a> WorkTree<'a> {
                     _ => Ok(()),
                 }
             }
-            WorkTree::Fuse { mount } => {
+            WorkTree::Fuse { mount, .. } => {
                 mount.stage_remove(rel);
                 Ok(())
             }
@@ -877,8 +893,8 @@ impl<'a> WorkTree<'a> {
 /// ([`claude_md_budget`]) and a rule file ([`rule_file_budget`]). Every other
 /// path is unbudgeted. Daemon upkeep (`write_derived`, `write_structured`)
 /// never reaches this.
-fn prose_budget(rel: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
-    if is_budgeted_claude_md(rel) {
+fn prose_budget(rel: &str, keyfile: &str, old: Option<&[u8]>, new: &[u8]) -> ActionResult {
+    if is_budgeted_claude_md(rel, keyfile) {
         claude_md_budget(rel, old, new)
     } else if is_rule_file(rel) {
         rule_file_budget(rel, old, new)
@@ -931,8 +947,8 @@ const CLAUDE_MD_PROSE_LIMIT: usize = 8 * 1024;
 /// Whether the budget covers `rel`. `growlight/backlog/` is out for now: item
 /// docs are where the protocol still tells agents to write, and `add_queue`
 /// grows the queue doc's prose.
-fn is_budgeted_claude_md(rel: &str) -> bool {
-    Path::new(rel).file_name().is_some_and(|n| n == "CLAUDE.md") && !is_backlog_rel(rel)
+fn is_budgeted_claude_md(rel: &str, keyfile: &str) -> bool {
+    Path::new(rel).file_name().is_some_and(|n| n == keyfile) && !is_backlog_rel(rel)
 }
 
 /// Refuse a caller's write that leaves `rel` over the limit and larger than it
@@ -1101,14 +1117,14 @@ pub(crate) fn member_vault_refusal(
 /// an item or slice up by: a task doc (`…/tasks/*.md`), a `CLAUDE.md` (the
 /// backlog doc, a milestone's, a sub-milestone's) or a slice doc
 /// (`…/slices/*.md`), under `growlight/backlog/`.
-fn is_item_doc_path(rel: &str) -> bool {
+fn is_item_doc_path(rel: &str, keyfile: &str) -> bool {
     if !is_backlog_rel(rel) {
         return false;
     }
     let mut parts = rel.rsplit('/');
     let name = parts.next().unwrap_or_default();
     let parent = parts.next().unwrap_or_default();
-    name == "CLAUDE.md" || (name.ends_with(".md") && matches!(parent, "tasks" | "slices"))
+    name == keyfile || (name.ends_with(".md") && matches!(parent, "tasks" | "slices"))
 }
 
 /// Review 042 G74-2: a member may not create an item doc, nor rename a file
@@ -2123,19 +2139,22 @@ Example:
     /// and creating any other backlog file stay allowed.
     #[test]
     fn a_member_may_not_create_or_rename_onto_an_item_doc() {
-        assert!(is_item_doc_path("growlight/backlog/tasks/066-0.md"));
-        assert!(is_item_doc_path("growlight/backlog/milestones/m/CLAUDE.md"));
+        assert!(is_item_doc_path("growlight/backlog/tasks/066-0.md", "CLAUDE.md"));
+        assert!(is_item_doc_path("growlight/backlog/milestones/m/CLAUDE.md", "CLAUDE.md"));
         assert!(is_item_doc_path(
-            "growlight/backlog/milestones/m/subs/s/CLAUDE.md"
+            "growlight/backlog/milestones/m/subs/s/CLAUDE.md",
+            "CLAUDE.md"
         ));
         assert!(is_item_doc_path(
-            "growlight/backlog/milestones/m/slices/002-x.md"
+            "growlight/backlog/milestones/m/slices/002-x.md",
+            "CLAUDE.md"
         ));
         assert!(!is_item_doc_path(
-            "growlight/backlog/milestones/m/notes/001-x.md"
+            "growlight/backlog/milestones/m/notes/001-x.md",
+            "CLAUDE.md"
         ));
         assert!(
-            !is_item_doc_path("projects/p/tasks/001-x.md"),
+            !is_item_doc_path("projects/p/tasks/001-x.md", "CLAUDE.md"),
             "outside the backlog"
         );
 

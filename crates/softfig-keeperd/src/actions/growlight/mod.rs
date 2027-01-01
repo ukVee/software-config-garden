@@ -91,8 +91,8 @@ pub(crate) fn default_queue_rows(backlog_claude_content: &str) -> Vec<GrowlightQ
 /// The repo-relative path of the backlog routing doc (`growlight/backlog/
 /// CLAUDE.md`) that hosts the authoritative queue table. Exposed so the read
 /// verb can fetch its content without duplicating the path vocab.
-pub(crate) fn growlight_backlog_claude() -> String {
-    paths::backlog_claude()
+pub(crate) fn growlight_backlog_claude(keyfile: &str) -> String {
+    paths::backlog_claude(keyfile)
 }
 
 use super::{WorkTree, commit_now, conventions, managed, numbering};
@@ -361,7 +361,7 @@ pub fn add_backlog_item(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
         let wt = WorkTree::new(daemon, &inner);
 
         if queue != queues::DEFAULT_QUEUE {
-            let rel = paths::backlog_claude();
+            let rel = paths::backlog_claude(inner.keyfile());
             let content = if wt.exists(&rel) {
                 super::sections::read_if_unprotected(&wt, &inner, &rel).ok_or((
                     ErrorKind::VaultProtected,
@@ -380,7 +380,7 @@ pub fn add_backlog_item(daemon: &Daemon, args: serde_json::Value) -> HandlerResu
 
         // Write the item's own doc(s) and compute the id it carries in the queue.
         let (item_rel, queue_id) = if args.item_type == "milestone" {
-            let claude_rel = paths::milestone_claude(&args.slug);
+            let claude_rel = paths::milestone_claude(inner.keyfile(), &args.slug);
             if wt.exists(&claude_rel) {
                 return Err((
                     ErrorKind::PathAlreadyExists,
@@ -465,7 +465,7 @@ pub fn add_slice(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
         let wt = WorkTree::new(daemon, &inner);
 
         // The milestone must exist (its routing doc hosts the slices index).
-        if !wt.exists(&paths::milestone_claude(&args.milestone)) {
+        if !wt.exists(&paths::milestone_claude(inner.keyfile(), &args.milestone)) {
             return Err((
                 ErrorKind::NotFound,
                 format!("milestone {:?}: no such backlog milestone", args.milestone),
@@ -529,7 +529,7 @@ pub fn add_queue(daemon: &Daemon, args: serde_json::Value) -> HandlerResult {
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
 
-    let rel = paths::backlog_claude();
+    let rel = paths::backlog_claude(inner.keyfile());
     {
         let wt = WorkTree::new(daemon, &inner);
         let content = if wt.exists(&rel) {
@@ -613,7 +613,7 @@ pub fn set_item_status(daemon: &Daemon, args: serde_json::Value) -> HandlerResul
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
 
-    let rel = paths::backlog_claude();
+    let rel = paths::backlog_claude(inner.keyfile());
 
     // What the holder-identity CAS computed inside the `WorkTree` block, applied
     // to the in-memory holder store *after* the block — recording the holder
@@ -825,7 +825,7 @@ pub fn reorder_backlog_item(daemon: &Daemon, args: serde_json::Value) -> Handler
     let mut inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
 
-    let rel = paths::backlog_claude();
+    let rel = paths::backlog_claude(inner.keyfile());
     let index = {
         let wt = WorkTree::new(daemon, &inner);
         if !wt.exists(&rel) {
@@ -922,7 +922,7 @@ fn enqueue(
     tag: &str,
     row: queue::QueueRow,
 ) -> Result<(), (ErrorKind, String)> {
-    let rel = paths::backlog_claude();
+    let rel = paths::backlog_claude(inner.keyfile());
     let content = if wt.exists(&rel) {
         super::sections::read_if_unprotected(wt, inner, &rel).ok_or((
             ErrorKind::VaultProtected,

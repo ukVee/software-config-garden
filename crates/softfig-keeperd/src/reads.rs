@@ -253,7 +253,7 @@ pub fn growlight_queue(daemon: &Daemon, _args: serde_json::Value) -> HandlerResu
     let inner = daemon.inner.lock().unwrap();
     require_unlocked(&inner)?;
 
-    let rel = crate::actions::growlight_backlog_claude();
+    let rel = crate::actions::growlight_backlog_claude(inner.keyfile());
     let content = match read_committed_file(&inner, &rel) {
         Ok((c, _sealed, _region_ids)) => c,
         Err((ErrorKind::NotFound, _)) => String::new(),

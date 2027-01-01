@@ -218,7 +218,7 @@ pub const CONFIG_DIR: &str = "config";
 /// (kept off the agent-writable garden surface) stay in the plaintext
 /// `.softfig/keeper.toml` pointer instead. See
 /// `journal/decisions/decision-softfig-config-in-garden.md`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct GardenConfig {
     #[serde(default)]
@@ -229,6 +229,28 @@ pub struct GardenConfig {
     pub relay: RelayToml,
     #[serde(default)]
     pub replica: ReplicaToml,
+    /// The garden's routing-doc filename (default `CLAUDE.md`; an AGENTS.md
+    /// machine sets `AGENTS.md`).
+    #[serde(default = "default_keyfile")]
+    pub keyfile: String,
+}
+
+impl Default for GardenConfig {
+    fn default() -> Self {
+        Self {
+            reveal: RevealToml::default(),
+            net: NetToml::default(),
+            relay: RelayToml::default(),
+            replica: ReplicaToml::default(),
+            keyfile: default_keyfile(),
+        }
+    }
+}
+
+/// The default routing-doc filename. Public so `config.rs` can seed the boot
+/// config before the in-garden config is applied.
+pub fn default_keyfile() -> String {
+    "CLAUDE.md".into()
 }
 
 impl GardenConfig {
@@ -272,6 +294,7 @@ impl GardenConfig {
             net: k.net.clone(),
             relay: k.relay.clone(),
             replica: k.replica.clone(),
+            keyfile: default_keyfile(),
         }
     }
 }
@@ -453,6 +476,7 @@ mod tests {
             },
             replica: ReplicaToml { host: true },
             reveal: RevealToml { idle_seconds: 42 },
+            keyfile: "AGENTS.md".into(),
         };
         let path = GardenConfig::path(tmp.path());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -460,6 +484,18 @@ mod tests {
 
         let back = GardenConfig::load(tmp.path()).unwrap().unwrap();
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn garden_config_keyfile_defaults_when_absent() {
+        // A config/keeper.toml with no `keyfile` → the routing doc stays
+        // `CLAUDE.md`, so a not-yet-reconfigured garden is unchanged.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = GardenConfig::path(tmp.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "reveal = {}\n").unwrap();
+        let cfg = GardenConfig::load(tmp.path()).unwrap().unwrap();
+        assert_eq!(cfg.keyfile, "CLAUDE.md");
     }
 
     #[test]
