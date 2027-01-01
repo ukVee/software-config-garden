@@ -1102,6 +1102,30 @@ mod tests {
     }
 
     #[test]
+    fn guard_resolves_the_shells_workdir_for_git_writes() {
+        // report 003: a git write whose shell workdir is a project repo is not
+        // a garden write; a garden workdir (or none, the session cwd) is still
+        // refused.
+        let t = garden();
+        let g = t.path();
+        let project = tempfile::tempdir().unwrap();
+
+        let elsewhere = json!({
+            "tool": "bash", "cwd": g,
+            "input": {"command": "git commit -am x", "workdir": project.path()}
+        })
+        .to_string();
+        assert_eq!(guard(Some(g), &elsewhere).unwrap(), json!({}));
+
+        let garden_wd = json!({
+            "tool": "bash", "cwd": g,
+            "input": {"command": "git commit -am x", "workdir": g}
+        })
+        .to_string();
+        assert!(guard(Some(g), &garden_wd).unwrap()["refuse"].is_string());
+    }
+
+    #[test]
     fn guard_gates_the_secret_and_shell_checks_on_the_switches() {
         let t = garden();
         let g = t.path();

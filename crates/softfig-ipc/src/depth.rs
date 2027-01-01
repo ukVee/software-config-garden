@@ -977,9 +977,10 @@ fn redirect_targets(command: &str) -> Vec<&str> {
 /// destination is the last operand for the dest-oriented commands (`cp`, `mv`,
 /// `ln`); every operand for the target-oriented ones (`rm`, `tee`, `truncate`);
 /// the operands after the script/mode for `sed`/`perl`/`chmod`; the `of=` value
-/// for `dd`; and every quote-split token for the executors (`python -c`,
-/// `node -e`, `find -exec`, `xargs`), whose argument is code that may name a
-/// garden path.
+/// for `dd`; `find`'s search paths (the non-flag words before its first flag);
+/// and, for the executors (`python -c`, `node -e`, `xargs`), only an explicit
+/// path token — absolute, or relative with a `/` — inside their code argument,
+/// since that argument is code that merely may name a garden path.
 fn mutator_operands(first: &str, toks: &[&str]) -> Vec<String> {
     let operands: Vec<&str> = toks
         .iter()
@@ -999,9 +1000,18 @@ fn mutator_operands(first: &str, toks: &[&str]) -> Vec<String> {
             .filter_map(|t| t.strip_prefix("of="))
             .map(str::to_string)
             .collect(),
-        "python" | "python3" | "node" | "find" | "xargs" => {
-            toks.iter().skip(1).map(|s| s.to_string()).collect()
-        }
+        "find" => toks
+            .iter()
+            .skip(1)
+            .take_while(|t| !t.starts_with('-'))
+            .map(|s| s.to_string())
+            .collect(),
+        "python" | "python3" | "node" | "xargs" => toks
+            .iter()
+            .skip(1)
+            .filter(|t| !t.starts_with('-') && (t.starts_with('/') || t.contains('/')))
+            .map(|s| s.to_string())
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -1013,9 +1023,12 @@ fn path_in_garden(token: &str, cwd: &Path, garden_root: &Path, home: Option<&Pat
 }
 
 /// The shell gate (review 064 D22): the refusal for a `bash`/`shell` command
-/// that (a) names a secret path, (b) is a git write command in a garden cwd, or
-/// (c) names a garden path with a write operator/mutator. A static string check
-/// on purpose — the plugin header calls it a speed bump, not a boundary.
+/// that (a) names a secret path, (b) is a git write command in a garden
+/// workdir, or (c) names a garden path with a write operator/mutator. The
+/// command's working directory is its `workdir` (`directory`/`dir`), resolved
+/// against the session `cwd`, falling back to that `cwd` when the call names
+/// none. A static string check on purpose — the plugin header calls it a speed
+/// bump, not a boundary.
 pub fn shell_refusal(
     input: &Value,
     cwd: &Path,
@@ -1032,8 +1045,21 @@ pub fn shell_refusal(
     }
     let lower = command.to_ascii_lowercase();
 
-    // A git write command in a garden cwd mutates the repo the daemon owns.
-    if under_garden(cwd, garden_root) && is_git_write_command(&lower) {
+    // The command's own working directory: the shell tool's `workdir`
+    // (`directory`/`dir`), resolved against the session `cwd`, else the session
+    // `cwd` itself. A shell aimed at a project repo runs there, not in the
+    // garden, so a git write in that repo must not read as a garden write.
+    let workdir = input
+        .get("workdir")
+        .or_else(|| input.get("directory"))
+        .or_else(|| input.get("dir"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| resolve_path(s, cwd, home))
+        .unwrap_or_else(|| cwd.to_path_buf());
+
+    // A git write command in a garden workdir mutates the repo the daemon owns.
+    if under_garden(&workdir, garden_root) && is_git_write_command(&lower) {
         return Some(format!(
             "REFUSED: `{command}` is a git write command in the garden. The garden's git state is \
              the daemon's to change: it commits on the verbs' behalf. Do not commit, push, reset \
@@ -1047,7 +1073,7 @@ pub fn shell_refusal(
             let toks = shell_tokens(seg);
             let Some(first) = toks.first() else { continue };
             for op in mutator_operands(first, &toks) {
-                if path_in_garden(&op, cwd, garden_root, home) {
+                if path_in_garden(&op, &workdir, garden_root, home) {
                     return Some(format!(
                         "REFUSED: this shell command writes into the garden (`{op}`). Garden files \
                          change only through softfig-mcp verbs, so the daemon stamps, indexes and \
@@ -1059,7 +1085,7 @@ pub fn shell_refusal(
             for target in redirect_targets(seg) {
                 if target != "&1"
                     && target != "&2"
-                    && path_in_garden(target, cwd, garden_root, home)
+                    && path_in_garden(target, &workdir, garden_root, home)
                 {
                     return Some(format!(
                         "REFUSED: this shell command redirects into the garden (`{target}`). Garden \
@@ -2145,5 +2171,76 @@ mod tests {
 
         // No command field, no refusal.
         assert!(shell_refusal(&json!({}), g, g, Some(&home)).is_none());
+    }
+
+    #[test]
+    fn the_shell_gate_resolves_the_commands_workdir_and_drops_flag_and_code_tokens() {
+        // report 003: a git write is refused only when the command's own
+        // workdir is the garden; a project-repo workdir is not a garden write.
+        // report 002: flags (`-maxdepth`, `-c`) and code words (`import`, `rm`)
+        // are not garden paths, so read-only find/python/xargs shapes pass.
+        let t = garden();
+        let g = t.path();
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_path_buf();
+
+        // git: the session cwd is the garden, but a shell aimed at a project
+        // repo runs there, so its git write passes; a garden workdir (or none,
+        // falling back to the session cwd) is still refused.
+        assert!(shell_refusal(&json!({"command": "git status"}), g, g, Some(&home)).is_none());
+        assert!(
+            shell_refusal(&json!({"command": "git commit -am 'x'"}), g, g, Some(&home)).is_some()
+        );
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path().display().to_string();
+        assert!(
+            shell_refusal(
+                &json!({"command": "git commit -am 'x'", "workdir": project}),
+                g,
+                g,
+                Some(&home),
+            )
+            .is_none()
+        );
+        // A relative workdir resolves against the session cwd (the garden).
+        assert!(
+            shell_refusal(
+                &json!({"command": "git commit -am 'x'", "workdir": "growlight"}),
+                g,
+                g,
+                Some(&home),
+            )
+            .is_some()
+        );
+
+        // Read-only shapes that used to trip the operand scan: a redirect or a
+        // `python -c` pair still flips `has_write_mutator`, but the executor
+        // arms now drop flags and code words, so nothing names a garden path.
+        let outside = home.join("softfig/growlight");
+        for cmd in [
+            format!("find {} -maxdepth 3 -type d 2>/dev/null", outside.display()),
+            "find /g/x -name '*.md' 2>/dev/null | head".to_string(),
+            "python3 -c \"import json; print(1)\"".to_string(),
+            "echo x | xargs rm".to_string(),
+        ] {
+            assert!(
+                shell_refusal(&json!({"command": cmd}), g, g, Some(&home)).is_none(),
+                "{cmd}"
+            );
+        }
+
+        // A real garden write stays caught: `find . -delete` in a garden cwd,
+        // a garden path inside `python -c`, and a relative mutator target.
+        let garden_file = g.join("growlight/queue.toml");
+        for cmd in [
+            "find . -delete".to_string(),
+            format!("python3 -c \"open('{}','w')\"", garden_file.display()),
+            "sed -i 's/a/b/' growlight/queue.toml".to_string(),
+        ] {
+            assert!(
+                shell_refusal(&json!({"command": cmd}), g, g, Some(&home)).is_some(),
+                "{cmd}"
+            );
+        }
     }
 }
