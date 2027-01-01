@@ -45,8 +45,8 @@ pub fn backlog_dir() -> String {
 }
 
 /// The pillar's top routing/map doc. Created by the Phase-2 scaffolder.
-pub fn pillar_claude() -> String {
-    format!("{PILLAR}/CLAUDE.md")
+pub fn pillar_claude(keyfile: &str) -> String {
+    format!("{PILLAR}/{keyfile}")
 }
 
 /// The injected operating contract (embedded-template-sourced) — the
@@ -96,13 +96,13 @@ pub fn session_policy_md() -> String {
 }
 
 /// Routing doc that hosts the queue table.
-pub fn backlog_claude() -> String {
-    format!("{PILLAR}/backlog/CLAUDE.md")
+pub fn backlog_claude(keyfile: &str) -> String {
+    format!("{PILLAR}/backlog/{keyfile}")
 }
 
 /// Routing doc for the append-only baton-log folder.
-pub fn baton_log_claude() -> String {
-    format!("{PILLAR}/baton-log/CLAUDE.md")
+pub fn baton_log_claude(keyfile: &str) -> String {
+    format!("{PILLAR}/baton-log/{keyfile}")
 }
 
 /// A milestone's dir. The verbs target [`milestone_claude`] /
@@ -113,8 +113,8 @@ pub fn milestone_dir(id: &str) -> String {
 }
 
 /// The milestone's mission/finish-criteria doc + slices index host.
-pub fn milestone_claude(id: &str) -> String {
-    format!("{PILLAR}/backlog/milestones/{id}/CLAUDE.md")
+pub fn milestone_claude(keyfile: &str, id: &str) -> String {
+    format!("{PILLAR}/backlog/milestones/{id}/{keyfile}")
 }
 
 /// The milestone's numbered-slices accretive folder.
@@ -378,13 +378,13 @@ mod tests {
 
     #[test]
     fn paths_are_lowercase_pillar_relative() {
-        assert_eq!(pillar_claude(), "growlight/CLAUDE.md");
+        assert_eq!(pillar_claude("CLAUDE.md"), "growlight/CLAUDE.md");
         assert_eq!(protocol_md(), "growlight/protocol.md");
         assert_eq!(protocol_fleet_md(), "growlight/protocol-fleet.md");
         assert_eq!(protocol_fleet_v2_md(), "growlight/protocol-fleet-v2.md");
         assert_eq!(session_policy_md(), "growlight/session-policy.md");
-        assert_eq!(backlog_claude(), "growlight/backlog/CLAUDE.md");
-        assert_eq!(baton_log_claude(), "growlight/baton-log/CLAUDE.md");
+        assert_eq!(backlog_claude("CLAUDE.md"), "growlight/backlog/CLAUDE.md");
+        assert_eq!(baton_log_claude("CLAUDE.md"), "growlight/baton-log/CLAUDE.md");
         assert_eq!(milestone_dir("m5b"), "growlight/backlog/milestones/m5b");
         assert_eq!(slices_dir("m5b"), "growlight/backlog/milestones/m5b/slices");
         assert_eq!(tasks_dir(), "growlight/backlog/tasks");

@@ -244,6 +244,10 @@ pub struct GardenConfig {
     /// `0` is refused as invalid (a zero-day TTL would archive on creation).
     #[serde(default = "default_handoff_ttl_days")]
     pub handoff_ttl_days: u32,
+    /// The garden's routing-doc filename (default `CLAUDE.md`; an AGENTS.md
+    /// machine sets `AGENTS.md`).
+    #[serde(default = "default_keyfile")]
+    pub keyfile: String,
 }
 
 impl Default for GardenConfig {
@@ -254,8 +258,15 @@ impl Default for GardenConfig {
             relay: RelayToml::default(),
             replica: ReplicaToml::default(),
             handoff_ttl_days: DEFAULT_HANDOFF_TTL_DAYS,
+            keyfile: default_keyfile(),
         }
     }
+}
+
+/// The default routing-doc filename. Public so `config.rs` can seed the boot
+/// config before the in-garden config is applied.
+pub fn default_keyfile() -> String {
+    "CLAUDE.md".into()
 }
 
 impl GardenConfig {
@@ -311,6 +322,7 @@ impl GardenConfig {
             relay: k.relay.clone(),
             replica: k.replica.clone(),
             handoff_ttl_days: DEFAULT_HANDOFF_TTL_DAYS,
+            keyfile: default_keyfile(),
         }
     }
 }
@@ -493,6 +505,7 @@ mod tests {
             replica: ReplicaToml { host: true },
             reveal: RevealToml { idle_seconds: 42 },
             handoff_ttl_days: 7,
+            keyfile: "AGENTS.md".into(),
         };
         let path = GardenConfig::path(tmp.path());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -500,6 +513,18 @@ mod tests {
 
         let back = GardenConfig::load(tmp.path()).unwrap().unwrap();
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn garden_config_keyfile_defaults_when_absent() {
+        // A config/keeper.toml with no `keyfile` → the routing doc stays
+        // `CLAUDE.md`, so a not-yet-reconfigured garden is unchanged.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = GardenConfig::path(tmp.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "reveal = {}\n").unwrap();
+        let cfg = GardenConfig::load(tmp.path()).unwrap().unwrap();
+        assert_eq!(cfg.keyfile, "CLAUDE.md");
     }
 
     #[test]

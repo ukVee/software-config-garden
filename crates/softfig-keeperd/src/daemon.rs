@@ -214,6 +214,11 @@ impl DaemonInner {
             ),
         }
     }
+
+    /// The garden's routing-doc filename (`CLAUDE.md` by default).
+    pub fn keyfile(&self) -> &str {
+        &self.config.keyfile
+    }
 }
 
 /// Thread-safe handle that the accept loop and watcher both share.

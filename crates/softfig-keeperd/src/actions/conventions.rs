@@ -73,10 +73,13 @@ pub fn project_dir(name: &str) -> String {
     format!("projects/{name}")
 }
 
-/// The monolithic reserved-name stubs every project dir carries. The
-/// fourth accretive doc, `notes`, is now a numbered-note **folder** (seeded
-/// as `notes/.seq`), not a `notes.md` monolith — see [`is_accretive_dir`].
-pub const PROJECT_STUBS: [&str; 3] = ["CLAUDE.md", "instructions.md", "refs.md"];
+/// The monolithic reserved-name stubs every project dir carries, keyed by the
+/// garden's routing-doc filename. The fourth accretive doc, `notes`, is now a
+/// numbered-note **folder** (seeded as `notes/.seq`), not a `notes.md`
+/// monolith — see [`is_accretive_dir`].
+pub fn project_stubs(keyfile: &str) -> [String; 3] {
+    [keyfile.to_string(), "instructions.md".into(), "refs.md".into()]
+}
 
 /// Whether `dir_rel`'s basename names an accretive folder. `revise_note`
 /// and the shared numbering/index/backlink machinery operate on all of

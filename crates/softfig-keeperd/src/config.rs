@@ -4,12 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use crate::keeper_toml::{
-    GardenConfig, GrowlightToml, KeeperToml, NetToml, RelayToml, ReplicaToml,
+    default_keyfile, GardenConfig, GrowlightToml, KeeperToml, NetToml, RelayToml, ReplicaToml,
 };
 
 #[derive(Debug, Clone)]
 pub struct KeeperConfig {
     pub garden_root: PathBuf,
+    /// The garden's routing-doc filename (`CLAUDE.md` by default; an
+    /// AGENTS.md machine sets `AGENTS.md` in `config/keeper.toml`).
+    pub keyfile: String,
     /// When `Some(state_root)`, the daemon runs in M2a (FUSE) mode:
     /// `.softfig/` lives at `state_root/.softfig/` and the garden root
     /// is the FUSE mount path. When `None`, the daemon runs in
@@ -212,6 +215,7 @@ impl KeeperConfig {
     pub fn new(garden_root: impl AsRef<Path>) -> Self {
         Self {
             garden_root: garden_root.as_ref().to_path_buf(),
+            keyfile: default_keyfile(),
             state_root: None,
             socket_path: None,
             enable_watcher: true,
@@ -252,6 +256,7 @@ impl KeeperConfig {
         let cfg = KeeperToml::load(&garden_root)?;
         Ok(Self {
             garden_root,
+            keyfile: default_keyfile(),
             state_root: cfg.state_root,
             socket_path: None,
             enable_watcher: true,
@@ -292,6 +297,7 @@ impl KeeperConfig {
         self.relay = gc.relay.into();
         self.replica.host = gc.replica.host;
         self.handoff_ttl_days = gc.handoff_ttl_days;
+        self.keyfile = gc.keyfile;
     }
 
     pub fn with_reveal_idle_seconds(mut self, secs: u64) -> Self {
@@ -544,6 +550,7 @@ mod tests {
             },
             replica: ReplicaToml { host: true },
             handoff_ttl_days: 7,
+            keyfile: "AGENTS.md".into(),
         };
         cfg.apply_garden_config(gc);
 
@@ -554,6 +561,7 @@ mod tests {
         assert!(cfg.relay.enabled);
         assert!(cfg.replica.host);
         assert_eq!(cfg.handoff_ttl_days, 7);
+        assert_eq!(cfg.keyfile, "AGENTS.md");
 
         // Bootstrap/local fields untouched by the overlay.
         assert_eq!(cfg.state_root.as_deref(), Some(Path::new("/state")));

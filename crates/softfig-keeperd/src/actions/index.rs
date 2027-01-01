@@ -67,12 +67,12 @@ fn region_tag(folder_name: &str) -> String {
 /// Garden-relative path of the host `CLAUDE.md` for accretive folder
 /// `folder_rel` (its parent concept dir). `None` if `folder_rel` has no
 /// parent (it shouldn't — accretive folders always nest under a concept dir).
-fn host_rel(folder_rel: &str) -> Option<String> {
+fn host_rel(folder_rel: &str, keyfile: &str) -> Option<String> {
     let parent = Path::new(folder_rel).parent()?;
     let host = if parent.as_os_str().is_empty() {
-        PathBuf::from("CLAUDE.md")
+        PathBuf::from(keyfile)
     } else {
-        parent.join("CLAUDE.md")
+        parent.join(keyfile)
     };
     Some(host.to_str()?.replace('\\', "/"))
 }
@@ -110,7 +110,7 @@ fn refresh_folder_index_with(
     folder_rel: &str,
     empty: EmptyFolder,
 ) -> Option<String> {
-    let host_rel = host_rel(folder_rel)?;
+    let host_rel = host_rel(folder_rel, inner.keyfile())?;
     // Read the host CLAUDE.md only if it exists and is safe to rewrite (not
     // vault-protected). A missing host yields `None` — index maintenance
     // never fabricates a routing doc nor clobbers ciphertext.
@@ -181,7 +181,7 @@ pub fn refresh_index_for(wt: &WorkTree, inner: &DaemonInner, rel: &str) -> Vec<S
     if let Some(folder_rel) = indexed_folder_of(rel) {
         hosts.extend(refresh_folder_index(wt, inner, folder_rel));
     }
-    if name == "CLAUDE.md" {
+    if name == inner.keyfile() {
         hosts.extend(refresh_host_regions(wt, inner, rel, dir));
     }
     // The growlight reports folder keeps its own derived index (a different
@@ -303,7 +303,7 @@ pub fn plan_reindex(wt: &WorkTree, inner: &DaemonInner) -> (Vec<HostReindex>, Ve
     let mut hosts = Vec::new();
     let mut skipped = Vec::new();
     for host in super::backlinks::collect_md(wt) {
-        if Path::new(&host).file_name().and_then(|s| s.to_str()) != Some("CLAUDE.md") {
+        if Path::new(&host).file_name().and_then(|s| s.to_str()) != Some(inner.keyfile()) {
             continue;
         }
         // A vault-protected host is unreadable here, so its regions (if any)
@@ -562,10 +562,10 @@ mod tests {
     #[test]
     fn host_rel_is_parent_claude_md() {
         assert_eq!(
-            host_rel("services/waydroid/notes").as_deref(),
+            host_rel("services/waydroid/notes", "CLAUDE.md").as_deref(),
             Some("services/waydroid/CLAUDE.md")
         );
-        assert_eq!(host_rel("notes").as_deref(), Some("CLAUDE.md"));
+        assert_eq!(host_rel("notes", "CLAUDE.md").as_deref(), Some("CLAUDE.md"));
     }
 
     #[test]
