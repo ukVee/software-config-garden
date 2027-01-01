@@ -79,7 +79,27 @@ pub(super) const COMMAND_GENRE: DocGenre = DocGenre {
     doc: conventions::note_doc,
 };
 
-const GENRES: &[&DocGenre] = &[&NOTE_GENRE, &CODE_REVIEW_GENRE, &COMMAND_GENRE];
+/// The handoff genre (`add_handoff` / `revise_handoff` / `promote_handoff`):
+/// numbered notes `NNN-slug.md` in a `handoffs/` folder — the notes
+/// machinery wholesale, plus a time-to-live (`meta/spec-handoff.md`). The doc
+/// shape is the note shape: `add_handoff` / `revise_handoff` stamp the
+/// `> Last reviewed:` line on every write (the last-activity timestamp the
+/// TTL sweep counts from), and the `[[…]]` backlink graph includes handoffs
+/// (unlike `growlight/baton-log/`).
+pub(super) const HANDOFF_GENRE: DocGenre = DocGenre {
+    allowed: &conventions::HANDOFF_FOLDERS,
+    label: "handoffs",
+    add_intent: "handoff_added",
+    revise_intent: "handoff_revised",
+    doc: conventions::note_doc,
+};
+
+const GENRES: &[&DocGenre] = &[
+    &NOTE_GENRE,
+    &CODE_REVIEW_GENRE,
+    &COMMAND_GENRE,
+    &HANDOFF_GENRE,
+];
 
 /// Find the registered genre whose allowed folders own `dir_rel`'s basename —
 /// the revise path's counterpart to the add verbs' explicit genre binding.

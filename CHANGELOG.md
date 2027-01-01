@@ -209,6 +209,19 @@ decision record or crate that owns it, rather than at every internal change.
   the header, refreshes the parent index and backlinks, and records
   `command_added` / `command_updated`; both verbs are allowed in `batch`.
   (keeperd `actions/add_command.rs`, softfig-mcp)
+- **The handoff genre: `add_handoff` / `revise_handoff` / `promote_handoff`.**
+  A fifth accretive-folder genre (`meta/spec-handoff.md`): an ephemeral
+  context-passing note stored as `NNN-slug.md` in a `handoffs/` folder, with the
+  same `.seq` numbering, parent index table and `[[…]]` backlink participation
+  as a note. `add_handoff` / `revise_handoff` stamp the `> Last reviewed:` line
+  (its last-activity timestamp) and record `handoff_added` / `handoff_revised`.
+  `promote_handoff` converts a still-relevant handoff into a durable `notes/`
+  entry in the same category (the slug travels; the number comes from that
+  folder's `.seq`) and archives the handoff to `journal/archive/<NNN-slug>/` in
+  one commit (`handoff_promoted`): inbound refs repoint at the archive, and the
+  promoted note's bare sibling refs freeze as garden-relative paths so they
+  keep resolving. The write guard names the handoff verbs for a `handoffs/`
+  target. (keeperd `actions/handoff.rs`, softfig-mcp)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 

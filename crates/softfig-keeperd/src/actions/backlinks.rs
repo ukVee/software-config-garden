@@ -308,9 +308,39 @@ pub mod refs {
         old_target: &str,
         new_target: &str,
     ) -> Option<String> {
+        rewrite_with(content, |token| {
+            (candidate(source_rel, token).as_deref() == Some(old_target))
+                .then(|| new_target.to_string())
+        })
+    }
+
+    /// Rewrite bare sibling tokens (`[[NNN-slug]]`) in `content` that resolve
+    /// to an existing file in `from_dir` into garden-relative path tokens
+    /// naming the same file (`[[from_dir/NNN-slug.md]]`). For a doc moving
+    /// *out of* `from_dir` (`promote_handoff`): a bare token resolves against
+    /// the source's own folder, so after the move it would re-resolve against
+    /// the destination. Returns `None` when no token changed.
+    pub fn absolutize_sibling_refs(
+        content: &str,
+        from_dir: &str,
+        exists: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        rewrite_with(content, |token| {
+            if token.contains('/') {
+                return None;
+            }
+            let target = format!("{from_dir}/{}", with_md_suffix(token));
+            exists(&target).then_some(target)
+        })
+    }
+
+    /// The shared `[[token]]` rewriter: replace each token for which `map`
+    /// returns a new token, everything else copied verbatim. `None` when
+    /// nothing matched.
+    fn rewrite_with(content: &str, map: impl Fn(&str) -> Option<String>) -> Option<String> {
         let bytes = content.as_bytes();
         let mask = compute_markdown_mask(bytes);
-        let mut out = String::with_capacity(content.len() + new_target.len());
+        let mut out = String::with_capacity(content.len() + 32);
         let mut last = 0usize; // copied up to here (a char boundary)
         let mut i = 0usize;
         let mut changed = false;
@@ -324,11 +354,11 @@ pub mod refs {
                 if let Ok(inner) = std::str::from_utf8(&bytes[i + 2..close]) {
                     let token = inner.trim();
                     if valid_token(token)
-                        && candidate(source_rel, token).as_deref() == Some(old_target)
+                        && let Some(replacement) = map(token)
                     {
                         out.push_str(&content[last..i]);
                         out.push_str("[[");
-                        out.push_str(new_target);
+                        out.push_str(&replacement);
                         out.push_str("]]");
                         last = close + 2;
                         changed = true;
@@ -466,6 +496,23 @@ pub mod refs {
             )
             .unwrap();
             assert_eq!(out, "café [[journal/archive/g.md]] end\n");
+        }
+
+        /// A moving doc's bare sibling refs freeze as garden-relative paths;
+        /// path tokens and non-resolving bare tokens are left alone.
+        #[test]
+        fn absolutize_sibling_refs_only_freezes_resolving_bare_tokens() {
+            let doc =
+                "see [[002-base]] and [[gone]] and [[journal/decisions/x]] and `[[002-base]]`\n";
+            let exists = |rel: &str| rel == "projects/demo/handoffs/002-base.md";
+            let out = absolutize_sibling_refs(doc, "projects/demo/handoffs", &exists).unwrap();
+            assert_eq!(
+                out,
+                "see [[projects/demo/handoffs/002-base.md]] and [[gone]] and \
+                 [[journal/decisions/x]] and `[[002-base]]`\n"
+            );
+            // Nothing resolving → no rewrite.
+            assert!(absolutize_sibling_refs("plain text\n", "x/handoffs", &exists).is_none());
         }
     }
 }

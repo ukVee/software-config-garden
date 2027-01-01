@@ -11,11 +11,12 @@
 use std::path::{Path, PathBuf};
 
 use softfig_ipc::verbs::{
-    AddCodeReviewArgs, AddCodeReviewReply, AddNoteArgs, AddNoteReply, AddProjectArgs,
-    AddProjectReply, AddSectionArgs, AppendToSectionArgs, ArchiveArgs, ArchiveReply, DocEditReply,
-    EditSectionArgs, LogDecisionArgs, LogDecisionReply, LogIncidentArgs, LogIncidentReply,
-    MigrateConfigReply, MigrateReindexReply, MigrateSplitReply, RefreshSnapshotArgs,
-    RefreshSnapshotReply, ReviseNoteArgs, ReviseNoteReply, SetReviewedArgs, op,
+    AddCodeReviewArgs, AddCodeReviewReply, AddHandoffArgs, AddHandoffReply, AddNoteArgs,
+    AddNoteReply, AddProjectArgs, AddProjectReply, AddSectionArgs, AppendToSectionArgs,
+    ArchiveArgs, ArchiveReply, DocEditReply, EditSectionArgs, LogDecisionArgs, LogDecisionReply,
+    LogIncidentArgs, LogIncidentReply, MigrateConfigReply, MigrateReindexReply, MigrateSplitReply,
+    PromoteHandoffArgs, PromoteHandoffReply, RefreshSnapshotArgs, RefreshSnapshotReply,
+    ReviseHandoffReply, ReviseNoteArgs, ReviseNoteReply, SetReviewedArgs, op,
 };
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::actions::conventions;
@@ -826,6 +827,364 @@ fn revise_note_rejects_missing_id() {
         serde_json::json!({ "dir": "services/waydroid/notes", "id": 99, "body": "b" }),
     );
     assert_eq!(err_kind(resp), ErrorKind::NotFound);
+}
+
+// ---- handoff genre: add_handoff / revise_handoff / promote_handoff -----
+
+#[test]
+fn add_handoff_happy_assigns_001_and_seq() {
+    let fx = Fixture::start();
+    write_doc(
+        &fx,
+        "projects/demo/CLAUDE.md",
+        "# projects/demo/\n\nrouting\n",
+    );
+    let resp = fx.call(
+        op::ADD_HANDOFF,
+        serde_json::to_value(AddHandoffArgs {
+            dir: "projects/demo/handoffs".into(),
+            slug: "resume-web-ui".into(),
+            title: Some("Resume: web UI".into()),
+            body: "Stopped at the styled form.\n\nRead [[journal/decisions/decision-x]]?".into(),
+        })
+        .unwrap(),
+    );
+    let reply: AddHandoffReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.path, "projects/demo/handoffs/001-resume-web-ui.md");
+
+    let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
+    assert!(
+        content.starts_with("# Resume: web UI\n"),
+        "header: {content:?}"
+    );
+    assert!(content.contains(&format!(
+        "> Last reviewed: {}\n",
+        conventions::today_hyphen()
+    )));
+    assert!(content.contains("Stopped at the styled form."));
+
+    // `.seq` high-water mark bumped to 1 — its own folder sequence.
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/.seq")).unwrap(),
+        "1\n"
+    );
+
+    let (intent, payload) = fx.tip_intent();
+    assert_eq!(intent, "handoff_added");
+    assert_eq!(payload["number"], 1);
+    assert_eq!(payload["slug"], "resume-web-ui");
+    assert_eq!(payload["dir"], "projects/demo/handoffs");
+
+    // The parent index carries the `index handoffs` table.
+    let claude = std::fs::read_to_string(fx.garden.join("projects/demo/CLAUDE.md")).unwrap();
+    assert!(
+        claude.contains("<!-- softfig:index handoffs -->"),
+        "{claude}"
+    );
+    assert!(
+        claude.contains("| 001 | [Resume: web UI](handoffs/001-resume-web-ui.md) |"),
+        "{claude}"
+    );
+}
+
+#[test]
+fn revise_handoff_replaces_body_and_keeps_title() {
+    let fx = Fixture::start();
+    write_doc(&fx, "projects/demo/CLAUDE.md", "# projects/demo/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "gpu", "title": "GPU pause", "body": "old body" }),
+    );
+    let resp = fx.call(
+        op::REVISE_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "id": 1, "body": "new body" }),
+    );
+    let reply: ReviseHandoffReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.path, "projects/demo/handoffs/001-gpu.md");
+
+    let content = std::fs::read_to_string(fx.garden.join(&reply.path)).unwrap();
+    assert!(
+        content.starts_with("# GPU pause\n"),
+        "title preserved: {content:?}"
+    );
+    assert!(content.contains("new body"));
+    assert!(!content.contains("old body"));
+    let (intent, payload) = fx.tip_intent();
+    assert_eq!(intent, "handoff_revised");
+    assert_eq!(payload["id"], 1);
+}
+
+/// `revise_note` derives the genre from the folder, so revising a handoff
+/// through it still mints `handoff_revised` (not a mislabelled `note_revised`).
+#[test]
+fn revise_note_on_a_handoff_mints_handoff_revised() {
+    let fx = Fixture::start();
+    write_doc(&fx, "input/CLAUDE.md", "# input/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "slug": "x", "body": "a" }),
+    );
+    let resp = fx.call(
+        op::REVISE_NOTE,
+        serde_json::json!({ "dir": "input/handoffs", "id": 1, "body": "b" }),
+    );
+    assert!(matches!(resp, Response::Ok { .. }), "revise_note: {resp:?}");
+    assert_eq!(fx.tip_intent().0, "handoff_revised");
+}
+
+/// The genre gates are mutual: `add_handoff` refuses a `notes/` dir and
+/// `add_note` refuses a `handoffs/` dir; both refuse a bare concept dir.
+#[test]
+fn handoff_genre_gates_are_mutual() {
+    let fx = Fixture::start();
+    make_concept_dir(&fx, "projects/demo");
+    let resp = fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/notes", "slug": "x", "body": "b" }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::NotAccretiveDir);
+    let resp = fx.call(
+        op::ADD_NOTE,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "x", "body": "b" }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::NotAccretiveDir);
+    let resp = fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo", "slug": "x", "body": "b" }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::NotAccretiveDir);
+}
+
+/// Handoffs participate in the `[[…]]` backlink graph — a bare sibling token
+/// resolves within `handoffs/`, exactly as in `notes/`.
+#[test]
+fn handoff_sibling_ref_creates_backlink() {
+    let fx = Fixture::start();
+    write_doc(&fx, "projects/demo/CLAUDE.md", "# projects/demo/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "base", "title": "Base", "body": "the base" }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "uses", "title": "Uses", "body": "builds on [[001-base]]." }),
+    );
+    let base =
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/001-base.md")).unwrap();
+    assert!(base.contains("<!-- softfig:backlinks -->"), "{base}");
+    assert!(
+        base.contains("- `projects/demo/handoffs/002-uses.md`"),
+        "{base}"
+    );
+}
+
+#[test]
+fn promote_handoff_writes_note_and_archives_the_handoff() {
+    let fx = Fixture::start();
+    write_doc(
+        &fx,
+        "projects/demo/CLAUDE.md",
+        "# projects/demo/\n\nrouting\n",
+    );
+    // A pre-existing note so the promoted note takes the next notes/ number.
+    fx.call(
+        op::ADD_NOTE,
+        serde_json::json!({ "dir": "projects/demo/notes", "slug": "kickoff", "title": "Kickoff", "body": "start" }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({
+            "dir": "projects/demo/handoffs", "slug": "resume-work",
+            "title": "Resume work", "body": "where I stopped\n\nRead the plan first."
+        }),
+    );
+
+    let resp = fx.call(
+        op::PROMOTE_HANDOFF,
+        serde_json::to_value(PromoteHandoffArgs {
+            dir: "projects/demo/handoffs".into(),
+            id: 1,
+        })
+        .unwrap(),
+    );
+    let reply: PromoteHandoffReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.note_path, "projects/demo/notes/002-resume-work.md");
+    assert_eq!(
+        reply.archived_from,
+        "projects/demo/handoffs/001-resume-work.md"
+    );
+    assert_eq!(
+        reply.archived_to,
+        "journal/archive/001-resume-work.md/001-resume-work.md"
+    );
+
+    // The durable note keeps the title, the body, and a fresh stamp.
+    let note = std::fs::read_to_string(fx.garden.join(&reply.note_path)).unwrap();
+    assert!(note.starts_with("# Resume work\n"), "{note:?}");
+    assert!(note.contains(&format!(
+        "> Last reviewed: {}\n",
+        conventions::today_hyphen()
+    )));
+    assert!(note.contains("where I stopped"), "{note}");
+    assert!(note.contains("Read the plan first."), "{note}");
+    assert!(
+        !note.contains("# Resume work\n\n# Resume work"),
+        "header duplicated: {note}"
+    );
+
+    // `notes/.seq` took its number; `handoffs/.seq` keeps the gap (never
+    // renumbered) and the handoff itself is gone — archived, not deleted.
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("projects/demo/notes/.seq")).unwrap(),
+        "2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/.seq")).unwrap(),
+        "1\n"
+    );
+    assert!(!fx.garden.join(&reply.archived_from).exists());
+    let archived = std::fs::read_to_string(fx.garden.join(&reply.archived_to)).unwrap();
+    assert!(archived.starts_with("# Resume work\n"), "{archived:?}");
+
+    // The index in the host follows both sides: the note row landed, and the
+    // now-empty handoffs table was re-derived away.
+    let claude = std::fs::read_to_string(fx.garden.join("projects/demo/CLAUDE.md")).unwrap();
+    assert!(
+        claude.contains("| 002 | [Resume work](notes/002-resume-work.md) |"),
+        "{claude}"
+    );
+    assert!(
+        claude.contains("| 001 | [Kickoff](notes/001-kickoff.md) |"),
+        "{claude}"
+    );
+    assert!(
+        !claude.contains("softfig:index handoffs"),
+        "empty handoffs index survived: {claude}"
+    );
+
+    // The next handoff counts from .seq — 002, not a reused 001.
+    let resp = fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "next", "body": "b" }),
+    );
+    let reply: AddHandoffReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.path, "projects/demo/handoffs/002-next.md");
+}
+
+#[test]
+fn promote_handoff_mints_handoff_promoted_with_both_paths() {
+    let fx = Fixture::start();
+    write_doc(&fx, "input/CLAUDE.md", "# input/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "slug": "x", "body": "b" }),
+    );
+    let resp = fx.call(
+        op::PROMOTE_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "id": 1 }),
+    );
+    assert!(matches!(resp, Response::Ok { .. }), "promote: {resp:?}");
+    let (intent, payload) = fx.tip_intent();
+    assert_eq!(intent, "handoff_promoted");
+    assert_eq!(payload["id"], 1);
+    assert_eq!(payload["note_path"], "input/notes/001-x.md");
+    assert_eq!(payload["archived_from"], "input/handoffs/001-x.md");
+    assert_eq!(payload["archived_to"], "journal/archive/001-x.md/001-x.md");
+    // One commit for the whole promote: nothing else minted after it.
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("input/notes/001-x.md")).unwrap(),
+        format!(
+            "# x\n\n> Last reviewed: {}\n\nb\n",
+            conventions::today_hyphen()
+        )
+    );
+}
+
+#[test]
+fn promote_handoff_refuses_wrong_genre_and_missing_id() {
+    let fx = Fixture::start();
+    make_concept_dir(&fx, "input");
+    let resp = fx.call(
+        op::PROMOTE_HANDOFF,
+        serde_json::json!({ "dir": "input/notes", "id": 1 }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::NotAccretiveDir);
+    let resp = fx.call(
+        op::PROMOTE_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "id": 7 }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::NotFound);
+}
+
+#[test]
+fn promote_handoff_refuses_an_inline_vault_handoff() {
+    let fx = Fixture::start();
+    write_doc(&fx, "users/CLAUDE.md", "# users/\n");
+    write_doc(
+        &fx,
+        "users/handoffs/001-keys.md",
+        "# Keys\n\n> Last reviewed: 2026-01-01\n\n<vault id=\"k\">s3cret</vault>\n",
+    );
+    let resp = fx.call(
+        op::PROMOTE_HANDOFF,
+        serde_json::json!({ "dir": "users/handoffs", "id": 1 }),
+    );
+    assert_eq!(err_kind(resp), ErrorKind::VaultProtected);
+    // Nothing moved: the handoff is still in handoffs/, no note was written.
+    assert!(fx.garden.join("users/handoffs/001-keys.md").exists());
+    assert!(!fx.garden.join("users/notes/001-keys.md").exists());
+}
+
+/// A handoff's bare sibling refs resolved inside `handoffs/`; promoting it to
+/// `notes/` freezes them as garden-relative paths (so they keep resolving),
+/// and inbound refs to the handoff itself repoint at the archived copy.
+#[test]
+fn promote_handoff_absolutizes_sibling_refs_and_repoints_inbound() {
+    let fx = Fixture::start();
+    write_doc(&fx, "projects/demo/CLAUDE.md", "# projects/demo/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "base", "title": "Base", "body": "the base" }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "uses", "title": "Uses", "body": "see [[001-base]]" }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "refs", "title": "Refs", "body": "points at [[002-uses]]" }),
+    );
+
+    let resp = fx.call(
+        op::PROMOTE_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "id": 2 }),
+    );
+    let reply: PromoteHandoffReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.note_path, "projects/demo/notes/001-uses.md");
+
+    // The promoted note's bare sibling ref became a garden-relative path.
+    let note = std::fs::read_to_string(fx.garden.join(&reply.note_path)).unwrap();
+    assert!(
+        note.contains("[[projects/demo/handoffs/001-base.md]]"),
+        "sibling ref not absolutized: {note}"
+    );
+    assert!(!note.contains("[[001-base]]"), "bare ref survived: {note}");
+
+    // The backlink landed on the still-live handoff, from the note.
+    let base =
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/001-base.md")).unwrap();
+    assert!(
+        base.contains("- `projects/demo/notes/001-uses.md`"),
+        "{base}"
+    );
+
+    // The doc that pointed at the promoted handoff now points at the archive.
+    let refs =
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/003-refs.md")).unwrap();
+    assert!(
+        refs.contains("[[journal/archive/002-uses.md/002-uses.md]]"),
+        "inbound ref not repointed: {refs}"
+    );
 }
 
 // ---- section ops + set_reviewed (Slice 2) -----------------------------

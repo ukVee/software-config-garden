@@ -21,14 +21,16 @@ pub const SEQ_FILE: &str = ".seq";
 /// the small-files redesign; `code-reviews` added by task 020; `rules`, one
 /// short rule per file that agents are given as they enter the folder, added
 /// by garden `meta/spec-depth.md` §3; `commands` added with the command-doc
-/// genre). The basename of a `revise_note` `dir` must be one of these; the add
-/// verbs gate on the genre subsets below.
-pub const ACCRETIVE_FOLDERS: [&str; 5] = [
+/// genre; `handoffs` added with the handoff genre, `meta/spec-handoff.md`).
+/// The basename of a `revise_note` `dir` must be one of these; the add verbs
+/// gate on the genre subsets below.
+pub const ACCRETIVE_FOLDERS: [&str; 6] = [
     "notes",
     "troubleshooting",
     "code-reviews",
     "rules",
     "commands",
+    "handoffs",
 ];
 
 /// The note-genre accretive folders `add_note` may write into. A code review
@@ -49,6 +51,13 @@ pub const CODE_REVIEW_FOLDERS: [&str; 1] = ["code-reviews"];
 /// primary home `os/commands/`. The name is reserved garden-wide, so any
 /// concept dir may hold one, but the OS hub lives at `os/instructions.md`.
 pub const COMMAND_FOLDERS: [&str; 1] = ["commands"];
+
+/// The handoff-genre accretive folders `add_handoff` / `revise_handoff` may
+/// write into (`meta/spec-handoff.md`). A handoff is a numbered note with a
+/// time-to-live — same shape as a note, ephemeral by nature — with its own
+/// verb set (`add_handoff` / `revise_handoff` / `promote_handoff`). The name
+/// is reserved garden-wide, so any concept dir may hold one.
+pub const HANDOFF_FOLDERS: [&str; 1] = ["handoffs"];
 
 // ---- path templates ---------------------------------------------------
 
@@ -89,12 +98,13 @@ pub fn is_accretive_dir(dir_rel: &str) -> bool {
 /// can touch a note's `Last reviewed:` line must re-derive it — keeping that
 /// decision keyed on one list is what stops the next genre from re-opening the
 /// drift.
-pub const INDEXED_FOLDERS: [&str; 6] = [
+pub const INDEXED_FOLDERS: [&str; 7] = [
     "notes",
     "troubleshooting",
     "code-reviews",
     "rules",
     "commands",
+    "handoffs",
     "slices",
 ];
 
@@ -194,6 +204,38 @@ pub fn slug_from_note_name(name: &str) -> String {
     name.strip_suffix(".md")
         .and_then(|stem| stem.split_once('-').map(|(_, slug)| slug.to_string()))
         .unwrap_or_else(|| "note".to_string())
+}
+
+/// The body below a numbered doc's daemon-stamped header: everything after
+/// the leading `# <title>` line and the `> Last reviewed:` stamp that
+/// follows it (plus the blank lines between). The inverse of [`note_doc`]'s
+/// header stamping — used by `promote_handoff` to carry a handoff's body into
+/// its new `notes/` entry without duplicating (or losing) the header.
+pub fn note_body(content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let start = if lines.first().is_some_and(|l| l.starts_with("# ")) {
+        let mut i = 1;
+        while i < lines.len() && lines[i].trim().is_empty() {
+            i += 1;
+        }
+        if i < lines.len() && note_reviewed(lines[i]).is_some() {
+            i += 1;
+        }
+        while i < lines.len() && lines[i].trim().is_empty() {
+            i += 1;
+        }
+        i
+    } else {
+        0
+    };
+    let mut body = lines[start..].join("\n");
+    while body.ends_with('\n') {
+        body.pop();
+    }
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    body
 }
 
 // ---- project stub templates -------------------------------------------
@@ -544,6 +586,7 @@ mod tests {
         assert!(is_accretive_dir("growlight/backlog/rules"));
         assert!(!is_accretive_dir("growlight/rules.md"));
         assert!(is_accretive_dir("os/commands"));
+        assert!(is_accretive_dir("services/waydroid/handoffs"));
         assert!(!is_accretive_dir("services/waydroid"));
         assert!(!is_accretive_dir("notes.md"));
         assert!(!is_accretive_dir("journal/decisions"));
@@ -558,12 +601,16 @@ mod tests {
             NOTE_FOLDERS.as_slice(),
             CODE_REVIEW_FOLDERS.as_slice(),
             COMMAND_FOLDERS.as_slice(),
+            HANDOFF_FOLDERS.as_slice(),
         ];
         for name in genres.iter().flat_map(|g| g.iter()) {
             assert!(ACCRETIVE_FOLDERS.contains(name), "{name} not accretive");
         }
         assert_eq!(
-            NOTE_FOLDERS.len() + CODE_REVIEW_FOLDERS.len() + COMMAND_FOLDERS.len(),
+            NOTE_FOLDERS.len()
+                + CODE_REVIEW_FOLDERS.len()
+                + COMMAND_FOLDERS.len()
+                + HANDOFF_FOLDERS.len(),
             ACCRETIVE_FOLDERS.len()
         );
         let mut all: Vec<&str> = genres.iter().flat_map(|g| g.iter()).copied().collect();
@@ -584,6 +631,7 @@ mod tests {
         assert!(INDEXED_FOLDERS.contains(&"slices"));
         assert!(is_indexed_dir("growlight/backlog/milestones/m5b/slices"));
         assert!(is_indexed_dir("services/waydroid/notes"));
+        assert!(is_indexed_dir("services/waydroid/handoffs"));
         assert!(!is_indexed_dir("journal/decisions"));
         assert!(!is_indexed_dir(""));
     }
@@ -647,6 +695,27 @@ mod tests {
         assert_eq!(slug_from_note_name("004-adb-port.md"), "adb-port");
         assert_eq!(slug_from_note_name("001-x.md"), "x");
         assert_eq!(slug_from_note_name("garbled"), "note");
+    }
+
+    /// `note_body` is the inverse of `note_doc`'s header stamping: it drops
+    /// the `# <title>` line and the `> Last reviewed:` stamp (and the blank
+    /// rundown around them), keeping the body verbatim.
+    #[test]
+    fn note_body_strips_the_daemon_header_only() {
+        let doc = "# GPU passthrough\n\n> Last reviewed: 2026-06-10\n\nIt needs the venus driver.\n\n## Next\n\nmore\n";
+        assert_eq!(
+            note_body(doc),
+            "It needs the venus driver.\n\n## Next\n\nmore\n"
+        );
+        // Round-trip through note_doc.
+        let body = "line one\n\nline two\n";
+        assert_eq!(note_body(&note_doc("T", "2026-06-10", body)), body);
+        // A doc with no header comes back as its trimmed text.
+        assert_eq!(note_body("just body\n"), "just body\n");
+        assert_eq!(note_body(""), "");
+        // A # heading followed by a non-stamp line is treated as plain prose
+        // after the heading (no stamp to drop).
+        assert_eq!(note_body("# T\n\nfirst para\n"), "first para\n");
     }
 
     #[test]
