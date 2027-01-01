@@ -211,14 +211,24 @@ impl KeeperToml {
 /// (`config/keeper.toml`, and — Slice 2 — `config/peers.toml`).
 pub const CONFIG_DIR: &str = "config";
 
+/// Default time-to-live for a handoff (`meta/spec-handoff.md`): a handoff
+/// expires this many days after its last activity (`add_handoff` /
+/// `revise_handoff`), and the keeperd sweep archives it.
+pub const DEFAULT_HANDOFF_TTL_DAYS: u32 = 30;
+
+fn default_handoff_ttl_days() -> u32 {
+    DEFAULT_HANDOFF_TTL_DAYS
+}
+
 /// `config/keeper.toml` — the in-garden, encrypted, versioned, M5b-backed,
 /// hand-editable daemon config. Holds exactly the settings consumed *after*
-/// unlock (`[net]`/`[relay]`/`[replica]`/`[reveal]`). The bootstrap `state_root`
+/// unlock (`[net]`/`[relay]`/`[replica]`/`[reveal]`, plus the handoff TTL).
+/// The bootstrap `state_root`
 /// (read before unlock) and the security opt-in `[growlight] allow_relock`
 /// (kept off the agent-writable garden surface) stay in the plaintext
 /// `.softfig/keeper.toml` pointer instead. See
 /// `journal/decisions/decision-softfig-config-in-garden.md`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct GardenConfig {
     #[serde(default)]
@@ -229,6 +239,23 @@ pub struct GardenConfig {
     pub relay: RelayToml,
     #[serde(default)]
     pub replica: ReplicaToml,
+    /// Days after a handoff's last activity (`> Last reviewed:` stamp) before
+    /// the keeperd sweep archives it to `journal/archive/`. Default 30;
+    /// `0` is refused as invalid (a zero-day TTL would archive on creation).
+    #[serde(default = "default_handoff_ttl_days")]
+    pub handoff_ttl_days: u32,
+}
+
+impl Default for GardenConfig {
+    fn default() -> Self {
+        Self {
+            reveal: RevealToml::default(),
+            net: NetToml::default(),
+            relay: RelayToml::default(),
+            replica: ReplicaToml::default(),
+            handoff_ttl_days: DEFAULT_HANDOFF_TTL_DAYS,
+        }
+    }
 }
 
 impl GardenConfig {
@@ -240,19 +267,30 @@ impl GardenConfig {
     /// Load `<garden_root>/config/keeper.toml`. An absent file returns
     /// `Ok(None)` so the caller keeps the pointer's boot-time values — this is
     /// what makes a not-yet-migrated garden keep working unchanged. A present
-    /// but unparseable file propagates as an error.
+    /// but unparseable file propagates as an error, and so does an
+    /// out-of-range value (`handoff_ttl_days = 0`): the caller folds any error
+    /// fail-closed onto the compiled defaults.
     pub fn load(garden_root: &Path) -> std::io::Result<Option<Self>> {
         let path = Self::path(garden_root);
         if !path.exists() {
             return Ok(None);
         }
         let raw = fs::read_to_string(&path)?;
-        let cfg = toml::from_str(&raw).map_err(|e| {
+        let cfg: GardenConfig = toml::from_str(&raw).map_err(|e| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("{}: {e}", path.display()),
             )
         })?;
+        if cfg.handoff_ttl_days == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "{}: handoff_ttl_days must be at least 1 (got 0)",
+                    path.display()
+                ),
+            ));
+        }
         Ok(Some(cfg))
     }
 
@@ -272,6 +310,7 @@ impl GardenConfig {
             net: k.net.clone(),
             relay: k.relay.clone(),
             replica: k.replica.clone(),
+            handoff_ttl_days: DEFAULT_HANDOFF_TTL_DAYS,
         }
     }
 }
@@ -453,6 +492,7 @@ mod tests {
             },
             replica: ReplicaToml { host: true },
             reveal: RevealToml { idle_seconds: 42 },
+            handoff_ttl_days: 7,
         };
         let path = GardenConfig::path(tmp.path());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -509,6 +549,49 @@ mod tests {
         // `state_root` belongs in the pointer, not the garden config — a stray
         // one must be rejected, not silently ignored.
         fs::write(&path, "state_root = \"/x\"\n").unwrap();
+        assert!(GardenConfig::load(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn garden_config_handoff_ttl_defaults_to_30_and_parses_an_explicit_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = GardenConfig::path(tmp.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Absent → the compiled default (30 days), both in Default and in an
+        // empty/absent-key file.
+        assert_eq!(DEFAULT_HANDOFF_TTL_DAYS, 30);
+        assert_eq!(GardenConfig::default().handoff_ttl_days, 30);
+        fs::write(&path, "[reveal]\nidle_seconds = 0\n").unwrap();
+        assert_eq!(
+            GardenConfig::load(tmp.path())
+                .unwrap()
+                .unwrap()
+                .handoff_ttl_days,
+            30
+        );
+        // Explicit value parses.
+        fs::write(&path, "handoff_ttl_days = 14\n").unwrap();
+        assert_eq!(
+            GardenConfig::load(tmp.path())
+                .unwrap()
+                .unwrap()
+                .handoff_ttl_days,
+            14
+        );
+    }
+
+    #[test]
+    fn garden_config_rejects_a_zero_or_non_numeric_handoff_ttl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = GardenConfig::path(tmp.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Zero would archive every handoff the moment it is written — invalid.
+        fs::write(&path, "handoff_ttl_days = 0\n").unwrap();
+        assert!(GardenConfig::load(tmp.path()).is_err());
+        // A negative / non-integer value fails the parse (fail closed).
+        fs::write(&path, "handoff_ttl_days = -3\n").unwrap();
+        assert!(GardenConfig::load(tmp.path()).is_err());
+        fs::write(&path, "handoff_ttl_days = \"thirty\"\n").unwrap();
         assert!(GardenConfig::load(tmp.path()).is_err());
     }
 }

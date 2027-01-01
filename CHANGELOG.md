@@ -222,6 +222,18 @@ decision record or crate that owns it, rather than at every internal change.
   promoted note's bare sibling refs freeze as garden-relative paths so they
   keep resolving. The write guard names the handoff verbs for a `handoffs/`
   target. (keeperd `actions/handoff.rs`, softfig-mcp)
+- **Handoff TTL: keeperd auto-archives expired handoffs.** A handoff whose
+  `> Last reviewed:` stamp (its last activity — `add_handoff` / `revise_handoff`
+  renew it) is older than `handoff_ttl_days` (daemon config
+  `config/keeper.toml`, default 30; `0` is refused as invalid) is moved by a
+  periodic keeperd job to `journal/archive/<NNN-slug>.md/<NNN-slug>.md` in one
+  `handoff_swept` commit: number + slug travel with the file, the folder's
+  `.seq` high-water mark is untouched (the gap is never renumbered), the index
+  row drops (the table goes with its last row), and inbound refs repoint at
+  the archive. It archives, never deletes: an undatable handoff (no parseable
+  stamp, or sealed) or an already-occupied archive slot is left alone, and a
+  second pass commits nothing. (keeperd `actions/handoff.rs`,
+  `handoff_sweep.rs`)
 
 ## [1.0.0-alpha.3] - 2026-11-24
 

@@ -113,10 +113,24 @@ pub fn start(daemon: Daemon) -> Result<DaemonHandle> {
         }
     };
 
+    // Handoff TTL sweep (`meta/spec-handoff.md`): the keeperd job that
+    // auto-archives expired `handoffs/` docs. A thin polling thread; tests can
+    // turn it off (`without_handoff_sweep`) and drive the sweep directly.
+    let handoff_sweep = {
+        let inner = daemon.inner.lock().unwrap();
+        if inner.config.enable_handoff_sweep {
+            drop(inner);
+            Some(crate::handoff_sweep::spawn(daemon.clone()))
+        } else {
+            None
+        }
+    };
+
     Ok(DaemonHandle {
         daemon,
         thread: Some(thread),
         watcher: watcher_thread,
+        handoff_sweep,
         socket_path,
     })
 }

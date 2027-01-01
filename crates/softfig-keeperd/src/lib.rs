@@ -22,6 +22,7 @@ pub mod deploy;
 pub mod fuse_sink;
 pub mod growlight_unit;
 pub mod handlers;
+pub mod handoff_sweep;
 pub mod keeper_toml;
 pub mod layer_b;
 pub mod migrate;

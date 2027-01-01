@@ -73,7 +73,9 @@ pub use growlight::{
 #[cfg(test)]
 pub(crate) use growlight::unlocked as growlight_test_daemon;
 pub(crate) use growlight::{default_queue_rows, growlight_backlog_claude};
-pub use handoff::{add_handoff, promote_handoff, revise_handoff};
+pub use handoff::{
+    HandoffSweepReport, add_handoff, promote_handoff, revise_handoff, sweep_expired_handoffs,
+};
 pub use log_decision::log_decision;
 pub use log_incident::log_incident;
 pub use migrate_config::migrate_config;

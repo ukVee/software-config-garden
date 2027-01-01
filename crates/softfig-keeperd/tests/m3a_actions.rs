@@ -20,6 +20,7 @@ use softfig_ipc::verbs::{
 };
 use softfig_ipc::{ErrorKind, Request, Response};
 use softfig_keeperd::actions::conventions;
+use softfig_keeperd::actions::sweep_expired_handoffs;
 use softfig_keeperd::{Daemon, DaemonHandle, KeeperConfig};
 use softfig_vault::Vault;
 use softfig_vcs::Repo;
@@ -45,14 +46,23 @@ struct Fixture {
 
 impl Fixture {
     fn start() -> Self {
+        Self::start_with(|c| c)
+    }
+
+    /// Like [`start`](Self::start), with a hook to tweak the daemon config
+    /// before it starts (e.g. a non-default `handoff_ttl_days`).
+    fn start_with(tweak: impl FnOnce(KeeperConfig) -> KeeperConfig) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let garden = tmp.path().to_path_buf();
         init_garden(&garden);
         let socket = garden.join("sock");
-        let config = KeeperConfig::new(&garden)
-            .without_watcher()
-            .without_net()
-            .with_socket(&socket);
+        let config = tweak(
+            KeeperConfig::new(&garden)
+                .without_watcher()
+                .without_net()
+                .without_handoff_sweep()
+                .with_socket(&socket),
+        );
         let handle = Daemon::new(config).start().unwrap();
         wait_for_socket(&socket);
         let resp = send(
@@ -70,6 +80,11 @@ impl Fixture {
 
     fn call(&self, op_name: &str, args: serde_json::Value) -> Response {
         send(&self.socket, &Request::new(op_name, args))
+    }
+
+    /// The in-process daemon (for direct calls like the TTL sweep).
+    fn daemon(&self) -> Daemon {
+        self.handle.as_ref().unwrap().daemon.clone()
     }
 
     /// The device chain's current tip.
@@ -1184,6 +1199,284 @@ fn promote_handoff_absolutizes_sibling_refs_and_repoints_inbound() {
     assert!(
         refs.contains("[[journal/archive/002-uses.md/002-uses.md]]"),
         "inbound ref not repointed: {refs}"
+    );
+}
+
+// ---- TTL sweep (slice 002): handoff_ttl_days + keeperd auto-archive ------
+
+/// Rewrite a handoff's `> Last reviewed:` stamp to `days` days ago (the whole
+/// file stays as-is otherwise), as a hand edit through the mount would leave
+/// it. Returns the stamped date written.
+fn backdate_handoff(fx: &Fixture, rel: &str, days: i64) -> String {
+    let old = std::fs::read_to_string(fx.garden.join(rel)).unwrap();
+    let date = conventions::hyphen_from_days(conventions::today_days() - days);
+    let stamped = old.replace(
+        &format!("> Last reviewed: {}", conventions::today_hyphen()),
+        &format!("> Last reviewed: {date}"),
+    );
+    assert_ne!(
+        stamped, old,
+        "handoff had no today stamp to backdate: {old}"
+    );
+    std::fs::write(fx.garden.join(rel), stamped).unwrap();
+    date
+}
+
+#[test]
+fn sweep_archives_an_expired_handoff_and_leaves_a_fresh_one() {
+    let fx = Fixture::start();
+    write_doc(
+        &fx,
+        "projects/demo/CLAUDE.md",
+        "# projects/demo/\n\nrouting\n",
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "old", "title": "Old", "body": "stale context" }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "fresh", "title": "Fresh", "body": "current context" }),
+    );
+
+    // 001-old's stamp is 31 days old (past the default 30-day TTL); 002-fresh
+    // keeps today's stamp.
+    let old_rel = "projects/demo/handoffs/001-old.md";
+    let old_date = backdate_handoff(&fx, old_rel, 31);
+
+    let report = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert_eq!(
+        report.archived,
+        vec![(
+            old_rel.to_string(),
+            "journal/archive/001-old.md/001-old.md".to_string()
+        )]
+    );
+    assert!(report.skipped.is_empty());
+    assert!(report.hash.is_some());
+
+    // Archived (number + slug preserved), never deleted; the fresh one stays.
+    assert!(!fx.garden.join(old_rel).exists());
+    let archived =
+        std::fs::read_to_string(fx.garden.join("journal/archive/001-old.md/001-old.md")).unwrap();
+    assert!(archived.starts_with("# Old\n"), "{archived:?}");
+    assert!(archived.contains(&format!("> Last reviewed: {old_date}")));
+    assert!(archived.contains("stale context"));
+    assert!(
+        fx.garden
+            .join("projects/demo/handoffs/002-fresh.md")
+            .exists()
+    );
+
+    // `.seq` high-water mark untouched — the gap stays, never renumbered.
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/.seq")).unwrap(),
+        "2\n"
+    );
+
+    // The index row dropped; the fresh handoff's row is still there.
+    let claude = std::fs::read_to_string(fx.garden.join("projects/demo/CLAUDE.md")).unwrap();
+    assert!(
+        !claude.contains("001-old.md"),
+        "archived handoff still indexed: {claude}"
+    );
+    assert!(
+        claude.contains("| 002 | [Fresh](handoffs/002-fresh.md) |"),
+        "{claude}"
+    );
+
+    // One `handoff_swept` commit for the pass.
+    let (intent, payload) = fx.tip_intent();
+    assert_eq!(intent, "handoff_swept");
+    assert_eq!(payload["ttl_days"], 30);
+    assert_eq!(payload["archived"][0]["from"], old_rel);
+    assert_eq!(
+        payload["archived"][0]["to"],
+        "journal/archive/001-old.md/001-old.md"
+    );
+
+    // Idempotent: a second pass finds nothing expired and commits nothing.
+    let commits = fx.commit_count();
+    let again = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert!(again.archived.is_empty());
+    assert!(again.skipped.is_empty());
+    assert!(again.hash.is_none());
+    assert_eq!(
+        fx.commit_count(),
+        commits,
+        "idempotent sweep minted a commit"
+    );
+}
+
+#[test]
+fn sweep_does_not_archive_a_handoff_revised_back_to_fresh() {
+    let fx = Fixture::start();
+    write_doc(&fx, "input/CLAUDE.md", "# input/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "slug": "resume", "title": "Resume", "body": "first" }),
+    );
+    let rel = "input/handoffs/001-resume.md";
+    // Old enough to expire...
+    backdate_handoff(&fx, rel, 40);
+    // ...but a revise_handoff renews the clock (re-stamps today).
+    let resp = fx.call(
+        op::REVISE_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "id": 1, "body": "second" }),
+    );
+    assert!(matches!(resp, Response::Ok { .. }), "revise: {resp:?}");
+    let content = std::fs::read_to_string(fx.garden.join(rel)).unwrap();
+    assert!(content.contains(&format!("> Last reviewed: {}", conventions::today_hyphen())));
+
+    let report = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert!(report.archived.is_empty(), "{report:?}");
+    assert!(report.hash.is_none());
+    assert!(fx.garden.join(rel).exists());
+    assert!(!fx.garden.join("journal/archive/001-resume.md").exists());
+}
+
+#[test]
+fn sweep_repoints_inbound_refs_and_keeps_the_seq_gap() {
+    let fx = Fixture::start();
+    write_doc(&fx, "projects/demo/CLAUDE.md", "# projects/demo/\n");
+    // A durable note linking the handoff by garden-relative path.
+    fx.call(
+        op::ADD_NOTE,
+        serde_json::json!({
+            "dir": "projects/demo/notes", "slug": "uses",
+            "title": "Uses", "body": "see [[projects/demo/handoffs/001-base.md]]"
+        }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "base", "title": "Base", "body": "the base" }),
+    );
+    // A fresh sibling handoff pointing at 001 by its bare sibling ref.
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "refs", "title": "Refs", "body": "points at [[001-base]]" }),
+    );
+    backdate_handoff(&fx, "projects/demo/handoffs/001-base.md", 45);
+
+    let report = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert_eq!(report.archived.len(), 1);
+    assert_eq!(report.archived[0].0, "projects/demo/handoffs/001-base.md");
+
+    // Inbound ref repointed at the archived copy...
+    let note = std::fs::read_to_string(fx.garden.join("projects/demo/notes/001-uses.md")).unwrap();
+    assert!(
+        note.contains("[[journal/archive/001-base.md/001-base.md]]"),
+        "garden-relative inbound ref not repointed: {note}"
+    );
+    // ...and the sibling ref from the live handoff too.
+    let refs =
+        std::fs::read_to_string(fx.garden.join("projects/demo/handoffs/002-refs.md")).unwrap();
+    assert!(
+        refs.contains("[[journal/archive/001-base.md/001-base.md]]"),
+        "sibling ref not repointed: {refs}"
+    );
+    assert!(!refs.contains("[[001-base]]"), "bare ref survived: {refs}");
+
+    // The gap stays: the next handoff is 003, never a reused 001/002.
+    let resp = fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "projects/demo/handoffs", "slug": "next", "body": "b" }),
+    );
+    let reply: AddHandoffReply = serde_json::from_value(ok_data(resp)).unwrap();
+    assert_eq!(reply.path, "projects/demo/handoffs/003-next.md");
+}
+
+#[test]
+fn sweep_drops_the_handoffs_index_table_when_the_last_expires() {
+    let fx = Fixture::start();
+    write_doc(&fx, "input/CLAUDE.md", "# input/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "slug": "only", "body": "b" }),
+    );
+    backdate_handoff(&fx, "input/handoffs/001-only.md", 90);
+
+    let report = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert_eq!(report.archived.len(), 1);
+    let claude = std::fs::read_to_string(fx.garden.join("input/CLAUDE.md")).unwrap();
+    assert!(
+        !claude.contains("softfig:index handoffs"),
+        "empty handoffs table survived: {claude}"
+    );
+    // The folder + its .seq high-water mark stay (never renumbered).
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("input/handoffs/.seq")).unwrap(),
+        "1\n"
+    );
+}
+
+#[test]
+fn sweep_honors_the_configured_handoff_ttl_days() {
+    // `handoff_ttl_days = 1`: a handoff last active 1 day ago is not "older
+    // than the TTL"; one 2 days ago is.
+    let fx = Fixture::start_with(|c| c.with_handoff_ttl_days(1));
+    write_doc(&fx, "input/CLAUDE.md", "# input/\n");
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "slug": "one-day", "body": "a" }),
+    );
+    fx.call(
+        op::ADD_HANDOFF,
+        serde_json::json!({ "dir": "input/handoffs", "slug": "two-days", "body": "b" }),
+    );
+    backdate_handoff(&fx, "input/handoffs/001-one-day.md", 1);
+    backdate_handoff(&fx, "input/handoffs/002-two-days.md", 2);
+
+    let report = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert_eq!(
+        report.archived,
+        vec![(
+            "input/handoffs/002-two-days.md".to_string(),
+            "journal/archive/002-two-days.md/002-two-days.md".to_string()
+        )]
+    );
+    assert!(fx.garden.join("input/handoffs/001-one-day.md").exists());
+    let (intent, payload) = fx.tip_intent();
+    assert_eq!(intent, "handoff_swept");
+    assert_eq!(payload["ttl_days"], 1);
+}
+
+#[test]
+fn sweep_leaves_undatable_and_colliding_handoffs_alone() {
+    let fx = Fixture::start();
+    write_doc(&fx, "input/CLAUDE.md", "# input/\n");
+    // No parseable stamp → never archived blind.
+    write_doc(
+        &fx,
+        "input/handoffs/001-nostamp.md",
+        "# No stamp\n\n> Last reviewed: sometime\n\nbody\n",
+    );
+    // An expired handoff whose archive slot is already taken → skipped, not
+    // clobbered.
+    write_doc(
+        &fx,
+        "input/handoffs/002-taken.md",
+        "# Taken\n\n> Last reviewed: 2026-01-01\n\nbody\n",
+    );
+    write_doc(
+        &fx,
+        "journal/archive/002-taken.md/002-taken.md",
+        "the earlier archived copy\n",
+    );
+
+    let report = sweep_expired_handoffs(&fx.daemon()).unwrap();
+    assert!(report.archived.is_empty(), "{report:?}");
+    assert_eq!(
+        report.skipped,
+        vec!["input/handoffs/002-taken.md".to_string()]
+    );
+    assert!(report.hash.is_none(), "nothing moved → no commit");
+    assert!(fx.garden.join("input/handoffs/001-nostamp.md").exists());
+    assert!(fx.garden.join("input/handoffs/002-taken.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(fx.garden.join("journal/archive/002-taken.md/002-taken.md"))
+            .unwrap(),
+        "the earlier archived copy\n"
     );
 }
 
